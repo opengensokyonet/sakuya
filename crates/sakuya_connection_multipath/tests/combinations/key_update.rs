@@ -5,7 +5,7 @@ use core::num::NonZeroU64;
 
 use bytes::Bytes;
 use sakuya_connection::v1::aead_usage::KeyUpdateThreshold;
-use sakuya_connection_datagram::application::Datagrams as _;
+use sakuya_connection_datagram::application::{DatagramReader as _, Datagrams as _};
 use sakuya_wire_v1::role::Role;
 
 use super::{
@@ -74,10 +74,10 @@ fn run(wire: &Wire, layers: &Layers, milliseconds: u64) -> (usize, usize) {
         advance_to(common::now() + ms(1));
         deliver_to_server(wire, wire.net.poll_client());
         poll_server(wire);
-        while poll_now(layers.server.recv_datagram()).is_ready() {
+        while poll_now(layers.server.datagram_reader().recv()).is_ready() {
             received.0 += 1;
         }
-        while poll_now(layers.client.recv_datagram()).is_ready() {
+        while poll_now(layers.client.datagram_reader().recv()).is_ready() {
             received.1 += 1;
         }
     }

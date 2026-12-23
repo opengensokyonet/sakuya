@@ -1,11 +1,12 @@
 use sakuya_connection::{prelude::*, send_strategy::AnyActiveLinkPath};
-use std::{rc::Rc, task::Poll};
+use std::task::Poll;
 
 use bytes::Bytes;
+use nitori_sync::{IntoShared, LocalShare};
 use sakuya_connection_datagram::{
     ServerReceivedDatagram,
-    application::{DatagramPayloadSize, Datagrams, DetachedDatagrams, WatchDatagramPayloadSize},
-    send::{DatagramSettlement, DatagramState, DatagramTicketCredential},
+    application::{DatagramPayloadSize, DatagramReader, Datagrams, WatchDatagramPayloadSize},
+    send::{DatagramSettlement, DatagramState},
 };
 
 use crate::{client_role::set_client_role, common, fixtures::poll_now, loopback::handshake};
@@ -38,7 +39,8 @@ fn a_datagram_intent_the_strategy_ends_is_published_again_at_once() {
                 1 => {
                     common::ending::end_at_next_role_change("DatagramIntent");
                     ticket = Some(
-                        Datagrams::datagram_writer(&client)
+                        client
+                            .datagram_writer()
                             .send(Bytes::from_static(b"ping"))
                             .expect("the server announced support"),
                     );
@@ -52,7 +54,7 @@ fn a_datagram_intent_the_strategy_ends_is_published_again_at_once() {
             }
             step += 1;
             if received.is_none()
-                && let Poll::Ready(datagram) = poll_now(Datagrams::recv_datagram(&server))
+                && let Poll::Ready(datagram) = poll_now(server.datagram_reader().recv())
             {
                 let datagram: ServerReceivedDatagram = datagram.expect("the layer goes on");
                 received = Some(datagram.into_bytes());
@@ -80,14 +82,13 @@ fn a_datagram_intent_the_strategy_ends_is_published_again_at_once() {
     ticket.expect("sent").release();
 }
 
-/// A ticket turned into one with a shared credential is cloned: the
-/// clones read the same datagram, and dropping one of them does not
-/// withdraw it. The writer with an independent share sends as well,
-/// and its ticket settles alike.
+/// A ticket made one that can be cloned: the clones read the same datagram,
+/// and dropping one of them does not withdraw it. A writer moved to another
+/// thread sends as well, and its ticket settles alike.
 #[test]
-fn a_shared_ticket_and_a_detached_writer_settle_their_datagrams() {
+fn a_shared_ticket_and_a_writer_on_another_thread_settle_their_datagrams() {
     let mut tickets = None;
-    let mut detached = None;
+    let mut apart = None;
     let mut received = Vec::new();
     let mut settled = (None, None);
     handshake(
@@ -103,19 +104,20 @@ fn a_shared_ticket_and_a_detached_writer_settle_their_datagrams() {
                 let ticket = client
                     .datagram_writer()
                     .send(Bytes::from_static(b"shared"))
-                    .expect("the server announced support")
-                    .into_shared::<Rc<DatagramTicketCredential>>();
+                    .expect("the server announced support");
+                let ticket = IntoShared::<LocalShare>::into_shared(ticket);
                 let other = ticket.clone();
                 drop(ticket);
                 tickets = Some(other);
-                detached = Some(
-                    client
-                        .datagram_writer_detached()
-                        .send(Bytes::from_static(b"detached"))
-                        .expect("the server announced support"),
-                );
+                let writer = client.datagram_writer();
+                let sending = std::thread::spawn(move || {
+                    writer
+                        .send(Bytes::from_static(b"apart"))
+                        .expect("the server announced support")
+                });
+                apart = Some(sending.join().expect("the writer's thread"));
             }
-            while let Poll::Ready(datagram) = poll_now(Datagrams::recv_datagram(&server)) {
+            while let Poll::Ready(datagram) = poll_now(server.datagram_reader().recv()) {
                 let datagram: ServerReceivedDatagram = datagram.expect("the layer goes on");
                 received.push(datagram.into_bytes());
             }
@@ -125,7 +127,7 @@ fn a_shared_ticket_and_a_detached_writer_settle_their_datagrams() {
             {
                 settled.0 = Some(settlement);
             }
-            if let Some(ticket) = &mut detached
+            if let Some(ticket) = &mut apart
                 && settled.1.is_none()
                 && let Poll::Ready(settlement) = poll_now(ticket.settled())
             {
@@ -137,10 +139,7 @@ fn a_shared_ticket_and_a_detached_writer_settle_their_datagrams() {
     received.sort();
     assert_eq!(
         received,
-        [
-            Bytes::from_static(b"detached"),
-            Bytes::from_static(b"shared")
-        ],
+        [Bytes::from_static(b"apart"), Bytes::from_static(b"shared")],
         "the drop of one clone withdrew nothing"
     );
     assert_eq!(
@@ -151,21 +150,21 @@ fn a_shared_ticket_and_a_detached_writer_settle_their_datagrams() {
         )
     );
     tickets.expect("sent").release();
-    detached.expect("sent").release();
+    apart.expect("sent").release();
 }
 
-/// A detached writer reaches neither the link paths nor the strategy; the
-/// layer it was taken from answers how much its datagrams can hold, and
+/// A writer of the locked queues reaches neither the link paths nor the
+/// strategy; the layer it was taken from answers how much its datagrams can hold, and
 /// tells of a change, with locked queues as with any others.
 #[test]
-fn a_layer_with_locked_queues_answers_for_its_detached_writer() {
+fn a_layer_with_locked_queues_answers_for_its_writer() {
     handshake(
         |_| DatagramConnectionArgs::default(),
         |run| {
             let Poll::Ready(Ok(server)) = poll_now(run.server_handle.established()) else {
                 return false;
             };
-            let writer = server.datagram_writer_detached();
+            let writer = server.datagram_writer();
             let mut watch = server.watch_datagram_payload_size(AnyActiveLinkPath);
             let size = watch.read().expect("the server's link path carries");
             assert!(writer.datagram_limits().peer >= size);

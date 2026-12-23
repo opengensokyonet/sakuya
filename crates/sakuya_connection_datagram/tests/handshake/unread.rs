@@ -17,7 +17,7 @@ use nitori_driver::structure::KeyAddress;
 use sakuya_connection::{kind::Connection, prelude::*};
 use sakuya_connection_datagram::{
     DatagramConnectionArgs, DatagramOverflow, DatagramQueueBounds,
-    application::{Datagrams, DroppedDatagrams},
+    application::{DatagramReader, Datagrams, DroppedDatagrams},
     send::{DatagramSettlement, DatagramState, DatagramWithdrawCause},
 };
 use sakuya_var_int::VarInt;
@@ -25,7 +25,7 @@ use sakuya_wire_datagram::MaxDatagramFrameSize;
 use sakuya_wire_v1::role::Role;
 
 use crate::{
-    ClientChoices, Parts, QueueConfig,
+    BORROWS_FOR_AN_OPERATION, ClientChoices, Parts, QueueConfig,
     fixtures::poll_now,
     loopback::{InjectedPanic, handshake},
 };
@@ -135,8 +135,11 @@ fn seen_as_the_tree_is_dropped(ending: Ending) -> Vec<(bool, Seen)> {
         });
         let entry: Rc<dyn Fn(bool)> = Rc::new({
             let seen = Rc::clone(&seen);
+            // taken before the end, so that the first entry after it is the
+            // one that reads
+            let reader = client.datagram_reader();
             move |within| {
-                let read = match poll_now(Datagrams::recv_datagram(&client)) {
+                let read = match poll_now(reader.recv()) {
                     Poll::Ready(read) => read.ok(),
                     Poll::Pending => panic!("the layer ended"),
                 };
@@ -213,15 +216,22 @@ fn what_was_left_unread_is_read_as_the_tree_of_a_dropped_driver_is_dropped() {
     );
 }
 
-/// The entry that finds the panic reads first, then drops the tree on its
-/// way out, from where the second one enters.
+/// The entry that finds the panic drops the tree on its way out, from where the
+/// second one enters. A reader of queues in the connection reads what they left
+/// once its borrow is over, so the second entry comes before it; one of the
+/// locked queues reads first, as its receive borrows nothing.
 #[test]
 fn what_was_left_unread_is_read_as_the_tree_is_dropped_after_a_panic() {
+    let [within, finds]: [&[u8]; 2] = if BORROWS_FOR_AN_OPERATION == 0 {
+        [b"two", b"one"]
+    } else {
+        [b"one", b"two"]
+    };
     assert_eq!(
         seen_as_the_tree_is_dropped(Ending::Panicked),
         [
-            (true, read(Some(b"two"))),
-            (false, read(Some(b"one"))),
+            (true, read(Some(within))),
+            (false, read(Some(finds))),
             (false, read(None)),
             (false, read(None)),
         ]

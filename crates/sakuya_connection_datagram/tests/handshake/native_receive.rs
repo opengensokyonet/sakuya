@@ -2,10 +2,7 @@
 
 use std::time::Duration;
 
-use core::{
-    marker::PhantomData,
-    task::{Context, Waker},
-};
+use core::{marker::PhantomData, task::Waker};
 
 use datagram::{
     DatagramQueues,
@@ -144,9 +141,12 @@ fn the_native_datagram_receiver_checks_announced_size_and_delivers_from_a_logica
     driver
         .operate(&layer, |view| {
             let queues = ViewField::<NativeQueues>::into_field(view).test_queues_mut();
-            let mut cx = Context::from_waker(Waker::noop());
             for early in [true, false] {
-                let received = DatagramQueues::<Cause, QueueTypes>::poll_receive(queues, &mut cx);
+                let received = DatagramQueues::<Cause, QueueTypes>::poll_receive(
+                    queues,
+                    &mut None,
+                    Waker::noop(),
+                );
                 let Poll::Ready(Ok(received)) = received else {
                     panic!("the legal DATAGRAM was not delivered: {received:?}");
                 };
@@ -154,7 +154,8 @@ fn the_native_datagram_receiver_checks_announced_size_and_delivers_from_a_logica
                 assert_eq!(received.into_bytes(), Bytes::from_static(b"data"));
             }
             assert!(
-                DatagramQueues::<Cause, QueueTypes>::poll_receive(queues, &mut cx).is_pending()
+                DatagramQueues::<Cause, QueueTypes>::poll_receive(queues, &mut None, Waker::noop())
+                    .is_pending()
             );
         })
         .unwrap()

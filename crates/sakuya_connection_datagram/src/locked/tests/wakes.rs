@@ -86,7 +86,6 @@ fn shared(strategy: Strategy) -> Arc<Shared> {
         state: Mutex::new(QueuesState {
             peer_limit,
             peer_frame_limit,
-            receivers: Vec::new(),
             waiting: BTreeMap::new(),
             waiting_bytes: 0,
             in_flight: BTreeMap::new(),
@@ -94,6 +93,7 @@ fn shared(strategy: Strategy) -> Arc<Shared> {
             end: None,
             tickets: BTreeMap::new(),
         }),
+        receivers: WakerRegistry::default(),
         events: DatagramEventSink::new::<In<0>>(NoEvents),
         intake: strategy,
     })
@@ -107,13 +107,28 @@ struct Seen {
     under_a_lock: AtomicUsize,
 }
 
-impl Seen {
+/// A wait that goes on, with what its [`Probe`] saw.
+struct Wait {
+    seen: Arc<Seen>,
+    _registration: Option<WakerRegistration>,
+}
+
+impl Wait {
     /// Its task was woken, and no lock was held whenever its waker ran.
     #[track_caller]
     fn assert_woken_outside(&self) {
-        assert!(self.wakes.load(Ordering::SeqCst) > 0, "nobody was woken");
+        assert!(
+            self.seen.wakes.load(Ordering::SeqCst) > 0,
+            "nobody was woken"
+        );
+        self.assert_let_go_outside();
+    }
+
+    /// No lock was held whenever its waker ran.
+    #[track_caller]
+    fn assert_let_go_outside(&self) {
         assert_eq!(
-            self.under_a_lock.load(Ordering::SeqCst),
+            self.seen.under_a_lock.load(Ordering::SeqCst),
             0,
             "a waker ran under a lock of the queues"
         );
@@ -171,19 +186,19 @@ fn probe(
 }
 
 /// A read that waits; only the queues keep its waker.
-fn waiting_receiver(queues: &Arc<Shared>) -> Arc<Seen> {
+fn waiting_receiver(queues: &Arc<Shared>) -> Wait {
     let (seen, waker) = probe(queues, Weak::new());
-    assert!(
-        queues
-            .poll_receive(&mut Context::from_waker(&waker))
-            .is_pending()
-    );
-    seen
+    let mut registration = None;
+    assert!(queues.poll_receive(&mut registration, &waker).is_pending());
+    Wait {
+        seen,
+        _registration: registration,
+    }
 }
 
 /// A datagram in the send queue whose ticket waits for it to be settled.
-fn waiting_ticket(queues: &Arc<Shared>) -> (Arc<Seen>, Ticket, DatagramKey) {
-    let mut ticket = queues
+fn waiting_ticket(queues: &Arc<Shared>) -> (Wait, Ticket, DatagramKey) {
+    let ticket = queues
         .send(Bytes::from_static(b"waiting"), Urgency::default(), Nowhere)
         .expect("taken");
     let (key, cell) = {
@@ -191,22 +206,26 @@ fn waiting_ticket(queues: &Arc<Shared>) -> (Arc<Seen>, Ticket, DatagramKey) {
         let (key, cell) = state.waiting.last_key_value().expect("in the queue");
         (*key, Arc::downgrade(cell))
     };
-    let seen = settle_again(queues, &mut ticket, cell);
+    let seen = settle_again(queues, cell);
     (seen, ticket, key)
 }
 
-fn settle_again(
-    queues: &Arc<Shared>,
-    ticket: &mut Ticket,
-    cell: Weak<SendCell<StrategyTicket, Nowhere>>,
-) -> Arc<Seen> {
-    let (seen, waker) = probe(queues, cell);
+/// Wait for the datagram of `cell` to be settled, as its ticket does; only the
+/// datagram keeps the waker.
+fn settle_again(queues: &Arc<Shared>, cell: Weak<SendCell<StrategyTicket, Nowhere>>) -> Wait {
+    let (seen, waker) = probe(queues, Weak::clone(&cell));
+    let cell = cell.upgrade().expect("the ticket holds it");
+    let (progress, panicked) = cell.progress();
+    let mut registration = None;
     assert!(
-        pin!(ticket.settled())
-            .poll(&mut Context::from_waker(&waker))
+        progress
+            .poll_settled(&mut registration, &waker, panicked)
             .is_pending()
     );
-    seen
+    Wait {
+        seen,
+        _registration: registration,
+    }
 }
 
 /// Write the datagram of `key` into a packet.
@@ -235,7 +254,7 @@ fn writing_and_settling_a_datagram_wake_its_ticket_outside_the_locks() {
         written.assert_woken_outside();
 
         let cell = lock(&queues.state).in_flight[&key].clone();
-        let settled = settle_again(&queues, &mut ticket, cell);
+        let settled = settle_again(&queues, cell);
         queues.settle(key, delivered);
         settled.assert_woken_outside();
         assert!(poll_now(ticket.settled()).is_ready());
@@ -282,7 +301,7 @@ fn the_end_of_the_layer_wakes_everyone_outside_the_locks() {
         let (_, mut in_flight, key) = waiting_ticket(&queues);
         supply(&queues, key);
         let cell = lock(&queues.state).in_flight[&key].clone();
-        let lost = settle_again(&queues, &mut in_flight, cell);
+        let lost = settle_again(&queues, cell);
         let (withdrawn, mut waiting, _) = waiting_ticket(&queues);
         let receiver = waiting_receiver(&queues);
 
@@ -317,15 +336,52 @@ fn a_panic_withdrawing_from_the_strategy_leaves_the_waiter_to_the_panic_notifica
     for withdraw in [ending, unfulfilled, sending] {
         let strategy = Strategy::default();
         let queues = shared(strategy.clone());
-        let (seen, mut ticket, _) = waiting_ticket(&queues);
+        let (wait, mut ticket, _) = waiting_ticket(&queues);
         strategy.withdrawing_panics.store(true, Ordering::SeqCst);
         catch_unwind(AssertUnwindSafe(|| withdraw(&queues)))
             .expect_err("the strategy's panic unwinds");
         queues.driver_panicked(idle());
         assert!(
-            seen.wakes.load(Ordering::SeqCst) > 0,
+            wait.seen.wakes.load(Ordering::SeqCst) > 0,
             "the waiter is told of the panic"
         );
         assert!(poll_now(ticket.settled()).is_ready());
+    }
+}
+
+/// A wait given up, by dropping its future or as another task takes it over,
+/// drops the task's waker at once, with the locks free.
+#[test]
+fn a_wait_given_up_drops_its_waker_outside_the_locks() {
+    let queues = shared(Strategy::default());
+    let reader = LockedDatagramReader::new(Arc::clone(&queues));
+    let mut ticket = queues
+        .send(Bytes::from_static(b"waiting"), Urgency::default(), Nowhere)
+        .expect("taken");
+    let cell = {
+        let state = lock(&queues.state);
+        let (_, cell) = state.waiting.last_key_value().expect("in the queue");
+        Arc::downgrade(cell)
+    };
+    let mut recv = Box::pin(reader.recv());
+    let mut settled = Box::pin(ticket.settled());
+    let mut waits: Vec<Arc<Seen>> = Vec::new();
+    for _ in 0..3 {
+        let (seen, waker) = probe(&queues, Weak::clone(&cell));
+        let mut cx = Context::from_waker(&waker);
+        assert!(recv.as_mut().poll(&mut cx).is_pending());
+        assert!(settled.as_mut().poll(&mut cx).is_pending());
+        drop(waker);
+        if let Some(earlier) = waits.last() {
+            assert_eq!(Arc::strong_count(earlier), 1, "the earlier task is let go");
+        }
+        assert_eq!(Arc::strong_count(&seen), 2, "the waits keep the waker");
+        waits.push(seen);
+    }
+    drop((recv, settled));
+    for seen in waits {
+        assert_eq!(Arc::strong_count(&seen), 1, "nothing keeps the waker");
+        assert_eq!(seen.wakes.load(Ordering::SeqCst), 0);
+        assert_eq!(seen.under_a_lock.load(Ordering::SeqCst), 0);
     }
 }

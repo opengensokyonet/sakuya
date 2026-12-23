@@ -46,6 +46,7 @@ fn publishes_the_current_choice_and_keeps_the_fallback_for_the_same_datagram() {
             Urgency::default(),
             Destination::PreferPrimary,
             true,
+            &mut SettledWakes::default(),
         )
         .expect("taken");
     assert_eq!(publications.0, [(key, Destination::Primary)]);
@@ -57,7 +58,7 @@ fn publishes_the_current_choice_and_keeps_the_fallback_for_the_same_datagram() {
     queues.on_intent_unfulfilled_through(&mut publications, key, Unfulfilled::Ended);
     assert_eq!(publications.0.len(), 2);
     assert_eq!(
-        queues.held_state(&held(key), |_| false),
+        queues.held_state(key, |_| false),
         DatagramState::Withdrawn(DatagramWithdrawCause::DestinationExhausted)
     );
 }

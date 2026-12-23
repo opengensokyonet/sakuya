@@ -1,7 +1,9 @@
-//! Queues of the established layer that also give a share of their send
-//! queue held apart from the connection: one lock over both bounded queues,
-//! which the connection and the application's handles share
-//! ([`LockedDatagramQueues`]).
+//! Queues of the established layer whose handles are held apart from the
+//! connection: one lock over both bounded queues, which the connection and
+//! the application's handles share ([`LockedDatagramQueues`]). Taking a
+//! writer or a reader borrows the connection once; using it borrows nothing
+//! ([`LockedDatagramSendShare`], [`LockedDatagramReader`],
+//! [`DatagramTicket`]).
 //!
 //! - **Receiving.** A datagram received waits until the application reads
 //!   it; the queue holds at most so many datagrams and so many bytes of
@@ -24,15 +26,14 @@
 //!   every read reports the end, and so does every send. The datagrams
 //!   still waiting are withdrawn, and those in flight are lost. What was
 //!   received and not read, the count of what was dropped, and the
-//!   progress of the datagrams whose tickets are held through the shared
-//!   connection are shared from the start with the part's record outside the
-//!   connection's tree ([`LockedDatagramQueuesRemains`]), where the layer's
-//!   handle and those tickets read them after the layer is gone.
-//! - **Tickets.** A ticket held through the shared connection
-//!   ([`SharedDatagramTicket`](super::shared::SharedDatagramTicket)) finds
-//!   its datagram by its key, in a table the queues keep until the ticket's
-//!   credential comes back; one held apart from the connection
-//!   ([`DatagramTicket`]) holds the datagram itself. Both read the
+//!   progress of the datagrams whose tickets name them by their keys are
+//!   shared from the start with the part's record outside the connection's
+//!   tree ([`LockedDatagramQueuesRemains`]), where the layer's handle and
+//!   those tickets read them after the layer is gone.
+//! - **Tickets.** A writer's ticket ([`DatagramTicket`]) holds the datagram
+//!   itself; a ticket of a selected owner ([`owner`](super::owner)) finds it
+//!   by its key, in a table the queues keep until the datagram is given
+//!   back. Both read the
 //!   strategy's ticket of the intake, which tells when a datagram waits as
 //!   too large for now.
 //! - **A panic of the driver.** The end is only marked
@@ -50,10 +51,10 @@
 //! source writes under the queues' lock: it finds the payload by the key,
 //! moves the progress to sent under it, and the datagram leaves the send
 //! queue at once; an acknowledgment or a loss finds the progress by the key
-//! under it too. A ticket apart from the connection withdraws through the
+//! under it too. A ticket that holds its datagram withdraws through the
 //! progress and the route alone, and the queue counts the datagram as gone
 //! the next time it looks. The events of the datagrams are given under the
-//! queues' lock.
+//! queues' lock. Who waits to receive registers under it.
 //!
 //! Who waits to receive or for a datagram to be settled is woken, and its
 //! waker dropped, with all of these locks let go: a waker may run its task at
@@ -81,63 +82,46 @@ use sakuya_stream_v1::{
         destination::{AnyActiveLinkPath, SendDestination, Unfulfilled},
         urgency::Urgency,
     },
+    waker_registration::{WakerRegistration, WakerRegistry},
 };
-use sakuya_wire::parts::In;
 use sakuya_wire_datagram::{DatagramFrame, MaxDatagramFrameSize};
 use sakuya_wire_v1::encryption_level::EncryptionLevel;
 
 use super::{
-    DATAGRAM_AUTH, DatagramChoices, DatagramDropped, DatagramEvent, DatagramEventSink,
-    DatagramLayerRemains, DatagramOverflow, DatagramQueueBounds, DatagramQueues,
-    DatagramQueuesFacts, DatagramQueuesFamilyOf, DatagramQueuesOf, DatagramSide, Part, ReceiveStep,
-    application::{
-        DatagramFrameLimits, DatagramSend, DatagramWriter, DetachedDatagrams, SendDatagramError,
-    },
-    driver::DriverDatagramQueuesOf,
+    DatagramDropped, DatagramEvent, DatagramEventSink, DatagramLayerRemains, DatagramOverflow,
+    DatagramQueueBounds, DatagramQueues, DatagramQueuesFacts, DatagramSide, ReceiveStep,
+    application::{DatagramFrameLimits, SendDatagramError},
     frame_len_with_length, lock, peer_limits,
     remains::SharedRemains,
     send::{
         DatagramCell, DatagramIntent, DatagramKey, DatagramProgress, DatagramSettlement,
-        DatagramState, DatagramSummary, DatagramTicket, DatagramTicketCredential,
-        DatagramWithdrawCause, DriverPanicFlag, WithdrawReport, held_datagram_gone, write_datagram,
+        DatagramState, DatagramSummary, DatagramTicket, DatagramWithdrawCause, DriverPanicFlag,
+        GONE, WithdrawReport, write_datagram,
     },
-    shared::DatagramAccess,
-};
-use nitori_driver::{
-    driver::Lend,
-    need::Mut,
-    nitori_hetero::{List, list, list_pat},
 };
 use sakuya_connection::{
-    connection_driver::ConnectionComposition,
-    error::ConnectionErrorsOf,
     feedback::InjectSummary,
-    kind,
-    part::PartPosition,
     send_strategy::{
         IntentTicketChanges, IntentTicketState, IntentTicketWithdraw, PublishOutcome,
         SendIntentHandle, SharedPublishTo, SharedSendStrategy,
     },
-    share::LogicalPathKeys,
-    shared::SharedConnection,
-    start::PartStarts,
     v1::{
-        Choices, CloseCauseOf,
-        application_handles::{
-            connection::{keep_waker, wake_all},
-            entry::LayerLoan,
-            established_layer::EstablishedLayerHandle,
-        },
+        application_handles::layer_call::LayerLender,
         events::{DataLocation, NoEvents, SharedEvents},
-        send::SendTypes,
         send_planning::{
             ComponentIntake, ComponentPublishing, HostSendStrategyTypes, IntakeOf, IntakeTicketOf,
-            PlacedIntakeHandle, PublisherOf, SendDestinationOf, StrategyDestinationOf,
-            StrategyPublisherForTicket, StrategyPublisherOf,
+            PlacedIntakeHandle, StrategyDestinationOf, StrategyPublisherForTicket,
+            StrategyPublisherOf,
         },
     },
     write::{OpenPacket, PacketPosition, PacketWriting, SummaryOf, Supplied},
 };
+
+mod ends;
+#[cfg(test)]
+pub(crate) mod tests;
+
+pub use ends::{LockedDatagramReader, LockedDatagramSendShare};
 
 /// What [`LockedDatagramQueues`] is configured with
 /// (`LockedDatagramQueuesConfig`): the bounds of each queue.
@@ -184,9 +168,12 @@ struct QueuesShare<Lc, K, S: DatagramSide, H, E, D> {
     /// read it.
     panicked: Arc<DriverPanicFlag>,
     state: Mutex<QueuesState<Lc, K, D>>,
+    /// Who waits for a datagram received: registered under the queues' lock,
+    /// woken without it.
+    receivers: WakerRegistry,
     /// The datagrams received that the application has not read, how many were
-    /// dropped, and the progress of each datagram whose ticket is held through
-    /// the shared connection.
+    /// dropped, and the progress of each datagram whose ticket names it by its
+    /// key.
     left: SharedRemains<Arc<DatagramProgress>>,
     /// The handle the events of the datagrams are given through.
     events: DatagramEventSink<E>,
@@ -201,8 +188,6 @@ struct QueuesState<Lc, K, D> {
     peer_limit: Option<usize>,
     /// The peer's `max_datagram_frame_size`, counted as a frame length.
     peer_frame_limit: usize,
-    /// Who waits for a datagram received.
-    receivers: Vec<Waker>,
     /// The datagrams waiting to be sent, by their keys: the first is the
     /// oldest. Those withdrawn apart from the queues leave it the next
     /// time the queue looks.
@@ -218,8 +203,8 @@ struct QueuesState<Lc, K, D> {
     next_key: DatagramKey,
     /// How the layer ended, once it did.
     end: Option<LayerEnd<Lc>>,
-    /// The datagrams whose tickets are held through the shared connection,
-    /// by their keys, until the tickets' credentials come back.
+    /// The datagrams whose tickets name them by their keys, until they are
+    /// given back.
     tickets: BTreeMap<DatagramKey, Arc<SendCell<K, D>>>,
 }
 
@@ -227,8 +212,7 @@ struct QueuesState<Lc, K, D> {
 /// (`LockedDatagramQueuesRemains`), shared with them from the start: the
 /// datagrams received that the application has not read, of the side's type
 /// `R`, how many were dropped because the receive queue was full, and the
-/// progress of each datagram whose ticket is held through the shared
-/// connection.
+/// progress of each datagram whose ticket names it by its key.
 pub struct LockedDatagramQueuesRemains<R> {
     left: SharedRemains<Arc<DatagramProgress>>,
     /// Makes what the application reads of a datagram received
@@ -300,7 +284,7 @@ where
     fn receive(&self, level: EncryptionLevel, frame: DatagramFrame<&[u8]>) {
         let bounds = self.config.receive;
         let data = frame.into_data();
-        let mut state = lock(&self.state);
+        let state = lock(&self.state);
         if state.end.is_some() {
             return;
         }
@@ -316,14 +300,22 @@ where
                 }
             }
         }
-        let mut receivers = core::mem::take(&mut state.receivers);
         drop(state);
-        wake_all(&mut receivers);
+        self.receivers.wake_all();
     }
 
-    /// The next datagram received, or the layer's end once none is left.
-    fn poll_receive(&self, cx: &mut Context<'_>) -> Poll<Result<S::Received, LayerEndedError<Lc>>> {
-        let mut state = lock(&self.state);
+    /// The next datagram received, or the layer's end once none is left;
+    /// `Pending` with `waker` kept in `registration`, which is empty before.
+    fn poll_receive(
+        &self,
+        registration: &mut Option<WakerRegistration>,
+        waker: &Waker,
+    ) -> Poll<Result<S::Received, LayerEndedError<Lc>>> {
+        debug_assert!(
+            registration.is_none(),
+            "an earlier wait is dropped once nothing is locked"
+        );
+        let state = lock(&self.state);
         if let Some(datagram) = self.left.pop_received(S::received) {
             if let Some(events) = self.events() {
                 let len = datagram.remaining();
@@ -338,7 +330,7 @@ where
         match self.panic_end.get().or(state.end.as_ref()) {
             Some(end) => Poll::Ready(Err(LayerEndedError::new(end.clone()))),
             None => {
-                keep_waker(&mut state.receivers, cx.waker());
+                *registration = Some(self.receivers.register(waker));
                 Poll::Pending
             }
         }
@@ -351,7 +343,7 @@ where
         // dropped once the lock is let go, as each may be the last to hold
         // its datagram
         let mut lost = Vec::new();
-        let mut receivers = {
+        {
             let mut state = lock(&self.state);
             if state.end.is_some() {
                 return;
@@ -365,9 +357,8 @@ where
                 cell.settle(false);
                 lost.push(cell);
             }
-            core::mem::take(&mut state.receivers)
-        };
-        wake_all(&mut receivers);
+        }
+        self.receivers.wake_all();
         // Each leaves the queues only as its waiters are woken: a panic on the
         // way, as one withdrawing from the strategy above, leaves the others
         // to the notification of the driver's panic.
@@ -391,8 +382,8 @@ where
     }
 
     /// Take `payload` into the send queue, publishing its intent through
-    /// the intake, with `parameters`, to `destination`; its ticket holds it
-    /// apart from the connection.
+    /// the intake, with `parameters`, to `destination`; its ticket holds the
+    /// datagram itself.
     fn send(
         &self,
         payload: Bytes,
@@ -404,8 +395,8 @@ where
     }
 
     /// Take `payload` into the send queue as [`send`](Self::send) does,
-    /// and keep it in the table of the tickets held through the shared
-    /// connection: its key.
+    /// and keep it in the table of the tickets that name it by its key: its
+    /// key.
     fn send_held(
         &self,
         payload: Bytes,
@@ -675,7 +666,7 @@ impl super::DatagramQueuesFamily for LockedDatagramQueuesFamily {
         Self: ComponentPublishing<I, DatagramIntent<Urgency>>;
 }
 
-/// The queues' capabilities can be held apart from the connection, on the
+/// The queues' handles are held apart from the connection, on the
 /// application's threads: they publish through an intake of their own, on
 /// the driver's side too, and keep the intake's tickets either way. Their
 /// kind gives the strategy types whose strategy gives intakes.
@@ -720,7 +711,12 @@ where
     E: SharedEvents,
 {
     type Config = LockedDatagramQueuesConfig;
-    type Handle = LockedDatagramQueuesHandle<Lc, K, S, H, E, StrategyDestinationOf<I>>;
+    type Send<A: LayerLender<Set = Self, CloseCause = Lc>> =
+        LockedDatagramSendShare<Lc, K, S, H, E, StrategyDestinationOf<I>>;
+    type Reader<A: LayerLender<Set = Self, CloseCause = Lc>> =
+        LockedDatagramReader<Lc, K, S, H, E, StrategyDestinationOf<I>>;
+    type Ticket<A: LayerLender<Set = Self, CloseCause = Lc>> =
+        DatagramTicket<K, StrategyDestinationOf<I>, Urgency>;
     type Events = E;
     type Intake = H;
     type Remains = LockedDatagramQueuesRemains<S::Received>;
@@ -743,7 +739,6 @@ where
                 state: Mutex::new(QueuesState {
                     peer_limit,
                     peer_frame_limit,
-                    receivers: Vec::new(),
                     waiting: BTreeMap::new(),
                     waiting_bytes: 0,
                     in_flight: BTreeMap::new(),
@@ -751,16 +746,45 @@ where
                     end: None,
                     tickets: BTreeMap::new(),
                 }),
+                receivers: WakerRegistry::default(),
                 events,
                 intake,
             }),
         }
     }
 
-    fn handle(&self) -> LockedDatagramQueuesHandle<Lc, K, S, H, E, StrategyDestinationOf<I>> {
-        LockedDatagramQueuesHandle {
-            shared: Arc::clone(&self.shared),
-        }
+    /// It keeps the queues' shared state, not the entry.
+    fn datagram_send<A>(&self, _: &A) -> Self::Send<A>
+    where
+        A: LayerLender<Set = Self, CloseCause = Lc>,
+    {
+        LockedDatagramSendShare::new(Arc::clone(&self.shared))
+    }
+
+    fn datagram_send_after_end<A>(_: &A, end: LayerEnd<Lc>) -> Self::Send<A>
+    where
+        A: LayerLender<Set = Self, CloseCause = Lc>,
+    {
+        LockedDatagramSendShare::ended(end)
+    }
+
+    /// It keeps the queues' shared state, not the entry.
+    fn datagram_reader<A>(&self, _: &A) -> Self::Reader<A>
+    where
+        A: LayerLender<Set = Self, CloseCause = Lc>,
+    {
+        LockedDatagramReader::new(Arc::clone(&self.shared))
+    }
+
+    fn datagram_reader_after_end<A>(
+        _: &A,
+        left: Option<&Self::Remains>,
+        end: LayerEnd<Lc>,
+    ) -> Self::Reader<A>
+    where
+        A: LayerLender<Set = Self, CloseCause = Lc>,
+    {
+        LockedDatagramReader::ended(left.map(|left| left.left.clone()), end)
     }
 
     fn on_datagram_frame(&mut self, level: EncryptionLevel, frame: DatagramFrame<&[u8]>) {
@@ -864,9 +888,10 @@ where
 
     fn poll_receive(
         &mut self,
-        cx: &mut Context<'_>,
+        registration: &mut Option<WakerRegistration>,
+        waker: &Waker,
     ) -> Poll<Result<S::Received, LayerEndedError<Lc>>> {
-        self.shared.poll_receive(cx)
+        self.shared.poll_receive(registration, waker)
     }
 
     fn limits(&self) -> DatagramFrameLimits {
@@ -879,17 +904,17 @@ where
 
     /// The intake's ticket tells whether it waits as too large; the
     /// publisher is not asked.
-    fn ticket_state<Kp, Pub>(&self, _: &Pub, held: &DatagramTicketCredential) -> DatagramState
+    fn ticket_state<Kp, Pub>(&self, _: &Pub, key: DatagramKey) -> DatagramState
     where
         StrategyPublisherOf<I>:
             PublishOutcome<DatagramIntent<Urgency>, StrategyDestinationOf<I>, Outcome = Kp>,
         Pub: PublishOutcome<DatagramIntent<Urgency>, StrategyDestinationOf<I>, Outcome = Kp>
             + IntentTicketChanges<Kp>,
     {
-        let gone = || DatagramState::Withdrawn(held_datagram_gone(held.key()));
-        match self.shared.held_ticket(held.key(), false) {
-            // invariant: only a holder withdraws for itself, and it hands
-            // its credential back as it does
+        let gone = || DatagramState::Withdrawn(GONE);
+        match self.shared.held_ticket(key, false) {
+            // invariant: only a holder withdraws for itself, and it gives
+            // the datagram back as it does
             Some(cell) => cell.state().unwrap_or_else(gone),
             None => gone(),
         }
@@ -897,65 +922,32 @@ where
 
     fn poll_ticket_settled(
         &mut self,
-        held: &DatagramTicketCredential,
+        key: DatagramKey,
         cx: &mut Context<'_>,
     ) -> Poll<DatagramSettlement> {
-        match self.shared.held_ticket(held.key(), false) {
+        match self.shared.held_ticket(key, false) {
             Some(cell) => {
                 let (progress, panicked) = cell.progress();
-                progress.poll_settled(cx, panicked)
+                progress.poll_settled_alone(cx.waker(), panicked)
             }
-            None => Poll::Ready(DatagramSettlement::Withdrawn(held_datagram_gone(
-                held.key(),
-            ))),
+            None => Poll::Ready(DatagramSettlement::Withdrawn(GONE)),
         }
     }
 
-    fn withdraw_held<Ij, Kp, Pub>(
-        &mut self,
-        _: &mut Pub,
-        held: &DatagramTicketCredential,
-    ) -> WithdrawReport
+    fn withdraw_held<Ij, Kp, Pub>(&mut self, _: &mut Pub, key: DatagramKey) -> WithdrawReport
     where
         StrategyPublisherOf<I>:
             PublishOutcome<DatagramIntent<Urgency>, StrategyDestinationOf<I>, Outcome = Kp>,
         Pub: StrategyPublisherForTicket<DatagramIntent<Urgency>, Ij, Kp, StrategyDestinationOf<I>>,
     {
-        match self.shared.held_ticket(held.key(), true) {
+        match self.shared.held_ticket(key, true) {
             Some(cell) => cell.withdraw_for_holder(),
-            None => {
-                held_datagram_gone(held.key());
-                WithdrawReport::Withdrawn
-            }
+            None => WithdrawReport::Withdrawn,
         }
     }
 
-    fn release_held(&mut self, held: &DatagramTicketCredential) {
-        if self.shared.held_ticket(held.key(), true).is_none() {
-            held_datagram_gone(held.key());
-        }
-    }
-}
-
-/// The handle of a [`LockedDatagramQueues`] (`LockedDatagramQueuesHandle`):
-/// it shares the queues' state. The capability of the established layer's
-/// handle takes it from the queues it is lent. A clone is the same handle.
-pub struct LockedDatagramQueuesHandle<
-    Lc,
-    K,
-    S: DatagramSide,
-    H,
-    E = NoEvents,
-    D = AnyActiveLinkPath,
-> {
-    shared: Arc<QueuesShare<Lc, K, S, H, E, D>>,
-}
-
-impl<Lc, K, S: DatagramSide, H, E, D> Clone for LockedDatagramQueuesHandle<Lc, K, S, H, E, D> {
-    fn clone(&self) -> Self {
-        Self {
-            shared: Arc::clone(&self.shared),
-        }
+    fn release_held(&mut self, key: DatagramKey) {
+        drop(self.shared.held_ticket(key, true));
     }
 }
 
@@ -965,209 +957,19 @@ impl<Lc, K, S: DatagramSide, H, E, D> QueuesShare<Lc, K, S, H, E, D> {
     /// datagram in the send queue, or one in flight, to settle; nothing is
     /// withdrawn.
     fn driver_panicked(&self, end: LayerEnd<Lc>) {
-        let shared = self;
-        let (mut receivers, waiting) = {
-            let mut state = lock(&shared.state);
+        let waiting: Vec<_> = {
+            let state = lock(&self.state);
             let end = state.end.clone().unwrap_or(end);
-            if shared.panic_end.set(end).is_err() {
+            if self.panic_end.set(end).is_err() {
                 return;
             }
-            shared.panicked.set();
-            let receivers = core::mem::take(&mut state.receivers);
+            self.panicked.set();
             let in_flight = state.in_flight.values().filter_map(Weak::upgrade);
-            let waiting: Vec<_> = state.waiting.values().cloned().chain(in_flight).collect();
-            (receivers, waiting)
+            state.waiting.values().cloned().chain(in_flight).collect()
         };
-        wake_all(&mut receivers);
+        self.receivers.wake_all();
         for cell in waiting {
             cell.wake_settled_waiters();
         }
     }
 }
-
-impl<Lc, K, S: DatagramSide, H, E, D> fmt::Debug for LockedDatagramQueuesHandle<Lc, K, S, H, E, D> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("LockedDatagramQueuesHandle")
-            .finish_non_exhaustive()
-    }
-}
-
-impl<Lc, K, S: DatagramSide, H, E, D> LockedDatagramQueuesHandle<Lc, K, S, H, E, D> {
-    /// How many datagrams received were dropped because the receive queue
-    /// was full; it only grows.
-    pub fn dropped_datagrams(&self) -> u64 {
-        self.shared.left.dropped()
-    }
-}
-
-/// What a writer with an independent share of the send queue borrows of
-/// the established layer when it is taken: the queues, whose handle has
-/// their shared state.
-#[doc(hidden)]
-pub type DetachedQueuesNeeds<T, L> = List![Mut<DriverDatagramQueuesOf<T, L>>];
-
-type ChoicesOf<S> = <<S as SharedConnection>::Composition as ConnectionComposition>::Choices;
-type ProtocolOf<S> = <<S as SharedConnection>::Composition as ConnectionComposition>::Protocol;
-
-/// The capability of the locked queues with an independent share of the
-/// send queue: the writer lends the layer once, when it is taken, and holds
-/// the queues' shared state, where the handle of the intake they publish
-/// through is, from then on, apart from the connection; one taken once the
-/// layer ended reports the end.
-/// `I` is as for [`Datagrams`](super::application::Datagrams).
-impl<S, Ix, K, D, H, E> DetachedDatagrams<(Ix, In<0>)> for EstablishedLayerHandle<S>
-where
-    S: SharedConnection<Composition: DatagramAccess>,
-    <S::Composition as ConnectionComposition>::Driver: Lend<
-            kind::Established<ChoicesOf<S>, ProtocolOf<S>>,
-            DetachedQueuesNeeds<ChoicesOf<S>, ProtocolOf<S>>,
-        >,
-    ChoicesOf<S>: Choices<Side: DatagramSide, Host: DatagramChoices>,
-    ProtocolOf<S>: LogicalPathKeys
-        + PartStarts<ChoicesOf<S>, ProtocolOf<S>>
-        + ConnectionErrorsOf
-        + PartPosition<Part, Index = Ix>
-        + 'static,
-    Ix: 'static,
-    SendTypes<ChoicesOf<S>, ProtocolOf<S>>: HostSendStrategyTypes,
-    PublisherOf<ChoicesOf<S>, ProtocolOf<S>>: 'static,
-    DatagramQueuesFamilyOf<ChoicesOf<S>>: crate::DatagramQueuesFamily<Placement = crate::control::InTree>
-        + ComponentPublishing<SendTypes<ChoicesOf<S>, ProtocolOf<S>>, DatagramIntent<Urgency>>,
-    K: IntentTicketWithdraw + IntentTicketState,
-    D: DatagramSide,
-    E: SharedEvents,
-    DatagramQueuesOf<ChoicesOf<S>, ProtocolOf<S>>: DatagramQueues<
-            CloseCauseOf<ChoicesOf<S>, ProtocolOf<S>>,
-            SendTypes<ChoicesOf<S>, ProtocolOf<S>>,
-            Handle = LockedDatagramQueuesHandle<
-                CloseCauseOf<ChoicesOf<S>, ProtocolOf<S>>,
-                K,
-                D,
-                H,
-                E,
-                SendDestinationOf<ChoicesOf<S>, ProtocolOf<S>>,
-            >,
-        > + 'static,
-    SendDestinationOf<ChoicesOf<S>, ProtocolOf<S>>:
-        SendDestination<Current = SendDestinationOf<ChoicesOf<S>, ProtocolOf<S>>> + Clone,
-    H: SendIntentHandle<
-            DatagramIntent<Urgency>,
-            SendDestinationOf<ChoicesOf<S>, ProtocolOf<S>>,
-            Outcome = K,
-        >,
-{
-    type SendShare = LockedDatagramSendShare<
-        CloseCauseOf<ChoicesOf<S>, ProtocolOf<S>>,
-        K,
-        D,
-        H,
-        E,
-        SendDestinationOf<ChoicesOf<S>, ProtocolOf<S>>,
-    >;
-
-    fn datagram_writer_detached(&self) -> DatagramWriter<Self::SendShare> {
-        let queue = self
-            .reach()
-            .lend_layer_with::<DetachedQueuesNeeds<ChoicesOf<S>, ProtocolOf<S>>, (), _>(
-                list![DATAGRAM_AUTH],
-                (),
-                |loan| match loan {
-                    LayerLoan::Live(list_pat![queues]) => {
-                        SendQueueReach::Queues(queues.queues_mut().handle().shared)
-                    }
-                    LayerLoan::Ended(ended) => SendQueueReach::Ended(ended.end),
-                },
-            );
-        DatagramWriter::new(LockedDatagramSendShare { queue })
-    }
-}
-
-/// This side's share of the send queue of a [`LockedDatagramQueues`]
-/// (`LockedDatagramSendShare`), whose intents are published through the
-/// handle `H` the queues keep; one taken once its layer ended reports the
-/// end.
-pub struct LockedDatagramSendShare<Lc, K, S: DatagramSide, H, E = NoEvents, D = AnyActiveLinkPath> {
-    queue: SendQueueReach<Lc, K, S, H, E, D>,
-}
-
-/// What a share of the send queue reaches.
-enum SendQueueReach<Lc, K, S: DatagramSide, H, E, D> {
-    /// The queues' shared state.
-    Queues(Arc<QueuesShare<Lc, K, S, H, E, D>>),
-    /// Nothing: the layer had ended when the share was taken.
-    Ended(LayerEnd<Lc>),
-}
-
-impl<Lc, K, S: DatagramSide, H, E, D> Clone for LockedDatagramSendShare<Lc, K, S, H, E, D> {
-    fn clone(&self) -> Self {
-        let queue = match &self.queue {
-            SendQueueReach::Queues(shared) => SendQueueReach::Queues(Arc::clone(shared)),
-            SendQueueReach::Ended(end) => SendQueueReach::Ended(end.clone()),
-        };
-        Self { queue }
-    }
-}
-
-impl<Lc, K, S: DatagramSide, H, E, D> fmt::Debug for LockedDatagramSendShare<Lc, K, S, H, E, D> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("LockedDatagramSendShare")
-            .finish_non_exhaustive()
-    }
-}
-
-/// Datagrams are sent with an urgency, to the send strategy's destination `D`.
-impl<Lc, K, S, H, E, D> DatagramSend for LockedDatagramSendShare<Lc, K, S, H, E, D>
-where
-    K: IntentTicketWithdraw,
-    S: DatagramSide,
-    E: SharedEvents,
-    D: SendDestination<Current = D> + Clone,
-    H: SendIntentHandle<DatagramIntent<Urgency>, D, Outcome = K>,
-{
-    type Parameters = Urgency;
-    type Destination = D;
-    type CloseCause = Lc;
-    type Ticket = DatagramTicket<K, D, Urgency>;
-
-    fn send_with(
-        &self,
-        payload: Bytes,
-        parameters: &Urgency,
-        destination: &D,
-    ) -> Result<Self::Ticket, SendDatagramError<Lc>> {
-        match &self.queue {
-            SendQueueReach::Queues(shared) => {
-                shared.send(payload, *parameters, destination.clone())
-            }
-            SendQueueReach::Ended(end) => Err(LayerEndedError::new(end.clone()).into()),
-        }
-    }
-
-    fn send_and_release_with(
-        &self,
-        payload: Bytes,
-        parameters: &Urgency,
-        destination: &D,
-    ) -> Result<(), SendDatagramError<Lc>> {
-        match &self.queue {
-            SendQueueReach::Queues(shared) => {
-                shared.send_and_release(payload, *parameters, destination.clone())
-            }
-            SendQueueReach::Ended(end) => Err(LayerEndedError::new(end.clone()).into()),
-        }
-    }
-
-    /// Nothing fits once the layer ended.
-    fn datagram_limits(&self) -> DatagramFrameLimits {
-        match &self.queue {
-            SendQueueReach::Queues(shared) => shared.limits(),
-            SendQueueReach::Ended(_) => DatagramFrameLimits {
-                guaranteed: 0,
-                peer: 0,
-            },
-        }
-    }
-}
-
-#[cfg(test)]
-pub(crate) mod tests;

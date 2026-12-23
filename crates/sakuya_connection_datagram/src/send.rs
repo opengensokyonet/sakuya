@@ -19,10 +19,12 @@
 //! | --- | --- | --- | --- | --- | --- |
 //! | DATAGRAM | [`DatagramFrames`] | the intent | [`DatagramSummary`]: the datagram's key | the ticket says acknowledged | the ticket says lost; nothing is sent again |
 
+pub mod holder;
+
 use core::{
     fmt,
     future::{Future, poll_fn},
-    task::{Context, Poll, Waker},
+    task::{Poll, Waker},
 };
 use sakuya_wire_v1::frame::write::{DelimitedFrame, InFlightClass, ToPacketEndFrame};
 use std::sync::{
@@ -31,14 +33,19 @@ use std::sync::{
 };
 
 use bytes::Bytes;
+use nitori_sync::{IntoShared, IsExclusive, LocalShare, SatisfiesShare, SendShare, SyncShare};
 
-use sakuya_stream_v1::send_options::{
-    destination::{DestinationFallback, SendDestination, Unfulfilled},
-    urgency::{SendUrgency, Urgency},
+use sakuya_stream_v1::{
+    send_options::{
+        destination::{DestinationFallback, SendDestination, Unfulfilled},
+        urgency::{SendUrgency, Urgency},
+    },
+    waker_registration::{WakerRegistration, WakerRegistry},
 };
 use sakuya_var_int::{VarInt, VarIntWidth};
 use sakuya_wire_datagram::DatagramFrame;
 
+use self::holder::{ArcCounted, Exclusive, RcCounted, TicketHolder};
 use super::frame_len_with_length;
 use crate::lock;
 
@@ -49,10 +56,6 @@ use sakuya_connection::{
         IntentState, IntentTicketState, IntentTicketWithdraw, MinimumLengths, SendIntent,
         SendIntentHandle,
         ranked::{RankedIntent, SendPriority, SendRank},
-    },
-    v1::application_handles::{
-        connection::{keep_waker, wake_all},
-        credential::CredentialPointer,
     },
     write::{OpenPacket, PacketPosition, PacketWriting, SummaryOf, Supplied},
 };
@@ -114,8 +117,8 @@ where
 
 /// Where one datagram is among those the queues of one layer sent
 /// (`DatagramKey`): the queues give each datagram the next one as they take
-/// it, and its intent, the summary of its frame and a ticket held through
-/// the shared connection find it by the key.
+/// it, and its intent, the summary of its frame and a ticket that keeps the
+/// entry to the layer find it by the key.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct DatagramKey(u64);
 
@@ -305,8 +308,11 @@ pub(crate) enum Withdrawal {
 #[derive(Debug)]
 pub(super) struct ProgressState {
     stage: Stage,
-    /// Who waits for the datagram to be settled.
-    wakers: Vec<Waker>,
+    /// Who waits for the datagram to be settled, from the first wait on.
+    waits: Option<WakerRegistry>,
+    /// The wait of the one holder that only polls, and keeps no registration
+    /// of its own ([`poll_settled_alone`](Self::poll_settled_alone)).
+    polled: Option<WakerRegistration>,
     /// Whether it moved since who waits was last woken.
     moved: bool,
 }
@@ -316,13 +322,15 @@ impl ProgressState {
     pub(super) fn new() -> Self {
         Self {
             stage: Stage::Waiting,
-            wakers: Vec::new(),
+            waits: None,
+            polled: None,
             moved: false,
         }
     }
 
     /// Move from the stage as `next` says. Who waits is woken by
-    /// [`wake_if_moved`](Self::wake_if_moved), once whoever moved it also
+    /// whoever moved it, with
+    /// [`take_waiters_if_moved`](Self::take_waiters_if_moved), once it also
     /// changed what else tells where the datagram stands.
     fn advance<R>(&mut self, next: impl FnOnce(Stage) -> (Option<Stage>, R)) -> R {
         let (to, result) = next(self.stage);
@@ -395,32 +403,26 @@ impl ProgressState {
     /// Take out who waits for the datagram to be settled, to be woken: they
     /// look again, whether or not it moved.
     #[must_use = "whoever waited is woken only once they are"]
-    pub(super) fn take_waiters(&mut self) -> Vec<Waker> {
+    pub(super) fn take_waiters(&mut self) -> SettledWakes {
         self.moved = false;
-        core::mem::take(&mut self.wakers)
+        SettledWakes(self.waits.take().into_iter().collect())
     }
 
     /// Take out who waits for the datagram to be settled, to be woken, if it
     /// moved since they were last taken out.
     #[must_use = "whoever waited is woken only once they are"]
-    pub(super) fn take_waiters_if_moved(&mut self) -> Vec<Waker> {
+    pub(super) fn take_waiters_if_moved(&mut self) -> SettledWakes {
         if self.moved {
             self.take_waiters()
         } else {
-            Vec::new()
+            SettledWakes::default()
         }
     }
 
     /// Wake who waits for the datagram to be settled, without moving it:
     /// they look again.
     pub(super) fn wake_waiters(&mut self) {
-        wake_all(&mut self.take_waiters());
-    }
-
-    /// Wake who waits for the datagram to be settled, if it moved since they
-    /// were last woken.
-    pub(super) fn wake_if_moved(&mut self) {
-        wake_all(&mut self.take_waiters_if_moved());
+        drop(self.take_waiters());
     }
 
     /// What withdrawing the datagram would report now, without withdrawing
@@ -454,15 +456,21 @@ impl ProgressState {
     }
 
     /// The settlement of the datagram, once there is one; while there is
-    /// none, the waker of `cx` is kept and woken when there may be. Once
-    /// `panicked`, a datagram that waits is settled as withdrawn as the
-    /// layer ended, and one in flight as lost: its packet's fate is never
-    /// known, as when the link path it went on ended before it was settled.
+    /// none, `waker` is kept in `registration`, which is empty before, and
+    /// woken when there may be; dropping that withdraws it. Once `panicked`,
+    /// a datagram that waits is settled as withdrawn as the layer ended, and
+    /// one in flight as lost: its packet's fate is never known, as when the
+    /// link path it went on ended before it was settled.
     pub(super) fn poll_settled(
         &mut self,
-        cx: &mut Context<'_>,
+        registration: &mut Option<WakerRegistration>,
+        waker: &Waker,
         panicked: bool,
     ) -> Poll<DatagramSettlement> {
+        debug_assert!(
+            registration.is_none(),
+            "an earlier wait is dropped once nothing is locked"
+        );
         match self.stage {
             Stage::Waiting if panicked => Poll::Ready(DatagramSettlement::Withdrawn(
                 DatagramWithdrawCause::LayerEnded,
@@ -472,9 +480,53 @@ impl ProgressState {
             Stage::Lost => Poll::Ready(DatagramSettlement::Lost),
             Stage::Withdrawn(cause) => Poll::Ready(DatagramSettlement::Withdrawn(cause)),
             Stage::Waiting | Stage::Sent | Stage::WithdrawnByHolder => {
-                keep_waker(&mut self.wakers, cx.waker());
+                let waits = self.waits.get_or_insert_with(WakerRegistry::default);
+                *registration = Some(waits.register(waker));
                 Poll::Pending
             }
+        }
+    }
+
+    /// As [`poll_settled`](Self::poll_settled), for the one holder that only
+    /// polls: the wait of its last poll is kept here. The wait of the poll
+    /// before comes back too, to be dropped once nothing is locked.
+    pub(super) fn poll_settled_alone(
+        &mut self,
+        waker: &Waker,
+        panicked: bool,
+    ) -> (Poll<DatagramSettlement>, Option<WakerRegistration>) {
+        let earlier = self.polled.take();
+        let mut polled = None;
+        let settled = self.poll_settled(&mut polled, waker, panicked);
+        self.polled = polled;
+        (settled, earlier)
+    }
+}
+
+/// Who waited for datagrams to be settled, taken out of them
+/// (`SettledWakes`): dropping it wakes them, also while a panic unwinds. An
+/// operation of the application drops it once nothing is locked or borrowed.
+/// The driver wakes under its own borrow of the connection, as for streams,
+/// and so does [`DatagramAccess`](crate::owner::DatagramAccess), which is
+/// lent the queues for several operations.
+#[derive(Debug, Default)]
+#[must_use = "dropping it wakes who waited"]
+pub(super) struct SettledWakes(Vec<WakerRegistry>);
+
+impl SettledWakes {
+    /// Take in who waited in `others`.
+    pub(super) fn append(&mut self, mut others: Self) {
+        self.0.append(&mut others.0);
+    }
+}
+
+impl Drop for SettledWakes {
+    fn drop(&mut self) {
+        while let Some(waits) = self.0.pop() {
+            // a waker that panics leaves the others to this one's drop
+            let mut others = Self(core::mem::take(&mut self.0));
+            waits.wake_all();
+            core::mem::swap(&mut self.0, &mut others.0);
         }
     }
 }
@@ -570,15 +622,15 @@ impl DatagramProgress {
     /// Wake who waits for the datagram to be settled, without moving it.
     /// Called under no lock.
     fn wake_waiters(&self) {
-        let mut waiters = lock(&self.state).take_waiters();
-        wake_all(&mut waiters);
+        let waiters = lock(&self.state).take_waiters();
+        drop(waiters);
     }
 
     /// Wake who waits for the datagram to be settled, if it moved since they
     /// were last woken. Called under no lock.
     fn wake_if_moved(&self) {
-        let mut waiters = lock(&self.state).take_waiters_if_moved();
-        wake_all(&mut waiters);
+        let waiters = lock(&self.state).take_waiters_if_moved();
+        drop(waiters);
     }
 
     /// What withdrawing the datagram would report now, without withdrawing
@@ -601,15 +653,31 @@ impl DatagramProgress {
         lock(&self.state).state(true)
     }
 
-    /// The settlement of the datagram, or `Pending` with the waker of `cx`
-    /// kept; `panicked` is looked at under the same lock.
+    /// The settlement of the datagram, or `Pending` with `waker` kept in
+    /// `registration`; `panicked` is looked at under the same lock.
     pub(crate) fn poll_settled(
         &self,
-        cx: &mut Context<'_>,
+        registration: &mut Option<WakerRegistration>,
+        waker: &Waker,
         panicked: &DriverPanicFlag,
     ) -> Poll<DatagramSettlement> {
-        let mut state = lock(&self.state);
-        state.poll_settled(cx, panicked.is_set())
+        // dropped once the lock is let go
+        let earlier = registration.take();
+        let settled = lock(&self.state).poll_settled(registration, waker, panicked.is_set());
+        drop(earlier);
+        settled
+    }
+
+    /// As [`poll_settled`](Self::poll_settled), for the one holder that only
+    /// polls.
+    pub(crate) fn poll_settled_alone(
+        &self,
+        waker: &Waker,
+        panicked: &DriverPanicFlag,
+    ) -> Poll<DatagramSettlement> {
+        let (settled, earlier) = lock(&self.state).poll_settled_alone(waker, panicked.is_set());
+        drop(earlier);
+        settled
     }
 }
 
@@ -634,47 +702,9 @@ impl FrameSourceKind for DatagramFrames {
     type Summary<I> = DatagramSummary;
 }
 
-// ---- the holders through the shared connection ----
-
-/// The credential of a datagram's ticket (`DatagramTicketCredential`):
-/// that the ticket of the datagram it names is still held. The queues'
-/// sending makes it; nothing outside this crate can. It cannot be cloned:
-/// its holder through the shared connection lends it to the queues to name
-/// the datagram ([`DatagramQueues::ticket_state`] and the others), and
-/// hands it back once ([`DatagramQueues::withdraw_held`],
-/// [`DatagramQueues::release_held`]).
-///
-/// [`DatagramQueues::ticket_state`]: super::DatagramQueues::ticket_state
-/// [`DatagramQueues::withdraw_held`]: super::DatagramQueues::withdraw_held
-/// [`DatagramQueues::release_held`]: super::DatagramQueues::release_held
-#[derive(Debug)]
-pub struct DatagramTicketCredential {
-    key: DatagramKey,
-}
-
-impl DatagramTicketCredential {
-    /// The credential of the ticket of the datagram of `key` just given
-    /// out.
-    pub(crate) fn new(key: DatagramKey) -> Self {
-        Self { key }
-    }
-
-    /// The datagram's key.
-    pub fn key(&self) -> DatagramKey {
-        self.key
-    }
-}
-
-/// Why an operation on the held datagram of `key` finds nothing: its
-/// credential came back, so it ended for its holder as a layer whose end
-/// is not known; the queues report it as withdrawn as the layer ended.
-pub(super) fn held_datagram_gone(key: DatagramKey) -> DatagramWithdrawCause {
-    // invariant: a held datagram stays in its queues until its credential
-    // comes back, and no operation names it after that, as it borrows the
-    // credential
-    debug_assert!(false, "the held datagram {key:?} is gone");
-    DatagramWithdrawCause::LayerEnded
-}
+/// What a ticket reads of a datagram the queues know nothing of any more:
+/// withdrawn as the layer ended.
+pub(super) const GONE: DatagramWithdrawCause = DatagramWithdrawCause::LayerEnded;
 
 // ---- the datagram's cell and ticket ----
 
@@ -930,31 +960,20 @@ impl<K, D, P> DatagramCell<K, D, P> {
 /// The ticket of one datagram sent (`DatagramTicket`), held apart from the
 /// connection: it tells where the datagram stands and waits for it to be
 /// settled. `K` is the ticket of the send strategy, `D` the destination and
-/// `P` the parameters the datagram was sent with, `C` the pointer to the
-/// ticket's credential ([`CredentialPointer`]).
+/// `P` the parameters the datagram was sent with, `C` how the ticket is held:
+/// alone, until [`IntoShared`] makes one that can be cloned.
 ///
-/// It can be cloned where `C` can: sent with the credential itself, it is
-/// turned into one with a shared credential by
-/// [`into_shared`](Self::into_shared). Once the last holder of the
-/// credential drops its ticket, the datagram is withdrawn, if it was not
-/// written into a packet yet; [`release`](Self::release) lets it go
+/// Once the last holder drops its ticket, the datagram is withdrawn, if it
+/// was not written into a packet yet; [`release`](Self::release) lets it go
 /// without withdrawing it.
 #[must_use = "dropping the ticket withdraws the datagram; `release` lets it go without that"]
-pub struct DatagramTicket<
-    K: IntentTicketWithdraw,
-    D,
-    P,
-    C: CredentialPointer<DatagramTicketCredential> = DatagramTicketCredential,
-> {
+pub struct DatagramTicket<K: IntentTicketWithdraw, D, P, C: TicketHolder = Exclusive> {
     cell: Arc<DatagramCell<K, D, P>>,
-    /// `None` once it was handed back, by a release, a withdrawal or a
-    /// move to a shared pointer.
-    credential: Option<C>,
+    /// `None` only once it was let go or moved on.
+    holder: Option<C>,
 }
 
-impl<K: IntentTicketWithdraw, D, P, C: CredentialPointer<DatagramTicketCredential>> fmt::Debug
-    for DatagramTicket<K, D, P, C>
-{
+impl<K: IntentTicketWithdraw, D, P, C: TicketHolder> fmt::Debug for DatagramTicket<K, D, P, C> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("DatagramTicket")
             .field("key", &self.cell.key)
@@ -963,38 +982,30 @@ impl<K: IntentTicketWithdraw, D, P, C: CredentialPointer<DatagramTicketCredentia
     }
 }
 
-/// A clone holds the same credential, and is a ticket of the same
-/// datagram.
-impl<K: IntentTicketWithdraw, D, P, C: CredentialPointer<DatagramTicketCredential> + Clone> Clone
-    for DatagramTicket<K, D, P, C>
-{
+/// A clone is a ticket of the same datagram.
+impl<K: IntentTicketWithdraw, D, P, C: TicketHolder + Clone> Clone for DatagramTicket<K, D, P, C> {
     fn clone(&self) -> Self {
         Self {
             cell: Arc::clone(&self.cell),
-            credential: self.credential.clone(),
+            holder: self.holder.clone(),
         }
     }
 }
 
 impl<K: IntentTicketWithdraw, D, P> DatagramTicket<K, D, P> {
-    /// The ticket of the datagram of `cell`, with its credential.
+    /// The ticket of the datagram of `cell`, its only one.
     pub(crate) fn new(cell: Arc<DatagramCell<K, D, P>>) -> Self {
-        let credential = DatagramTicketCredential::new(cell.key);
         Self {
             cell,
-            credential: Some(credential),
+            holder: Some(Exclusive::default()),
         }
     }
 
-    /// The same ticket with the credential behind the shared pointer `Q`
-    /// ([`Arc`] or [`Rc`](alloc::rc::Rc)), so that it can be cloned.
-    pub fn into_shared<Q>(mut self) -> DatagramTicket<K, D, P, Q>
-    where
-        Q: CredentialPointer<DatagramTicketCredential> + From<DatagramTicketCredential>,
-    {
+    /// The same ticket, held as `C` says.
+    fn held_by<C: TicketHolder + From<Exclusive>>(mut self) -> DatagramTicket<K, D, P, C> {
         DatagramTicket {
             cell: Arc::clone(&self.cell),
-            credential: self.credential.take().map(Q::from),
+            holder: self.holder.take().map(C::from),
         }
     }
 
@@ -1002,31 +1013,68 @@ impl<K: IntentTicketWithdraw, D, P> DatagramTicket<K, D, P> {
     /// written into a packet, and then it will not be;
     /// [`WithdrawReport::Consumed`] if it was. A datagram withdrawn already,
     /// by its queue or as its destination had nothing left, reports
-    /// `Withdrawn` as well. Only the one holder of the credential itself
-    /// withdraws.
+    /// `Withdrawn` as well. Only a ticket held alone withdraws.
     ///
     /// Once the driver of its queues panicked, it reports as it would, but
     /// changes nothing.
     pub fn withdraw(mut self) -> WithdrawReport {
-        self.credential = None;
+        self.holder = None;
         self.cell.withdraw_for_holder()
     }
 }
 
-impl<K: IntentTicketWithdraw, D, P, C: CredentialPointer<DatagramTicketCredential>>
-    DatagramTicket<K, D, P, C>
+/// The copies stay on one thread.
+impl<K: IntentTicketWithdraw, D, P> IntoShared<LocalShare> for DatagramTicket<K, D, P> {
+    type Shared = DatagramTicket<K, D, P, RcCounted>;
+
+    fn into_shared(self) -> Self::Shared {
+        self.held_by()
+    }
+}
+
+/// Each copy may go to a thread of its own.
+impl<K: IntentTicketWithdraw, D, P> IntoShared<SendShare> for DatagramTicket<K, D, P>
+where
+    DatagramTicket<K, D, P, ArcCounted>: SatisfiesShare<SendShare>,
 {
+    type Shared = DatagramTicket<K, D, P, ArcCounted>;
+
+    fn into_shared(self) -> Self::Shared {
+        self.held_by()
+    }
+}
+
+/// Several threads may use a copy at once.
+impl<K: IntentTicketWithdraw, D, P> IntoShared<SyncShare> for DatagramTicket<K, D, P>
+where
+    DatagramTicket<K, D, P, ArcCounted>: SatisfiesShare<SyncShare>,
+{
+    type Shared = DatagramTicket<K, D, P, ArcCounted>;
+
+    fn into_shared(self) -> Self::Shared {
+        self.held_by()
+    }
+}
+
+impl<K: IntentTicketWithdraw, D, P, C: TicketHolder> IsExclusive for DatagramTicket<K, D, P, C> {
+    fn is_exclusive(&self) -> bool {
+        self.holder.as_ref().is_some_and(C::is_exclusive)
+    }
+}
+
+impl<K: IntentTicketWithdraw, D, P, C: TicketHolder> DatagramTicket<K, D, P, C> {
     /// Let the datagram go without withdrawing it, if this holder is the
-    /// last of its credential: it is still sent, and nothing hears whether
-    /// it is acknowledged or lost. Otherwise only this holder lets go.
+    /// last: it is still sent, and nothing hears whether it is acknowledged
+    /// or lost. Otherwise only this holder lets go.
     pub fn release(mut self) {
-        let _ = self.credential.take().and_then(C::into_credential);
+        let _ = self.holder.take().map(C::let_go);
     }
 
     /// Done once the datagram was acknowledged, declared lost, or withdrawn
     /// without its holder asking; called again, the same at once, unless a
     /// late acknowledgment of a lost datagram came between. A datagram that
-    /// waits as too large for now goes on waiting.
+    /// waits as too large for now goes on waiting. Dropping the future
+    /// withdraws the wait: nothing keeps the task's waker.
     ///
     /// Once the driver of its queues panicked, a datagram that waits to be
     /// sent is settled as withdrawn as the layer ended
@@ -1034,7 +1082,11 @@ impl<K: IntentTicketWithdraw, D, P, C: CredentialPointer<DatagramTicketCredentia
     /// [`Lost`](DatagramSettlement::Lost), and the wait ends.
     pub fn settled(&mut self) -> impl Future<Output = DatagramSettlement> + '_ {
         let cell = &self.cell;
-        poll_fn(move |cx| cell.progress.poll_settled(cx, &cell.panicked))
+        let mut registration = None;
+        poll_fn(move |cx| {
+            cell.progress
+                .poll_settled(&mut registration, cx.waker(), &cell.panicked)
+        })
     }
 }
 
@@ -1043,30 +1095,22 @@ impl<K: IntentTicketWithdraw, D, P, C: CredentialPointer<DatagramTicketCredentia
 impl<K, D, P, C> DatagramTicket<K, D, P, C>
 where
     K: IntentTicketWithdraw + IntentTicketState,
-    C: CredentialPointer<DatagramTicketCredential>,
+    C: TicketHolder,
 {
     /// Where the datagram stands now.
     pub fn state(&self) -> DatagramState {
         // invariant: only `withdraw` withdraws for the holder, and it takes
-        // the ticket, which only the one holder of the credential has
+        // the ticket, the only one
         self.cell
             .state()
             .expect("a ticket that reads the state did not withdraw the datagram")
     }
 }
 
-/// The last holder of the credential withdraws the datagram when it drops
-/// its ticket.
-impl<K: IntentTicketWithdraw, D, P, C: CredentialPointer<DatagramTicketCredential>> Drop
-    for DatagramTicket<K, D, P, C>
-{
+/// The last holder withdraws the datagram when it drops its ticket.
+impl<K: IntentTicketWithdraw, D, P, C: TicketHolder> Drop for DatagramTicket<K, D, P, C> {
     fn drop(&mut self) {
-        if self
-            .credential
-            .take()
-            .and_then(C::into_credential)
-            .is_some()
-        {
+        if self.holder.take().is_some_and(C::let_go) {
             self.cell.withdraw_for_holder();
         }
     }

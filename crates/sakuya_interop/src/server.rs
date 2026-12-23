@@ -30,7 +30,7 @@ use sakuya_connection::prelude::*;
 use sakuya_connection::{
     shared::SharedConnectionDriver, v1::application_handles::connection::ConnectionHandle,
 };
-use sakuya_connection_datagram::application::Datagrams as _;
+use sakuya_connection_datagram::application::{DatagramReader as _, Datagrams as _};
 use sakuya_connection_reset_stream_at::ResetStreamAt as _;
 use sakuya_endpoint_v1::{
     config::BindingDeclarations,
@@ -315,9 +315,10 @@ async fn serve(
                 let layer = layer.clone();
                 requests.spawn_local(async move {
                     let writer = layer.datagram_writer();
+                    let reader = layer.datagram_reader();
                     let mut echoed = 0_u64;
                     let end = loop {
-                        let mut datagram = match layer.recv_datagram().await {
+                        let mut datagram = match reader.recv().await {
                             Ok(datagram) => datagram,
                             Err(end) => break end,
                         };

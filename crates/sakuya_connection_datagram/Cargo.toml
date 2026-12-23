@@ -14,6 +14,7 @@ bytes.workspace = true
 nitori_bytes.workspace = true
 nitori_driver.workspace = true
 nitori_io.workspace = true
+nitori_sync.workspace = true
 sakuya_connection.workspace = true
 sakuya_link.workspace = true
 sakuya_recovery_v1.workspace = true

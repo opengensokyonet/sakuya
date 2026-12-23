@@ -130,10 +130,10 @@ macro_rules! endpoint {
         }
 
         pub(super) fn $receive(&mut self) -> Option<$received> {
-            use datagram::application::Datagrams as _;
+            use datagram::application::{DatagramReader as _, Datagrams as _};
 
             let layer = layer_for(&mut *self.$driver);
-            match fixtures::poll_now(layer.recv_datagram()) {
+            match fixtures::poll_now(layer.datagram_reader().recv()) {
                 Poll::Ready(datagram) => Some(datagram.expect("DATAGRAM queues are open")),
                 Poll::Pending => None,
             }

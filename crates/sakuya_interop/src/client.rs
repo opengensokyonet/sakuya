@@ -29,7 +29,7 @@ use sakuya_connection::prelude::*;
 use sakuya_connection::{
     shared::SharedConnectionDriver, v1::application_handles::connection::ConnectionHandle,
 };
-use sakuya_connection_datagram::application::Datagrams as _;
+use sakuya_connection_datagram::application::{DatagramReader as _, Datagrams as _};
 use sakuya_endpoint_v1::{
     config::BindingDeclarations,
     endpoint::Endpoint,
@@ -79,7 +79,8 @@ macro_rules! exchange_datagrams {
             "sakuya client: connection {}: datagram limits {limits:?}",
             $number
         );
-        let layer = &$layer;
+        let reader = $layer.datagram_reader();
+        let reader = &reader;
         datagrams::exchange(
             limits.guaranteed,
             |payload| match writer.send_and_release(payload) {
@@ -88,7 +89,7 @@ macro_rules! exchange_datagrams {
                 Err(error) => Sending::Refused(crate::report(&error)),
             },
             move || async move {
-                let mut datagram = layer.recv_datagram().await.ok()?;
+                let mut datagram = reader.recv().await.ok()?;
                 Some(datagram.copy_to_bytes(datagram.remaining()))
             },
         )

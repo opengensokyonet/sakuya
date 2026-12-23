@@ -24,7 +24,7 @@ use sakuya_connection::{
 };
 use sakuya_connection_datagram::{
     self as datagram, DatagramChoices, DatagramConnectionArgs,
-    application::{DatagramPayloadSize as _, Datagrams as _},
+    application::{DatagramPayloadSize as _, DatagramReader as _, Datagrams as _},
     owned::OwnedDatagramQueuesConfig,
     send::{DatagramState, WithdrawReport},
 };
@@ -169,7 +169,7 @@ impl Layers {
     /// to be whole.
     fn run_receiving(&self, wire: &mut Wire, milliseconds: u64, len: usize) -> Vec<u8> {
         Self::run_reading(wire, milliseconds, len, || {
-            match poll_now(self.server.recv_datagram()) {
+            match poll_now(self.server.datagram_reader().recv()) {
                 Poll::Ready(read) => {
                     let datagram = read.expect("the layer goes on");
                     Some(datagram.into_bytes())
@@ -183,7 +183,7 @@ impl Layers {
     /// application.
     fn run_receiving_at_client(&self, wire: &mut Wire, milliseconds: u64, len: usize) -> Vec<u8> {
         Self::run_reading(wire, milliseconds, len, || {
-            match poll_now(self.client.recv_datagram()) {
+            match poll_now(self.client.datagram_reader().recv()) {
                 Poll::Ready(read) => {
                     let datagram = read.expect("the layer goes on");
                     Some(datagram)

@@ -1,4 +1,4 @@
-//! DATAGRAM driver observations, locked queue tickets and detached writers.
+//! DATAGRAM driver observations, and the locked queues and their handles.
 #![recursion_limit = "1024"]
 
 include!("handshake/pair.rs");
@@ -6,6 +6,8 @@ include!("handshake/pair.rs");
 use datagram::locked::{LockedDatagramQueuesConfig, LockedDatagramQueuesFamily};
 type QueueConfig = LockedDatagramQueuesConfig;
 type QueueFamily = LockedDatagramQueuesFamily;
+/// A handle of the locked queues borrows the connection only when it is taken.
+const BORROWS_FOR_AN_OPERATION: usize = 0;
 type ClientStrategy<I> = common::ending::IntentEndingSendStrategy<I>;
 
 pair!([v1::Part, datagram::Part]; |v1, datagram| list![v1, datagram]; role_change);
@@ -15,6 +17,8 @@ mod cases;
 
 #[path = "handshake/client_role.rs"]
 mod client_role;
+#[path = "handshake/readers.rs"]
+mod readers;
 #[path = "handshake/send_and_release.rs"]
 mod send_and_release;
 #[path = "handshake/unread.rs"]

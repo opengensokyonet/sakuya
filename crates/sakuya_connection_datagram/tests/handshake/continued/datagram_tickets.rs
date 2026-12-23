@@ -184,7 +184,7 @@ fn follow_ticket(expected: EarlyDataOutcome) {
         EarlyDataOutcome::Accepted => {
             let data: datagram::ServerReceivedDatagram = until("the early DATAGRAM", || {
                 exchange();
-                poll_now(layer.recv_datagram())
+                poll_now(layer.datagram_reader().recv())
             })
             .unwrap();
             assert!(data.received_zero_rtt());
@@ -221,7 +221,7 @@ fn follow_ticket(expected: EarlyDataOutcome) {
             });
             assert_eq!(settlement, DatagramSettlement::Lost);
             assert_eq!(ticket.finished_state(), Some(DatagramState::Lost));
-            assert!(poll_now(layer.recv_datagram()).is_pending());
+            assert!(poll_now(layer.datagram_reader().recv()).is_pending());
             let ticket = application
                 .with_datagram_access(|mut access| {
                     let fresh = access

@@ -9,7 +9,10 @@ use std::{cell::RefCell, rc::Rc, task::Poll};
 
 use bytes::Bytes;
 use sakuya_connection::{connection_driver::ConnectionComposition, share::SoleLogicalPath};
-use sakuya_connection_datagram::{DatagramConnectionArgs, application::Datagrams as _};
+use sakuya_connection_datagram::{
+    DatagramConnectionArgs,
+    application::{DatagramReader as _, Datagrams as _},
+};
 use sakuya_connection_v2::{
     CompatibleV1V2ClientArgs, CompatibleV1V2Part, CompatibleV1V2ServerArgs,
 };
@@ -133,12 +136,12 @@ fn compatible_v1_to_v2_works_with_datagram_extension() {
     for _ in 0..DEADLINE_MILLIS {
         step_rc_pair(&client, &server, &mut c2s, &mut s2c);
         if got_at_server.is_none()
-            && let Poll::Ready(Ok(d)) = poll_now(s_layer.recv_datagram())
+            && let Poll::Ready(Ok(d)) = poll_now(s_layer.datagram_reader().recv())
         {
             got_at_server = Some(d.into_bytes());
         }
         if got_at_client.is_none()
-            && let Poll::Ready(Ok(d)) = poll_now(c_layer.recv_datagram())
+            && let Poll::Ready(Ok(d)) = poll_now(c_layer.datagram_reader().recv())
         {
             got_at_client = Some(d);
         }

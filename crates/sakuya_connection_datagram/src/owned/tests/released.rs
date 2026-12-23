@@ -7,7 +7,7 @@ use crate::send::tests::Preferred;
 /// How a datagram is sent whose outcome no one asks for.
 #[derive(Clone, Copy, Debug)]
 enum Way {
-    /// Held, then its credential handed back.
+    /// Held by its key, then given back.
     HeldThenReleased,
     /// In one operation.
     AtOnce,
@@ -52,7 +52,7 @@ fn send_all(way: Way, queues: &mut Queues, lengths: &[usize]) -> Vec<Step> {
             let sent = match way {
                 Way::HeldThenReleased => lent(queues)
                     .send_held::<_, _, _>(&mut publisher, payload, &urgency, &destination)
-                    .map(|key| lent(queues).release_held(&held(key))),
+                    .map(|key| lent(queues).release_held(key)),
                 Way::AtOnce => lent(queues).send_and_release::<_, _, _>(
                     &mut publisher,
                     payload,
@@ -150,10 +150,11 @@ fn its_destination_falls_back_alike() {
                 Urgency::default(),
                 Preferred::PreferPrimary,
                 ticket,
+                &mut SettledWakes::default(),
             )
             .expect("taken");
         if ticket {
-            queues.release_held_now(&held(key));
+            queues.release_held_now(key);
         }
         assert_eq!(kept(&queues).datagrams, [(key, 4, false, false)], "{way:?}");
         queues.on_intent_unfulfilled_through(&mut publications, key, Unfulfilled::Rejected);

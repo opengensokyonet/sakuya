@@ -1,6 +1,6 @@
 //! A datagram sent for no ticket is the same to the queues as one whose
-//! ticket was released at once, whether the ticket held it apart from the
-//! connection or through it.
+//! ticket was released at once, whether the ticket held it itself or named it
+//! by its key.
 
 use super::*;
 use crate::send::tests::Preferred;
@@ -8,9 +8,9 @@ use crate::send::tests::Preferred;
 /// How a datagram is sent whose outcome no one asks for.
 #[derive(Clone, Copy, Debug)]
 enum Way {
-    /// With a ticket apart from the connection, which is released.
+    /// With a ticket that holds it, which is released.
     TicketReleased,
-    /// Held through the shared connection, then its credential handed back.
+    /// Named by its key, then given back.
     HeldThenReleased,
     /// In one operation.
     AtOnce,
@@ -67,7 +67,6 @@ fn shared(peer: u32, send: DatagramQueueBounds) -> Shared {
         state: Mutex::new(QueuesState {
             peer_limit,
             peer_frame_limit,
-            receivers: Vec::new(),
             waiting: BTreeMap::new(),
             waiting_bytes: 0,
             in_flight: BTreeMap::new(),
@@ -75,6 +74,7 @@ fn shared(peer: u32, send: DatagramQueueBounds) -> Shared {
             end: None,
             tickets: BTreeMap::new(),
         }),
+        receivers: WakerRegistry::default(),
         events: DatagramEventSink::new::<In<0>>(NoEvents),
         intake: Strategy::default(),
     }
@@ -243,11 +243,11 @@ fn its_destination_falls_back_alike() {
     }
 }
 
-/// A detached writer sends one so too: it is written as any other, and
+/// A writer sends one so too: it is written as any other, and
 /// forgotten once its packet is acknowledged. A writer whose layer had
 /// ended when it was taken fails with the end.
 #[test]
-fn a_detached_writer_sends_it_and_it_is_then_forgotten() {
+fn a_writer_sends_it_and_it_is_then_forgotten() {
     let (mut queues, mut core, _handle, writer) = sending(1200, DatagramQueueBounds::default());
     writer
         .send_and_release(Bytes::from_static(b"data"))
@@ -260,9 +260,7 @@ fn a_detached_writer_sends_it_and_it_is_then_forgotten() {
     assert!(state.waiting.is_empty() && state.in_flight.is_empty() && state.tickets.is_empty());
     drop(state);
 
-    let late: WriterOf<NoEvents> = DatagramWriter::new(LockedDatagramSendShare {
-        queue: SendQueueReach::Ended(idle()),
-    });
+    let late: WriterOf<NoEvents> = DatagramWriter::new(LockedDatagramSendShare::ended(idle()));
     assert!(matches!(
         late.send_and_release(Bytes::from_static(b"late")),
         Err(SendDatagramError::LayerEnded { source }) if *source.end() == idle()

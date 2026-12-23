@@ -270,7 +270,7 @@ fn a_rejection_ends_the_watch_and_drops_what_was_sent_for_no_ticket() {
     let first = until("a datagram on the layer that follows", || {
         pair.run_client();
         pair.run_server();
-        poll_now(server.recv_datagram())
+        poll_now(server.datagram_reader().recv())
     })
     .unwrap();
     assert!(!first.received_zero_rtt());
@@ -280,5 +280,5 @@ fn a_rejection_ends_the_watch_and_drops_what_was_sent_for_no_ticket() {
         pair.run_server();
         advance_to(common::now() + ms(1));
     }
-    assert!(poll_now(server.recv_datagram()).is_pending());
+    assert!(poll_now(server.datagram_reader().recv()).is_pending());
 }

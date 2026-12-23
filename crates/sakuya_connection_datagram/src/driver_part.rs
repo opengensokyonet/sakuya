@@ -39,7 +39,7 @@ type RetainedQueuesNeeds<T> = List![Ref<RetainedDatagramQueuesOf<T>>];
 
 /// The extension keeps what the queues of each layer leave outside the
 /// connection's tree, shared with them from their first use, so that the
-/// capabilities through the shared connection read it once the layer ended,
+/// capabilities of the layer's handle read it once the layer ended,
 /// whether the tree is still there or not.
 impl<T, P> PartKeeps<T, P> for Part
 where

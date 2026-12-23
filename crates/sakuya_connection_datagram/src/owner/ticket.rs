@@ -1,5 +1,5 @@
-//! A credential belongs to one activation, even when another connection or
-//! the successor of a rejected early layer issues the very same key.
+//! A ticket belongs to one activation, even when another connection or the
+//! successor of a rejected early layer gives out the very same key.
 
 use std::{
     collections::BTreeMap,
@@ -19,8 +19,8 @@ use crate::{
     DatagramLayerRemains, DatagramQueues,
     application::SendDatagramError,
     send::{
-        DatagramIntent, DatagramKey, DatagramSettlement, DatagramState, DatagramTicketCredential,
-        DatagramWithdrawCause, WithdrawReport, settlement_after_end, withdraw_report_after_end,
+        DatagramIntent, DatagramKey, DatagramSettlement, DatagramState, DatagramWithdrawCause,
+        WithdrawReport, settlement_after_end, withdraw_report_after_end,
     },
 };
 
@@ -31,8 +31,8 @@ struct Finished {
 }
 
 enum Return {
-    Withdraw(DatagramTicketCredential),
-    Release(DatagramTicketCredential),
+    Withdraw(DatagramKey),
+    Release(DatagramKey),
 }
 
 #[derive(Default)]
@@ -52,7 +52,8 @@ fn lock(returns: &Mutex<Returns>) -> MutexGuard<'_, Returns> {
 /// datagram queued instead. Neither operation reenters the connection.
 #[must_use = "dropping the ticket requests withdrawal of an unsent datagram"]
 pub struct SelectedDatagramTicket {
-    credential: Option<DatagramTicketCredential>,
+    /// `None` once the datagram was given back.
+    key: Option<DatagramKey>,
     returns: Weak<Mutex<Returns>>,
     finished: Arc<OnceLock<Finished>>,
 }
@@ -66,8 +67,8 @@ impl std::fmt::Debug for SelectedDatagramTicket {
 }
 
 impl SelectedDatagramTicket {
-    fn post(&mut self, action: impl FnOnce(DatagramTicketCredential) -> Return) {
-        let Some(held) = self.credential.take() else {
+    fn post(&mut self, action: impl FnOnce(DatagramKey) -> Return) {
+        let Some(key) = self.key.take() else {
             return;
         };
         let Some(returns) = self.returns.upgrade() else {
@@ -75,7 +76,7 @@ impl SelectedDatagramTicket {
         };
         let task = {
             let mut state = lock(&returns);
-            state.pending.push(action(held));
+            state.pending.push(action(key));
             state.task.take()
         };
         if let Some(task) = task {
@@ -165,7 +166,7 @@ impl Tickets {
         let finished = Arc::new(OnceLock::new());
         self.holders.insert(key, Arc::downgrade(&finished));
         SelectedDatagramTicket {
-            credential: Some(DatagramTicketCredential::new(key)),
+            key: Some(key),
             returns,
             finished,
         }
@@ -176,18 +177,18 @@ impl Tickets {
             if Weak::ptr_eq(&ticket.returns, &Arc::downgrade(returns)))
     }
 
-    pub(super) fn drain(&mut self, mut apply: impl FnMut(&DatagramTicketCredential, bool)) {
+    pub(super) fn drain(&mut self, mut apply: impl FnMut(DatagramKey, bool)) {
         let Channel::Open(returns) = &self.channel else {
             return;
         };
         let pending = mem::take(&mut lock(returns).pending);
         for action in pending {
-            let (held, withdraw) = match action {
-                Return::Withdraw(held) => (held, true),
-                Return::Release(held) => (held, false),
+            let (key, withdraw) = match action {
+                Return::Withdraw(key) => (key, true),
+                Return::Release(key) => (key, false),
             };
-            self.holders.remove(&held.key());
-            apply(&held, withdraw);
+            self.holders.remove(&key);
+            apply(key, withdraw);
         }
     }
 
@@ -216,8 +217,8 @@ impl Tickets {
     }
 }
 
-/// A short loan of the actual selected queues and their publisher. No
-/// credential can be detached from a ticket or lent to a different layer.
+/// A short loan of the actual selected queues and their publisher. A ticket
+/// is never lent to a different layer.
 pub struct DatagramAccess<'a, Q, Lc, I: HostSendStrategyTypes, Idx> {
     queues: &'a mut Q,
     publisher: &'a mut StrategyPublisherOf<I>,
@@ -252,7 +253,7 @@ where
         op(self.queues, self.publisher)
     }
 
-    /// Send with the selected queues, retaining the credential only on success.
+    /// Send with the selected queues, with a ticket only on success.
     ///
     /// # Errors
     ///
@@ -293,7 +294,7 @@ where
         }
         Some(
             self.queues
-                .ticket_state::<_, _>(self.publisher, ticket.credential.as_ref()?),
+                .ticket_state::<_, _>(self.publisher, ticket.key?),
         )
     }
 
@@ -307,13 +308,10 @@ where
         if !self.tickets.owns(ticket) {
             return None;
         }
-        Some(
-            self.queues
-                .poll_ticket_settled(ticket.credential.as_ref()?, cx),
-        )
+        Some(self.queues.poll_ticket_settled(ticket.key?, cx))
     }
 
-    /// Give the credential back immediately and withdraw an unsent datagram.
+    /// Give the datagram back immediately and withdraw an unsent datagram.
     ///
     /// # Errors
     ///
@@ -325,12 +323,10 @@ where
         if !self.tickets.owns(&ticket) {
             return Err(ticket);
         }
-        let Some(held) = ticket.credential.take() else {
+        let Some(key) = ticket.key.take() else {
             return Err(ticket);
         };
-        self.tickets.holders.remove(&held.key());
-        Ok(self
-            .queues
-            .withdraw_held::<Idx, _, _>(self.publisher, &held))
+        self.tickets.holders.remove(&key);
+        Ok(self.queues.withdraw_held::<Idx, _, _>(self.publisher, key))
     }
 }

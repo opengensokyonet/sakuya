@@ -23,30 +23,30 @@
 //!   composition's choice ([`DatagramChoices::DatagramQueues`]): what the
 //!   connection gives them is fixed ([`DatagramQueues`]): the frames
 //!   received with the encryption level of their packet, the frames to
-//!   write and what comes of them, the operations of the application
-//!   through the shared connection, and the end of the layer. The default
-//!   is [`owned::OwnedDatagramQueues`], which the connection holds and only
-//!   the capability through the shared connection reaches
-//!   ([`shared`]); [`locked::LockedDatagramQueues`] also gives a share of
-//!   its send queue held apart from the connection. To choose an
-//!   implementation at a layer boundary, see [`owner`].
+//!   write and what comes of them, the operations of the application's
+//!   handles, and the end of the layer. The default
+//!   is [`owned::OwnedDatagramQueues`], which the connection holds: its
+//!   writers, readers and tickets borrow the connection for each operation;
+//!   those of [`locked::LockedDatagramQueues`] share its state and are held
+//!   apart from the connection. To choose an implementation at a layer
+//!   boundary, see [`owner`].
 //! - **Receiving.** A DATAGRAM frame that arrives when this side did not
 //!   announce a `max_datagram_frame_size` other than 0, or that is larger
 //!   than the one it announced, closes the connection with
-//!   PROTOCOL_VIOLATION (§3); otherwise the queues take it. What a datagram
-//!   received is, the application reads by the side
-//!   ([`DatagramSide::Received`]): a client reads the bytes, a server a
-//!   [`ServerReceivedDatagram`], which says whether it came in a 0-RTT
-//!   packet.
+//!   PROTOCOL_VIOLATION (§3); otherwise the queues take it. The application
+//!   receives through a [`DatagramReader`]. What it reads of a datagram is
+//!   the side's ([`DatagramSide::Received`]): a client reads the bytes, a
+//!   server a [`ServerReceivedDatagram`], which says whether it came in a
+//!   0-RTT packet.
 //! - **Sending.** The application sends through a
 //!   [`DatagramWriter`](application::DatagramWriter): each datagram is one
 //!   send intent of its own ([`DatagramIntent`]), which carries the
 //!   datagram's key in its queues, ranked as application data, and comes
-//!   back as a ticket ([`SharedDatagramTicket`](shared::SharedDatagramTicket),
-//!   or [`DatagramTicket`](send::DatagramTicket) apart from the connection)
-//!   that tells whether it was sent, acknowledged or lost. Nothing is sent
-//!   when the peer did not announce support, and nothing larger than the
-//!   peer's limit (§3).
+//!   back as a ticket of the queues
+//!   ([`LentDatagramTicket`](owned::LentDatagramTicket) or
+//!   [`DatagramTicket`](send::DatagramTicket)) that tells whether it was
+//!   sent, acknowledged or lost. Nothing is sent when the peer did not
+//!   announce support, and nothing larger than the peer's limit (§3).
 //!
 //! [RFC 9221]: https://www.rfc-editor.org/rfc/rfc9221.html
 #![feature(
@@ -102,7 +102,7 @@ use alloc::vec::Vec;
 use core::{
     fmt,
     num::NonZeroUsize,
-    task::{Context, Poll},
+    task::{Context, Poll, Waker},
 };
 
 use sakuya_connection::v1::common_choices::V1Choices;
@@ -114,6 +114,7 @@ use sakuya_link::record_queue::{BoxedRecordQueue, RecordQueue as _};
 use sakuya_stream_v1::{
     connection::{LayerEnd, LayerEndedError},
     send_options::{destination::Unfulfilled, urgency::Urgency},
+    waker_registration::WakerRegistration,
 };
 use sakuya_var_int::{VarInt, VarIntWidth};
 use sakuya_wire::parts::{List, Lookup, PartsError, Sum, Sum1, list};
@@ -132,10 +133,10 @@ use sakuya_wire_v1::{
 use snafu::{Snafu, ensure};
 
 use self::{
-    application::{DatagramFrameLimits, SendDatagramError},
+    application::{DatagramFrameLimits, DatagramReader, SendDatagramError},
     send::{
         DatagramFrames, DatagramIntent, DatagramKey, DatagramSettlement, DatagramState,
-        DatagramSummary, DatagramTicketCredential, WithdrawReport,
+        DatagramSummary, WithdrawReport,
     },
 };
 use sakuya_connection::{
@@ -149,7 +150,7 @@ use sakuya_connection::{
     start::PartStart,
     v1::{
         Choices, Client, CloseCauseOf, HostOf, Server, SharedEventsOf, Side,
-        application_handles::connection::LayerId,
+        application_handles::{connection::LayerId, layer_call::LayerLender},
         close::TransportClose,
         events::{DataLocation, PartEventSum, SharedEvents, SharedEventsPart, give_part_event},
         parameters::{
@@ -380,9 +381,15 @@ impl Buf for ServerReceivedDatagram {
 
 /// The queues of the established layer (`DatagramQueues`): a bounded queue
 /// of the datagrams received and one of the datagrams to send. This is what
-/// the connection gives them, and what the capability through the shared
-/// connection asks of them ([`application::Datagrams`], written once for
-/// all queues in [`shared`]).
+/// the connection gives them, and what they give the application
+/// ([`application::Datagrams`], written once for all queues in [`shared`]).
+///
+/// The queues make the application's three handles, each over an entry `A` to
+/// their layer ([`LayerLender`]): what a writer sends through
+/// ([`Send`](Self::Send)), the reader ([`Reader`](Self::Reader)) and a
+/// datagram's ticket ([`Ticket`](Self::Ticket)). Queues held in the
+/// connection keep the entry in them; queues with shared state give handles
+/// of that state, which keep nothing of the entry.
 ///
 /// `Lc` is this endpoint's reason for closing, which the layer's end
 /// carries, and `I` the send strategy types the datagrams' intents are
@@ -397,20 +404,23 @@ impl Buf for ServerReceivedDatagram {
 /// infer both.
 ///
 /// A datagram of the queues is found by its key ([`DatagramKey`]): its
-/// intent, the summary of its frame and a holder through the shared
-/// connection name it by it, the holder by lending its credential, which
-/// names the key ([`DatagramTicketCredential`]). The queues keep a held datagram until its
-/// credential comes back ([`withdraw_held`](Self::withdraw_held),
+/// intent, the summary of its frame and a ticket that holds no datagram
+/// itself name it by it. The queues keep a held datagram until its holder
+/// gives it back ([`withdraw_held`](Self::withdraw_held),
 /// [`release_held`](Self::release_held)); an operation that names it after
-/// that finds nothing, as a layer whose end is not known.
+/// that finds nothing, and reads it as withdrawn as the layer ended.
 pub trait DatagramQueues<Lc, I: HostSendStrategyTypes>: Sized {
     /// What the composition configures them with.
     type Config;
-    /// What the queues give that can be held apart from them: the
-    /// capability of queues that have one, lent the queues from the
-    /// established layer's handle, takes it to send apart from the
-    /// connection.
-    type Handle: Clone;
+    /// What a datagram writer sends through, over the entry `A` to the layer:
+    /// a [`DatagramSend`](application::DatagramSend) where `A` lends what the
+    /// queues publish through.
+    type Send<A: LayerLender<Set = Self, CloseCause = Lc>>;
+    /// The reader of the datagrams received.
+    type Reader<A: LayerLender<Set = Self, CloseCause = Lc>>: DatagramReader<Received = Self::Received, CloseCause = Lc>
+        + Clone;
+    /// The ticket of a datagram sent, held alone.
+    type Ticket<A: LayerLender<Set = Self, CloseCause = Lc>>;
     /// The handle the queues give the events of the datagrams through: the
     /// connection's
     /// ([`ConnectionEvents::Shared`](sakuya_connection::v1::events::ConnectionEvents::Shared)).
@@ -442,8 +452,34 @@ pub trait DatagramQueues<Lc, I: HostSendStrategyTypes>: Sized {
         intake: Self::Intake,
     ) -> Self;
 
-    /// What the queues give that can be held apart from them.
-    fn handle(&self) -> Self::Handle;
+    /// What a writer of the layer sends through; `lender` is the entry it may
+    /// keep a clone of. The layer is borrowed: the entry is not borrowed
+    /// again here.
+    fn datagram_send<A>(&self, lender: &A) -> Self::Send<A>
+    where
+        A: LayerLender<Set = Self, CloseCause = Lc>;
+
+    /// What a writer taken once the layer ended as `end` sends through: every
+    /// send reports the end.
+    fn datagram_send_after_end<A>(lender: &A, end: LayerEnd<Lc>) -> Self::Send<A>
+    where
+        A: LayerLender<Set = Self, CloseCause = Lc>;
+
+    /// A reader of the datagrams received, as
+    /// [`datagram_send`](Self::datagram_send) for a writer.
+    fn datagram_reader<A>(&self, lender: &A) -> Self::Reader<A>
+    where
+        A: LayerLender<Set = Self, CloseCause = Lc>;
+
+    /// A reader taken once the layer ended as `end`: it reads what the queues
+    /// left unread in `left`, if there were any queues, then reports the end.
+    fn datagram_reader_after_end<A>(
+        lender: &A,
+        left: Option<&Self::Remains>,
+        end: LayerEnd<Lc>,
+    ) -> Self::Reader<A>
+    where
+        A: LayerLender<Set = Self, CloseCause = Lc>;
 
     /// A DATAGRAM frame arrived in a packet of `level`, no larger than this
     /// side announced. It cannot be refused: what the queues cannot keep
@@ -544,12 +580,11 @@ pub trait DatagramQueues<Lc, I: HostSendStrategyTypes>: Sized {
         StrategyPublisherOf<I>:
             StrategyPublisherForTicket<DatagramIntent<Urgency>, Ij, Kp, StrategyDestinationOf<I>>;
 
-    /// Takes `payload` as one datagram for a holder through the shared
-    /// connection, sent with `parameters` to `destination`, and gives back
-    /// its key; the queues keep it for its holder until the holder's
-    /// credential comes back. When the send queue is full, it refuses the
-    /// datagram or withdraws the oldest ones to make room, as it is
-    /// configured ([`DatagramOverflow`]).
+    /// Takes `payload` as one datagram for a holder that names it by its key,
+    /// sent with `parameters` to `destination`, and gives back the key; the
+    /// queues keep it until the holder gives it back. When the send queue is
+    /// full, it refuses the datagram or withdraws the oldest ones to make
+    /// room, as it is configured ([`DatagramOverflow`]).
     ///
     /// # Errors
     ///
@@ -589,8 +624,13 @@ pub trait DatagramQueues<Lc, I: HostSendStrategyTypes>: Sized {
             PublishOutcome<DatagramIntent<Urgency>, StrategyDestinationOf<I>, Outcome = Kp>,
         Pub: StrategyPublisherForTicket<DatagramIntent<Urgency>, Ij, Kp, StrategyDestinationOf<I>>;
 
-    /// The next datagram received, in the order they arrived; `Pending`
-    /// with the waker of `cx` kept while none is there.
+    /// The next datagram received, in the order they arrived; `Pending` with
+    /// `waker` kept while none is there, until `registration`, which holds
+    /// the wait then, is dropped.
+    ///
+    /// `registration` is empty: the caller takes out the one an earlier poll
+    /// left, and drops it once it gave back what it borrowed, as dropping it
+    /// drops a waker.
     ///
     /// # Errors
     ///
@@ -598,7 +638,8 @@ pub trait DatagramQueues<Lc, I: HostSendStrategyTypes>: Sized {
     /// driver, and every datagram it received was read.
     fn poll_receive(
         &mut self,
-        cx: &mut Context<'_>,
+        registration: &mut Option<WakerRegistration>,
+        waker: &Waker,
     ) -> Poll<Result<Self::Received, LayerEndedError<Lc>>>;
 
     /// What a datagram may hold: what fits any link path in use, and the
@@ -609,59 +650,50 @@ pub trait DatagramQueues<Lc, I: HostSendStrategyTypes>: Sized {
     /// was full; it only grows.
     fn dropped_datagrams(&self) -> u64;
 
-    /// Where the datagram of `held` stands now. One that waits is too
+    /// Where the datagram of `key` stands now. One that waits is too
     /// large for now when the strategy says so of its ticket, through
     /// `publish` for queues that keep the publisher's tickets; other queues
-    /// ask their own tickets. Once its credential came back, withdrawn as
-    /// the layer ended.
-    fn ticket_state<Kp, Pub>(
-        &self,
-        publish: &Pub,
-        held: &DatagramTicketCredential,
-    ) -> DatagramState
+    /// ask their own tickets. Once its holder gave it back, withdrawn as the
+    /// layer ended.
+    fn ticket_state<Kp, Pub>(&self, publish: &Pub, key: DatagramKey) -> DatagramState
     where
         StrategyPublisherOf<I>:
             PublishOutcome<DatagramIntent<Urgency>, StrategyDestinationOf<I>, Outcome = Kp>,
         Pub: PublishOutcome<DatagramIntent<Urgency>, StrategyDestinationOf<I>, Outcome = Kp>
             + IntentTicketChanges<Kp>;
 
-    /// The settlement of the datagram of `held`, once there is one;
+    /// The settlement of the datagram of `key`, once there is one;
     /// `Pending` with the waker of `cx` kept while there is none, also
-    /// while it waits as too large for now. Once its credential came back,
+    /// while it waits as too large for now. The datagram has one holder here:
+    /// its last poll's waker is the one kept. Once its holder gave it back,
     /// withdrawn as the layer ended.
     fn poll_ticket_settled(
         &mut self,
-        held: &DatagramTicketCredential,
+        key: DatagramKey,
         cx: &mut Context<'_>,
     ) -> Poll<DatagramSettlement>;
 
-    /// The holder of `held` gives its credential back and withdraws the
-    /// datagram: [`WithdrawReport::Withdrawn`] if it was not written into a
-    /// packet, and then it will not be, [`WithdrawReport::Consumed`] if it
-    /// was. The queues forget the datagram for its holder.
-    fn withdraw_held<Ij, Kp, Pub>(
-        &mut self,
-        publish: &mut Pub,
-        held: &DatagramTicketCredential,
-    ) -> WithdrawReport
+    /// The holder of `key` gives the datagram back and withdraws it:
+    /// [`WithdrawReport::Withdrawn`] if it was not written into a packet, and
+    /// then it will not be, [`WithdrawReport::Consumed`] if it was. The queues
+    /// forget the datagram for its holder.
+    fn withdraw_held<Ij, Kp, Pub>(&mut self, publish: &mut Pub, key: DatagramKey) -> WithdrawReport
     where
         StrategyPublisherOf<I>:
             PublishOutcome<DatagramIntent<Urgency>, StrategyDestinationOf<I>, Outcome = Kp>,
         Pub: StrategyPublisherForTicket<DatagramIntent<Urgency>, Ij, Kp, StrategyDestinationOf<I>>;
 
-    /// The holder of `held` gives its credential back without withdrawing
-    /// the datagram: it is still sent, and nothing hears whether it is
-    /// acknowledged or lost.
-    fn release_held(&mut self, held: &DatagramTicketCredential);
+    /// The holder of `key` gives the datagram back without withdrawing it: it
+    /// is still sent, and nothing hears whether it is acknowledged or lost.
+    fn release_held(&mut self, key: DatagramKey);
 }
 
 /// What the queues of one layer leave once it ended
 /// (`DatagramLayerRemains`), as the application reads it after: the
 /// datagrams received it has not read, how many were dropped, and what the
-/// tickets held through the shared connection read, by their datagrams'
-/// keys. Nothing of it changes but by these reads: a datagram that waited
-/// was withdrawn as the layer ended, and one whose packet's fate was not
-/// known was lost.
+/// tickets that name their datagrams by keys read. Nothing of it changes but
+/// by these reads: a datagram that waited was withdrawn as the layer ended,
+/// and one whose packet's fate was not known was lost.
 pub trait DatagramLayerRemains {
     /// What the application reads of one datagram received.
     type Received;
@@ -674,15 +706,15 @@ pub trait DatagramLayerRemains {
     /// was full.
     fn dropped(&self) -> u64;
 
-    /// Where the datagram of `key` stands, for its holder through the
-    /// shared connection; `None` when the queues left nothing of it.
+    /// Where the datagram of `key` stands, for its holder; `None` when the
+    /// queues left nothing of it.
     fn ticket_state(&self, key: DatagramKey) -> Option<DatagramState>;
 
     /// How the datagram of `key` was settled; `None` when the queues left
     /// nothing of it.
     fn ticket_settlement(&self, key: DatagramKey) -> Option<DatagramSettlement>;
 
-    /// The holder of the datagram of `key` gives its credential back: what
+    /// The holder of the datagram of `key` gives it back: what
     /// withdrawing it reports, and it is forgotten; `None` when the queues
     /// left nothing of it.
     fn take_ticket(&mut self, key: DatagramKey) -> Option<WithdrawReport>;
@@ -1071,7 +1103,7 @@ where
 /// outside the connection's tree in the part's cell, which the connection's
 /// driver takes as it is made and holds. The queues of a layer share what they
 /// leave with it from their first use on, so it is complete whenever the layer
-/// ends, also after a panic. The capabilities through the shared connection
+/// ends, also after a panic. The capabilities of the layer's handle
 /// are lent it by the layer's entry
 /// ([`LayerRemains`](sakuya_connection::v1::application_handles::entry::LayerRemains))
 /// once the layer ended. Who waits on the queues is woken by the queues

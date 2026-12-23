@@ -1,19 +1,16 @@
 //! What the application does with datagrams: the capability the handle of
-//! an established layer gives for the layer's queues ([`Datagrams`],
-//! [`DatagramsOwned`]), the writer that
-//! sends ([`DatagramWriter`]) and what it sends through ([`DatagramSend`]);
+//! an established layer gives for the layer's queues ([`Datagrams`]), the
+//! writer that sends ([`DatagramWriter`]), what it sends through
+//! ([`DatagramSend`]) and the reader that receives ([`DatagramReader`]);
 //! and, on the same handle, how much one datagram can hold now
 //! ([`DatagramPayloadSize`], [`WatchDatagramPayloadSize`]).
 //!
 //! Every implementation of the queues gives the same capability, so that
 //! the application's code does not change with the implementation; an
-//! implementation may add traits of its own. [`Datagrams`] sends and
-//! receives through the shared connection; queues that give a share of
-//! their send queue apart from the connection also give
-//! [`DetachedDatagrams`]. The place of the datagram intent in the
-//! composition's sum of intents is the capability's parameter `I`, which
-//! follows from where the part is in the composition's parts; the writer
-//! keeps it in its type, so that it need not be named.
+//! implementation may add traits of its own. The queues decide what the
+//! writer, the reader and the tickets hold: the entry to the layer, which
+//! they borrow for each operation, or the queues' shared state, apart from
+//! the connection.
 //!
 //! A writer always has send parameters and a destination, which its
 //! datagrams are sent with, as a stream writer does: as taken from the
@@ -81,7 +78,7 @@ pub enum SendDatagramError<C> {
 }
 
 /// What a datagram writer sends through (`DatagramSend`): the capability
-/// of the send queue, through the shared connection or apart from it.
+/// of the send queue, as the queues give it.
 pub trait DatagramSend {
     /// The parameters a datagram is sent with.
     type Parameters;
@@ -315,92 +312,54 @@ pub trait WatchDatagramPayloadSize: DatagramPayloadSize {
 
 /// Sending and receiving datagrams on a layer (`Datagrams`): what the
 /// DATAGRAM extension gives the handle of an established layer, for the
-/// layer's queues, through the shared connection.
+/// layer's queues. Taking a writer or a reader borrows the connection once;
+/// whether using it does is up to the queues.
+pub trait Datagrams {
+    /// What a writer sends through, as the layer's queues give it.
+    type SendCapability: DatagramSend;
+    /// The reader the layer's queues give.
+    type Reader: DatagramReader + Clone;
+
+    /// A writer that sends on the layer, with the default parameters, to any
+    /// active link path; one taken once the layer ended reports the end.
+    fn datagram_writer(&self) -> DatagramWriter<Self::SendCapability>;
+
+    /// A reader of the datagrams the layer receives; one taken once the
+    /// layer ended reads those left unread, then reports the end.
+    fn datagram_reader(&self) -> Self::Reader;
+}
+
+/// Receiving the datagrams of a layer (`DatagramReader`).
 ///
-/// `I` is where the datagram intents are in the composition's sum of
-/// intents, which follows from where the part is in the composition's
-/// parts. The future of
-/// [`recv_datagram`](Self::recv_datagram) borrows the handle: several tasks
-/// may receive on the same handle at once; [`DatagramsOwned`] gives one
-/// that holds a clone of it instead.
-pub trait Datagrams<I> {
+/// Several readers of one layer may wait at once: each datagram goes to one
+/// of them. Dropping a reader means nothing to the protocol.
+pub trait DatagramReader {
     /// What the application reads of one datagram received.
     type Received: Buf;
-    /// The capability of the send queue through the shared connection,
-    /// which a writer holds.
-    type SendCapability: DatagramSend;
     /// This endpoint's reason for closing, which the layer's end carries.
     type CloseCause;
-    /// The future of [`recv_datagram`](Self::recv_datagram).
-    type RecvDatagram<'a>: Future<Output = Result<Self::Received, LayerEndedError<Self::CloseCause>>>
-        + 'a
+    /// The future of [`recv`](Self::recv).
+    type Recv<'a>: Future<Output = Result<Self::Received, LayerEndedError<Self::CloseCause>>> + 'a
     where
         Self: 'a;
 
-    /// A writer that sends on the layer, with the default parameters, to any
-    /// active link path.
-    fn datagram_writer(&self) -> DatagramWriter<Self::SendCapability>;
-
-    /// The next datagram received, in the order they arrived.
+    /// The next datagram received, in the order they arrived. Dropping the
+    /// future withdraws the wait: no datagram is lost by it, and nothing
+    /// keeps the task's waker.
     ///
     /// # Errors
     ///
     /// [`LayerEndedError`] once the layer ended and every datagram it
     /// received was read.
-    fn recv_datagram(&self) -> Self::RecvDatagram<'_>;
-}
-
-/// Receiving datagrams with a future that does not borrow the handle
-/// (`DatagramsOwned`): it holds a clone of it, and may go to another task.
-/// Every handle that has datagrams, can be cloned and is `'static` has it.
-pub trait DatagramsOwned<I>: Datagrams<I> {
-    /// The future of [`recv_datagram_owned`](Self::recv_datagram_owned).
-    type RecvDatagramOwned: Future<Output = Result<Self::Received, LayerEndedError<Self::CloseCause>>>
-        + 'static;
-
-    /// As [`Datagrams::recv_datagram`], with a future of its own.
-    fn recv_datagram_owned(&self) -> Self::RecvDatagramOwned;
-}
-
-/// A clone of the handle goes into the future.
-impl<H, I> DatagramsOwned<I> for H
-where
-    H: Datagrams<I> + Clone + 'static,
-    I: 'static,
-{
-    type RecvDatagramOwned =
-        impl Future<Output = Result<Self::Received, LayerEndedError<Self::CloseCause>>> + 'static;
-
-    fn recv_datagram_owned(&self) -> Self::RecvDatagramOwned {
-        let handle = self.clone();
-        async move { handle.recv_datagram().await }
-    }
+    fn recv(&self) -> Self::Recv<'_>;
 }
 
 /// How many datagrams a layer received were dropped because the receive
 /// queue was full (`DroppedDatagrams`); it only grows, and is still read
 /// once the layer ended.
-///
-/// `I` is as for [`Datagrams`].
-pub trait DroppedDatagrams<I> {
+pub trait DroppedDatagrams {
     /// How many datagrams the layer received were dropped.
     fn dropped_datagrams(&self) -> u64;
-}
-
-/// Sending datagrams on a layer with an independent share of its send
-/// queue (`DetachedDatagrams`): what queues that give one add to
-/// [`Datagrams`]. The writer and the tickets it gives hold the share apart
-/// from the connection.
-///
-/// `I` is as for [`Datagrams`].
-pub trait DetachedDatagrams<I> {
-    /// This side's share of the send queue, which a writer holds.
-    type SendShare: DatagramSend;
-
-    /// A writer that sends on the layer with an independent share, with the
-    /// default parameters, to any active link path; one taken once the layer
-    /// ended reports the end.
-    fn datagram_writer_detached(&self) -> DatagramWriter<Self::SendShare>;
 }
 
 #[cfg(test)]

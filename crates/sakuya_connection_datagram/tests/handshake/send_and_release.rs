@@ -1,5 +1,5 @@
 //! A datagram whose outcome no one asks for is sent in one borrow of the
-//! connection.
+//! connection at most.
 
 use std::{cell::Cell, rc::Rc, task::Poll};
 
@@ -11,13 +11,13 @@ use sakuya_connection::{
 };
 use sakuya_connection_datagram::{
     DatagramConnectionArgs,
-    application::{Datagrams, SendDatagramError},
+    application::{DatagramReader, Datagrams, SendDatagramError},
 };
 use sakuya_var_int::VarInt;
 use sakuya_wire_datagram::MaxDatagramFrameSize;
 
 use crate::{
-    ClientDriver,
+    BORROWS_FOR_AN_OPERATION, ClientDriver,
     fixtures::poll_now,
     loopback::{Client, handshake},
 };
@@ -25,9 +25,9 @@ use crate::{
 /// The client's connection, which counts how often it is borrowed through
 /// this wrapper.
 #[derive(Clone)]
-struct Counted {
-    connection: Client,
-    borrows: Rc<Cell<usize>>,
+pub(super) struct Counted {
+    pub(super) connection: Client,
+    pub(super) borrows: Rc<Cell<usize>>,
 }
 
 impl SharedState for Counted {
@@ -39,11 +39,10 @@ impl SharedState for Counted {
     }
 }
 
-/// `send_and_release` borrows the connection once, also when it fails;
-/// `send` and then the release of the ticket borrow it once each. The peer
-/// receives both datagrams.
+/// `send_and_release` is one operation, also when it fails; `send` and then
+/// the release of the ticket are two. The peer receives both datagrams.
 #[test]
-fn a_datagram_is_sent_and_released_in_one_borrow() {
+fn a_datagram_is_sent_and_released_in_one_operation() {
     let mut sent = false;
     let mut received = Vec::new();
     handshake(
@@ -68,26 +67,26 @@ fn a_datagram_is_sent_and_released_in_one_borrow() {
                 writer
                     .send_and_release(Bytes::from_static(b"at once"))
                     .expect("the server announced support");
-                assert_eq!(borrows.take(), 1);
+                assert_eq!(borrows.take(), BORROWS_FOR_AN_OPERATION);
 
                 writer
                     .send(Bytes::from_static(b"by its ticket"))
                     .expect("the server announced support")
                     .release();
-                assert_eq!(borrows.take(), 2);
+                assert_eq!(borrows.take(), 2 * BORROWS_FOR_AN_OPERATION);
 
                 assert!(
                     writer
                         .send_and_release(Bytes::from(vec![0; 65536]))
                         .is_err()
                 );
-                assert_eq!(borrows.take(), 1);
+                assert_eq!(borrows.take(), BORROWS_FOR_AN_OPERATION);
                 sent = true;
             }
             let Poll::Ready(Ok(server)) = poll_now(run.server_handle.established()) else {
                 return false;
             };
-            while let Poll::Ready(datagram) = poll_now(server.recv_datagram()) {
+            while let Poll::Ready(datagram) = poll_now(server.datagram_reader().recv()) {
                 received.push(datagram.expect("the layer goes on").into_bytes());
             }
             received.len() == 2
@@ -97,7 +96,7 @@ fn a_datagram_is_sent_and_released_in_one_borrow() {
     assert_eq!(received, [&b"at once"[..], b"by its ticket"]);
 }
 
-/// Once the layer ended, it fails with the end, in one borrow too.
+/// Once the layer ended, it fails with the end, in one operation too.
 #[test]
 fn it_fails_once_the_layer_ended() {
     let run = handshake(
@@ -119,5 +118,5 @@ fn it_fails_once_the_layer_ended() {
         writer.send_and_release(Bytes::from_static(b"late")),
         Err(SendDatagramError::LayerEnded { .. })
     ));
-    assert_eq!(borrows.take(), 1);
+    assert_eq!(borrows.take(), BORROWS_FOR_AN_OPERATION);
 }

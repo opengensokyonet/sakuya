@@ -1,6 +1,6 @@
 //! The queues held directly: the bounds of each queue, writing by the key,
 //! what comes of a datagram written, the intents not fulfilled, the
-//! datagrams held through the shared connection, the layer's end and the
+//! datagrams named by their keys, the layer's end and the
 //! driver's panic.
 use alloc::sync::Arc;
 use core::{
@@ -41,13 +41,8 @@ type Publisher = RankedSendPublisher<TestTypes>;
 /// over the test strategy types, so that their methods know them.
 fn lent<E: SharedEvents>(
     queues: &mut QueuesOf<E>,
-) -> &mut impl DatagramQueues<
-    (),
-    TestTypes,
-    Handle = (),
-    Remains = OwnedDatagramQueuesRemains<Bytes>,
-    Received = Bytes,
-> {
+) -> &mut impl DatagramQueues<(), TestTypes, Remains = OwnedDatagramQueuesRemains<Bytes>, Received = Bytes>
+{
     queues
 }
 
@@ -106,7 +101,7 @@ fn send<E: SharedEvents>(
 }
 
 fn recv<E: SharedEvents>(queues: &mut QueuesOf<E>) -> Poll<Result<Bytes, LayerEndedError<()>>> {
-    lent(queues).poll_receive(&mut Context::from_waker(Waker::noop()))
+    lent(queues).poll_receive(&mut None, Waker::noop())
 }
 
 fn received<E: SharedEvents>(queues: &mut QueuesOf<E>) -> Vec<Bytes> {
@@ -165,19 +160,11 @@ fn seen(publisher: &mut Publisher) -> Vec<Seen> {
         .collect()
 }
 
-fn held(key: DatagramKey) -> DatagramTicketCredential {
-    DatagramTicketCredential::new(key)
-}
-
-fn state(
-    queues: &mut Queues,
-    publisher: &Publisher,
-    held: &DatagramTicketCredential,
-) -> DatagramState {
+fn state(queues: &mut Queues, publisher: &Publisher, held: DatagramKey) -> DatagramState {
     lent(queues).ticket_state::<_, _>(publisher, held)
 }
 
-fn settled(queues: &mut Queues, held: &DatagramTicketCredential) -> Poll<DatagramSettlement> {
+fn settled(queues: &mut Queues, held: DatagramKey) -> Poll<DatagramSettlement> {
     lent(queues).poll_ticket_settled(held, &mut Context::from_waker(Waker::noop()))
 }
 
@@ -254,9 +241,10 @@ fn what_was_received_is_read_before_the_layers_end() {
     let mut queues = receiving(DatagramQueueBounds::default());
     let wakes = Arc::new(CountingWake::default());
     let waker = Waker::from(Arc::clone(&wakes));
+    let mut registration = None;
     assert!(
         lent(&mut queues)
-            .poll_receive(&mut Context::from_waker(&waker))
+            .poll_receive(&mut registration, &waker)
             .is_pending()
     );
     lent(&mut queues).on_datagram_frame(EncryptionLevel::OneRtt, frame(b"kept"));
@@ -374,7 +362,6 @@ fn a_full_send_queue_that_drops_the_oldest_withdraws_it() {
             RecordedDatagram::Moved(5, DataLocation::Application, DataLocation::Transport),
         ]
     );
-    let first = &held(first);
     assert_eq!(
         lent(&mut queues).ticket_state::<_, _>(&publisher, first),
         DatagramState::Withdrawn(DatagramWithdrawCause::DroppedOldest)
@@ -413,10 +400,7 @@ fn a_datagram_is_written_by_its_key_once() {
             .collect::<Vec<_>>(),
         [DatagramSummary { key: last }]
     );
-    assert_eq!(
-        state(&mut queues, &publisher, &held(last)),
-        DatagramState::Sent
-    );
+    assert_eq!(state(&mut queues, &publisher, last), DatagramState::Sent);
     let (written, _) = supply::<NotLast>(&mut queues, &mut publisher, last, 100);
     assert!(written.bytes.is_empty(), "written once only");
     // it left the send queue at once, and its ticket went as written
@@ -427,10 +411,7 @@ fn a_datagram_is_written_by_its_key_once() {
     );
     let (written, _) = supply::<NotLast>(&mut queues, &mut publisher, more, 5);
     assert!(written.bytes.is_empty(), "it does not fit");
-    assert_eq!(
-        state(&mut queues, &publisher, &held(more)),
-        DatagramState::Waiting
-    );
+    assert_eq!(state(&mut queues, &publisher, more), DatagramState::Waiting);
     let (written, closed) = supply::<NotLast>(&mut queues, &mut publisher, more, 100);
     assert!(!closed);
     assert_eq!(written.bytes, [0x31, 0x04, b'm', b'o', b'r', b'e']);
@@ -445,7 +426,7 @@ fn a_datagram_withdrawn_or_not_there_is_not_written() {
     let gone = send(&mut queues, &mut publisher, b"gone").expect("taken");
     let _ = seen(&mut publisher);
     assert_eq!(
-        lent(&mut queues).withdraw_held::<_, _, _>(&mut publisher, &held(gone)),
+        lent(&mut queues).withdraw_held::<_, _, _>(&mut publisher, gone),
         WithdrawReport::Withdrawn
     );
     assert_eq!(seen(&mut publisher), [Seen::Withdrawn(0)]);
@@ -467,24 +448,24 @@ fn what_comes_of_a_datagram_written_settles_its_ticket() {
     let lost = send(&mut queues, &mut publisher, b"lost").expect("taken");
     for key in [acknowledged, lost] {
         supply::<NotLast>(&mut queues, &mut publisher, key, 100);
-        assert!(settled(&mut queues, &held(key)).is_pending());
+        assert!(settled(&mut queues, key).is_pending());
     }
     lent(&mut queues).on_frame_delivered(DatagramSummary { key: acknowledged });
     assert_eq!(
-        settled(&mut queues, &held(acknowledged)),
+        settled(&mut queues, acknowledged),
         Poll::Ready(DatagramSettlement::Acknowledged)
     );
     lent(&mut queues).on_frame_lost(DatagramSummary { key: lost });
     assert_eq!(
-        settled(&mut queues, &held(lost)),
+        settled(&mut queues, lost),
         Poll::Ready(DatagramSettlement::Lost)
     );
     lent(&mut queues).on_frame_delivered(DatagramSummary { key: lost });
     assert_eq!(
-        state(&mut queues, &publisher, &held(lost)),
+        state(&mut queues, &publisher, lost),
         DatagramState::Acknowledged
     );
-    lent(&mut queues).release_held(&held(acknowledged));
+    lent(&mut queues).release_held(acknowledged);
     lent(&mut queues).on_frame_lost(DatagramSummary { key: acknowledged });
     assert!(!queues.datagrams.contains_key(&acknowledged), "forgotten");
 }
@@ -496,7 +477,7 @@ fn a_released_datagram_is_sent_and_then_forgotten() {
     let mut publisher = Publisher::default();
     let mut queues = sending(1200, DatagramQueueBounds::default());
     let key = send(&mut queues, &mut publisher, b"let go").expect("taken");
-    lent(&mut queues).release_held(&held(key));
+    lent(&mut queues).release_held(key);
     let (written, _) = supply::<NotLast>(&mut queues, &mut publisher, key, 100);
     assert_eq!(written.bytes.len(), 8, "still sent");
     assert!(
@@ -507,20 +488,31 @@ fn a_released_datagram_is_sent_and_then_forgotten() {
     assert!(queues.datagrams.is_empty());
 }
 
-/// Once the credential came back, the queues know nothing of the datagram:
-/// an operation that names it reports it withdrawn as the layer ended
-/// (and is a broken invariant, which a debug build asserts).
+/// Once it was given back, the queues know nothing of the datagram: every
+/// operation that names it reads it as withdrawn as the layer ended.
 #[test]
-#[cfg_attr(debug_assertions, should_panic(expected = "is gone"))]
-fn a_held_datagram_whose_credential_came_back_is_not_known() {
+fn a_datagram_given_back_is_not_known_by_its_key_any_more() {
     let mut publisher = Publisher::default();
     let mut queues = sending(1200, DatagramQueueBounds::default());
     let key = send(&mut queues, &mut publisher, b"held").expect("taken");
-    lent(&mut queues).release_held(&held(key));
+    lent(&mut queues).release_held(key);
+    let _ = seen(&mut publisher);
     assert_eq!(
-        state(&mut queues, &publisher, &held(key)),
+        state(&mut queues, &publisher, key),
         DatagramState::Withdrawn(DatagramWithdrawCause::LayerEnded)
     );
+    assert_eq!(
+        settled(&mut queues, key),
+        Poll::Ready(DatagramSettlement::Withdrawn(
+            DatagramWithdrawCause::LayerEnded
+        ))
+    );
+    assert_eq!(
+        lent(&mut queues).withdraw_held::<_, _, _>(&mut publisher, key),
+        WithdrawReport::Withdrawn
+    );
+    lent(&mut queues).release_held(key);
+    assert_eq!(seen(&mut publisher), [], "it is still sent");
 }
 
 /// A datagram written before its holder withdraws it reports consumed.
@@ -532,7 +524,7 @@ fn withdrawing_reports_whether_the_datagram_was_written() {
     supply::<NotLast>(&mut queues, &mut publisher, key, 100);
     let _ = seen(&mut publisher);
     assert_eq!(
-        lent(&mut queues).withdraw_held::<_, _, _>(&mut publisher, &held(key)),
+        lent(&mut queues).withdraw_held::<_, _, _>(&mut publisher, key),
         WithdrawReport::Consumed
     );
     assert_eq!(seen(&mut publisher), [], "nothing to withdraw");
@@ -554,10 +546,7 @@ fn an_unfulfilled_datagram_is_published_again_at_once() {
         seen(&mut publisher),
         [Seen::Withdrawn(0), Seen::Published(1, key)]
     );
-    assert_eq!(
-        state(&mut queues, &publisher, &held(key)),
-        DatagramState::Waiting
-    );
+    assert_eq!(state(&mut queues, &publisher, key), DatagramState::Waiting);
     let (written, _) = supply::<NotLast>(&mut queues, &mut publisher, key, 100);
     assert_eq!(written.bytes.len(), 7);
     lent(&mut queues).on_intent_unfulfilled::<_, _>(&mut publisher, key, Unfulfilled::Ended);
@@ -625,7 +614,7 @@ fn a_datagram_too_large_for_every_active_link_path_waits_as_too_large() {
             &AnyActiveLinkPath,
         )
         .expect("within the peer's limit");
-    let held = &held(key);
+    let held = key;
     plan_once(&mut first, &mut core, &mut publisher);
     assert_eq!(
         state(&mut queues, &publisher, held),
@@ -667,13 +656,13 @@ fn the_layers_end_withdraws_what_waits_and_leaves_what_the_tickets_read() {
         supply::<NotLast>(&mut queues, &mut publisher, key, 100);
     }
     lent(&mut queues).on_frame_delivered(DatagramSummary { key: acknowledged });
-    lent(&mut queues).release_held(&held(released));
+    lent(&mut queues).release_held(released);
     let wakes = Arc::new(CountingWake::default());
     let waker = Waker::from(Arc::clone(&wakes));
     let mut cx = Context::from_waker(&waker);
     assert!(
         lent(&mut queues)
-            .poll_ticket_settled(&held(waiting), &mut cx)
+            .poll_ticket_settled(waiting, &mut cx)
             .is_pending()
     );
     let _ = seen(&mut publisher);
@@ -729,7 +718,7 @@ fn the_drivers_panic_ends_the_waits_and_withdraws_nothing() {
     for key in [waiting, sent] {
         assert!(
             lent(&mut queues)
-                .poll_ticket_settled(&held(key), &mut cx)
+                .poll_ticket_settled(key, &mut cx)
                 .is_pending()
         );
     }
@@ -743,17 +732,14 @@ fn the_drivers_panic_ends_the_waits_and_withdraws_nothing() {
         Err(SendDatagramError::LayerEnded { .. })
     ));
     assert_eq!(
-        settled(&mut queues, &held(waiting)),
+        settled(&mut queues, waiting),
         Poll::Ready(DatagramSettlement::Withdrawn(
             DatagramWithdrawCause::LayerEnded
         ))
     );
+    assert_eq!(state(&mut queues, &publisher, sent), DatagramState::Lost);
     assert_eq!(
-        state(&mut queues, &publisher, &held(sent)),
-        DatagramState::Lost
-    );
-    assert_eq!(
-        lent(&mut queues).withdraw_held::<_, _, _>(&mut publisher, &held(waiting)),
+        lent(&mut queues).withdraw_held::<_, _, _>(&mut publisher, waiting),
         WithdrawReport::Withdrawn
     );
     assert_eq!(
@@ -810,7 +796,7 @@ fn a_panic_during_layer_end_wakes_the_remaining_tickets() {
     let waker = Waker::from(Arc::clone(&wakes));
     assert!(
         lent(&mut queues)
-            .poll_ticket_settled(&held(waiting), &mut Context::from_waker(&waker))
+            .poll_ticket_settled(waiting, &mut Context::from_waker(&waker))
             .is_pending()
     );
 
@@ -823,7 +809,7 @@ fn a_panic_during_layer_end_wakes_the_remaining_tickets() {
         Some("the strategy panics while withdrawing")
     );
     let withdrawn = DatagramSettlement::Withdrawn(DatagramWithdrawCause::LayerEnded);
-    assert_eq!(settled(&mut queues, &held(first)), Poll::Ready(withdrawn));
+    assert_eq!(settled(&mut queues, first), Poll::Ready(withdrawn));
     assert_eq!(wakes.count(), 0, "the second ticket was not reached");
 
     lent(&mut queues).driver_panicked(idle());
@@ -833,7 +819,7 @@ fn a_panic_during_layer_end_wakes_the_remaining_tickets() {
         recv(&mut queues),
         Poll::Ready(Err(error)) if *error.end() == LayerEnd::ZeroRttRejected
     ));
-    assert_eq!(settled(&mut queues, &held(waiting)), Poll::Ready(withdrawn));
+    assert_eq!(settled(&mut queues, waiting), Poll::Ready(withdrawn));
     let remains = lent(&mut queues).remains();
     assert_eq!(remains.ticket_settlement(waiting), Some(withdrawn));
     assert_eq!(
@@ -862,7 +848,7 @@ fn a_waker_that_panics_finds_the_settlement_told_outside_the_queues() {
     let waker = Waker::from(Arc::new(PanickingWake));
     assert!(
         lent(&mut queues)
-            .poll_ticket_settled(&held(sent), &mut Context::from_waker(&waker))
+            .poll_ticket_settled(sent, &mut Context::from_waker(&waker))
             .is_pending()
     );
 
@@ -886,4 +872,5 @@ fn the_queues_are_send() {
 }
 
 mod destination;
+mod ends;
 mod released;

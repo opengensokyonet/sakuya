@@ -19,8 +19,8 @@ use sakuya_wire_datagram::MaxDatagramFrameSize;
 use sakuya_wire_v1::frame::write::InFlightClass;
 
 use super::{
-    Arc, ByOwner, DatagramAccess, DatagramQueues, EncryptionLevel, In, Inbox, Notifications, State, Tickets,
-    Urgency, lock,
+    Arc, ByOwner, DatagramAccess, DatagramQueues, EncryptionLevel, In, Inbox, Notifications, State,
+    Tickets, Urgency, lock,
 };
 use crate::{
     DatagramEventSink, DatagramLayerRemains, DatagramQueuesFacts,
@@ -172,10 +172,14 @@ fn end_without_withdrawal(panic: bool) {
         calls: AtomicUsize::new(0),
     });
     let waker = Waker::from(Arc::clone(&wake));
-    let mut cx = Context::from_waker(&waker);
+    let mut registration = None;
     assert!(
-        <Queues as DatagramQueues<(), TestTypes>>::poll_receive(queues(&mut owner), &mut cx)
-            .is_pending()
+        <Queues as DatagramQueues<(), TestTypes>>::poll_receive(
+            queues(&mut owner),
+            &mut registration,
+            &waker
+        )
+        .is_pending()
     );
     <Recorder as Control<(), TestTypes, ByOwner>>::layer_ended::<Index, _>(
         &mut recorder,
@@ -208,7 +212,7 @@ fn end_without_withdrawal(panic: bool) {
     assert_eq!(wake.calls.load(Ordering::Relaxed), 1);
     assert!(publisher.take_changes().is_empty());
     assert!(matches!(
-        <Queues as DatagramQueues<(), TestTypes>>::poll_receive(queues, &mut cx),
+        <Queues as DatagramQueues<(), TestTypes>>::poll_receive(queues, &mut None, &waker),
         Poll::Ready(Err(error)) if *error.end() == idle()
     ));
 }

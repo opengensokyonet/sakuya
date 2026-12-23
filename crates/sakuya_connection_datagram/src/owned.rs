@@ -1,15 +1,16 @@
 //! The default queues of the established layer: both bounded queues held
-//! directly by the queues, which are lent to whoever acts on them, and
-//! reached only through the shared connection ([`OwnedDatagramQueues`]).
+//! directly by the queues, which are lent to whoever acts on them
+//! ([`OwnedDatagramQueues`]), and the application's handles, which keep the
+//! entry to the layer and borrow the connection for each operation
+//! ([`LentDatagramSend`], [`LentDatagramReader`], [`LentDatagramTicket`]).
 //!
 //! The queues keep what [`LockedDatagramQueues`](super::locked::LockedDatagramQueues)
 //! keeps under its lock, who waits for a datagram, the datagrams sent and
 //! the end of the layer, as plain values:
 //! whoever acts on them has them to themselves, the driver's side with a
 //! frame received, a supply, an acknowledgment or a loss, the
-//! application's with an operation of the capability through the shared
-//! connection ([`shared`](super::shared)). Each of them is lent the send
-//! strategy's publisher, publishes every intent through it
+//! application's with an operation of a handle. Each of them is lent the
+//! send strategy's publisher, publishes every intent through it
 //! ([`PlacedPublisher`]), and the queues keep its key tickets
 //! ([`PublishedTicketOf`]); whoever lent the publisher hands on what
 //! changed there.
@@ -26,8 +27,8 @@
 //!   ([`DatagramKey`]): its payload, its parameters and destination, the
 //!   strategy's ticket while it waits, where it stands, and whether its
 //!   ticket is held. The send queue's bounds are counted over the datagrams
-//!   that wait. A record held by a ticket stays until the ticket's
-//!   credential comes back; one not held goes once the datagram ended, or,
+//!   that wait. A record held by a ticket stays until the ticket gives it
+//!   back; one not held goes once the datagram ended, or,
 //!   written into a packet, once the packet was acknowledged or lost.
 //! - **The end of the layer.** What was received is still read; then every
 //!   read and send reports the end. The datagrams that wait are withdrawn
@@ -41,10 +42,13 @@
 //!   withdrawn as the layer ended, one in flight as lost. Nothing is
 //!   withdrawn and the strategy's tickets are left alone.
 
+mod ends;
 #[cfg(test)]
 mod tests;
 
-use alloc::{collections::BTreeMap, vec::Vec};
+pub use ends::{LentDatagramReader, LentDatagramSend, LentDatagramTicket};
+
+use alloc::collections::BTreeMap;
 use core::{
     fmt,
     marker::PhantomData,
@@ -59,6 +63,7 @@ use sakuya_stream_v1::{
         destination::{AnyActiveLinkPath, DestinationFallback, SendDestination, Unfulfilled},
         urgency::Urgency,
     },
+    waker_registration::{WakerRegistration, WakerRegistry},
 };
 use sakuya_wire_datagram::{DatagramFrame, MaxDatagramFrameSize};
 use sakuya_wire_v1::encryption_level::EncryptionLevel;
@@ -71,8 +76,8 @@ use super::{
     remains::SharedRemains,
     send::{
         DatagramIntent, DatagramKey, DatagramSettlement, DatagramState, DatagramSummary,
-        DatagramTicketCredential, DatagramWithdrawCause, ProgressState, WithdrawReport, Withdrawal,
-        held_datagram_gone, settlement_after_end, withdraw_report_after_end, write_datagram,
+        DatagramWithdrawCause, GONE, ProgressState, SettledWakes, WithdrawReport, Withdrawal,
+        settlement_after_end, withdraw_report_after_end, write_datagram,
     },
 };
 use sakuya_connection::{
@@ -82,7 +87,7 @@ use sakuya_connection::{
         SendIntent,
     },
     v1::{
-        application_handles::connection::{keep_waker, wake_all},
+        application_handles::layer_call::LayerLender,
         events::{DataLocation, NoEvents, SharedEvents},
         send_planning::{
             ComponentIntake, ComponentPublishing, HostSendStrategyTypes, PublishedTicketOf,
@@ -103,7 +108,7 @@ pub struct OwnedDatagramQueuesConfig {
 }
 
 /// The default queues of the established layer: both queues held directly,
-/// reached only through the shared connection; see the [module
+/// reached only by borrowing the connection; see the [module
 /// documentation](self).
 ///
 /// `Lc` is this endpoint's reason for closing, `K` the ticket of a
@@ -128,7 +133,7 @@ pub struct OwnedDatagramQueues<Lc, K, S: DatagramSide, E = NoEvents, D = AnyActi
     /// dropped, and what each held ticket reads once the layer ended.
     left: SharedRemains<DatagramState>,
     /// Who waits for a datagram received.
-    receivers: Vec<Waker>,
+    receivers: WakerRegistry,
     /// One record for each datagram sent that is still kept, by its key.
     datagrams: BTreeMap<DatagramKey, OwnedDatagram<K, D>>,
     /// How many of them wait to be sent, and their bytes of payload.
@@ -164,8 +169,7 @@ struct OwnedDatagram<K, D> {
     /// The strategy's ticket of its intent, while it waits.
     ticket: Option<K>,
     progress: ProgressState,
-    /// Whether its ticket is held through the shared connection, until the
-    /// ticket's credential comes back.
+    /// Whether a ticket that names it by its key holds it.
     held: bool,
 }
 
@@ -176,16 +180,16 @@ impl<K, D> OwnedDatagram<K, D> {
     }
 
     /// What its ticket reads once the layer ended goes into `left`, if a
-    /// ticket holds it; then who waits for it to be settled is woken, if it
-    /// moved. Called after every change of its progress: a waker that panics
-    /// finds both told.
-    fn leave(&mut self, key: DatagramKey, left: &SharedRemains<DatagramState>) {
+    /// ticket holds it. Then who waits for it to be settled is taken out, if
+    /// it moved: dropping what comes back wakes them. Called after every
+    /// change of its progress: a waker that panics finds both told.
+    fn leave(&mut self, key: DatagramKey, left: &SharedRemains<DatagramState>) -> SettledWakes {
         if self.held
             && let Some(state) = self.progress.state(true)
         {
             left.keep_ticket(key, state);
         }
-        self.progress.wake_if_moved();
+        self.progress.take_waiters_if_moved()
     }
 
     /// Whether the queues forget it: no ticket holds it, and nothing more
@@ -247,8 +251,7 @@ impl<K, D> OwnedDatagram<K, D> {
 /// (`OwnedDatagramQueuesRemains`), shared with them from the start: the
 /// datagrams received that the application has not read, of the side's type
 /// `R`, how many were dropped because the receive queue was full, and what
-/// each ticket held through the shared connection reads, by its datagram's
-/// key.
+/// each ticket that names its datagram by the key reads.
 pub struct OwnedDatagramQueuesRemains<R> {
     left: SharedRemains<DatagramState>,
     /// Makes what the application reads of a datagram received
@@ -309,7 +312,7 @@ impl super::DatagramQueuesFamily for OwnedDatagramQueuesFamily {
         Self: ComponentPublishing<I, DatagramIntent<Urgency>>;
 }
 
-/// The queues are held only through the shared connection: they publish
+/// The queues are reached only by borrowing the connection: they publish
 /// through the strategy's publisher they are lent, and keep that
 /// publisher's tickets, for any strategy types.
 impl<I> ComponentPublishing<I, DatagramIntent<Urgency>> for OwnedDatagramQueuesFamily
@@ -363,7 +366,7 @@ where
             config,
             side: PhantomData,
             events,
-            receivers: Vec::new(),
+            receivers: WakerRegistry::default(),
             datagrams: BTreeMap::new(),
             waiting: 0,
             waiting_bytes: 0,
@@ -414,11 +417,15 @@ where
         }
     }
 
-    /// The record of the held datagram of `held`; `None` once its
-    /// credential came back.
-    fn held(&self, held: &DatagramTicketCredential) -> Option<&OwnedDatagram<K, D>> {
+    /// The record of the datagram of `key`, while a ticket holds it.
+    fn held(&self, key: DatagramKey) -> Option<&OwnedDatagram<K, D>> {
+        self.datagrams.get(&key).filter(|datagram| datagram.held)
+    }
+
+    /// As [`held`](Self::held), to change it.
+    fn held_mut(&mut self, key: DatagramKey) -> Option<&mut OwnedDatagram<K, D>> {
         self.datagrams
-            .get(&held.key())
+            .get_mut(&key)
             .filter(|datagram| datagram.held)
     }
 
@@ -444,14 +451,20 @@ where
                 }
             }
         }
-        wake_all(&mut self.receivers);
+        self.receivers.wake_all();
     }
 
-    /// The next datagram received, or the layer's end once none is left.
+    /// The next datagram received, or the layer's end once none is left;
+    /// `Pending` with `waker` kept in `registration`, which is empty before.
     fn poll_receive_now(
         &mut self,
-        cx: &mut Context<'_>,
+        registration: &mut Option<WakerRegistration>,
+        waker: &Waker,
     ) -> Poll<Result<S::Received, LayerEndedError<Lc>>> {
+        debug_assert!(
+            registration.is_none(),
+            "an earlier wait is dropped once nothing is borrowed"
+        );
         if let Some(datagram) = self.left.pop_received(S::received) {
             if let Some(events) = self.events() {
                 let len = datagram.remaining();
@@ -468,7 +481,7 @@ where
                 Poll::Ready(Err(LayerEndedError::new(end.clone())))
             }
             Phase::Running => {
-                keep_waker(&mut self.receivers, cx.waker());
+                *registration = Some(self.receivers.register(waker));
                 Poll::Pending
             }
         }
@@ -478,7 +491,8 @@ where
 
     /// Take `payload` into the send queue, publishing its intent through
     /// `publish` with `parameters` to `destination`: its key. A ticket holds
-    /// it from the start if `held` says so.
+    /// it from the start if `held` says so. Who waited for one dropped to
+    /// make room goes to `wakes`.
     fn send_through<H>(
         &mut self,
         publish: &mut H,
@@ -486,6 +500,7 @@ where
         parameters: Urgency,
         destination: D,
         held: bool,
+        wakes: &mut SettledWakes,
     ) -> Result<DatagramKey, SendDatagramError<Lc>>
     where
         D: SendDestination<Current = D>,
@@ -525,7 +540,7 @@ where
                 Withdrawal::Cause(DatagramWithdrawCause::DroppedOldest),
                 publish,
             );
-            oldest.leave(key, &self.left);
+            wakes.append(oldest.leave(key, &self.left));
             let dropped = oldest.payload.len();
             self.dropped(dropped, DatagramDropped::SendQueueFull);
             self.left_waiting(key);
@@ -544,7 +559,8 @@ where
             progress: ProgressState::new(),
             held,
         };
-        datagram.leave(key, &self.left);
+        // no one waits for it yet
+        drop(datagram.leave(key, &self.left));
         self.datagrams.insert(key, datagram);
         self.waiting += 1;
         self.waiting_bytes += len;
@@ -587,7 +603,7 @@ where
             if let Some(ticket) = datagram.ticket.take() {
                 publish.release_written(ticket);
             }
-            datagram.leave(key, &self.left);
+            drop(datagram.leave(key, &self.left));
             self.left_waiting(key);
         }
         supplied
@@ -600,7 +616,7 @@ where
             return;
         };
         datagram.progress.settle(delivered);
-        datagram.leave(key, &self.left);
+        drop(datagram.leave(key, &self.left));
         self.forget_if_done(key);
     }
 
@@ -620,81 +636,73 @@ where
         };
         let waited = datagram.progress.is_waiting();
         if !datagram.unfulfilled(key, cause, publish) && waited {
-            datagram.leave(key, &self.left);
+            drop(datagram.leave(key, &self.left));
             self.left_waiting(key);
         }
     }
 
-    // ---- the holders through the shared connection ----
+    // ---- the holders that name a datagram by its key ----
 
-    /// Where the datagram of `held` stands; one that waits is too large for
-    /// now when `too_large` says so of its ticket.
-    fn held_state(
-        &self,
-        held: &DatagramTicketCredential,
-        too_large: impl FnOnce(&K) -> bool,
-    ) -> DatagramState {
-        let gone = || DatagramState::Withdrawn(held_datagram_gone(held.key()));
-        let Some(datagram) = self.held(held) else {
-            return gone();
+    /// Where the datagram of `key` stands for its holder; one that waits is
+    /// too large for now when `too_large` says so of its ticket.
+    fn held_state(&self, key: DatagramKey, too_large: impl FnOnce(&K) -> bool) -> DatagramState {
+        let Some(datagram) = self.held(key) else {
+            return DatagramState::Withdrawn(GONE);
         };
-        // invariant: a holder withdraws only as it hands its credential back
         match datagram.progress.state(self.panicked()) {
             Some(DatagramState::Waiting) if datagram.ticket.as_ref().is_some_and(too_large) => {
                 DatagramState::WaitingTooLarge
             }
             Some(state) => state,
-            None => gone(),
+            // invariant: a holder withdraws only as it gives the datagram
+            // back
+            None => DatagramState::Withdrawn(GONE),
         }
     }
 
-    /// The settlement of the datagram of `held`, or `Pending` with the
-    /// waker of `cx` kept.
+    /// The settlement of the datagram of `key`, or `Pending` with `waker`
+    /// kept in `registration`, which is empty before.
     fn poll_held_settled(
         &mut self,
-        held: &DatagramTicketCredential,
-        cx: &mut Context<'_>,
+        key: DatagramKey,
+        registration: &mut Option<WakerRegistration>,
+        waker: &Waker,
     ) -> Poll<DatagramSettlement> {
         let panicked = self.panicked();
-        match self
-            .datagrams
-            .get_mut(&held.key())
-            .filter(|datagram| datagram.held)
-        {
-            Some(datagram) => datagram.progress.poll_settled(cx, panicked),
-            None => Poll::Ready(DatagramSettlement::Withdrawn(held_datagram_gone(
-                held.key(),
-            ))),
+        match self.held_mut(key) {
+            Some(datagram) => datagram
+                .progress
+                .poll_settled(registration, waker, panicked),
+            None => Poll::Ready(DatagramSettlement::Withdrawn(GONE)),
         }
     }
 
-    /// The holder of `held` hands its credential back and withdraws the
-    /// datagram through `publish`: what withdrawing reports. Once the
-    /// driver panicked, only what that would report, with nothing
-    /// withdrawn.
+    /// The holder of the datagram of `key` gives it back and withdraws it
+    /// through `publish`: what withdrawing reports. Once the driver panicked,
+    /// only what that would report, with nothing withdrawn. Who waited for it
+    /// goes to `wakes`.
     fn withdraw_held_through<H>(
         &mut self,
         publish: &mut H,
-        held: &DatagramTicketCredential,
+        key: DatagramKey,
+        wakes: &mut SettledWakes,
     ) -> WithdrawReport
     where
         H: IntentPublisher<DatagramIntent<Urgency>, D, Ticket = K>,
     {
-        let key = held.key();
         let panicked = self.panicked();
         let Some(datagram) = self
             .datagrams
             .get_mut(&key)
             .filter(|datagram| datagram.held)
         else {
-            held_datagram_gone(key);
             return WithdrawReport::Withdrawn;
         };
         datagram.held = false;
         self.left.take_ticket(key);
         let report = datagram.progress.withdraw_report();
         if !panicked && datagram.withdraw(Withdrawal::Holder, publish) {
-            datagram.leave(key, &self.left);
+            wakes.append(datagram.leave(key, &self.left));
             self.left_waiting(key);
         } else {
             self.forget_if_done(key);
@@ -702,23 +710,13 @@ where
         report
     }
 
-    /// The holder of `held` hands its credential back without withdrawing
-    /// the datagram.
-    fn release_held_now(&mut self, held: &DatagramTicketCredential) {
-        let key = held.key();
-        match self
-            .datagrams
-            .get_mut(&key)
-            .filter(|datagram| datagram.held)
-        {
-            Some(datagram) => {
-                datagram.held = false;
-                self.left.take_ticket(key);
-                self.forget_if_done(key);
-            }
-            None => {
-                held_datagram_gone(key);
-            }
+    /// The holder of the datagram of `key` gives it back without withdrawing
+    /// it.
+    fn release_held_now(&mut self, key: DatagramKey) {
+        if let Some(datagram) = self.held_mut(key) {
+            datagram.held = false;
+            self.left.take_ticket(key);
+            self.forget_if_done(key);
         }
     }
 
@@ -744,7 +742,7 @@ where
             return;
         }
         self.phase = Phase::Ended(end);
-        wake_all(&mut self.receivers);
+        self.receivers.wake_all();
         for (&key, datagram) in &mut self.datagrams {
             datagram.withdraw(
                 Withdrawal::Cause(DatagramWithdrawCause::LayerEnded),
@@ -752,7 +750,7 @@ where
             );
             // nothing settles a packet in flight after the layer's end
             datagram.progress.settle(false);
-            datagram.leave(key, &self.left);
+            drop(datagram.leave(key, &self.left));
         }
         self.waiting = 0;
         self.waiting_bytes = 0;
@@ -768,7 +766,7 @@ where
             Phase::Panicked(_) => return,
         };
         self.phase = Phase::Panicked(end);
-        wake_all(&mut self.receivers);
+        self.receivers.wake_all();
         for datagram in self.datagrams.values_mut() {
             datagram.progress.wake_waiters();
         }
@@ -816,8 +814,9 @@ where
     E: SharedEvents,
 {
     type Config = OwnedDatagramQueuesConfig;
-    /// Nothing of them is held apart from the connection.
-    type Handle = ();
+    type Send<A: LayerLender<Set = Self, CloseCause = Lc>> = LentDatagramSend<A>;
+    type Reader<A: LayerLender<Set = Self, CloseCause = Lc>> = LentDatagramReader<A, S>;
+    type Ticket<A: LayerLender<Set = Self, CloseCause = Lc>> = LentDatagramTicket<A>;
     type Events = E;
     type Remains = OwnedDatagramQueuesRemains<S::Received>;
     type Intake = ();
@@ -832,7 +831,39 @@ where
         Self::made(facts, config, events)
     }
 
-    fn handle(&self) {}
+    fn datagram_send<A>(&self, lender: &A) -> LentDatagramSend<A>
+    where
+        A: LayerLender<Set = Self, CloseCause = Lc>,
+    {
+        LentDatagramSend::new(lender.clone())
+    }
+
+    /// The entry tells of the end.
+    fn datagram_send_after_end<A>(lender: &A, _: LayerEnd<Lc>) -> LentDatagramSend<A>
+    where
+        A: LayerLender<Set = Self, CloseCause = Lc>,
+    {
+        LentDatagramSend::new(lender.clone())
+    }
+
+    fn datagram_reader<A>(&self, lender: &A) -> LentDatagramReader<A, S>
+    where
+        A: LayerLender<Set = Self, CloseCause = Lc>,
+    {
+        LentDatagramReader::new(lender.clone(), Some(self.left.clone()))
+    }
+
+    /// The entry tells of the end.
+    fn datagram_reader_after_end<A>(
+        lender: &A,
+        left: Option<&Self::Remains>,
+        _: LayerEnd<Lc>,
+    ) -> LentDatagramReader<A, S>
+    where
+        A: LayerLender<Set = Self, CloseCause = Lc>,
+    {
+        LentDatagramReader::new(lender.clone(), left.map(|left| left.left.clone()))
+    }
 
     fn on_datagram_frame(&mut self, level: EncryptionLevel, frame: DatagramFrame<&[u8]>) {
         self.receive(level, frame);
@@ -912,6 +943,7 @@ where
             *parameters,
             destination.clone(),
             true,
+            &mut SettledWakes::default(),
         )
     }
 
@@ -933,15 +965,17 @@ where
             *parameters,
             destination.clone(),
             false,
+            &mut SettledWakes::default(),
         )
         .map(|_| ())
     }
 
     fn poll_receive(
         &mut self,
-        cx: &mut Context<'_>,
+        registration: &mut Option<WakerRegistration>,
+        waker: &Waker,
     ) -> Poll<Result<S::Received, LayerEndedError<Lc>>> {
-        self.poll_receive_now(cx)
+        self.poll_receive_now(registration, waker)
     }
 
     fn limits(&self) -> DatagramFrameLimits {
@@ -954,38 +988,46 @@ where
 
     /// The publisher tells whether the datagram's key ticket waits as too
     /// large.
-    fn ticket_state<Kp, Pub>(&self, publish: &Pub, held: &DatagramTicketCredential) -> DatagramState
+    fn ticket_state<Kp, Pub>(&self, publish: &Pub, key: DatagramKey) -> DatagramState
     where
         StrategyPublisherOf<I>:
             PublishOutcome<DatagramIntent<Urgency>, StrategyDestinationOf<I>, Outcome = Kp>,
         Pub: PublishOutcome<DatagramIntent<Urgency>, StrategyDestinationOf<I>, Outcome = Kp>
             + IntentTicketChanges<Kp>,
     {
-        self.held_state(held, |ticket| publish.waits_too_large(ticket))
+        self.held_state(key, |ticket| publish.waits_too_large(ticket))
     }
 
     fn poll_ticket_settled(
         &mut self,
-        held: &DatagramTicketCredential,
+        key: DatagramKey,
         cx: &mut Context<'_>,
     ) -> Poll<DatagramSettlement> {
-        self.poll_held_settled(held, cx)
+        let panicked = self.panicked();
+        match self.held_mut(key) {
+            Some(datagram) => {
+                let (settled, earlier) = datagram.progress.poll_settled_alone(cx.waker(), panicked);
+                drop(earlier);
+                settled
+            }
+            None => Poll::Ready(DatagramSettlement::Withdrawn(GONE)),
+        }
     }
 
-    fn withdraw_held<Ij, Kp, Pub>(
-        &mut self,
-        publish: &mut Pub,
-        held: &DatagramTicketCredential,
-    ) -> WithdrawReport
+    fn withdraw_held<Ij, Kp, Pub>(&mut self, publish: &mut Pub, key: DatagramKey) -> WithdrawReport
     where
         StrategyPublisherOf<I>:
             PublishOutcome<DatagramIntent<Urgency>, StrategyDestinationOf<I>, Outcome = Kp>,
         Pub: StrategyPublisherForTicket<DatagramIntent<Urgency>, Ij, Kp, StrategyDestinationOf<I>>,
     {
-        self.withdraw_held_through(&mut placed::<_, Ij>(publish), held)
+        self.withdraw_held_through(
+            &mut placed::<_, Ij>(publish),
+            key,
+            &mut SettledWakes::default(),
+        )
     }
 
-    fn release_held(&mut self, held: &DatagramTicketCredential) {
-        self.release_held_now(held);
+    fn release_held(&mut self, key: DatagramKey) {
+        self.release_held_now(key);
     }
 }

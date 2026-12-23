@@ -30,7 +30,7 @@ use super::{
     server, server_engine, tls_clock, v1,
 };
 use datagram::{
-    application::Datagrams,
+    application::{DatagramReader, Datagrams},
     send::{DatagramSettlement, DatagramState, DatagramWithdrawCause},
 };
 
@@ -131,7 +131,7 @@ fn a_datagram_sent_through_the_handle_goes_out_and_is_acknowledged() {
         );
 
         two_unread_at_server(server);
-        let Poll::Ready(Ok(first)) = poll_now(layer.recv_datagram()) else {
+        let Poll::Ready(Ok(first)) = poll_now(layer.datagram_reader().recv()) else {
             panic!("the server received the client's datagram");
         };
         assert_eq!(first.into_bytes().as_ref(), b"first");
@@ -165,12 +165,12 @@ fn what_the_queues_left_is_read_after_the_connection_closed() {
 
         // Read for the first time once the tree ended.
         for expected in [b"first".as_slice(), b"second"] {
-            let Poll::Ready(Ok(datagram)) = poll_now(layer.recv_datagram()) else {
+            let Poll::Ready(Ok(datagram)) = poll_now(layer.datagram_reader().recv()) else {
                 panic!("what was not read is read after the end");
             };
             assert_eq!(datagram.into_bytes().as_ref(), expected);
         }
-        let Poll::Ready(Err(end)) = poll_now(layer.recv_datagram()) else {
+        let Poll::Ready(Err(end)) = poll_now(layer.datagram_reader().recv()) else {
             panic!("then the end is reported");
         };
         assert!(matches!(
@@ -209,12 +209,12 @@ fn what_the_queues_left_is_read_after_a_panic() {
         assert!(server.poll_ended());
 
         for expected in [b"first".as_slice(), b"second"] {
-            let Poll::Ready(Ok(datagram)) = poll_now(layer.recv_datagram()) else {
+            let Poll::Ready(Ok(datagram)) = poll_now(layer.datagram_reader().recv()) else {
                 panic!("what was not read is read after the panic");
             };
             assert_eq!(datagram.into_bytes().as_ref(), expected);
         }
-        let Poll::Ready(Err(end)) = poll_now(layer.recv_datagram()) else {
+        let Poll::Ready(Err(end)) = poll_now(layer.datagram_reader().recv()) else {
             panic!("then the end is reported");
         };
         assert!(matches!(
@@ -248,7 +248,8 @@ fn assert_pending_datagram_waits_end(
         let recv_waker = common::Outer::new();
         let settled_waker = common::Outer::new();
         let closed_waker = common::Outer::new();
-        let mut recv = pin!(layer.recv_datagram());
+        let reader = layer.datagram_reader();
+        let mut recv = pin!(reader.recv());
         let mut settled = pin!(ticket.settled());
         let mut closed = pin!(handle.closed());
         assert!(recv_waker.poll(&mut recv).is_pending());

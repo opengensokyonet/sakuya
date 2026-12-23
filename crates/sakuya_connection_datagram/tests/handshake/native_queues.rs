@@ -1,8 +1,5 @@
 //! Exercise DATAGRAM queues through an actual Established node.
-use std::{
-    future::poll_fn,
-    task::{Context, Waker},
-};
+use std::{future::poll_fn, task::Waker};
 
 use datagram::{DatagramQueues, driver::test_queue_constructions};
 use nitori_driver::{
@@ -113,14 +110,22 @@ fn the_native_datagram_queues_follow_peer_parameters_and_layer_rebuild() {
 
     assert_eq!(test_queue_constructions(), before);
     let receiver = Outer::new();
+    let mut registration = None;
     let mut wait = poll_fn(|cx| {
-        driver
+        let earlier = registration.take();
+        let polled = driver
             .operate(&layer, |view| {
                 let queues = ViewField::<NativeQueues>::into_field(view);
-                DatagramQueues::<Cause, QueueTypes>::poll_receive(queues.test_queues_mut(), cx)
+                DatagramQueues::<Cause, QueueTypes>::poll_receive(
+                    queues.test_queues_mut(),
+                    &mut registration,
+                    cx.waker(),
+                )
             })
             .unwrap()
-            .expect("the original queues exist")
+            .expect("the original queues exist");
+        drop(earlier);
+        polled
     });
     assert!(receiver.poll(&mut wait).is_pending());
     assert!(receiver.poll(&mut wait).is_pending());
@@ -139,7 +144,8 @@ fn the_native_datagram_queues_follow_peer_parameters_and_layer_rebuild() {
             let queues = ViewField::<NativeQueues>::into_field(view);
             DatagramQueues::<Cause, QueueTypes>::poll_receive(
                 queues.test_queues_mut(),
-                &mut Context::from_waker(Waker::noop()),
+                &mut None,
+                Waker::noop(),
             )
         })
         .unwrap()

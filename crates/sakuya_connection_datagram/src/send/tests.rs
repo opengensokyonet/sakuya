@@ -1,4 +1,4 @@
-use core::{cell::RefCell, future::Future, pin::pin};
+use core::{cell::RefCell, future::Future, pin::pin, task::Context};
 use sakuya_wire_v1::frame::write::FlightClass;
 use std::rc::Rc;
 
@@ -537,4 +537,49 @@ fn an_unfulfilled_datagram_falls_back_as_its_destination_says() {
         ))
     );
     assert_eq!(ticket.withdraw(), WithdrawReport::Withdrawn);
+}
+
+/// The clones of a ticket hold one datagram, whatever counts them: letting one
+/// go, also by releasing it, leaves the others, and the last one dropped
+/// withdraws; the last one released does not.
+#[test]
+fn the_last_holder_of_a_shared_ticket_decides() {
+    fn check<R>()
+    where
+        DatagramTicket<RecordingTicket, AnyActiveLinkPath, Urgency>: IntoShared<R>,
+        <DatagramTicket<RecordingTicket, AnyActiveLinkPath, Urgency> as IntoShared<R>>::Shared:
+            Clone + IsExclusive + Release,
+    {
+        for released in [false, true] {
+            let (ticket, _cell, strategy) = ticket_of(b"shared");
+            assert!(ticket.is_exclusive());
+            let ticket = IntoShared::<R>::into_shared(ticket);
+            let (second, last) = (ticket.clone(), ticket.clone());
+            assert!(!last.is_exclusive());
+            ticket.release_one();
+            drop(second);
+            assert!(last.is_exclusive());
+            assert!(!*lock(&strategy), "one still holds it");
+            if released {
+                last.release_one();
+            } else {
+                drop(last);
+            }
+            assert_eq!(*lock(&strategy), !released);
+        }
+    }
+
+    trait Release {
+        fn release_one(self);
+    }
+
+    impl<C: TicketHolder> Release for DatagramTicket<RecordingTicket, AnyActiveLinkPath, Urgency, C> {
+        fn release_one(self) {
+            self.release();
+        }
+    }
+
+    check::<LocalShare>();
+    check::<SendShare>();
+    check::<SyncShare>();
 }

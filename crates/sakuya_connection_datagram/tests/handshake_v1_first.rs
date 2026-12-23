@@ -6,6 +6,8 @@ include!("handshake/pair.rs");
 use datagram::owned::{OwnedDatagramQueuesConfig, OwnedDatagramQueuesFamily};
 type QueueConfig = OwnedDatagramQueuesConfig;
 type QueueFamily = OwnedDatagramQueuesFamily;
+/// A handle of the queues in the connection borrows it for each operation.
+const BORROWS_FOR_AN_OPERATION: usize = 1;
 type ClientStrategy<I> = panic_planner::PanicStrategy<I>;
 
 pair!([v1::Part, datagram::Part]; |v1, datagram| list![v1, datagram]; ordinary);
@@ -20,6 +22,8 @@ mod hooked;
 mod panic_planner;
 #[path = "handshake/payload_size.rs"]
 mod payload_size;
+#[path = "handshake/readers.rs"]
+mod readers;
 #[path = "handshake/send_and_release.rs"]
 mod send_and_release;
 #[path = "handshake/unread.rs"]

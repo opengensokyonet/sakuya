@@ -13,7 +13,9 @@ use sakuya_connection::{
 };
 use sakuya_connection_datagram::{
     DatagramConnectionArgs,
-    application::{DatagramPayloadSize, Datagrams, DroppedDatagrams, WatchDatagramPayloadSize},
+    application::{
+        DatagramPayloadSize, DatagramReader, Datagrams, DroppedDatagrams, WatchDatagramPayloadSize,
+    },
     driver::test_queue_constructions,
 };
 use sakuya_stream_v1::connection::{CloseReason, LayerEnd, LayerEndedError};
@@ -254,7 +256,7 @@ fn the_layers_end_fails_every_wait() {
         }
         assert_eq!(client.datagram_payload_size(&AnyActiveLinkPath), None);
         assert!(matches!(
-            poll_now(client.recv_datagram()),
+            poll_now(client.datagram_reader().recv()),
             Poll::Ready(Err(_))
         ));
     });

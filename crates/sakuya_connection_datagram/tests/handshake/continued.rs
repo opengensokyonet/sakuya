@@ -43,7 +43,7 @@ use crate::{
     datagram::{
         self, DatagramQueues,
         access::InDriver,
-        application::Datagrams,
+        application::{DatagramReader, Datagrams},
         driver::test_queue_constructions,
         owner::{DeferredDatagrams, RunningDatagrams, SelectedQueuesOf, UseDatagrams},
         send::{DatagramSettlement, DatagramState, WithdrawReport},
@@ -385,22 +385,29 @@ fn resumed_client_adds_datagrams_after_the_early_stream_selection() {
     assert_eq!(test_queue_constructions(), before + 2);
 
     let waiting = Outer::new();
+    let mut registration = None;
     client
         .with_datagrams(|queues, _| {
-            let mut read = Context::from_waker(waiting.waker());
+            let read = waiting.waker();
             assert_eq!(
                 <Queues as DatagramQueues<Cause, Strategy>>::limits(queues).peer,
                 1297
             );
-            let Poll::Ready(Ok(data)) =
-                <Queues as DatagramQueues<Cause, Strategy>>::poll_receive(queues, &mut read)
-            else {
+            let Poll::Ready(Ok(data)) = <Queues as DatagramQueues<Cause, Strategy>>::poll_receive(
+                queues,
+                &mut registration,
+                read,
+            ) else {
                 panic!("the acknowledged DATAGRAM must be queued");
             };
             assert_eq!(data, Bytes::from_static(b"request"));
             assert!(
-                <Queues as DatagramQueues<Cause, Strategy>>::poll_receive(queues, &mut read)
-                    .is_pending()
+                <Queues as DatagramQueues<Cause, Strategy>>::poll_receive(
+                    queues,
+                    &mut registration,
+                    read
+                )
+                .is_pending()
             );
         })
         .unwrap();
@@ -427,7 +434,7 @@ fn resumed_client_adds_datagrams_after_the_early_stream_selection() {
         poll_server();
         assert!(poll_client!(client, tls, cx).is_pending());
         deliver(&server_route, &server_link);
-        poll_now(layer.recv_datagram())
+        poll_now(layer.datagram_reader().recv())
     })
     .unwrap();
     assert!(!reply.received_zero_rtt());

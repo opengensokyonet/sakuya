@@ -3,7 +3,7 @@
 //! the limits the peer sets, and a withdrawal racing the supply.
 use core::{
     cell::RefCell,
-    future::{Future, poll_fn},
+    future::Future,
     num::NonZeroUsize,
     pin::pin,
     task::{Context, Poll, Waker},
@@ -17,13 +17,14 @@ use sakuya_wire::parts::{In, Sum1};
 use sakuya_wire_datagram::MaxDatagramFrameSize;
 use sakuya_wire_v1::frame::NoLength;
 
+mod readers;
 mod released;
 mod unread;
 mod wakes;
 
 use super::*;
 use crate::{
-    application::DatagramWriter,
+    application::{DatagramReader as _, DatagramWriter},
     send::{
         DatagramSettlement, DatagramState, WithdrawReport,
         tests::{SummaryWriter, TestSide, TestSources, TestTypes, Written, datagram_summary},
@@ -59,11 +60,12 @@ type Publish = PlacedIntakeHandle<
 type QueuesOf<E> = LockedDatagramQueues<(), Ticket, TestSide, Publish, E>;
 type Queues = QueuesOf<NoEvents>;
 /// What sends and receives on queues that give their events through `E`,
-/// as the handle of their layer does once it is lent the queues: the
-/// queues' handle.
+/// as the handle of their layer does once it is lent the queues.
 struct HandleOf<E> {
-    queues: LockedDatagramQueuesHandle<(), Ticket, TestSide, Publish, E>,
+    shared: Arc<QueuesShare<(), Ticket, TestSide, Publish, E, AnyActiveLinkPath>>,
+    reader: ReaderOf<E>,
 }
+type ReaderOf<E> = LockedDatagramReader<(), Ticket, TestSide, Publish, E>;
 type Handle = HandleOf<NoEvents>;
 type WriterOf<E> = DatagramWriter<LockedDatagramSendShare<(), Ticket, TestSide, Publish, E>>;
 type Writer = WriterOf<NoEvents>;
@@ -75,29 +77,26 @@ fn lent<E: SharedEvents>(
 ) -> &mut impl DatagramQueues<
     (),
     TestTypes,
-    Handle = LockedDatagramQueuesHandle<(), Ticket, TestSide, Publish, E>,
     Remains = LockedDatagramQueuesRemains<Bytes>,
     Received = Bytes,
 > {
     queues
 }
 
-/// The capability's operations, on the queues' handle.
 impl<E: SharedEvents> HandleOf<E> {
-    fn datagram_writer(&self) -> WriterOf<E> {
-        DatagramWriter::new(LockedDatagramSendShare {
-            queue: SendQueueReach::Queues(Arc::clone(&self.queues.shared)),
-        })
+    fn new(queues: &QueuesOf<E>) -> Self {
+        Self {
+            shared: Arc::clone(&queues.shared),
+            reader: LockedDatagramReader::new(Arc::clone(&queues.shared)),
+        }
     }
 
-    fn recv_datagram(
-        &self,
-    ) -> impl core::future::Future<Output = Result<Bytes, LayerEndedError<()>>> + '_ {
-        poll_fn(move |cx| self.queues.shared.poll_receive(cx))
+    fn datagram_writer(&self) -> WriterOf<E> {
+        DatagramWriter::new(LockedDatagramSendShare::new(Arc::clone(&self.shared)))
     }
 
     fn dropped_datagrams(&self) -> u64 {
-        self.queues.dropped_datagrams()
+        self.shared.left.dropped()
     }
 }
 
@@ -128,7 +127,7 @@ where
 {
     let mut core = Core::new();
     let _ = core.send_keys_available(sakuya_wire_v1::encryption_level::EncryptionLevel::OneRtt);
-    let mut queues = <QueuesOf<E> as DatagramQueues<(), TestTypes>>::new(
+    let queues = <QueuesOf<E> as DatagramQueues<(), TestTypes>>::new(
         DatagramQueuesFacts {
             peer: MaxDatagramFrameSize::new(VarInt::from_u32(peer)),
         },
@@ -136,9 +135,7 @@ where
         DatagramEventSink::new::<In<0>>(events),
         PlacedIntakeHandle::new::<(In<0>, In<0>)>(core.intake()),
     );
-    let handle = HandleOf {
-        queues: lent(&mut queues).handle(),
-    };
+    let handle = HandleOf::new(&queues);
     (queues, core, handle)
 }
 
@@ -173,7 +170,7 @@ fn poll_now<F: core::future::Future>(future: F) -> Poll<F::Output> {
 }
 
 fn recv<E: SharedEvents>(handle: &HandleOf<E>) -> Poll<Result<Bytes, LayerEndedError<()>>> {
-    poll_now(handle.recv_datagram())
+    poll_now(handle.reader.recv())
 }
 
 fn received<E: SharedEvents>(handle: &HandleOf<E>) -> Vec<Bytes> {
@@ -632,7 +629,7 @@ fn the_drivers_panic_ends_the_waits_and_withdraws_nothing() {
     let (mut queues, mut core, handle, writer) = sending(1200, DatagramQueueBounds::default());
     let receive_wakes = Arc::new(CountingWake::default());
     let receive_waker = Waker::from(Arc::clone(&receive_wakes));
-    let mut receive = pin!(handle.recv_datagram());
+    let mut receive = pin!(handle.reader.recv());
     assert!(
         receive
             .as_mut()
@@ -642,19 +639,18 @@ fn the_drivers_panic_ends_the_waits_and_withdraws_nothing() {
     let mut ticket = writer.send(Bytes::from_static(b"waiting")).expect("taken");
     let settle_wakes = Arc::new(CountingWake::default());
     let settle_waker = Waker::from(Arc::clone(&settle_wakes));
-    {
-        let mut settled = pin!(ticket.settled());
-        assert!(
-            settled
-                .as_mut()
-                .poll(&mut Context::from_waker(&settle_waker))
-                .is_pending()
-        );
-    }
+    let mut settled = Box::pin(ticket.settled());
+    assert!(
+        settled
+            .as_mut()
+            .poll(&mut Context::from_waker(&settle_waker))
+            .is_pending()
+    );
 
-    handle.queues.shared.driver_panicked(idle());
+    handle.shared.driver_panicked(idle());
     assert_eq!(receive_wakes.count(), 1, "the receive is woken");
     assert_eq!(settle_wakes.count(), 1, "the ticket's wait is woken");
+    drop(settled);
     // what was received is read before the end
     let step = queues.shared.left.receive(
         &DatagramQueueBounds::default(),
@@ -787,7 +783,7 @@ fn a_panic_withdrawing_a_ticket_at_layer_end_wakes_the_remaining_waiters() {
         ))
     );
     assert!(matches!(
-        queues.shared.poll_receive(&mut Context::from_waker(Waker::noop())),
+        queues.shared.poll_receive(&mut None, Waker::noop()),
         Poll::Ready(Err(error)) if *error.end() == LayerEnd::ZeroRttRejected
     ));
 }
@@ -966,12 +962,12 @@ fn the_receive_queue_gives_what_it_drops_and_what_is_read() {
     );
 }
 
-// ---- through the shared connection, and too large for now ----
+// ---- named by its key, and too large for now ----
 
-/// A held datagram, as the capability through the shared connection names
-/// it: the queues keep it by its key until its credential comes back.
+/// A datagram held by who names it by its key: the queues keep it until it
+/// is given back.
 #[test]
-fn a_datagram_held_through_the_shared_connection_is_kept_until_its_credential_comes_back() {
+fn a_datagram_held_by_its_key_is_kept_until_it_is_given_back() {
     let (mut queues, mut core, _handle) = queues(1200, LockedDatagramQueuesConfig::default());
     let mut publisher = Publisher::default();
     let urgency = Urgency::default();
@@ -983,7 +979,7 @@ fn a_datagram_held_through_the_shared_connection_is_kept_until_its_credential_co
             &AnyActiveLinkPath,
         )
         .expect("taken");
-    let held = &DatagramTicketCredential::new(key);
+    let held = key;
     assert_eq!(
         lent(&mut queues).ticket_state::<_, _>(&publisher, held),
         DatagramState::Waiting
@@ -1021,8 +1017,7 @@ fn a_datagram_held_through_the_shared_connection_is_kept_until_its_credential_co
         )
         .expect("taken");
     assert_eq!(
-        lent(&mut queues)
-            .withdraw_held::<_, _, _>(&mut publisher, &DatagramTicketCredential::new(key)),
+        lent(&mut queues).withdraw_held::<_, _, _>(&mut publisher, key),
         WithdrawReport::Withdrawn
     );
     assert!(supply_next(&mut queues, &mut planner, &mut core, || {}).is_none());
@@ -1035,17 +1030,15 @@ fn a_datagram_held_through_the_shared_connection_is_kept_until_its_credential_co
             &AnyActiveLinkPath,
         )
         .expect("taken");
-    lent(&mut queues).release_held(&DatagramTicketCredential::new(key));
+    lent(&mut queues).release_held(key);
     let written = supply_next(&mut queues, &mut planner, &mut core, || {}).expect("planned");
     assert_eq!(written.bytes.len(), 8);
 }
 
-/// Once the credential came back, the queues know nothing of the datagram:
-/// an operation that names it reports it withdrawn as the layer ended
-/// (and is a broken invariant, which a debug build asserts).
+/// Once it was given back, the queues know nothing of the datagram: every
+/// operation that names it reads it as withdrawn as the layer ended.
 #[test]
-#[cfg_attr(debug_assertions, should_panic(expected = "is gone"))]
-fn a_held_datagram_whose_credential_came_back_is_not_known() {
+fn a_datagram_given_back_is_not_known_by_its_key_any_more() {
     let (mut queues, _core, _handle) = queues(1200, LockedDatagramQueuesConfig::default());
     let mut publisher = Publisher::default();
     let key = lent(&mut queues)
@@ -1056,11 +1049,22 @@ fn a_held_datagram_whose_credential_came_back_is_not_known() {
             &AnyActiveLinkPath,
         )
         .expect("taken");
-    let held = &DatagramTicketCredential::new(key);
+    let held = key;
+    lent(&mut queues).release_held(held);
     lent(&mut queues).release_held(held);
     assert_eq!(
         lent(&mut queues).ticket_state::<_, _>(&publisher, held),
         DatagramState::Withdrawn(DatagramWithdrawCause::LayerEnded)
+    );
+    assert_eq!(
+        lent(&mut queues).poll_ticket_settled(held, &mut Context::from_waker(Waker::noop())),
+        Poll::Ready(DatagramSettlement::Withdrawn(
+            DatagramWithdrawCause::LayerEnded
+        ))
+    );
+    assert_eq!(
+        lent(&mut queues).withdraw_held::<_, _, _>(&mut publisher, held),
+        WithdrawReport::Withdrawn
     );
 }
 
@@ -1070,7 +1074,7 @@ fn a_held_datagram_whose_credential_came_back_is_not_known() {
 fn the_layers_end_loses_what_is_in_flight_and_leaves_the_held_tickets() {
     let (mut queues, mut core, _handle, writer) = sending(1200, DatagramQueueBounds::default());
     let mut publisher = Publisher::default();
-    let mut detached = writer.send(Bytes::from_static(b"apart")).expect("taken");
+    let mut apart = writer.send(Bytes::from_static(b"apart")).expect("taken");
     let key = lent(&mut queues)
         .send_held::<_, _, _>(
             &mut publisher,
@@ -1081,7 +1085,7 @@ fn the_layers_end_loses_what_is_in_flight_and_leaves_the_held_tickets() {
         .expect("taken");
     let mut planner = planner(&mut core);
     supply_next(&mut queues, &mut planner, &mut core, || {}).expect("planned");
-    assert_eq!(detached.state(), DatagramState::Sent);
+    assert_eq!(apart.state(), DatagramState::Sent);
     let waiting = lent(&mut queues)
         .send_held::<_, _, _>(
             &mut publisher,
@@ -1092,7 +1096,7 @@ fn the_layers_end_loses_what_is_in_flight_and_leaves_the_held_tickets() {
         .expect("taken");
     lent(&mut queues).layer_ended(&mut publisher, idle());
     assert_eq!(
-        poll_now(detached.settled()),
+        poll_now(apart.settled()),
         Poll::Ready(DatagramSettlement::Lost)
     );
     let mut remains = lent(&mut queues).remains();
@@ -1109,7 +1113,7 @@ fn the_layers_end_loses_what_is_in_flight_and_leaves_the_held_tickets() {
         remains.take_ticket(waiting),
         Some(WithdrawReport::Withdrawn)
     );
-    detached.release();
+    apart.release();
 }
 
 /// A planner of an active link path `id` whose datagrams carry 1200 bytes,

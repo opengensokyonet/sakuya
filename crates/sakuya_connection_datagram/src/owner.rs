@@ -201,11 +201,11 @@ impl<D, Q, Lc, R> State<D, Q, Lc, R> {
             return true;
         }
         if let Some(publish) = publisher {
-            tickets.drain(|held, withdraw| {
+            tickets.drain(|key, withdraw| {
                 if withdraw {
-                    let _ = queues.withdraw_held::<Idx, _, _>(publish, held);
+                    let _ = queues.withdraw_held::<Idx, _, _>(publish, key);
                 } else {
-                    queues.release_held(held);
+                    queues.release_held(key);
                 }
             });
         }

@@ -19,7 +19,7 @@ use sakuya_wire_v1::encryption_level::EncryptionLevel;
 use crate::{DatagramQueueBounds, ReceiveStep, lock, receive_step, send::DatagramKey};
 
 /// What the queues of one layer leave (`Remains`), with `T` for each
-/// datagram whose ticket is held through the shared connection.
+/// datagram whose ticket names it by its key.
 struct Remains<T> {
     /// The datagrams received that the application has not read, with the
     /// level of their packets; the queue judges their bytes, the queues their
