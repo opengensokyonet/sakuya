@@ -17,13 +17,15 @@ use nitori_io::{ReadChunkHostExt as _, calls::WriteAllHostExt as _};
 use sakuya_connection::{
     prelude::*,
     v1::{
-        application_handles::established_layer::{AcceptStreams, OpenStreams},
+        application_handles::established_layer::{
+            AcceptStreams, EstablishedLayerHandle, OpenStreams,
+        },
         close::LocalCloseCause,
         error::ConnectionError,
         handshake::transport::ServerEarlyLayer,
     },
 };
-use sakuya_stream_v1::connection::{AbortCause, CloseReason};
+use sakuya_stream_v1::connection::{AbortCause, CloseReason, LayerEnd};
 use sakuya_wire::parts::ErrorSum as _;
 use sakuya_wire_v1::{encryption_level::EncryptionLevel, role::Role};
 
@@ -35,7 +37,7 @@ use super::{
     },
     host::{
         ClientCause, ClientEnd, FirstRead, Gate, HostClient, Peer, ServerCause, ServerEnd,
-        ServerStart, Task, World, client_configuration, server_configuration,
+        ServerStart, Shared, Task, World, client_configuration, server_configuration,
     },
 };
 use crate::common::{self, AppClose};
@@ -127,18 +129,7 @@ impl Tickets {
             Poll::Ready(Ok(Some(_)))
         ));
         if early == Early::Stream {
-            assert!(
-                common::events::recorded(Role::Client)
-                    .iter()
-                    .any(|event| matches!(
-                        event,
-                        common::events::Recorded::Sent {
-                            level: EncryptionLevel::ZeroRtt,
-                            ..
-                        }
-                    )),
-                "the client sent the stream in 0-RTT"
-            );
+            assert!(sent_zero_rtt(), "the client sent the stream in 0-RTT");
             if outcome == EarlyDataOutcome::Accepted {
                 receive_early(&mut world);
             }
@@ -156,6 +147,23 @@ fn send_early(client: &Peer<HostClient>) {
     let Poll::Ready(Ok(Some(layer))) = poll_now(client.handle.early()) else {
         panic!("the ClientHello offers 0-RTT");
     };
+    write_early(&layer);
+}
+
+/// Whether the client's connection has sent a 0-RTT packet.
+fn sent_zero_rtt() -> bool {
+    common::events::recorded(Role::Client).iter().any(|event| {
+        matches!(
+            event,
+            common::events::Recorded::Sent {
+                level: EncryptionLevel::ZeroRtt,
+                ..
+            }
+        )
+    })
+}
+
+fn write_early(layer: &EstablishedLayerHandle<Shared<HostClient>>) {
     let (mut writer, _reader) = layer
         .try_open_bi()
         .expect("the remembered parameters grant streams");
@@ -255,6 +263,81 @@ fn a_deferred_layer_still_begins_early_for_accepted_early_data() {
         panic!("the client completed");
     };
     assert_eq!(facts.early_data, EarlyDataOutcome::Accepted);
+}
+
+/// What the server wrote before it waits for its signature is sent, and its
+/// connection goes on meanwhile. The client takes each message as it comes:
+/// from EncryptedExtensions on it sends no 0-RTT. The rejected layer ends when
+/// the handshake completes.
+#[test]
+fn a_rejection_reaches_the_client_before_the_server_has_signed() {
+    let mut tickets = Tickets::new();
+    let group = NamedGroup::X25519;
+    tickets.run(group, Early::Nothing, EarlyDataOutcome::NotOffered, false);
+    tickets.server = server_tickets(&tickets.clock);
+    let gate = Gate::shut();
+    let mut early = None;
+    let mut world = World::connect_with(
+        client_configuration(&tickets.clock, tickets.client.clone(), 1),
+        server_configuration(
+            &tickets.clock,
+            tickets.server.clone(),
+            group,
+            Arc::clone(&gate),
+        ),
+        ServerStart::default(),
+        |client| {
+            let Poll::Ready(Ok(Some(layer))) = poll_now(client.handle.early()) else {
+                panic!("the ClientHello offers 0-RTT");
+            };
+            early = Some(layer);
+        },
+    );
+    let early = early.expect("the client has an early layer");
+    assert!(poll_now(early.ended()).is_pending());
+    world.until("the server signs", |_| gate.has_waiter());
+    world.settle();
+    assert!(gate.has_waiter());
+    assert!(poll_now(world.client.handle.handshake_completed()).is_pending());
+    write_early(&early);
+    world.settle();
+    assert!(!sent_zero_rtt());
+    assert!(poll_now(early.ended()).is_pending());
+
+    gate.open();
+    world.until("both sides complete", |world| {
+        world.server_task.output.is_some()
+            && poll_now(world.client.handle.handshake_completed()).is_ready()
+    });
+    assert!(matches!(world.server_task.output, Some(Ok(()))));
+    assert!(matches!(
+        poll_now(early.ended()),
+        Poll::Ready(LayerEnd::ZeroRttRejected)
+    ));
+}
+
+#[test]
+fn a_function_handed_to_another_task_reads_the_tickets_there() {
+    let tickets = Tickets::new();
+    let mut world = World::connect(
+        client_configuration(&tickets.clock, tickets.client.clone(), 1),
+        server_configuration(
+            &tickets.clock,
+            tickets.server.clone(),
+            NamedGroup::X25519,
+            Arc::default(),
+        ),
+    );
+    world.until("the client completes", |world| {
+        poll_now(world.client.handle.handshake_completed()).is_ready()
+    });
+    assert!(!tickets.client_has_one());
+
+    let former = world.client_task.hand_over();
+    // The connection keeps no waker of the former task.
+    assert_eq!(Arc::strong_count(&former), 1);
+    world.until("the client has a ticket", |_| tickets.client_has_one());
+    assert!(world.client_task.output.is_none());
 }
 
 #[test]

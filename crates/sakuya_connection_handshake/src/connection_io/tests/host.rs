@@ -279,7 +279,7 @@ pub(crate) fn server_configuration(
 
 /// Counts the wakes of a task.
 #[derive(Default)]
-struct Wakes(AtomicUsize);
+pub(crate) struct Wakes(AtomicUsize);
 
 impl Wake for Wakes {
     fn wake(self: Arc<Self>) {
@@ -303,6 +303,14 @@ impl<O> Task<O> {
             seen: None,
             output: None,
         }
+    }
+
+    /// Moves the future to another task, which polls it at once. Gives what
+    /// counted the wakes of the former one.
+    pub(crate) fn hand_over(&mut self) -> Arc<Wakes> {
+        let former = std::mem::take(&mut self.wakes);
+        self.wake();
+        former
     }
 
     /// Polls the task also when nothing it waits for woke it.

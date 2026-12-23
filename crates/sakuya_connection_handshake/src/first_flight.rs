@@ -149,7 +149,7 @@ impl<B: CryptoReceiveBuffer + 'static> Read for Ordered<B> {
 
 // The kasen operation requires CryptoInput. A prereader has only Read,
 // so it cannot switch encryption levels or modify the transport.
-pub(crate) struct ReadOnly<R>(PhantomData<R>);
+struct ReadOnly<R>(PhantomData<R>);
 
 impl<R: Read + 'static> ReceiverFamily for ReadOnly<R> {
     type ReceiverView<'v> = R::ReceiverView<'v>;
@@ -173,7 +173,7 @@ impl<R: Read<Metadata = ()> + 'static> Read for ReadOnly<R> {
 
 #[derive(Debug, snafu::Snafu)]
 #[snafu(display("the first ClientHello can only be read at Initial"))]
-pub(crate) struct LevelChangeDuringPrereadError;
+struct LevelChangeDuringPrereadError;
 
 impl<R: Read<Metadata = ()> + 'static> CryptoInput for ReadOnly<R> {
     type LevelError = LevelChangeDuringPrereadError;
