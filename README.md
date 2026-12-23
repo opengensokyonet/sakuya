@@ -86,6 +86,7 @@ The package of an extension in the `stream` layer defines the extension's reset 
 None of these is a member of the workspace, and no package of the workspace depends on them; each has a README.
 
 - `verification/wire-differential`: differential, robustness and fuzz tests of `sakuya_wire`, `sakuya_wire_v1` and `sakuya_packet_protection_v1` against quinn-proto, s2n-quic-core and rustls.
+- `verification/unauthenticated-fuzz`: fuzz targets for what a server does with a client's datagrams before it has authenticated anything: the first flight.
 - `verification/routing-shuttle`: Shuttle models of `sakuya_datagram_routing_v1` composed with the tables of `sakuya_sync_std`.
 - `verification/claim-loom`: loom models of the claim core of `sakuya_datagram_routing_v1`.
 - `verification/interop`: runs of the `sakuya_interop` programs against themselves and quic-go in docker containers, by a weekly and on-demand workflow.
