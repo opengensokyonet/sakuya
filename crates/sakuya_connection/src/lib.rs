@@ -2,8 +2,9 @@
 //!
 //! Starting a connection returns [`v1::handshake::Started`]. Poll its
 //! [transport driver](connection_driver::ConnectionDriver) alongside the
-//! handshake. The host can use the client or server flow in
-//! `sakuya_connection_handshake::quic` or drive [`v1::handshake`] directly.
+//! handshake. The host can run a handshake function of kasen on
+//! `sakuya_connection_handshake::connection_io` or drive [`v1::handshake`]
+//! directly.
 //! The client handshake owner must keep reading post-handshake messages
 //! while the connection is open.
 //!

@@ -59,7 +59,7 @@ pub enum LocalCloseCause<E, H, A, R> {
     /// The handshake failed.
     Handshake(H),
     /// This endpoint gave up processing the handshake or the client's
-    /// remaining post-handshake messages. No engine error was reported.
+    /// remaining post-handshake messages. The handshake reported no error.
     HandshakeAbandoned,
     /// The application closed the connection.
     Application(A),

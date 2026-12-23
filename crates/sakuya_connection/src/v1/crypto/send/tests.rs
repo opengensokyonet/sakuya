@@ -115,7 +115,7 @@ fn acknowledged_data_is_released_from_the_first_byte_not_acknowledged() {
 }
 
 #[test]
-fn the_engine_writes_at_its_level_and_only_moves_forward() {
+fn the_handshake_writes_at_its_level_and_only_moves_forward() {
     let mut sender = CryptoSender::<OffsetMapCryptoSendBuffer>::new();
     drop(sender.write(data(3, 0)).unwrap());
     sender.move_output_to(CryptoLevel::Handshake);

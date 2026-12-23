@@ -216,7 +216,7 @@ fn refused_level_errors_on_data_and_ignores_empty() {
 }
 
 #[test]
-fn later_level_data_waits_until_the_engine_moves() {
+fn later_level_data_waits_until_the_handshake_moves() {
     let mut r = client();
     r.receive_frame(CryptoLevel::Handshake, v(0), b"hs")
         .unwrap();

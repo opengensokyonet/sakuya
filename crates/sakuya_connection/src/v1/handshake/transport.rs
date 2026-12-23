@@ -1,4 +1,4 @@
-//! The public transport operations a handshake engine can use. The engine
+//! The public transport operations an external handshake can use. It
 //! owns the transcript, decoding state, signing and application policy.
 //! Each operation below concerns one fact learned by QUIC.
 
@@ -151,13 +151,13 @@ pub trait Transport {
     ///
     /// Returns [`CryptoWindowError::Left`] once Initial was left.
     fn ensure_initial_window(&mut self, window: InitialWindow) -> Result<bool, CryptoWindowError>;
-    /// Report an engine or protocol failure immediately, preserving a
-    /// previously written reason.
+    /// Report a failure of the handshake or the protocol immediately,
+    /// preserving a previously written reason.
     fn fail(&mut self, error: HandshakeError<Self::Alert, Self::Error>);
 }
 
 /// QUIC interactions specific to a client. An implementation can advance
-/// its TLS engine in whatever steps produce these facts.
+/// its TLS state in whatever steps produce these facts.
 pub trait ClientTransport: Transport {
     /// The connection's exporter.
     type Exporter;

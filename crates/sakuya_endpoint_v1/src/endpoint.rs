@@ -50,7 +50,7 @@ impl<E: EndpointChoices> Endpoint<E> {
     /// Create a routing domain and give each miss to `receiver`. Bindings
     /// added with [`add_accepting_binding`](Self::add_accepting_binding)
     /// may start receiving as soon as their driver runs. No connection
-    /// composition or handshake engine is needed here.
+    /// composition or handshake configuration is needed here.
     ///
     /// Use [`queued`](crate::unmatched::queue::queued) for independent
     /// queues of new attempts and Version Negotiation replies.

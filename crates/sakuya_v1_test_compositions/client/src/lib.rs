@@ -42,7 +42,7 @@ mod active {
     /// The full choice of client and observations for one test setup.
     #[doc(hidden)]
     pub trait ClientFixture: Sized + 'static {
-        /// The connection choices, including the TLS engine and the host.
+        /// The connection choices, including the TLS types and the host.
         type Client: ClientFamily;
         /// Register both receive observations for this client.
         type Observe: ReactionChoice;

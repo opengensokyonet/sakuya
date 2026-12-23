@@ -164,7 +164,7 @@ impl<E: EndpointChoices, Tk: AddressTokens<PeerOf<E>>> ReadyInput<E, Tk> {
     }
 
     /// Reject the attempt with a transport close. No connection configuration
-    /// or handshake engine is needed.
+    /// or handshake configuration is needed.
     ///
     /// # Errors
     ///
@@ -184,7 +184,7 @@ impl<E: EndpointChoices, Tk: AddressTokens<PeerOf<E>>> ReadyInput<E, Tk> {
 )]
 impl<E: EndpointChoices, Tk: AddressTokens<PeerOf<E>>> RegisteredInput<E, Tk> {
     /// Reject the attempt with a transport close. No connection configuration
-    /// or handshake engine is needed.
+    /// or handshake configuration is needed.
     ///
     /// # Errors
     ///

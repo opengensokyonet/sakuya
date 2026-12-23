@@ -94,14 +94,14 @@ pub enum ConnectionError<R = OnResetStreamError> {
         /// The broken rule.
         source: CryptoFrameError,
     },
-    /// The handshake engine could not move the CRYPTO data it reads to
+    /// The handshake could not move the CRYPTO data it reads to
     /// another level.
     #[snafu(display("CRYPTO input level not moved"))]
     CryptoLevelMove {
         /// The broken rule.
         source: CryptoLevelMoveError,
     },
-    /// The handshake engine wrote CRYPTO data past the largest offset.
+    /// The handshake wrote CRYPTO data past the largest offset.
     #[snafu(display("CRYPTO output beyond the largest offset"))]
     CryptoDataEnd {
         /// The failure.

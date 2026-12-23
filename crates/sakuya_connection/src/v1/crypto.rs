@@ -1,5 +1,5 @@
 //! Receiving CRYPTO data: the bytes of the TLS handshake, kept for each
-//! encryption level until the handshake engine reads them.
+//! encryption level until the handshake reads them.
 //!
 //! The CRYPTO frames of each encryption level form a byte stream of their
 //! own, with offsets counted from 0 (RFC 9000 §19.6). They arrive in any
@@ -16,10 +16,10 @@
 //!   to supply a checked window. Do so before enabling packet reception
 //!   at the level. Passing a frame too soon is a local configuration error.
 //!
-//! - open: the handshake engine has not left the level. Frames are stored in
+//! - open: the handshake has not left the level. Frames are stored in
 //!   the level's buffer, as long as they end within its capacity past the
 //!   read position, and are read in order.
-//! - left: the engine moved on. Only the end of the data received is kept. A
+//! - left: the handshake moved on. Only the end of the data received is kept. A
 //!   frame that ends within it is a retransmission and is ignored; one that
 //!   passes it is a violation (RFC 9001 §4.1.3).
 //! - refused: this endpoint's role receives no handshake messages at the
@@ -28,9 +28,9 @@
 //!   one is ignored.
 //!
 //! Moving to a later level fails if the level being left still holds bytes
-//! the engine has not read, also bytes stored ahead of a gap (RFC 9001
+//! the handshake has not read, also bytes stored ahead of a gap (RFC 9001
 //! §4.1.3). Frames of the level after the one being read are stored and wait
-//! until the engine moves there.
+//! until the handshake moves there.
 //!
 //! Each window must cover at least 4096 bytes (RFC 9000 §7.5) and the
 //! reader's declared requirement. Supply all [`CryptoReceiveCapacities`]
@@ -42,9 +42,9 @@
 //! raise a window before the peer sends more than it holds.
 //!
 //! The component keeps no packet protection state and does not decide when
-//! the engine moves to a level.
+//! the handshake moves to a level.
 //!
-//! What this endpoint's engine writes is kept apart, in the
+//! What this endpoint's handshake writes is kept apart, in the
 //! [`CryptoSender`](send::CryptoSender) of [`send`]: the two directions
 //! move between levels on their own.
 
@@ -79,7 +79,7 @@ pub use windows::{
 
 family_receiver!(impl [B: CryptoReceiveBuffer + Unpin + 'static] for CryptoReceiver<B>);
 
-/// The handshake engine reads the level being read. Nothing is ready when no
+/// The handshake reads the level being read. Nothing is ready when no
 /// contiguous bytes are: the reader is woken when the next frame at that
 /// level is received.
 impl<B: CryptoReceiveBuffer + Unpin + 'static> Read for CryptoReceiver<B> {
@@ -106,7 +106,7 @@ impl<B: CryptoReceiveBuffer + Unpin + 'static> Read for CryptoReceiver<B> {
     }
 }
 
-/// The handshake engine moves the level it reads as
+/// The handshake moves the level it reads as
 /// [`CryptoReceiver::move_input_to`] does.
 impl<B: CryptoReceiveBuffer + Unpin + 'static> CryptoInput for CryptoReceiver<B> {
     type LevelError = CryptoLevelMoveError;
@@ -398,7 +398,7 @@ pub enum CryptoFrameError {
         /// The level of the frame.
         level: CryptoLevel,
     },
-    /// The frame is for a level the engine has left and passes the end of
+    /// The frame is for a level the handshake has left and passes the end of
     /// the data received there: PROTOCOL_VIOLATION (0x0a), RFC 9001 §4.1.3.
     #[snafu(display("CRYPTO data at the {level:?} level passes the end of the data received"))]
     BeyondReceivedEnd {
@@ -438,14 +438,14 @@ pub enum CryptoLevelMoveError {
         /// The missing receive window.
         source: CryptoWindowNotEnabledError,
     },
-    /// The level being left has bytes the engine has not read, also bytes
+    /// The level being left has bytes the handshake has not read, also bytes
     /// stored ahead of a gap: PROTOCOL_VIOLATION (0x0a), RFC 9001 §4.1.3.
     #[snafu(display("the {level:?} level has CRYPTO bytes that were not read"))]
     UnreadBytes {
         /// The level being left.
         level: CryptoLevel,
     },
-    /// The level to move to is not after the one being read: the engine broke
+    /// The level to move to is not after the one being read: the handshake broke
     /// its contract, INTERNAL_ERROR (0x01).
     #[snafu(display("cannot move CRYPTO input from {from:?} to {to:?}"))]
     NotForward {
@@ -471,10 +471,10 @@ impl CryptoLevelMoveError {
 enum LevelInput<B> {
     /// No local budget has been installed yet. No buffer exists.
     Pending { minimum: usize },
-    /// The engine has not left the level: frames are stored in `buffer`, up
+    /// The handshake has not left the level: frames are stored in `buffer`, up
     /// to `capacity` bytes past its read position.
     Open { buffer: B, capacity: NonZeroUsize },
-    /// The engine left the level: only the end of the data received stays.
+    /// The handshake left the level: only the end of the data received stays.
     Left { received_end: VarInt },
     /// This endpoint's role receives no handshake messages at the level.
     Refused,
@@ -560,7 +560,7 @@ impl<B: CryptoReceiveBuffer> CryptoReceiver<B> {
         capacities.with_initial(LevelInput::open(capacities.initial.0))
     }
 
-    /// The level the engine reads.
+    /// The level the handshake reads.
     pub fn reading(&self) -> CryptoLevel {
         self.reading
     }
@@ -647,11 +647,11 @@ impl<B: CryptoReceiveBuffer> CryptoReceiver<B> {
         }
     }
 
-    /// Moves the engine's reading to `level`, leaving the level being read.
+    /// Moves the handshake's reading to `level`, leaving the level being read.
     ///
     /// Supply any pending windows through the destination first. Only
     /// the level being left is checked for unread bytes. A level skipped
-    /// over keeps its state: the engine never read it, and frames for it
+    /// over keeps its state: the handshake never read it, and frames for it
     /// are still stored or checked as before.
     ///
     /// # Errors
@@ -684,7 +684,7 @@ impl<B: CryptoReceiveBuffer> CryptoReceiver<B> {
     }
 
     /// Whether every one of the `len` bytes from `offset` at `level` was
-    /// received before: below what the engine read, or below the received
+    /// received before: below what the handshake read, or below the received
     /// end of a level it left; `false` for no bytes, and at a level that
     /// refuses CRYPTO data. Bytes received but not read yet do not count.
     pub(crate) fn already_received(&self, level: CryptoLevel, offset: VarInt, len: usize) -> bool {

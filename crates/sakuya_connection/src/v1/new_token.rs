@@ -47,8 +47,8 @@ use crate::{
 /// token for an address the client left is the least useful.
 const KEPT_TOKENS: usize = 4;
 
-/// What a server's connection is started with besides its handshake
-/// engine: the issuer of its NEW_TOKEN tokens, which its
+/// What a server's connection is started with besides its
+/// handshake: the issuer of its NEW_TOKEN tokens, which its
 /// [`NewTokenSource`] takes once when the connection node is built.
 pub struct ServerOnlyStart<Ti> {
     issuer: Option<Ti>,

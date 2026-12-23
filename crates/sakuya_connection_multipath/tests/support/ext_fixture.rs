@@ -455,7 +455,7 @@ impl PathDelivery<RoutedReceiver, RoutedIssuer> for RoutedDelivery {
 /// Choices for a side or its marker `S`, with event receiver `Ev`.
 pub struct ExtChoices<S, Ev = common::events::RecordingEvents>(PhantomData<fn() -> (S, Ev)>);
 
-/// Keep the full server handshake engine type out of the choices repeated
+/// Keep the full server configuration type out of the choices repeated
 /// throughout the generated drivers. Only the associated side needs it.
 pub struct ServerRole;
 

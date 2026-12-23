@@ -88,7 +88,7 @@ where
 /// default.
 pub trait StateHostChoices<T: StateMakerChoices + ?Sized>: 'static {
     /// What stores the CRYPTO data of one encryption level until the
-    /// handshake engine reads it.
+    /// handshake reads it.
     // defaults: 5b
     // 4 KiB pages: a level of the least capacity, 4096 bytes, holds at
     // most two of them.

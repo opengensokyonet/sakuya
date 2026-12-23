@@ -19,8 +19,8 @@
 //! [has an Initial](incoming::registered::ReadyInput), or a client
 //! configuration on an [outgoing link](outgoing::OutgoingLink).
 //! Starting either returns a [driver and handshake authority](sakuya_connection::v1::handshake::Started).
-//! The endpoint does not make the handshake's engine: the application does,
-//! and runs the handshake alongside the driver. Closing the endpoint stops new
+//! The endpoint does not run the handshake: the application configures it
+//! and runs it alongside the driver. Closing the endpoint stops new
 //! connections and interrupts pending input waits.
 //! Existing connections continue until they end.
 //!

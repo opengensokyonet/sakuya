@@ -1,11 +1,11 @@
 //! How QUIC applies the results of an external handshake.
 //!
-//! The connection knows nothing of the engine: the host makes one when it
-//! begins the handshake, and gives it any pre-read ClientHello from
+//! The connection knows nothing of the TLS side: the host runs a handshake
+//! beside it, and gives it any pre-read ClientHello from
 //! [`Handshake::take_first_message`](super::handshake::Handshake::take_first_message).
-//! As the engine progresses, the host borrows the open node for individual
+//! As the handshake progresses, it borrows the open node for individual
 //! [transport operations](super::handshake::transport). The connection
-//! can keep receiving and sending while the engine waits for a signature.
+//! can keep receiving and sending while the handshake waits for a signature.
 //!
 //! - A server installs the Handshake keys after writing ServerHello.
 //!   It can then open the early application layer or defer it if no early
@@ -17,7 +17,7 @@
 //!   writing its own. Its owner continues reading post-handshake messages
 //!   until the connection closes.
 //!
-//! The engine reads and writes CRYPTO data through the open node's
+//! The handshake reads and writes CRYPTO data through the open node's
 //! [`CryptoReceiver`](super::crypto::CryptoReceiver) and
 //! [`CryptoSender`](super::crypto::send::CryptoSender), and exchanges
 //! transport parameters with the peer. Version 1 checks the

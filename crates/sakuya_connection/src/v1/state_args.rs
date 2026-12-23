@@ -33,7 +33,7 @@ pub struct StateConnectionArgs<T: StateChoices, L: LogicalPathKeys> {
     /// sealed with one generation go.
     pub key_update: KeyUpdateThreshold,
     /// How much CRYPTO data each encryption level holds past what the
-    /// handshake engine has read, for this side's role.
+    /// handshake has read, for this side's role.
     pub crypto_receive: CryptoReceiveCapacities,
     /// Settings for the connection's factory of local and destination ID strategies.
     pub connection_id_factory: ConnectionIdFactoryConfigOf<T>,

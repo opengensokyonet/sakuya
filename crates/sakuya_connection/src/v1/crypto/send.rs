@@ -1,11 +1,11 @@
 //! Sending CRYPTO data: the bytes of the TLS handshake that this endpoint's
-//! handshake engine writes, kept for each encryption level until the peer
+//! handshake writes, kept for each encryption level until the peer
 //! acknowledges them.
 //!
-//! The handshake engine writes the bytes of the level it is at, and moves
+//! The handshake writes the bytes of the level it is at, and moves
 //! to a later level as a step of its own (RFC 9001 §4.1.3). Writing never
 //! waits and has no bound of its own: how much there is to send is up to
-//! this endpoint's engine. The bytes of each level form a byte stream of
+//! this endpoint's handshake. The bytes of each level form a byte stream of
 //! their own, with offsets counted from 0 (RFC 9000 §19.6), kept in a
 //! [`CryptoSendBuffer`].
 //!
@@ -56,7 +56,7 @@ use crate::{
 
 family_receiver!(impl [B: CryptoSendBuffer + Unpin + 'static] for CryptoSender<B>);
 
-/// The handshake engine writes at the level it is at, as
+/// The handshake writes at the level it is at, as
 /// [`CryptoSender::write`] does: the whole input is taken at once, and
 /// writing never waits.
 impl<B: CryptoSendBuffer + Unpin + 'static> Write<()> for CryptoSender<B> {
@@ -84,7 +84,7 @@ impl<B: CryptoSendBuffer + Unpin + 'static> Write<()> for CryptoSender<B> {
     }
 }
 
-/// The handshake engine moves the level it writes as
+/// The handshake moves the level it writes as
 /// [`CryptoSender::move_output_to`] does.
 impl<B: CryptoSendBuffer + Unpin + 'static> CryptoOutput for CryptoSender<B> {
     fn move_output_to<'v>(view: Pin<&mut BorrowedReceiver<'v, Self>>, level: CryptoLevel)
@@ -394,12 +394,12 @@ impl<B: CryptoSendBuffer> CryptoSender<B> {
         }
     }
 
-    /// The level the engine writes.
+    /// The level the handshake writes.
     pub fn writing(&self) -> CryptoLevel {
         self.writing
     }
 
-    /// Appends `data` at the level the engine writes, unsent; at a level
+    /// Appends `data` at the level the handshake writes, unsent; at a level
     /// whose keys were discarded it is dropped. What happened.
     ///
     /// # Errors
@@ -415,7 +415,7 @@ impl<B: CryptoSendBuffer> CryptoSender<B> {
         Ok(Happened::new())
     }
 
-    /// Takes the whole of `input` at the level the engine writes, as
+    /// Takes the whole of `input` at the level the handshake writes, as
     /// [`write`](Self::write) does, and returns how much that was, with
     /// what happened.
     ///
@@ -435,9 +435,9 @@ impl<B: CryptoSendBuffer> CryptoSender<B> {
         Ok((len, Happened::new()))
     }
 
-    /// Moves the engine's writing to `level`. What was written before stays
+    /// Moves the handshake's writing to `level`. What was written before stays
     /// at its level. A level that is not after the one written leaves the
-    /// writing where it is: the engine only moves forward.
+    /// writing where it is: the handshake only moves forward.
     pub fn move_output_to(&mut self, level: CryptoLevel) {
         self.writing = self.writing.max(level);
     }

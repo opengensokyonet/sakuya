@@ -59,21 +59,21 @@ impl<E: EndpointChoices> fmt::Debug for EndpointConfig<E> {
 }
 
 /// How much CRYPTO data a server connection accepts at each encryption
-/// level past what its handshake engine has read: a server receives no
+/// level past what its handshake has read: a server receives no
 /// handshake messages in 1-RTT packets.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct ServerCryptoReceiveCapacities {
     /// At the Initial level, which receives the ClientHello.
     pub initial: usize,
     /// At the Handshake level, which receives the client's Finished, and
-    /// its certificate if the engine asks for one. Nothing checks the room
+    /// its certificate if the handshake asks for one. Nothing checks the room
     /// for a certificate: give what
     /// [`HandshakeWindow::server_message_requirement`] says with `true`.
     pub handshake: usize,
 }
 
 /// How much CRYPTO data a client connection accepts at each encryption
-/// level past what its handshake engine has read.
+/// level past what its handshake has read.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct ClientCryptoReceiveCapacities {
     /// At the Initial level, which receives the ServerHello.
@@ -129,12 +129,13 @@ where
     /// detection thresholds and configurations of the parts.
     ///
     /// The connection opens the windows of both levels as it starts. This
-    /// checks them against QUIC's minimum only. The flow that runs the
-    /// handshake checks them against the messages its engine reads when it is
-    /// first polled; one that is too small can be raised then. Choose the
-    /// sizes with [`InitialWindow::server_message_requirement`] and
+    /// checks them against QUIC's minimum only. The handshake function checks
+    /// them against the messages it reads when it is first polled. If one is
+    /// too small, the function gives the handshake and its configuration back,
+    /// and the host can raise the window. Choose the sizes with
+    /// [`InitialWindow::server_message_requirement`] and
     /// [`HandshakeWindow::server_message_requirement`], the latter also for
-    /// whether the engine asks for a client certificate, which nothing
+    /// whether the handshake asks for a client certificate, which nothing
     /// checks. [`Self::new_initial`] leaves the Handshake window for the
     /// handshake to give.
     ///
@@ -335,10 +336,11 @@ where
     /// tokens and Retry policy, and a receive queue of 256 KiB.
     ///
     /// The connection opens the windows of all three levels as it starts.
-    /// This checks them against QUIC's minimum only. The flow that runs the
-    /// handshake checks them against the messages its engine reads when it is
-    /// first polled; one that is too small can be raised then. Choose the
-    /// sizes with [`InitialWindow::client_message_requirement`],
+    /// This checks them against QUIC's minimum only. The handshake function
+    /// checks them against the messages it reads when it is first polled. If
+    /// one is too small, the function gives the handshake and its
+    /// configuration back, and the host can raise the window. Choose the sizes
+    /// with [`InitialWindow::client_message_requirement`],
     /// [`HandshakeWindow::client_message_requirement`] and
     /// [`OneRttWindow::client_message_requirement`]. [`Self::new_initial`]
     /// leaves the later windows for the handshake to give.

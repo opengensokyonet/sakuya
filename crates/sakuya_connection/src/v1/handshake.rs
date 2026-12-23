@@ -1,8 +1,8 @@
 //! An external handshake and one short interaction with its QUIC connection.
 //!
 //! The host drives the connection even when the handshake is waiting for
-//! input or an external service. A handoff moves the handshake and any
-//! engine progress together. Only the original driver accepts this authority.
+//! input or an external service. A handoff moves the handshake and its
+//! progress together. Only the original driver accepts this authority.
 
 mod client;
 mod crypto;
@@ -66,11 +66,10 @@ pub struct Started<C: ConnectionComposition> {
     pub handshake: Handshake<C>,
 }
 
-/// The one reader and writer of handshake data. It holds no handshake
-/// engine: the host makes one and runs it with the operations of this
-/// type. Dropping it before
-/// completion requests a transport close. On a client the responsibility
-/// continues after completion, for post-handshake messages.
+/// The one reader and writer of handshake data. It holds no TLS
+/// state: the host runs a handshake with the operations of this type.
+/// Dropping it before completion requests a transport close. On a client the
+/// responsibility continues after completion, for post-handshake messages.
 #[must_use = "dropping unfinished handshake work requests connection closure"]
 pub struct Handshake<C: ConnectionComposition> {
     owner: Owner,
@@ -135,7 +134,7 @@ impl<C: ConnectionComposition> Handshake<C> {
     }
 
     /// Wait for closure even during work that is not waiting for CRYPTO.
-    /// Poll this before polling the external engine. Replacing the task
+    /// Poll this before polling the external handshake. Replacing the task
     /// replaces its wake registration.
     pub fn poll_stopped(&mut self, cx: &mut Context<'_>) -> Poll<()> {
         Pin::new(&mut self.cancelled).poll(cx).map(|_| ())
@@ -229,7 +228,7 @@ pub enum HandshakeAccessError {
 }
 
 /// One interaction. Its fields and any references to them remain inside
-/// the driver's borrow. Use the return value to continue the engine outside.
+/// the driver's borrow. Use the return value to continue the handshake outside.
 pub struct Interaction<'a, 'v, T, P, Q>
 where
     T: Choices,

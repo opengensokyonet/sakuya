@@ -489,8 +489,7 @@ where
 /// makes the connection: what every part of it needs
 /// ([`common`](Self::common)), what the connection's state needs
 /// ([`state`](Self::state)), and what its receiving and sending need. The
-/// handshake needs nothing here: its host makes the engine when it begins
-/// the handshake.
+/// handshake needs nothing here: its host configures it when it begins it.
 pub struct ConnectionArgs<
     T: Choices,
     L: LogicalPathKeys,

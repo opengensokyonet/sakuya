@@ -28,7 +28,7 @@ use crate::{
 };
 
 /// Limits and version defaults for a routing domain. A connection's
-/// composition and handshake engine can be chosen after inspecting input.
+/// composition and handshake can be chosen after inspecting input.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RoutingConfig {
     /// Initial byte capacity of a receiver registered for an incoming

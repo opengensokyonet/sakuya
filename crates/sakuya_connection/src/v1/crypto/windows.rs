@@ -166,9 +166,9 @@ impl CryptoReceiveCapacities {
     /// to satisfying the QUIC minimum. No later buffer is allocated yet.
     ///
     /// This is for a host with a handshake of its own that knows its reader's
-    /// requirement when it makes the connection. The flows of
-    /// `sakuya_connection_handshake` check the windows against their engine
-    /// themselves, and start from [`Self::server_initial`].
+    /// requirement when it makes the connection. The handshake functions of
+    /// kasen check the windows against what they read themselves, and start from
+    /// [`Self::server_initial`].
     pub fn server_initial_for(initial: InitialWindow, handshake_required: usize) -> Self {
         Self {
             initial,
@@ -188,9 +188,9 @@ impl CryptoReceiveCapacities {
     /// including framing. No later buffers are allocated yet.
     ///
     /// This is for a host with a handshake of its own that knows its reader's
-    /// requirements when it makes the connection. The flows of
-    /// `sakuya_connection_handshake` check the windows against their engine
-    /// themselves, and start from [`Self::client_initial`].
+    /// requirements when it makes the connection. The handshake functions of
+    /// kasen check the windows against what they read themselves, and start from
+    /// [`Self::client_initial`].
     pub fn client_initial_for(
         initial: InitialWindow,
         handshake_required: usize,
