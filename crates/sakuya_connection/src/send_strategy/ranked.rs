@@ -2267,21 +2267,30 @@ where
                 // A companion can disappear or supply zero. The sender then
                 // waits without polling for a new plan: the pacing wake
                 // stays armed, and what is published or withdrawn from now
-                // on wakes it as it wakes a waiting planner.
+                // on wakes it as it wakes a waiting planner. What changed in
+                // the zone since the content was taken in found no waker and
+                // is not in the plan: the sender wakes itself for it.
                 self.thresholds = Thresholds {
                     stream_waits_for_pacing: thresholds.stream_waits_for_pacing,
                     stream_waits_for_window: thresholds.stream_waits_for_window,
                     ..Thresholds::default()
                 };
-                if let Some(zone) = &self.zone {
-                    let mut waits = lock(&zone.waits);
-                    if let Some(wait) = waits
-                        .link_paths
-                        .iter_mut()
-                        .find(|wait| wait.serial == self.serial)
-                    {
-                        wait.waker = Some(cx.waker().clone());
-                        self.leave(wait, true);
+                if let (Some(zone), Some(seen)) = (&self.zone, seen) {
+                    let waker = cx.waker().clone();
+                    let changed = {
+                        let mut waits = lock(&zone.waits);
+                        if let Some(wait) = waits
+                            .link_paths
+                            .iter_mut()
+                            .find(|wait| wait.serial == self.serial)
+                        {
+                            wait.waker = Some(waker);
+                            self.leave(wait, true);
+                        }
+                        waits.changes != seen
+                    };
+                    if changed {
+                        cx.waker().wake_by_ref();
                     }
                 }
                 let wait = published.wait_of(self.serial);

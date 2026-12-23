@@ -80,8 +80,20 @@ impl SendIntent for TestIntent {
     }
 }
 
+type WhilePlanned = Box<dyn FnOnce()>;
+
+std::thread_local! {
+    /// What runs as a planner on this thread next asks an intent's rank: it
+    /// has taken in what was published, and has not left its waker yet.
+    static WHILE_PLANNED: RefCell<Option<WhilePlanned>> = const { RefCell::new(None) };
+}
+
 impl RankedIntent for TestIntent {
     fn rank(&self) -> SendRank {
+        let run = WHILE_PLANNED.with_borrow_mut(Option::take);
+        if let Some(run) = run {
+            run();
+        }
         SendRank {
             priority: self.priority,
             holds_place: self.holds_place,
@@ -754,6 +766,52 @@ fn a_publish_after_a_plan_that_was_not_filled_wakes_the_call() {
     assert_eq!(wakes(&count), 1);
     let _third = publish(&handle, data(4, 3));
     assert_eq!(wakes(&count), 1, "woken once");
+}
+
+/// Content published, resized or withdrawn while the planner makes a plan
+/// is not in that plan, and found no waker to wake: the call that gets the
+/// plan is woken, as it may wait without asking for another.
+#[test]
+fn a_change_while_a_plan_is_made_wakes_the_call() {
+    type Ticket = CellIntentTicket<()>;
+    // each gives back the tickets still held
+    let changes: [fn(&Handle, Ticket) -> Vec<Ticket>; 3] = [
+        |handle, ticket| vec![ticket, publish(handle, data(3, 3))],
+        |_, mut ticket| {
+            ticket.resize(lengths(20));
+            vec![ticket]
+        },
+        |_, ticket| {
+            let _ = ticket.withdraw();
+            Vec::new()
+        },
+    ];
+    for change in changes {
+        let (mut core, mut planner, handle) = setup(12_000);
+        let _first = publish(&handle, data(1, 3));
+        let second = publish(&handle, data(2, 3));
+        let (count, waker) = waker();
+        let kept = Rc::new(RefCell::new(None));
+        let keep = Rc::clone(&kept);
+        WHILE_PLANNED.set(Some(Box::new(move || {
+            *keep.borrow_mut() = Some(change(&handle, second));
+        })));
+        assert!(all(&mut planner, &mut core, &waker).is_some());
+        assert!(
+            kept.borrow().is_some(),
+            "it changed while the plan was made"
+        );
+        assert_eq!(wakes(&count), 1);
+    }
+}
+
+#[test]
+fn a_plan_nothing_changed_for_meanwhile_wakes_nobody() {
+    let (mut core, mut planner, handle) = setup(12_000);
+    let _ticket = publish(&handle, data(1, 3));
+    let (count, waker) = waker();
+    assert_eq!(all(&mut planner, &mut core, &waker), Some(vec![1]));
+    assert_eq!(wakes(&count), 0);
 }
 
 mod held_wakes;
