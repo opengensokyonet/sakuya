@@ -60,8 +60,8 @@ use crate::{
         PartsFrameSources, SettlingProbePacket, ZeroRttPacket,
     },
     send_strategy::{
-        FrameSourceSet, MinimumLengths, PlannedPacketKind, SendIntent, SendIntentPart,
-        SendIntentsOf, SendStrategyTypes,
+        FrameSourceSet, MinimumLengths, PathValidationFrame, PlannedPacketKind, SendIntent,
+        SendIntentPart, SendIntentsOf, SendStrategyTypes,
         ranked::{RankedIntent, SendPriority, SendRank},
     },
     share::{LinkPathIdentifierOf, LogicalPathKeys},
@@ -1200,6 +1200,10 @@ where
 
     fn only_piggybacks(intent: &L::SendIntents) -> bool {
         L::only_piggybacks(intent)
+    }
+
+    fn path_validation(intent: &L::SendIntents) -> Option<PathValidationFrame> {
+        L::path_validation(intent)
     }
 }
 

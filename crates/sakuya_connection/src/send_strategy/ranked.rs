@@ -132,13 +132,14 @@ use sakuya_wire_v1::encryption_level::EncryptionLevel;
 
 use super::{
     AnyActiveLinkPath, CloseResendFacts, DatagramFillPlan, DatagramLimits, DriverContent,
-    FrameSourceCursor, FrameSourceSet, HoldWakes, InjectSendIntent, IntakeSendIntentHandle,
-    IntentState, IntentTicketChanges, IntentTicketRelease, IntentTicketResize, IntentTicketState,
-    IntentTicketWithdraw, IntentWithdrawReport, LeadingContent, LinkPathPreference,
-    LinkPathRoleKind, LinkPathSendPlanner, MinimumLengths, Observe, PacketOverheads, PlanChange,
-    PlannedDatagram, PlannedItem, PlannedPacket, PlannedPacketKind, PublishOutcome, PublishTo,
-    SendIntent, SendIntentIntake, SendIntentPublisher, SendStrategy, SendStrategyTypes,
-    SharedPublishTo, SharedSendStrategy, SupplyFeedback,
+    EmptyDatagramNeed, FrameSourceCursor, FrameSourceSet, HoldWakes, InjectSendIntent,
+    IntakeSendIntentHandle, IntentState, IntentTicketChanges, IntentTicketRelease,
+    IntentTicketResize, IntentTicketState, IntentTicketWithdraw, IntentWithdrawReport,
+    LeadingContent, LinkPathPreference, LinkPathRoleKind, LinkPathSendPlanner, MinimumLengths,
+    Observe, PacketOverheads, PlanChange, PlannedDatagram, PlannedItem, PlannedPacket,
+    PlannedPacketKind, PublishOutcome, PublishTo, SendIntent, SendIntentIntake,
+    SendIntentPublisher, SendStrategy, SendStrategyTypes, SharedPublishTo, SharedSendStrategy,
+    SupplyFeedback,
     congestion_window::AnswerCongestionWindow,
     datagram_room::{AnswerDatagramRoom, LinkPathDatagramRoom, WatchDatagramRoom},
 };
@@ -2126,27 +2127,21 @@ where
                 });
                 break;
             }
-            let mut class_of_datagram = class;
-            let mut need = overhead + min.as_last;
-            if kind == PlannedPacketKind::Initial
-                && (self.overheads.expands_every_initial || class == FlightClass::InFlight)
-            {
-                need = need.max(DatagramLimits::MINIMUM);
-                class_of_datagram = FlightClass::InFlight;
-            }
-            if rank.priority == SendPriority::PathValidation {
-                // unlike an Initial packet's, this datagram may be as short
-                // as the anti-amplification limit makes it
-                let expanded =
-                    DatagramLimits::MINIMUM.min(limits.capacity_for(FlightClass::AckOnly));
-                need = need.max(expanded);
-                class_of_datagram = FlightClass::InFlight;
-            }
+            let needed = EmptyDatagramNeed::of(
+                kind,
+                overhead,
+                min,
+                class,
+                I::path_validation(intent),
+                &limits,
+                &self.overheads,
+            );
+            let need = needed.bytes;
             let application_data = rank.priority == SendPriority::ApplicationData;
             // what does not fit an empty datagram is not planned; what does
             // is the writing's to fit
-            if need > limits.capacity_for(class_of_datagram) {
-                thresholds.add(class_of_datagram, need);
+            if !needed.fits(&limits) {
+                thresholds.add(needed.class, need);
                 // larger than any datagram of the link path, not only than
                 // what its windows allow now
                 if application_data

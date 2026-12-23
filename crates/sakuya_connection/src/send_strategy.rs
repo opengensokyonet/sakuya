@@ -112,6 +112,24 @@ pub trait SendIntent {
     fn only_piggybacks(&self) -> bool {
         false
     }
+
+    /// Which frame of path validation the content is, if it is one: the
+    /// datagram that carries it is expanded to 1200 bytes. By default it is
+    /// none.
+    fn path_validation(&self) -> Option<PathValidationFrame> {
+        None
+    }
+}
+
+/// A frame of path validation. The datagram that carries one is expanded to
+/// at least 1200 bytes, unless the anti-amplification limit leaves less (RFC
+/// 9000 §8.2.1, §8.2.2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum PathValidationFrame {
+    /// A PATH_CHALLENGE frame.
+    Challenge,
+    /// A PATH_RESPONSE frame.
+    Response,
 }
 
 /// A change of the conditions a link path sends under: its windows, the
@@ -661,6 +679,58 @@ impl PacketOverheads {
     }
 }
 
+/// What an empty datagram must have room for to carry an intent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct EmptyDatagramNeed {
+    /// The least bytes of the datagram.
+    pub(crate) bytes: usize,
+    /// Whether those bytes count in flight.
+    pub(crate) class: FlightClass,
+}
+
+impl EmptyDatagramNeed {
+    /// The need of an intent that takes at least `min`, counts as `class`
+    /// and is `path_validation`, in a packet of `kind` that takes
+    /// `overhead` beyond its frames, on a link path that can send `limits`
+    /// with `overheads`.
+    ///
+    /// Content that counts in flight in an Initial packet, and any in a
+    /// client's, fills a datagram of 1200 bytes (RFC 9000 §14.1). So does a
+    /// frame of path validation, but its datagram may be as short as the
+    /// anti-amplification limit makes it (§8.2.1, §8.2.2). The padding
+    /// makes the datagram count in flight.
+    pub(crate) fn of(
+        kind: PlannedPacketKind,
+        overhead: usize,
+        min: MinimumLengths,
+        class: FlightClass,
+        path_validation: Option<PathValidationFrame>,
+        limits: &DatagramLimits,
+        overheads: &PacketOverheads,
+    ) -> Self {
+        let bytes = overhead + min.as_last;
+        let expanded = if kind == PlannedPacketKind::Initial
+            && (overheads.expands_every_initial || class == FlightClass::InFlight)
+        {
+            DatagramLimits::MINIMUM
+        } else if path_validation.is_some() {
+            DatagramLimits::MINIMUM.min(limits.capacity_for(FlightClass::AckOnly))
+        } else {
+            return Self { bytes, class };
+        };
+        Self {
+            bytes: bytes.max(expanded),
+            class: FlightClass::InFlight,
+        }
+    }
+
+    /// Whether an empty datagram of a link path that can send `limits` has
+    /// the room.
+    pub(crate) fn fits(&self, limits: &DatagramLimits) -> bool {
+        self.bytes <= limits.capacity_for(self.class)
+    }
+}
+
 // ---- the sum of the parts' intents ----
 
 /// The intents of one part, as a segmented sum of intent types.
@@ -678,6 +748,8 @@ pub trait PartSendIntents {
     fn leads_probe(&self) -> bool;
     /// Whether the intent only rides along ([`SendIntent::only_piggybacks`]).
     fn only_piggybacks(&self) -> bool;
+    /// Which frame of path validation the intent is, if it is one.
+    fn path_validation(&self) -> Option<PathValidationFrame>;
 }
 
 impl PartSendIntents for Sum0 {
@@ -700,6 +772,10 @@ impl PartSendIntents for Sum0 {
     }
 
     fn only_piggybacks(&self) -> bool {
+        match *self {}
+    }
+
+    fn path_validation(&self) -> Option<PathValidationFrame> {
         match *self {}
     }
 }
@@ -749,6 +825,13 @@ macro_rules! part_send_intents {
                     Self::$tail(rest) => rest.only_piggybacks(),
                 }
             }
+
+            fn path_validation(&self) -> Option<PathValidationFrame> {
+                match self {
+                    $(Self::$variant($value) => $value.path_validation(),)+
+                    Self::$tail(rest) => rest.path_validation(),
+                }
+            }
         }
     };
 }
@@ -793,6 +876,8 @@ pub trait SendIntentsOf {
     fn leads_probe(intent: &Self::SendIntents) -> bool;
     /// Whether `intent` only rides along ([`SendIntent::only_piggybacks`]).
     fn only_piggybacks(intent: &Self::SendIntents) -> bool;
+    /// Which frame of path validation `intent` is, if it is one.
+    fn path_validation(intent: &Self::SendIntents) -> Option<PathValidationFrame>;
 }
 
 impl SendIntentsOf for List0 {
@@ -816,6 +901,10 @@ impl SendIntentsOf for List0 {
     }
 
     fn only_piggybacks(intent: &Sum0) -> bool {
+        match *intent {}
+    }
+
+    fn path_validation(intent: &Sum0) -> Option<PathValidationFrame> {
         match *intent {}
     }
 }
@@ -866,6 +955,13 @@ macro_rules! send_intents_of {
                 match intent {
                     $($ksum::sum::$sum::$variant($binding) => $binding.only_piggybacks(),)+
                     $ksum::sum::$sum::$next(rest) => $r::only_piggybacks(rest),
+                }
+            }
+
+            fn path_validation(intent: &Self::SendIntents) -> Option<PathValidationFrame> {
+                match intent {
+                    $($ksum::sum::$sum::$variant($binding) => $binding.path_validation(),)+
+                    $ksum::sum::$sum::$next(rest) => $r::path_validation(rest),
                 }
             }
         }
@@ -1124,6 +1220,13 @@ pub trait SendStrategyTypes {
     fn only_piggybacks(intent: &Self::SendIntents) -> bool {
         let _ = intent;
         false
+    }
+    /// Which frame of path validation `intent` is, if it is one: what a
+    /// strategy plans it by, as its datagram is expanded. By default none
+    /// is.
+    fn path_validation(intent: &Self::SendIntents) -> Option<PathValidationFrame> {
+        let _ = intent;
+        None
     }
 }
 

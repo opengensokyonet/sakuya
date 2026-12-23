@@ -19,7 +19,7 @@ use crate::{
         SettlingProbePacket, ZeroRttPacket,
     },
     send_strategy::SendIntentsOf,
-    send_strategy::{InjectSendIntent, SendIntentHandle},
+    send_strategy::{InjectSendIntent, PathValidationFrame, SendIntentHandle},
     v1::{
         Part,
         path_response::PathResponseIntent,
@@ -167,6 +167,10 @@ impl SendStrategyTypes for TestTypes {
 
     fn only_piggybacks(intent: &Self::SendIntents) -> bool {
         Parts::only_piggybacks(intent)
+    }
+
+    fn path_validation(intent: &Self::SendIntents) -> Option<PathValidationFrame> {
+        Parts::path_validation(intent)
     }
 }
 

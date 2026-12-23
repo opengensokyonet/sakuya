@@ -45,7 +45,7 @@ use crate::{
     feedback::InjectSummary,
     frame_source::{FrameSource, FrameSourceKind, IgnoredFeedback},
     send_strategy::{
-        MinimumLengths, SendIntent,
+        MinimumLengths, PathValidationFrame, SendIntent,
         ranked::{RankedIntent, SendPriority, SendRank},
     },
     write::{OpenPacket, PacketPosition, PacketWriting, SummaryOf, Supplied},
@@ -89,6 +89,10 @@ impl SendIntent for PathResponseIntent {
             with_length: len,
             as_last: len,
         }
+    }
+
+    fn path_validation(&self) -> Option<PathValidationFrame> {
+        Some(PathValidationFrame::Response)
     }
 }
 

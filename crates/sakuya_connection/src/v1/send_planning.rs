@@ -11,7 +11,6 @@
 use crate::v1::common_choices::{CommonHostChoices, CommonSide};
 
 use core::{fmt, task::Waker};
-use sakuya_wire_v1::frame::write::FlightClass;
 
 use sakuya_packet_protection_v1::{backend::AEAD_TAG_LEN, packet_number::TruncatedPacketNumber};
 use sakuya_var_int::{VarInt, VarIntWidth};
@@ -41,12 +40,13 @@ use crate::{
     connection_id::DestinationConnectionIdStrategy,
     feedback::FeedbackSummariesOf,
     send_strategy::{
-        AnyActiveLinkPath, DatagramLimits, DriverContent, FrameSourceSet, HoldWakes,
-        IntentPublisher, IntentState, IntentTicketChanges, IntentTicketRelease, IntentTicketResize,
-        IntentTicketState, IntentTicketWithdraw, LinkPathRoleKind, MinimumLengths, Observe,
-        PacketOverheads, PlacedPublisher, PlanChange, PlannedPacketKind, PublishOutcome, PublishTo,
-        SendIntent, SendIntentHandle, SendIntentPublisher, SendStrategy, SendStrategyTypes,
-        SharedPublishTo, SharedSendStrategy, congestion_window::AnswerCongestionWindow,
+        AnyActiveLinkPath, DatagramLimits, DriverContent, EmptyDatagramNeed, FrameSourceSet,
+        HoldWakes, IntentPublisher, IntentState, IntentTicketChanges, IntentTicketRelease,
+        IntentTicketResize, IntentTicketState, IntentTicketWithdraw, LinkPathRoleKind,
+        MinimumLengths, Observe, PacketOverheads, PlacedPublisher, PlanChange, PlannedPacketKind,
+        PublishOutcome, PublishTo, SendIntent, SendIntentHandle, SendIntentPublisher, SendStrategy,
+        SendStrategyTypes, SharedPublishTo, SharedSendStrategy,
+        congestion_window::AnswerCongestionWindow,
     },
 };
 
@@ -744,8 +744,8 @@ fn carries<I: SendStrategyTypes>(kind: PlannedPacketKind, intent: &I::SendIntent
 /// Whether `intent`, by the least room it gives, fits an empty datagram of
 /// a link path in `role` that can send `limits`, with `overheads`: in the
 /// first kind of packet of the role that can carry it and that the link
-/// path can send now. Content that counts in flight in an Initial packet,
-/// and any in a client's, fills a datagram of 1200 bytes (RFC 9000 §14.1).
+/// path can send now, with what expands that datagram
+/// ([`EmptyDatagramNeed`]).
 fn fits_empty_datagram<I: SendStrategyTypes>(
     intent: &I::SendIntents,
     role: LinkPathRoleKind,
@@ -759,16 +759,16 @@ fn fits_empty_datagram<I: SendStrategyTypes>(
     else {
         return false;
     };
-    let class = I::flight_class(intent);
-    let mut class_of_datagram = class;
-    let mut need = overhead + I::min_lengths(intent).as_last;
-    if kind == PlannedPacketKind::Initial
-        && (overheads.expands_every_initial || class == FlightClass::InFlight)
-    {
-        need = need.max(DatagramLimits::MINIMUM);
-        class_of_datagram = FlightClass::InFlight;
-    }
-    need <= limits.capacity_for(class_of_datagram)
+    EmptyDatagramNeed::of(
+        kind,
+        overhead,
+        I::min_lengths(intent),
+        I::flight_class(intent),
+        I::path_validation(intent),
+        limits,
+        overheads,
+    )
+    .fits(limits)
 }
 
 /// Whether two intents are the same content to the sending call: of the
@@ -974,7 +974,23 @@ pub(super) fn packet_overheads(
 
 #[cfg(test)]
 mod tests {
+    use core::sync::atomic::{AtomicUsize, Ordering};
+    use std::{sync::Arc, task::Wake};
+
     use super::*;
+    use crate::{
+        send_strategy::{InjectSendIntent, LinkPathPreference, ranked::tests::TestTypes},
+        v1::{path_response::PathResponseIntent, path_validation::PathChallengeIntent},
+    };
+
+    type TestIntents = <TestTypes as SendStrategyTypes>::SendIntents;
+
+    struct Woken(AtomicUsize);
+    impl Wake for Woken {
+        fn wake(self: Arc<Self>) {
+            self.0.fetch_add(1, Ordering::SeqCst);
+        }
+    }
 
     fn next(next: u64, largest_acked: Option<u64>) -> Option<NextPacketNumber> {
         Some(NextPacketNumber {
@@ -989,17 +1005,6 @@ mod tests {
     /// saw.
     #[test]
     fn content_the_driver_gathers_on_an_event_keeps_the_preference_the_call_saw() {
-        use crate::send_strategy::{LinkPathPreference, ranked::tests::TestTypes};
-        use core::sync::atomic::{AtomicUsize, Ordering};
-        use std::{sync::Arc, task::Wake};
-
-        struct Woken(AtomicUsize);
-        impl Wake for Woken {
-            fn wake(self: Arc<Self>) {
-                self.0.fetch_add(1, Ordering::SeqCst);
-            }
-        }
-
         let woken = Arc::new(Woken(AtomicUsize::new(0)));
         let mut planner = LinkPathPlanner::<(), <TestTypes as SendStrategyTypes>::SendIntents>::new(
             (),
@@ -1017,6 +1022,52 @@ mod tests {
         }
         assert_eq!(woken.0.load(Ordering::SeqCst), 0, "nothing changed");
         assert_eq!(planner.seen.preference, LinkPathPreference::Standby);
+    }
+
+    // The datagram of a frame of path validation is expanded to 1200 bytes
+    // (RFC 9000 §8.2.1, §8.2.2): in less room than that nothing is planned.
+    #[test]
+    fn path_validation_wakes_the_sending_call_once_its_expanded_datagram_fits() {
+        let limits = |window| DatagramLimits {
+            link_ceiling: Some(1500),
+            peer_max_udp_payload: 65527,
+            pmtu_conclusion: 1200,
+            anti_amplification_credit: None,
+            congestion_window_left: window,
+            nothing_in_flight: false,
+            pacing_allowance: usize::MAX,
+            pacing_release_pending: false,
+            probe_permits: 0,
+            probe_timeout_backoff: 0,
+        };
+        let overheads = PacketOverheads {
+            one_rtt: Some(30),
+            ..PacketOverheads::default()
+        };
+        let frames: [TestIntents; 2] = [
+            InjectSendIntent::inject(PathChallengeIntent),
+            InjectSendIntent::inject(PathResponseIntent::new([7; 8])),
+        ];
+        for frame in frames {
+            let woken = Arc::new(Woken(AtomicUsize::new(0)));
+            let mut planner = LinkPathPlanner::<(), TestIntents>::new((), LinkPathRoleKind::Active);
+            planner.keep_waker(&Waker::from(Arc::clone(&woken)));
+            for (window, wakes) in [(500, 0), (1199, 0), (1200, 1)] {
+                let mut content = DriverContent::new();
+                content.intents.push(frame);
+                planner.observe_contents::<TestTypes>(
+                    content,
+                    LinkPathRoleKind::Active,
+                    Some(&limits(window)),
+                    Some(&overheads),
+                );
+                assert_eq!(
+                    woken.0.load(Ordering::SeqCst),
+                    wakes,
+                    "{frame:?} with {window} bytes left"
+                );
+            }
+        }
     }
 
     #[test]
