@@ -4,32 +4,16 @@
 use core::fmt;
 
 use sakuya_connection::{
-    error::ConnectionErrorsOf,
-    part::PartPosition,
-    send_strategy::{KnownSendIntent, PublishOutcome, SendStrategyTypes},
-    share::LogicalPathKeys,
     shared::SharedConnection,
-    start::PartStarts,
     v1::{
-        Choices, CloseCauseOf,
         application_handles::{established_layer::SharedEstablishedLayer, layer_call::LayerLender},
-        send::SendTypes,
-        send_planning::{
-            ComponentPublishing, HostSendStrategyTypes, PublisherOf, SendDestinationOf,
-            StrategyPublisherFor, StrategyPublisherForTicket,
-        },
+        send_planning::StrategyPublisherForTicket,
     },
 };
 use sakuya_stream_v1::{connection::LayerEndedError, send_options::urgency::Urgency};
 
-use super::{
-    ChoicesOf, DatagramAccess, PlaceOf, ProtocolOf, QueuesReach, ScopedDatagramPublisher,
-    reach_queues,
-};
-use crate::{
-    DatagramChoices, DatagramQueues, DatagramQueuesFamily, DatagramQueuesFamilyOf,
-    DatagramQueuesOf, DatagramSide, Part, control::InTree, send::DatagramIntent,
-};
+use super::{CompositionOf, DatagramAccess, EndCauseOf, QueuesOf, QueuesReach};
+use crate::send::DatagramIntent;
 
 /// An entry to one established layer that lends its datagram queues, and,
 /// with them, the send strategy's publisher for the datagrams' intents
@@ -92,39 +76,16 @@ impl<S> fmt::Debug for DatagramLayerLender<S> {
 impl<S> LayerLender for DatagramLayerLender<S>
 where
     S: SharedConnection<Composition: DatagramAccess>,
-    ChoicesOf<S>: Choices<Side: DatagramSide, Host: DatagramChoices>,
-    ProtocolOf<S>: LogicalPathKeys
-        + PartStarts<ChoicesOf<S>, ProtocolOf<S>>
-        + ConnectionErrorsOf
-        + PartPosition<Part>
-        + 'static,
-    SendTypes<ChoicesOf<S>, ProtocolOf<S>>: HostSendStrategyTypes,
-    <SendTypes<ChoicesOf<S>, ProtocolOf<S>> as SendStrategyTypes>::SendIntents:
-        KnownSendIntent<DatagramIntent<Urgency>, PlaceOf<S>>,
-    PublisherOf<ChoicesOf<S>, ProtocolOf<S>>: StrategyPublisherFor<
-            DatagramIntent<Urgency>,
-            PlaceOf<S>,
-            SendDestinationOf<ChoicesOf<S>, ProtocolOf<S>>,
-        > + 'static,
-    DatagramQueuesFamilyOf<ChoicesOf<S>>: DatagramQueuesFamily<Placement = InTree>
-        + ComponentPublishing<SendTypes<ChoicesOf<S>, ProtocolOf<S>>, DatagramIntent<Urgency>>,
-    DatagramQueuesOf<ChoicesOf<S>, ProtocolOf<S>>: DatagramQueues<
-            CloseCauseOf<ChoicesOf<S>, ProtocolOf<S>>,
-            SendTypes<ChoicesOf<S>, ProtocolOf<S>>,
-        > + 'static,
 {
-    type Set = DatagramQueuesOf<ChoicesOf<S>, ProtocolOf<S>>;
+    type Set = QueuesOf<S>;
     type Publisher = ();
-    type CloseCause = CloseCauseOf<ChoicesOf<S>, ProtocolOf<S>>;
+    type CloseCause = EndCauseOf<S>;
 
     fn with<R>(
         &self,
         op: impl FnOnce(&mut Self::Set, &mut ()) -> R,
     ) -> Result<R, LayerEndedError<Self::CloseCause>> {
-        reach_queues(&self.layer, |reach| match reach {
-            QueuesReach::Queues(queues, _) => Ok(op(queues.queues_mut(), &mut ())),
-            QueuesReach::Gone(_, end) => Err(LayerEndedError::new(end)),
-        })
+        self.with_publisher(|queues, _| op(queues, &mut ()))
     }
 }
 
@@ -133,43 +94,19 @@ where
 impl<S> DatagramLender for DatagramLayerLender<S>
 where
     S: SharedConnection<Composition: DatagramAccess>,
-    ChoicesOf<S>: Choices<Side: DatagramSide, Host: DatagramChoices>,
-    ProtocolOf<S>: LogicalPathKeys
-        + PartStarts<ChoicesOf<S>, ProtocolOf<S>>
-        + ConnectionErrorsOf
-        + PartPosition<Part>
-        + 'static,
-    SendTypes<ChoicesOf<S>, ProtocolOf<S>>: HostSendStrategyTypes,
-    <SendTypes<ChoicesOf<S>, ProtocolOf<S>> as SendStrategyTypes>::SendIntents:
-        KnownSendIntent<DatagramIntent<Urgency>, PlaceOf<S>>,
-    PublisherOf<ChoicesOf<S>, ProtocolOf<S>>: StrategyPublisherFor<
-            DatagramIntent<Urgency>,
-            PlaceOf<S>,
-            SendDestinationOf<ChoicesOf<S>, ProtocolOf<S>>,
-        > + 'static,
-    DatagramQueuesFamilyOf<ChoicesOf<S>>: DatagramQueuesFamily<Placement = InTree>
-        + ComponentPublishing<SendTypes<ChoicesOf<S>, ProtocolOf<S>>, DatagramIntent<Urgency>>,
-    DatagramQueuesOf<ChoicesOf<S>, ProtocolOf<S>>: DatagramQueues<
-            CloseCauseOf<ChoicesOf<S>, ProtocolOf<S>>,
-            SendTypes<ChoicesOf<S>, ProtocolOf<S>>,
-        > + 'static,
 {
-    type Place = PlaceOf<S>;
-    type Destination = SendDestinationOf<ChoicesOf<S>, ProtocolOf<S>>;
-    type IntentTicket = <PublisherOf<ChoicesOf<S>, ProtocolOf<S>> as PublishOutcome<
-        DatagramIntent<Urgency>,
-        SendDestinationOf<ChoicesOf<S>, ProtocolOf<S>>,
-    >>::Outcome;
-    type DatagramPublisher<'p> =
-        ScopedDatagramPublisher<'p, ChoicesOf<S>, ProtocolOf<S>, PlaceOf<S>>;
+    type Place = <CompositionOf<S> as DatagramAccess>::Place;
+    type Destination = <CompositionOf<S> as DatagramAccess>::Destination;
+    type IntentTicket = <CompositionOf<S> as DatagramAccess>::IntentTicket;
+    type DatagramPublisher<'p> = <CompositionOf<S> as DatagramAccess>::Publisher<'p>;
 
     fn with_publisher<R>(
         &self,
         op: impl for<'p> FnOnce(&mut Self::Set, &mut Self::DatagramPublisher<'p>) -> R,
     ) -> Result<R, LayerEndedError<Self::CloseCause>> {
-        reach_queues(&self.layer, |reach| match reach {
-            QueuesReach::Queues(queues, publish) => Ok(op(queues.queues_mut(), publish)),
-            QueuesReach::Gone(_, end) => Err(LayerEndedError::new(end)),
+        CompositionOf::<S>::reach_queues(&self.layer, |reach| match reach {
+            QueuesReach::Queues { queues, publisher } => Ok(op(queues, publisher)),
+            QueuesReach::Gone { end, .. } => Err(LayerEndedError::new(end)),
         })
     }
 }

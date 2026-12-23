@@ -293,8 +293,9 @@ nitori_driver::part! {
 }
 
 /// What `sakuya_connection::composition!` writes for the DATAGRAM
-/// extension: the queue binding it infers, its driver part, how it writes
-/// its frames into the established layer's queues, and the summaries it
+/// extension: the queue binding it infers, the composition's
+/// [`DatagramAccess`](crate::shared::DatagramAccess), its driver part, how it
+/// writes its frames into the established layer's queues, and the summaries it
 /// keeps of sent packets. The hidden macro of [`Part`].
 #[doc(hidden)]
 #[macro_export]
@@ -317,6 +318,8 @@ macro_rules! __datagram_part_entry {
 
             #[define_opaque(QueueBinding)]
             const _: QueueBinding = infer_queue_binding::<Choices, Protocol, _, _, _>();
+
+            $crate::__datagram_access!(impl for Target);
         } [DatagramDriverPart<Choices, Protocol, Target, QueueBinding>]
           [write Under<DatagramAcceptance, Mut<DriverDatagramQueuesOf<Choices, Protocol>>>]
           [[DatagramRetainedFeedback<Choices, Protocol>]]] }

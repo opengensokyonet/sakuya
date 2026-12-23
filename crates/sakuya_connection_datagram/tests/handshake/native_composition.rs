@@ -28,6 +28,34 @@ macro_rules! native_datagram_bound {
         type Target = $driver;
         type Choices = ServerChoices;
         type Protocol = $protocol;
+
+        // the extension implements `DatagramAccess` for the target
+        impl sakuya_connection::connection_driver::ConnectionComposition for $driver {
+            type Choices = ServerChoices;
+            type Protocol = $protocol;
+            type Driver = Self;
+
+            fn connection(
+                clock: TestClock,
+                connection: sakuya_connection::start::ConnectionArgsOf<ServerChoices, $protocol>,
+                path: sakuya_connection::share::PathKey<$protocol>,
+                link: common::TestLink,
+            ) -> sakuya_connection::v1::handshake::Started<Self> {
+                use nitori_driver::nitori_hetero::list::Append as _;
+                let (starts, args) =
+                    <$protocol as sakuya_connection::start::PartStarts<ServerChoices, $protocol>>::split_inputs(connection);
+                sakuya_connection::connection_driver::ConnectionDriver::<Self>::start(
+                    clock, starts, args.append(()), path, link,
+                )
+            }
+
+            fn drop_driver(
+                driver: core::mem::ManuallyDrop<nitori_driver::driver::Driver<Self::Driver>>,
+            ) {
+                drop(core::mem::ManuallyDrop::into_inner(driver));
+            }
+        }
+
         $($fields)*
         pub(super) type DatagramOwner = $($part)+;
         pub(super) type NativeQueues = DriverDatagramQueuesOf<Choices, Protocol>;
