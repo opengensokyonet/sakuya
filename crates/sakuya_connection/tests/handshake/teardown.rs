@@ -465,3 +465,39 @@ fn a_finished_connection_drops_its_tree_once_let_go_while_its_future_and_handles
     assert!(found.iter().all(|&free| free), "{found:?}");
     drop((driving, handle));
 }
+
+#[test]
+fn a_panic_as_a_dropped_driver_wakes_the_handshake_still_drops_its_tree() {
+    struct InjectedPanic;
+    struct PanicsWhenWoken;
+
+    impl Wake for PanicsWhenWoken {
+        fn wake(self: Arc<Self>) {
+            panic_any(InjectedPanic);
+        }
+    }
+
+    common::reset_links();
+    let (routing, receiver) = Routing::new(&[cid(&CLIENT_CID)]);
+    let mut started = make_client(Bytes::new(), &routing, receiver, &link(), None);
+    assert!(Outer::new().poll(&mut started.driver).is_pending());
+    assert!(
+        started
+            .handshake
+            .poll_stopped(&mut Context::from_waker(&Arc::new(PanicsWhenWoken).into()))
+            .is_pending()
+    );
+
+    let drops = Rc::new(Cell::new(0));
+    common::on_link_wait_drop(Some(Rc::new({
+        let drops = Rc::clone(&drops);
+        move || drops.set(drops.get() + 1)
+    })));
+    let driver = started.driver;
+    let unwound = catch_unwind(AssertUnwindSafe(|| drop(driver)));
+    common::on_link_wait_drop(None);
+
+    assert!(unwound.is_err_and(|payload| payload.is::<InjectedPanic>()));
+    assert!(drops.get() > 0, "the tree is dropped all the same");
+    drop(started.handshake);
+}
