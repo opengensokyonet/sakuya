@@ -157,6 +157,31 @@ pub fn opaque_long_packet(
     wire
 }
 
+/// An Initial packet whose protected part is `body`, as it is.
+pub fn opaque_initial(
+    version: V1OrV2,
+    dcid: ConnectionId,
+    scid: ConnectionId,
+    token: &[u8],
+    body: &[u8],
+) -> Vec<u8> {
+    opaque_long_packet(
+        |number, length| {
+            LongPacketHeader::initial_for(
+                version,
+                dcid,
+                scid,
+                VarIntWidth::Two,
+                Bytes::copy_from_slice(token),
+                number,
+                length,
+            )
+            .unwrap()
+        },
+        body,
+    )
+}
+
 fn two_byte_length(length: usize) -> VarIntField<VarInt> {
     VarIntField::new(VarInt::try_from(length).unwrap(), VarIntWidth::Two).unwrap()
 }

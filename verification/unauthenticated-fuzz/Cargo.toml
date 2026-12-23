@@ -23,6 +23,7 @@ nitori_crypto_aws_lc = { git = "https://github.com/opengensokyonet/nitori", rev 
 sakuya_connection = { path = "../../crates/sakuya_connection" }
 sakuya_connection_handshake = { path = "../../crates/sakuya_connection_handshake" }
 sakuya_datagram_routing_v1 = { path = "../../crates/sakuya_datagram_routing_v1" }
+sakuya_endpoint_v1 = { path = "../../crates/sakuya_endpoint_v1" }
 sakuya_link = { path = "../../crates/sakuya_link" }
 sakuya_packet_protection_v1 = { path = "../../crates/sakuya_packet_protection_v1" }
 sakuya_packet_protection_v2 = { path = "../../crates/sakuya_packet_protection_v2" }
@@ -37,6 +38,13 @@ time = { version = "0.3.55", default-features = false }
 [[bin]]
 name = "first_flight"
 path = "fuzz_targets/first_flight.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "stateless_check"
+path = "fuzz_targets/stateless_check.rs"
 test = false
 doc = false
 bench = false
