@@ -278,23 +278,17 @@ where
             // under which the driver clears the signal of a lower limit once
             // it raised the limit: a raise before this leaves credit and
             // nothing is registered, one after it clears what is. A panic of
-            // the driver marked after this wakes the writer's waker
-            let shared = self.shared;
-            let blocked = shared.with_set(&mut self.publish, |set, _| {
-                if let Some(ended) = shared.panic_end().or(set.end.as_ref()) {
-                    return Err(LayerEndedError::new(ended.clone()));
-                }
-                let limit = connection.limit();
-                let blocked = connection.available() == VarInt::ZERO;
-                if blocked {
-                    set.connection.data_blocked_signal.on_write_blocked(limit);
-                }
-                Ok(blocked)
-            });
-            match blocked {
-                Ok(true) => return Poll::Pending,
-                Ok(false) => {}
-                Err(ended) => return Poll::Ready(Err(ended.into())),
+            // the driver marked after this wakes the writer's waker; once
+            // one is marked, the set is not changed any more
+            let mut set = lock(&self.shared.set);
+            if let Some(ended) = self.shared.panic_end().or(set.end.as_ref()) {
+                return Poll::Ready(Err(LayerEndedError::new(ended.clone()).into()));
+            }
+            let limit = connection.limit();
+            if connection.available() == VarInt::ZERO {
+                set.connection.data_blocked_signal.on_write_blocked(limit);
+                set.sync_intents(&mut self.publish);
+                return Poll::Pending;
             }
         }
     }
