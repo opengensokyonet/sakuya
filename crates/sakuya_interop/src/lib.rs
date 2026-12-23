@@ -49,6 +49,15 @@ use core::{future::Future, time::Duration};
 #[cfg(not(test))]
 use std::process::ExitCode;
 
+#[cfg(not(test))]
+use kasen_handshake::{engine::HandshakeError, handshake::RunHandshakeError};
+#[cfg(not(test))]
+use sakuya_connection::v1::close::LocalCloseCause;
+#[cfg(not(test))]
+use sakuya_connection_handshake::connection_io::HandshakeConnectionError;
+#[cfg(not(test))]
+use sakuya_stream_v1::connection::CloseReason;
+
 /// The synchronization family shared by the endpoint and TLS stores.
 pub(crate) type TlsSynchronization = sakuya_sync_std::endpoint::LockingEndpointSynchronization;
 
@@ -75,6 +84,34 @@ fn report(error: &dyn std::error::Error) -> String {
         source = cause.source();
     }
     out
+}
+
+/// How a kasen handshake function ends on a connection that `E`, `H`, `A` and
+/// `L` may close.
+#[cfg(not(test))]
+type HandshakeFailure<R, F, E, H, A, L> =
+    RunHandshakeError<R, F, HandshakeConnectionError<LocalCloseCause<E, H, A, L>>>;
+
+/// Why a handshake failed, for standard error. A connection that closed for
+/// another reason before its handshake completed gives nothing: whoever waits
+/// for the connection reports that reason.
+#[cfg(not(test))]
+fn handshake_failure<R, F, E, H, A, L>(error: &HandshakeFailure<R, F, E, H, A, L>) -> Option<String>
+where
+    HandshakeFailure<R, F, E, H, A, L>: std::error::Error,
+{
+    if let RunHandshakeError::Handshake {
+        source:
+            HandshakeError::Transport {
+                source: HandshakeConnectionError::Closed { source },
+            },
+    } = error
+        && !matches!(source.reason(), CloseReason::Local(cause)
+            if matches!(**cause, LocalCloseCause::Handshake(_)))
+    {
+        return None;
+    }
+    Some(report(error))
 }
 
 /// Holds at compile time that `value` is `Send`, so that the futures of the

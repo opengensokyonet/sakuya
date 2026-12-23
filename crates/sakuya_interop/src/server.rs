@@ -31,6 +31,7 @@ use sakuya_connection::{
     shared::SharedConnectionDriver, v1::application_handles::connection::ConnectionHandle,
 };
 use sakuya_connection_datagram::application::{DatagramReader as _, Datagrams as _};
+use sakuya_connection_handshake::connection_io::{HandshakeIo, SharedHandshakeIo};
 use sakuya_connection_reset_stream_at::ResetStreamAt as _;
 use sakuya_endpoint_v1::{
     config::BindingDeclarations,
@@ -251,7 +252,7 @@ async fn serve(
         let input = attempt.input;
         let facts = input.facts().clone();
         let peer = facts.peer;
-        let (engine, limits) = (starts.start(), starts.limits());
+        let configuration = starts.start();
         let started = match input.start::<Server>(settings.connection.clone()) {
             Ok(started) => started,
             Err(error) => {
@@ -268,20 +269,19 @@ async fn serve(
         let connection = SharedConnectionDriver::new(connection);
         crate::assert_send(&connection);
         let watched = handle.clone();
-        let tls_handle = handle.clone();
+        let io = SharedHandshakeIo::new(HandshakeIo::new(started.handshake), handle.clone());
         let handshake = async move {
-            let mut tls = sakuya_connection_handshake::quic::ServerHandshake::new(
-                started.handshake,
-                engine,
-                limits,
-            );
+            let run = kasen_handshake::server::handshake(io, configuration);
             // giving up drops the handshake, which closes the connection
-            match tokio::time::timeout(HANDSHAKE, tls.run_shared(&tls_handle)).await {
+            match tokio::time::timeout(HANDSHAKE, run).await {
                 Ok(Ok(())) => {}
-                Ok(Err(error)) => eprintln!(
-                    "sakuya server: handshake on connection {number} failed: {}",
-                    crate::report(&error)
-                ),
+                Ok(Err(error)) => {
+                    if let Some(failure) = crate::handshake_failure(&error) {
+                        eprintln!(
+                            "sakuya server: handshake on connection {number} failed: {failure}"
+                        );
+                    }
+                }
                 Err(_) => eprintln!(
                     "sakuya server: connection {number} does not complete its handshake \
                      within {HANDSHAKE:?}"

@@ -30,6 +30,7 @@ use sakuya_connection::{
     shared::SharedConnectionDriver, v1::application_handles::connection::ConnectionHandle,
 };
 use sakuya_connection_datagram::application::{DatagramReader as _, Datagrams as _};
+use sakuya_connection_handshake::connection_io::{HandshakeIo, SharedHandshakeIo};
 use sakuya_endpoint_v1::{
     config::BindingDeclarations,
     endpoint::Endpoint,
@@ -260,7 +261,7 @@ async fn fetch_all(
                 break;
             }
         };
-        let (engine, limits) = (starts.start(&target), starts.limits());
+        let configuration = starts.start(&target);
         let outgoing = match tokio::time::timeout(STEP, binding.connect_link(server)).await {
             Ok(Ok(link)) => link.configure::<Client>(config.clone(), target),
             Ok(Err(error)) => {
@@ -293,25 +294,17 @@ async fn fetch_all(
         let connection = SharedConnectionDriver::new(connection);
         crate::assert_send(&connection);
         let migration = sakuya_connection_migration::migrate_to_preferred_address(handle.clone());
-        let tls_handle = handle.clone();
-        let handshake = async move {
-            let mut tls = sakuya_connection_handshake::quic::ClientHandshake::new(
-                started.handshake,
-                engine,
-                limits,
-            );
-            tls.run_shared(&tls_handle).await
-        };
+        let io = SharedHandshakeIo::new(HandshakeIo::new(started.handshake), handle.clone());
+        let handshake = kasen_handshake::client::handshake(io, configuration);
         crate::assert_send(&handshake);
         let mut connection = tokio::task::spawn_local(async move {
             let (_, tls, migration) =
                 futures_util::future::join3(connection, handshake, migration).await;
             let mut success = true;
-            if let Err(error) = tls {
-                eprintln!(
-                    "sakuya client: handshake on connection {number} failed: {}",
-                    crate::report(&error)
-                );
+            if let Err(error) = tls
+                && let Some(failure) = crate::handshake_failure(&error)
+            {
+                eprintln!("sakuya client: handshake on connection {number} failed: {failure}");
                 success = false;
             }
             if let Err(error) = migration {

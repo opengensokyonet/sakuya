@@ -1,6 +1,6 @@
 //! The composition of the programs' endpoints and connections: UDP on
 //! tokio, QUIC version 1 with the components sakuya has, the handshake
-//! engines with the runner's certificates, and the key log.
+//! configurations with the runner's certificates, and the key log.
 //!
 //! It follows `sakuya_test_support`'s `tests/first_connection.rs`, with
 //! the hq-interop ALPN, the runner's ECDSA certificate on the server, a
@@ -28,7 +28,8 @@ use kasen_handshake::{
     cipher_suite::CipherSuite,
     client::{
         ServerTarget,
-        engine::{ClientHandshake, ClientHandshakeSettings, ClientHandshakeSteps},
+        engine::ClientHandshakeSettings,
+        handshake::{ClientHandshakeConfiguration, SharedClientAlertError},
         identity::NoClientCertificate,
         offering::PreferenceOffering,
         ticket::{ClientTicketStore, StoredTicket, TakeOnceTicketMap},
@@ -37,11 +38,12 @@ use kasen_handshake::{
     engine::ResumptionScope,
     extension::alpn::{ProtocolName, ProtocolNameList},
     key_log::{KeyLog, KeyLogLabel},
-    message::{HelloRandom, MessageLimits, new_session_ticket::TicketLifetime},
+    message::{HelloRandom, new_session_ticket::TicketLifetime},
     schedule::Exporter,
     server::{
         choice::{GroupPreference, PreferenceTable},
-        engine::{ServerHandshake, ServerHandshakeSettings, ServerHandshakeSteps},
+        engine::ServerHandshakeSettings,
+        handshake::{ServerHandshakeConfiguration, SharedServerAlertError},
         identity::CertifiedKey,
         layers::PassThroughLayers,
         peer::NoCertificateRequest,
@@ -192,13 +194,14 @@ sakuya_connection_defaults::host_choices!(impl for InteropChoices {
 
 impl v1::common_choices::ServerHandshakeTypes for InteropChoices {
     type Exporter = Exporter<AwsLcBackend>;
-    type AlertError = <ServerEngine as ServerHandshakeSteps>::AlertError;
-    type Target = <ServerEngine as ServerHandshakeSteps>::Target;
+    type AlertError =
+        SharedServerAlertError<PassThroughLayers, SniTargets<Files>, CertifiedKey<SharedKey>>;
+    type Target = Files;
 }
 
 impl v1::common_choices::ClientHandshakeTypes for InteropChoices {
     type Exporter = Exporter<AwsLcBackend>;
-    type AlertError = <ClientEngine as ClientHandshakeSteps>::AlertError;
+    type AlertError = SharedClientAlertError<LeafKeyVerifier>;
 }
 
 /// The choices of the server's connections.
@@ -280,7 +283,7 @@ impl KeyLog for OptionalKeyLog {
 
 // ---- the handshakes ----
 
-/// The signing key of the server's certificate, shared by the engines of
+/// The signing key of the server's certificate, shared by the handshakes of
 /// its connections.
 #[derive(Clone, Debug)]
 pub(crate) struct SharedKey(Arc<EcdsaSigningKey>);
@@ -305,7 +308,7 @@ impl SigningKey for SharedKey {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Files;
 
-/// The server's session tickets, in memory; every connection's engine
+/// The server's session tickets, in memory; every connection's handshake
 /// holds a clone, and clones share the table.
 type ServerTickets =
     ZeroRttOnceTicketTable<Files, AwsLcBackend, SystemClock, TlsSynchronization, RandomState>;
@@ -313,7 +316,7 @@ type ServerTickets =
 /// The family the TLS stores keep their shared state in: the endpoint's.
 pub(crate) type TlsSynchronization = sakuya_endpoint_v1::choices::SynchronizationOf<Udp>;
 
-pub(crate) type ServerEngine = ServerHandshake<
+pub(crate) type ServerConfiguration = ServerHandshakeConfiguration<
     AwsLcBackend,
     PreferenceTable,
     ServerTickets,
@@ -323,9 +326,11 @@ pub(crate) type ServerEngine = ServerHandshake<
     NoCertificateRequest,
     SystemClock,
     OptionalKeyLog,
+    (),
+    (),
 >;
 
-pub(crate) type ClientEngine = ClientHandshake<
+pub(crate) type ClientConfiguration = ClientHandshakeConfiguration<
     AwsLcBackend,
     PreferenceOffering<TlsSynchronization, RandomState>,
     Arc<WatchedTicketStore>,
@@ -333,6 +338,7 @@ pub(crate) type ClientEngine = ClientHandshake<
     NoClientCertificate,
     SystemClock,
     OptionalKeyLog,
+    (),
 >;
 
 fn alpn() -> ProtocolName<Bytes> {
@@ -357,7 +363,7 @@ fn groups() -> Vec<NamedGroup> {
     vec![NamedGroup::X25519, NamedGroup::SECP256R1]
 }
 
-/// Makes each server connection's engine.
+/// Makes what each server connection runs its handshake with.
 #[derive(Clone)]
 pub(crate) struct ServerStarts {
     chain: Vec<Bytes>,
@@ -405,7 +411,7 @@ fn read(path: &Path) -> Result<Vec<u8>, CertificateError> {
 }
 
 impl ServerStarts {
-    /// The engines presenting the chain in `certs/cert.pem` with the key
+    /// The configurations presenting the chain in `certs/cert.pem` with the key
     /// in `certs/priv.key`, issuing session tickets that allow 0-RTT when
     /// `early_data`.
     pub(crate) fn load(
@@ -439,39 +445,36 @@ impl ServerStarts {
         })
     }
 
-    /// The engine of one connection.
-    pub(crate) fn start(&self) -> ServerEngine {
+    /// The configuration of one connection's handshake.
+    pub(crate) fn start(&self) -> ServerConfiguration {
         // Clients send the runner's host names, or an address, or no SNI:
         // every name gets the one target.
         let mut targets = SniTargets::new();
         targets.set_fallback(Files, vec![alpn()]);
-        ServerHandshake::new(
-            AwsLcBackend,
-            PreferenceTable::new(
+        ServerHandshakeConfiguration {
+            backend: AwsLcBackend,
+            choice: PreferenceTable::new(
                 self.cipher_suites.clone(),
                 groups(),
                 GroupPreference::KeyShareFirst,
             ),
-            self.tickets.clone(),
-            PassThroughLayers,
+            tickets: self.tickets.clone(),
+            layers: PassThroughLayers,
             targets,
             // invariant: `load` read at least one certificate
-            CertifiedKey::new(self.chain.clone(), self.key.clone()).expect("a chain"),
-            NoCertificateRequest,
-            SystemClock,
-            self.key_log.clone(),
-            ServerHandshakeSettings::default(),
-        )
-    }
-
-    /// The limits the engines read messages within.
-    pub(crate) fn limits(&self) -> MessageLimits {
-        ServerHandshakeSettings::default().limits
+            identity: CertifiedKey::new(self.chain.clone(), self.key.clone()).expect("a chain"),
+            peer: NoCertificateRequest,
+            clock: SystemClock,
+            key_log: self.key_log.clone(),
+            ticket_issue_failures: (),
+            protocol_configuration: (),
+            settings: ServerHandshakeSettings::default(),
+        }
     }
 }
 
-/// Makes each client connection's engine, which takes the server's key
-/// from its leaf certificate without verifying the chain
+/// Makes what each client connection runs its handshake with. It takes the
+/// server's key from its leaf certificate without verifying the chain
 /// ([`LeafKeyVerifier`]).
 #[derive(Clone)]
 pub(crate) struct ClientStarts {
@@ -482,7 +485,7 @@ pub(crate) struct ClientStarts {
 }
 
 impl ClientStarts {
-    /// The engines offering `cipher_suites`, and 0-RTT when a ticket
+    /// The configurations offering `cipher_suites`, and 0-RTT when a ticket
     /// allows it, with `key_log`.
     pub(crate) fn new(cipher_suites: Vec<CipherSuite>, key_log: OptionalKeyLog) -> Self {
         Self {
@@ -497,38 +500,36 @@ impl ClientStarts {
         }
     }
 
-    /// The number of tickets the engines have stored so far, which changes
+    /// The number of tickets the handshakes have stored so far, which changes
     /// with each one a server sends.
     pub(crate) fn tickets_stored(&self) -> watch::Receiver<usize> {
         self.tickets.stored.subscribe()
     }
 
-    /// The engine of one connection to `server_name`.
-    pub(crate) fn start(&self, server_name: &ServerTarget) -> ClientEngine {
-        ClientHandshake::new(
-            AwsLcBackend,
+    /// The configuration of the handshake of one connection to `server_name`.
+    pub(crate) fn start(&self, server_name: &ServerTarget) -> ClientConfiguration {
+        ClientHandshakeConfiguration {
+            backend: AwsLcBackend,
             // invariant: the key share group is one of the groups
-            PreferenceOffering::new(
+            offering: PreferenceOffering::new(
                 self.cipher_suites.clone(),
                 groups(),
                 vec![NamedGroup::X25519],
             )
             .expect("an offering"),
-            Arc::clone(&self.tickets),
-            self.verifier.clone(),
-            NoClientCertificate,
-            SystemClock,
-            self.key_log.clone(),
-            server_name.clone(),
+            tickets: Arc::clone(&self.tickets),
+            verifier: self.verifier.clone(),
+            identity: NoClientCertificate,
+            clock: SystemClock,
+            key_log: self.key_log.clone(),
+            target: server_name.clone(),
             // invariant: one protocol name
-            Some(ProtocolNameList::new(vec![alpn()]).expect("a protocol list")),
-            ClientHandshakeSettings::default(),
-        )
-    }
-
-    /// The limits the engines read messages within.
-    pub(crate) fn limits(&self) -> MessageLimits {
-        ClientHandshakeSettings::default().limits
+            application_protocols: Some(
+                ProtocolNameList::new(vec![alpn()]).expect("a protocol list"),
+            ),
+            protocol_configuration: (),
+            settings: ClientHandshakeSettings::default(),
+        }
     }
 }
 
