@@ -274,17 +274,14 @@ where
             if !self.wait_for_shared(WriteWait::ConnectionCredit, cx.waker()) {
                 continue;
             }
-            // the strategy's intake is not used once the driver panicked;
-            // a panic marked after this wakes the writer's waker
-            if let Some(marked) = self.shared.panic_end() {
-                return Poll::Ready(Err(LayerEndedError::new(marked.clone()).into()));
-            }
             // the limit and the credit are looked at under the set's lock,
             // under which the driver clears the signal of a lower limit once
             // it raised the limit: a raise before this leaves credit and
-            // nothing is registered, one after it clears what is
-            let blocked = self.shared.with_set(&mut self.publish, |set, _| {
-                if let Some(ended) = &set.end {
+            // nothing is registered, one after it clears what is. A panic of
+            // the driver marked after this wakes the writer's waker
+            let shared = self.shared;
+            let blocked = shared.with_set(&mut self.publish, |set, _| {
+                if let Some(ended) = shared.panic_end().or(set.end.as_ref()) {
                     return Err(LayerEndedError::new(ended.clone()));
                 }
                 let limit = connection.limit();

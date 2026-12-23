@@ -7,9 +7,9 @@
 //! waker under the part's lock, before it looks at the limit. The test's
 //! waker takes the frame for the driver the first time it is cloned.
 //!
-//! The end of the layer may come in between as well. The test's waker ends
-//! the layer the first time it is dropped, which is where the write lets its
-//! last registration go, once it holds no lock.
+//! The end of the layer, or a panic of the driver, may come in between as
+//! well. The test's waker ends the layer the first time it is dropped, which
+//! is where the write lets its last registration go, once it holds no lock.
 
 use core::{
     cell::{Cell, RefCell},
@@ -24,8 +24,8 @@ thread_local! {
     static SET: RefCell<Option<Set>> = const { RefCell::new(None) };
     /// Whether the next clone of the waker takes MAX_DATA first.
     static ARMED: Cell<bool> = const { Cell::new(false) };
-    /// Whether the next drop of the waker ends the layer first.
-    static ENDS: Cell<bool> = const { Cell::new(false) };
+    /// How the next drop of the waker ends the layer first, if it does.
+    static ENDS: Cell<Option<fn(&mut Set)>> = const { Cell::new(None) };
 }
 
 /// The driver's MAX_DATA of 60, taken the first time the waker is cloned
@@ -47,12 +47,8 @@ fn ignore(_: *const ()) {}
 /// The end of the layer, the first time a waker is dropped once this is
 /// asked for.
 fn dropped(_: *const ()) {
-    if ENDS.with(|ends| ends.replace(false)) {
-        SET.with(|set| {
-            let mut set = set.borrow_mut();
-            lent(set.as_mut().expect("kept for the driver"))
-                .layer_ended(&mut publisher(), idle_end());
-        });
+    if let Some(end) = ENDS.take() {
+        SET.with(|set| end(set.borrow_mut().as_mut().expect("kept for the driver")));
     }
 }
 
@@ -98,11 +94,10 @@ fn a_write_the_limit_was_raised_for_in_between_asks_for_no_data_blocked() {
     SET.with(|kept| kept.borrow_mut().take());
 }
 
-/// The connection's credit is used up and a write waits for more; the layer
-/// ends as the write, polled again, has looked at its part and not yet at the
-/// set. It gives the end at once, and asks for nothing of a layer that is gone.
-#[test]
-fn a_write_the_layer_ends_for_in_between_gives_the_end() {
+/// The connection's credit is used up and a write waits for more; `end` comes
+/// as the write, polled again, has looked at its part and not yet at the set.
+/// It gives the end at once, and asks for nothing of a layer that is gone.
+fn gives_the_end_that_comes_in_between(end: fn(&mut Set)) {
     let (set, layer, intake, _publish) = client(1000, 30);
     SET.with(|kept| *kept.borrow_mut() = Some(set));
     let (writer, _reader) = layer.try_open_bi().expect("a stream");
@@ -116,7 +111,7 @@ fn a_write_the_layer_ends_for_in_between_gives_the_end() {
     assert!(poll_write(&mut writer, &mut input, &waker).is_pending());
     intake.published();
     let options = *writer.send_options_mut();
-    ENDS.with(|ends| ends.set(true));
+    ENDS.set(Some(end));
     let written = writer.poll_write_with(
         &mut Context::from_waker(&waker),
         &mut input,
@@ -124,7 +119,7 @@ fn a_write_the_layer_ends_for_in_between_gives_the_end() {
         options.destination(),
     );
     assert!(
-        !ENDS.with(Cell::get),
+        ENDS.take().is_none(),
         "the layer ended while the write was held back"
     );
     assert!(
@@ -138,4 +133,16 @@ fn a_write_the_layer_ends_for_in_between_gives_the_end() {
     );
     drop(writer);
     SET.with(|kept| kept.borrow_mut().take());
+}
+
+#[test]
+fn a_write_the_layer_ends_for_in_between_gives_the_end() {
+    gives_the_end_that_comes_in_between(|set| {
+        lent(set).layer_ended(&mut publisher(), idle_end());
+    });
+}
+
+#[test]
+fn a_write_the_driver_panics_for_in_between_gives_the_end() {
+    gives_the_end_that_comes_in_between(|set| lent(set).driver_panicked(idle_end()));
 }
