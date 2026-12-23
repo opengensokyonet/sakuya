@@ -51,6 +51,7 @@
 extern crate self as sakuya_connection_reset_stream_at;
 
 mod driver_part;
+pub mod required_prefix;
 
 /// Declarations used by formal compositions that include reliable stream reset.
 #[doc(hidden)]
@@ -75,6 +76,7 @@ use sakuya_stream_reset_stream_at::{
     send::{self, LocalResetAt, PeerResetStreamAtSupport},
 };
 use sakuya_stream_sets::receive::StreamReceiver;
+use sakuya_stream_sets::reset_stream_at::send::PrefixKeepingTermination;
 use sakuya_stream_sets::reset_stream_at::{
     receive::ResetStreamAtReceiver, send::ResetStreamAtSender,
 };
@@ -210,7 +212,7 @@ impl StreamResets for ReliableStreamResets {
     type Local = LocalResetAt;
     type Remote = RemoteResetAt;
     type OnResetStreamError = OnResetStreamError;
-    type SendTermination = ResetOnAbandonTermination;
+    type SendTermination = PrefixKeepingTermination;
     type PeerSupport = Option<PeerResetStreamAtSupport>;
     type ResetFrame = ResetStreamAtFrame;
     type ResetRequest = ResetStreamAtRequest;
@@ -219,8 +221,11 @@ impl StreamResets for ReliableStreamResets {
     fn send_termination(
         abandon_code: ApplicationErrorCode,
         destination_exhausted_code: ApplicationErrorCode,
-    ) -> ResetOnAbandonTermination {
-        ResetOnAbandonTermination::new(abandon_code, destination_exhausted_code)
+    ) -> PrefixKeepingTermination {
+        PrefixKeepingTermination::new(ResetOnAbandonTermination::new(
+            abandon_code,
+            destination_exhausted_code,
+        ))
     }
 
     fn on_reset_stream<C, Lc>(

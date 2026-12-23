@@ -86,6 +86,7 @@ use sakuya_wire_v1::{
 use super::{
     LockedStreamEnd, MutexGuard, ReceivingPart, SendingPart, SetStateOf, StreamSetShare, lock,
 };
+use crate::v1::streams::send::SendingEndedError;
 use crate::v1::streams::set_state::{
     ChunkOf, ConnectionReceive, ReadErrorOf, ReaderWakes, ReceivingEnd, SendingEnd,
     WriteLimitReasonOf, WriterWakes, new_receiving_end, new_sending_end, read_block, read_count,
@@ -335,6 +336,18 @@ where
         self.with_part(|end, wakes| {
             end.end_locally(wakes, |sender| Rs::reset_with(sender, support, request))
         })?
+    }
+
+    /// See [`LockedStreamSendShare::adapt_termination`].
+    pub(super) fn adapt_termination<R>(
+        &mut self,
+        adapt: impl FnOnce(&mut Rs::SendTermination, Rs::PeerSupport) -> R,
+    ) -> Result<R, SendingEndedError<Lc>> {
+        if let Some(marked) = self.shared.panic_end() {
+            return Err(LayerEndedError::new(marked.clone()).into());
+        }
+        let support = self.shared.peer_reset_support_or_ended()?;
+        self.with_part(|end, _| end.adapt_termination(|policy| adapt(policy, support)))?
     }
 
     /// See [`StreamWrite::flush`]: writes go into the send buffer at once,
@@ -756,6 +769,27 @@ where
         request: Rs::ResetRequest,
     ) -> Result<(), Rs::ResetRequestError<Lc>> {
         self.access().reset_with(request)
+    }
+
+    /// Lends the termination policy of the stream to `adapt`, with what the
+    /// peer's parameters allow, while the sending part is open. A part whose
+    /// reset kind has a policy that can be told more gives the writer that
+    /// capability through this.
+    ///
+    /// `adapt` runs while the stream's lock is held or the connection is
+    /// borrowed. It only changes the policy and returns: it neither uses nor
+    /// drops a handle of this connection, of a stream, of datagrams or of the
+    /// connection itself, which would deadlock or borrow the connection
+    /// twice. Replacing the policy loses what the earlier one was told.
+    ///
+    /// # Errors
+    ///
+    /// How the sending ended, if it did; `adapt` is not called then.
+    pub fn adapt_termination<R>(
+        &mut self,
+        adapt: impl FnOnce(&mut Rs::SendTermination, Rs::PeerSupport) -> R,
+    ) -> Result<R, SendingEndedError<Lc>> {
+        self.access().adapt_termination(adapt)
     }
 
     /// One poll of a wait for the reliable part of the stream, and the frame

@@ -34,6 +34,7 @@ use crate::v1::application_handles::{
         holder::{ArcCounted, Exclusive, RcCounted, StreamHolder},
     },
 };
+use crate::v1::streams::send::SendingEndedError;
 
 /// What the holder of a sending part has the set do, besides writing.
 impl<Lc, K, Rs: StreamResets, P, E> OwnedStreamSet<Lc, K, Rs, P, E>
@@ -82,6 +83,21 @@ where
         let support = self.set.peer_reset_support;
         self.change_held_sending(id, publish, |end, _, wakes| {
             end.end_locally(wakes, |sender| Rs::reset_with(sender, support, request))
+        })?
+    }
+
+    pub(in crate::v1::streams::owned) fn adapt_termination_through<H, R>(
+        &mut self,
+        publish: &mut H,
+        id: StreamId,
+        adapt: impl FnOnce(&mut Rs::SendTermination, Rs::PeerSupport) -> R,
+    ) -> Result<R, SendingEndedError<Lc>>
+    where
+        H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K>,
+    {
+        let support = self.set.peer_reset_support;
+        self.change_held_sending(id, publish, |end, _, _| {
+            end.adapt_termination(|policy| adapt(policy, support))
         })?
     }
 
@@ -302,6 +318,32 @@ where
         self.lender
             .with(|set, publish| {
                 set.reset_with_through(&mut placed::<_, P, Ij>(publish), id, request)
+            })
+            .unwrap_or_else(|ended| Err(ended.into()))
+    }
+
+    /// Lends the termination policy of the stream to `adapt`, with what the
+    /// peer's parameters allow, while the sending part is open. A part whose
+    /// reset kind has a policy that can be told more gives the writer that
+    /// capability through this.
+    ///
+    /// `adapt` runs while the stream's lock is held or the connection is
+    /// borrowed. It only changes the policy and returns: it neither uses nor
+    /// drops a handle of this connection, of a stream, of datagrams or of the
+    /// connection itself, which would deadlock or borrow the connection
+    /// twice. Replacing the policy loses what the earlier one was told.
+    ///
+    /// # Errors
+    ///
+    /// How the sending ended, if it did; `adapt` is not called then.
+    pub fn adapt_termination<R>(
+        &mut self,
+        adapt: impl FnOnce(&mut Rs::SendTermination, Rs::PeerSupport) -> R,
+    ) -> Result<R, SendingEndedError<Lc>> {
+        let id = self.stream_id;
+        self.lender
+            .with(|set, publish| {
+                set.adapt_termination_through(&mut placed::<_, P, Ij>(publish), id, adapt)
             })
             .unwrap_or_else(|ended| Err(ended.into()))
     }

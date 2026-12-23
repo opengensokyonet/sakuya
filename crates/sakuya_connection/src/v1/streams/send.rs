@@ -32,13 +32,18 @@ use crate::v1::send::FrameSourceId;
 use sakuya_stream_sets::resets::StreamResets;
 use sakuya_wire_v1::frame::write::InFlightClass;
 
-use sakuya_stream_v1::send_options::urgency::{SendUrgency, Urgency};
+use sakuya_stream_v1::{
+    connection::LayerEndedError,
+    send::StreamResetError,
+    send_options::urgency::{SendUrgency, Urgency},
+};
 use sakuya_var_int::{VarInt, VarIntField};
 use sakuya_wire_v1::{
     application_error::ApplicationErrorCode,
     stream_count::StreamCount,
     stream_id::{Directionality, StreamId},
 };
+use snafu::Snafu;
 
 use super::StreamSet;
 use crate::v1::{SendParametersOf, StreamSetFamilyOf};
@@ -591,6 +596,30 @@ stream_frame_kinds! {
         supply: |set, publish, directionality, packet| set.supply_streams_blocked(publish, directionality, packet),
         key: |directionality| StreamIntentKey::StreamsBlocked(directionality),
     }
+}
+
+// ---- the end of the sending part ----
+
+/// The sending part of a stream has ended, so how it ends cannot be adapted
+/// any more; `Lc` is this endpoint's reason for closing.
+#[derive(Debug, Clone, PartialEq, Eq, Snafu)]
+#[snafu(module)]
+pub enum SendingEndedError<Lc> {
+    /// The layer ended.
+    #[snafu(transparent)]
+    LayerEnded {
+        /// How it ended.
+        source: LayerEndedError<Lc>,
+    },
+    /// The stream was reset, by the application or for a STOP_SENDING.
+    #[snafu(transparent)]
+    Reset {
+        /// Why.
+        source: StreamResetError,
+    },
+    /// The stream was closed.
+    #[snafu(display("the stream was closed"))]
+    Closed,
 }
 
 #[cfg(test)]

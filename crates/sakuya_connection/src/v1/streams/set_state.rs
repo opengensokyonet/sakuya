@@ -76,8 +76,9 @@ use super::{
     FlowControlParameters, StreamSetFacts,
     send::{
         DataBlockedSummary, MaxDataSummary, MaxStreamDataSummary, MaxStreamsSummary,
-        ResetStreamSummary, StopSendingSummary, StreamDataBlockedSummary, StreamIntent,
-        StreamSetFrameSummary, StreamSummary, StreamsBlockedSummary, shortest_stream_frame,
+        ResetStreamSummary, SendingEndedError, StopSendingSummary, StreamDataBlockedSummary,
+        StreamIntent, StreamSetFrameSummary, StreamSummary, StreamsBlockedSummary,
+        shortest_stream_frame,
     },
     stream_waiters::{StreamWait, StreamWaiter, StreamWaiterToken, StreamWaiters},
 };
@@ -1685,6 +1686,22 @@ where
         }
         self.wait_for_acknowledgment(registration, waker);
         Poll::Pending
+    }
+
+    /// Lends the termination policy to `adapt`, while the part is open.
+    pub(super) fn adapt_termination<R>(
+        &mut self,
+        adapt: impl FnOnce(&mut Rs::SendTermination) -> R,
+    ) -> Result<R, SendingEndedError<Lc>> {
+        match self.sender.flush() {
+            Err(FlushError::LayerEnded { source }) => return Err(source.into()),
+            Err(FlushError::Reset { source }) => return Err(source.into()),
+            Ok(()) => {}
+        }
+        if !matches!(self.sender.end_state(), SendEndState::Open) {
+            return Err(SendingEndedError::Closed);
+        }
+        Ok(adapt(&mut self.sender.composition_mut().termination))
     }
 
     /// The writer gives the stream up: the sending part hears that its

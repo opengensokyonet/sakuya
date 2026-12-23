@@ -729,3 +729,6 @@ fn lent_writers_agree_on_layer_ended_after_normal_close() {
 fn locked_writers_agree_on_layer_ended_after_normal_close() {
     writers_agree_on_the_layer_end!(locked_client);
 }
+
+#[path = "handshake/required_prefix.rs"]
+mod required_prefix;
