@@ -184,18 +184,95 @@ where
     pub fn cancel_wait(&mut self, wait: StreamWaiterToken) -> Option<Waker> {
         self.streams.cancel_wait(wait)
     }
+}
 
-    /// Borrow a sending half for its operations. Returns `None` for a
-    /// writer from another activation.
-    pub fn writer(&mut self, writer: &HeldWriter<T, P>) -> Option<SelectedWriter<'_, T, P, F>> {
+/// The halves are borrowed from their holders: once a holder gave its half
+/// back, nothing writes or reads the stream through it any more.
+///
+/// ```compile_fail,E0505
+/// # use sakuya_connection::{
+/// #     error::ConnectionErrorsOf,
+/// #     v1::{
+/// #         Choices, SendParametersOf,
+/// #         send::SendTypes,
+/// #         send_planning::{ComponentPublishing, HostSendStrategyTypes},
+/// #         streams::{
+/// #             StreamSetFamily,
+/// #             owner::{HeldWriter, SelectedStreamAccess},
+/// #             send::StreamIntent,
+/// #         },
+/// #     },
+/// # };
+/// fn give_back_first<T, P, F>(
+///     access: &mut SelectedStreamAccess<'_, T, P, F>,
+///     held: HeldWriter<T, P>,
+/// ) where
+///     T: Choices,
+///     P: ConnectionErrorsOf,
+///     SendTypes<T, P>: HostSendStrategyTypes,
+///     F: StreamSetFamily<SendParameters = SendParametersOf<T>>
+///         + ComponentPublishing<SendTypes<T, P>, StreamIntent<SendParametersOf<T>>>,
+/// {
+///     let writer = access.writer(&held);
+///     drop(held);
+///     drop(writer);
+/// }
+/// ```
+///
+/// ```compile_fail,E0505
+/// # use sakuya_connection::{
+/// #     error::ConnectionErrorsOf,
+/// #     v1::{
+/// #         Choices, SendParametersOf,
+/// #         send::SendTypes,
+/// #         send_planning::{ComponentPublishing, HostSendStrategyTypes},
+/// #         streams::{
+/// #             StreamSetFamily,
+/// #             owner::{HeldReader, SelectedStreamAccess},
+/// #             send::StreamIntent,
+/// #         },
+/// #     },
+/// # };
+/// fn give_back_first<T, P, F>(
+///     access: &mut SelectedStreamAccess<'_, T, P, F>,
+///     held: HeldReader<T, P>,
+/// ) where
+///     T: Choices,
+///     P: ConnectionErrorsOf,
+///     SendTypes<T, P>: HostSendStrategyTypes,
+///     F: StreamSetFamily<SendParameters = SendParametersOf<T>>
+///         + ComponentPublishing<SendTypes<T, P>, StreamIntent<SendParametersOf<T>>>,
+/// {
+///     let reader = access.reader(&held);
+///     drop(held);
+///     drop(reader);
+/// }
+/// ```
+impl<T, P, F> SelectedStreamAccess<'_, T, P, F>
+where
+    T: Choices,
+    P: ConnectionErrorsOf,
+    SendTypes<T, P>: HostSendStrategyTypes,
+    F: StreamSetFamily<SendParameters = SendParametersOf<T>>
+        + ComponentPublishing<SendTypes<T, P>, StreamIntent<SendParametersOf<T>>>,
+{
+    /// Borrow a sending half, with its holder, for its operations. Returns
+    /// `None` for a writer from another activation.
+    pub fn writer<'a>(
+        &'a mut self,
+        writer: &'a HeldWriter<T, P>,
+    ) -> Option<SelectedWriter<'a, T, P, F>> {
         self.notices
             .same_layer(&writer.notices)
             .then(|| SelectedWriter::new(self.streams, self.publisher, writer.id))
     }
 
-    /// Borrow a receiving half for its operations. Returns `None` for a
-    /// reader from another activation.
-    pub fn reader(&mut self, reader: &HeldReader<T, P>) -> Option<SelectedReader<'_, T, P, F>> {
+    /// Borrow a receiving half, with its holder, for its operations. Returns
+    /// `None` for a reader from another activation.
+    pub fn reader<'a>(
+        &'a mut self,
+        reader: &'a HeldReader<T, P>,
+    ) -> Option<SelectedReader<'a, T, P, F>> {
         self.notices
             .same_layer(&reader.notices)
             .then(|| SelectedReader::new(self.streams, self.publisher, reader.id))
