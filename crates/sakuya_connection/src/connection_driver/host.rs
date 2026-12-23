@@ -328,6 +328,7 @@ macro_rules! __native_composition {
                 }
             }
 
+            $crate::stream_access!(impl for __sakuya_host::__SakuyaHostTarget);
             $crate::__native_composition! { @send [$($send)?] [$c] }
         };
     };
@@ -472,6 +473,7 @@ macro_rules! __native_composition {
                 $($family)+::drop_driver::<$t>(driver);
             }
         }
+        $crate::stream_access!(impl for $c);
         $crate::__native_composition! { @send [$($send)?] [$c] }
     };
 

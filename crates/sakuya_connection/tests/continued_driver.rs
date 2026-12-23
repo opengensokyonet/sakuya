@@ -12,6 +12,7 @@ use sakuya_connection::{
     v1::{
         self,
         amplification::AddressValidation,
+        application_handles::shared_stream::StreamAccess,
         first_flight::FirstFlight,
         handshake::Started,
         handshake_done::ClientOnlyStart,
@@ -49,6 +50,28 @@ type Parts = sakuya_wire::parts::List![v1::Part];
 struct Client;
 
 sakuya_connection::composition!(impl for Client: client ClientChoices, [v1::Part]);
+
+/// Whether `C` has `StreamAccess`: the inherent constant is found before the
+/// one of the trait, and only where its bound holds.
+struct StreamAccessOf<C>(std::marker::PhantomData<C>);
+
+impl<C: StreamAccess> StreamAccessOf<C> {
+    const IMPLEMENTED: bool = true;
+}
+
+trait NoStreamAccess {
+    const IMPLEMENTED: bool = false;
+}
+
+impl<C> NoStreamAccess for StreamAccessOf<C> {}
+
+#[test]
+fn only_a_set_in_the_layer_is_reached_through_the_shared_connection() {
+    const {
+        assert!(StreamAccessOf::<ServerDriver>::IMPLEMENTED);
+        assert!(!StreamAccessOf::<Client>::IMPLEMENTED);
+    }
+}
 
 fn start_client() -> (Started<Client>, Routing, TestLinkId) {
     let client_link = link();

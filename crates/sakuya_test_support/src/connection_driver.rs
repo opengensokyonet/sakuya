@@ -102,6 +102,8 @@ mod server {
         }
     }
 
+    sakuya_connection::stream_access!(impl for ServerDriver);
+
     sakuya_connection::__v1_native_calls! {
         for [Q, Choices, Protocol, TestClock, TestLinkId];
         side server [NewTokenSource<common::TestNewTokenIssuer>];

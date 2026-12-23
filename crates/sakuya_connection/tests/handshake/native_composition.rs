@@ -128,6 +128,8 @@ macro_rules! native_composition {
                 drop(core::mem::ManuallyDrop::into_inner(driver));
             }
         }
+
+        sakuya_connection::stream_access!(impl for Q);
     };
     (@watch [] [];) => {};
     (@watch [$watch:ty] [$($calls:tt)*];) => {

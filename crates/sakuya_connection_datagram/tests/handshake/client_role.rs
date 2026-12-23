@@ -48,6 +48,8 @@ impl ConnectionComposition for Q {
     }
 }
 
+sakuya_connection::stream_access!(impl for Q);
+
 macro_rules! with_datagram {
     ([ext { $($fields:tt)* } [$($part:tt)+] [$($writer:tt)+] [[$($retained:tt)+]]]) => {
         $($fields)*

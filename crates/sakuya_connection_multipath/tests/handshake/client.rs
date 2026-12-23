@@ -78,6 +78,8 @@ impl ConnectionComposition for Mine {
     }
 }
 
+sakuya_connection::stream_access!(impl for Mine);
+
 macro_rules! with_multipath {
     ([ext { $($fields:tt)* } [$($part:tt)+] [$($writer:tt)+] [[$($retained:tt)+]]]) => {
         $($fields)*

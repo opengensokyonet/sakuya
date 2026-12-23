@@ -263,6 +263,10 @@ mod active {
         }
     }
 
+    sakuya_connection::stream_access!(
+        impl [S: ClientFamily, R: ClientFixture<Client = S>] for ClientComposition<S, R>
+    );
+
     /// Constructs a new client connection driver for composition `C` backed by `Composition<Choices>`.
     #[doc(hidden)]
     pub fn connection_for<C>(

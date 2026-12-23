@@ -196,6 +196,10 @@ mod active {
         }
     }
 
+    // `S` and `R` here and in the client: the macro's own parameters must not
+    // clash with those of the composition
+    sakuya_connection::stream_access!(impl [S: ServerFamily] for Composition<S>);
+
     /// Constructs a new server connection driver for composition `C` backed by `Composition<Choices>`.
     #[doc(hidden)]
     pub fn connection_for<C>(

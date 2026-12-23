@@ -4,33 +4,19 @@
 //! accepts them with these.
 
 use core::fmt;
-use std::panic::resume_unwind;
 
-use nitori_driver::nitori_hetero::{list, list_pat};
 use sakuya_stream_v1::connection::LayerEndedError;
 
 use super::{
-    connection::LayerSelectionOf,
-    entry::LayerLoan,
     established_layer::{
-        AcceptStreams, EstablishedLayerHandle, LayerSelection, OpenStreams, SharedEstablishedLayer,
+        AcceptStreams, EstablishedLayerHandle, OpenStreams, SharedEstablishedLayer,
         TryOpenStreamError,
     },
     layer_call::{LayerCall, LayerLender, LayerOperation},
-    shared_stream::{HeldSetNeeds, StreamAccess},
+    shared_stream::StreamAccess,
     stream::{StreamWrite, StreamWriter},
 };
-use crate::{
-    SAKUYA_AUTH,
-    connection_driver::ConnectionComposition,
-    shared::SharedConnection,
-    v1::{
-        CloseCauseOf, SendParametersOf, StreamSetFamilyOf,
-        send::SendTypes,
-        send_planning::{ComponentPublishing, HostSendStrategyTypes, PublisherOf},
-        streams::{StreamsOf, native_set::StreamSetPositions, send::StreamIntent},
-    },
-};
+use crate::{connection_driver::ConnectionComposition, shared::SharedConnection, v1::CloseCauseOf};
 
 type ChoicesOf<S> = <<S as SharedConnection>::Composition as ConnectionComposition>::Choices;
 type ProtocolOf<S> = <<S as SharedConnection>::Composition as ConnectionComposition>::Protocol;
@@ -42,10 +28,8 @@ type ProtocolOf<S> = <<S as SharedConnection>::Composition as ConnectionComposit
 ///
 /// `A` is the entry to the layer the set is lent through, which a handle may
 /// keep; `Ij` is where the stream intents are in the composition's sum of
-/// intents
-/// ([`StreamSetPositions`]),
-/// and `Ro` this side's role
-/// ([`LayerSelection`]).
+/// intents ([`StreamAccess::Intent`]), and `Ro` this side's role
+/// ([`StreamAccess::Role`]).
 ///
 /// The set is lent only while its layer has not ended
 /// ([`LayerLender::with`]), so no operation gives that end. A handle may
@@ -143,75 +127,25 @@ impl<S> fmt::Debug for StreamLayerLender<S> {
     }
 }
 
-/// When the publisher changed, the reactions to the changed send intents run
-/// before the layer is let go.
-///
-/// A panic of the operation, of a reaction or of a waker stops the driver, and
-/// the connection ends for it. It goes on to the caller of
-/// [`with`](LayerLender::with) once the connection is let go and what `op`
-/// gave is dropped.
-impl<S> LayerLender for StreamLayerLender<S>
-where
-    S: SharedConnection<Composition: StreamAccess>,
-    SendTypes<ChoicesOf<S>, ProtocolOf<S>>: HostSendStrategyTypes,
-    StreamSetFamilyOf<ChoicesOf<S>>: ComponentPublishing<
-            SendTypes<ChoicesOf<S>, ProtocolOf<S>>,
-            StreamIntent<SendParametersOf<ChoicesOf<S>>>,
-        >,
-    StreamsOf<ChoicesOf<S>, ProtocolOf<S>>: 'static,
-    PublisherOf<ChoicesOf<S>, ProtocolOf<S>>: 'static,
-{
-    type Set = StreamsOf<ChoicesOf<S>, ProtocolOf<S>>;
-    type Publisher = PublisherOf<ChoicesOf<S>, ProtocolOf<S>>;
+/// It lends as [`StreamAccess::lend_streams`] of the composition does.
+impl<S: SharedConnection<Composition: StreamAccess>> LayerLender for StreamLayerLender<S> {
+    type Set = SetOf<S>;
+    type Publisher = <S::Composition as StreamAccess>::Publisher;
     type CloseCause = CloseCauseOf<ChoicesOf<S>, ProtocolOf<S>>;
 
     fn with<R>(
         &self,
         op: impl FnOnce(&mut Self::Set, &mut Self::Publisher) -> R,
     ) -> Result<R, LayerEndedError<Self::CloseCause>> {
-        // A handle in what `op` gives borrows the connection again as it is
-        // dropped, and `op` is not the last to run while it is borrowed: a
-        // panic after it must find the handle out here.
-        let mut output = None;
-        let lent = self
-            .layer
-            .try_lend_layer_with::<HeldSetNeeds<ChoicesOf<S>, ProtocolOf<S>>, (), _>(
-                list![list![SAKUYA_AUTH, SAKUYA_AUTH], SAKUYA_AUTH],
-                (),
-                |loan| match loan {
-                    LayerLoan::Live(needs) => {
-                        let (changed, notify) = needs.next(|list_pat![set, publisher]| {
-                            output = Some(Ok(op(
-                                <S::Composition as StreamAccess>::streams_mut(set),
-                                publisher.publisher_mut(),
-                            )));
-                            publisher.take_changed().is_some()
-                        });
-                        if changed {
-                            notify.next(|mut firing| firing.fire(()));
-                        }
-                    }
-                    LayerLoan::Ended(ended) => {
-                        output = Some(Err(LayerEndedError::new(ended.end)));
-                    }
-                },
-            );
-        if let Err(panic) = lent {
-            // before the panic goes on, as a drop that panicked too would
-            // abort the process
-            drop(output);
-            resume_unwind(panic);
-        }
-        // invariant: the loan ran one of its branches, or panicked
-        output.expect("the layer was lent, or has its end")
+        S::Composition::lend_streams(&self.layer, op)
     }
 }
 
-type SetOf<S> = StreamsOf<ChoicesOf<S>, ProtocolOf<S>>;
+type SetOf<S> = <<S as SharedConnection>::Composition as StreamAccess>::Set;
 /// Where the stream intents are in the composition's sum of intents.
-type PlaceOf<S> = <ProtocolOf<S> as StreamSetPositions>::Intent;
+type PlaceOf<S> = <<S as SharedConnection>::Composition as StreamAccess>::Intent;
 /// This side's role.
-type RoleOf<S> = <LayerSelectionOf<ChoicesOf<S>> as LayerSelection>::Role;
+type RoleOf<S> = <<S as SharedConnection>::Composition as StreamAccess>::Role;
 
 impl<S: SharedConnection> EstablishedLayerHandle<S> {
     /// The entry to the layer's streams.
@@ -224,19 +158,7 @@ impl<S: SharedConnection> EstablishedLayerHandle<S> {
 impl<S> OpenStreams for EstablishedLayerHandle<S>
 where
     S: SharedConnection<Composition: StreamAccess> + 'static,
-    SendTypes<ChoicesOf<S>, ProtocolOf<S>>: HostSendStrategyTypes,
-    StreamSetFamilyOf<ChoicesOf<S>>: ComponentPublishing<
-            SendTypes<ChoicesOf<S>, ProtocolOf<S>>,
-            StreamIntent<SendParametersOf<ChoicesOf<S>>>,
-        >,
-    SetOf<S>: ApplicationStreams<StreamLayerLender<S>, PlaceOf<S>, RoleOf<S>> + 'static,
-    PublisherOf<ChoicesOf<S>, ProtocolOf<S>>: 'static,
-    LayerSelectionOf<ChoicesOf<S>>: LayerSelection,
-    StreamLayerLender<S>: LayerLender<
-            Set = SetOf<S>,
-            Publisher = PublisherOf<ChoicesOf<S>, ProtocolOf<S>>,
-            CloseCause = CloseCauseOf<ChoicesOf<S>, ProtocolOf<S>>,
-        >,
+    SetOf<S>: ApplicationStreams<StreamLayerLender<S>, PlaceOf<S>, RoleOf<S>>,
 {
     type SendStream =
         <SetOf<S> as ApplicationStreams<StreamLayerLender<S>, PlaceOf<S>, RoleOf<S>>>::SendStream;
@@ -285,19 +207,7 @@ where
 impl<S> AcceptStreams for EstablishedLayerHandle<S>
 where
     S: SharedConnection<Composition: StreamAccess> + 'static,
-    SendTypes<ChoicesOf<S>, ProtocolOf<S>>: HostSendStrategyTypes,
-    StreamSetFamilyOf<ChoicesOf<S>>: ComponentPublishing<
-            SendTypes<ChoicesOf<S>, ProtocolOf<S>>,
-            StreamIntent<SendParametersOf<ChoicesOf<S>>>,
-        >,
-    SetOf<S>: ApplicationStreams<StreamLayerLender<S>, PlaceOf<S>, RoleOf<S>> + 'static,
-    PublisherOf<ChoicesOf<S>, ProtocolOf<S>>: 'static,
-    LayerSelectionOf<ChoicesOf<S>>: LayerSelection,
-    StreamLayerLender<S>: LayerLender<
-            Set = SetOf<S>,
-            Publisher = PublisherOf<ChoicesOf<S>, ProtocolOf<S>>,
-            CloseCause = CloseCauseOf<ChoicesOf<S>, ProtocolOf<S>>,
-        >,
+    SetOf<S>: ApplicationStreams<StreamLayerLender<S>, PlaceOf<S>, RoleOf<S>>,
 {
     type SendStream =
         <SetOf<S> as ApplicationStreams<StreamLayerLender<S>, PlaceOf<S>, RoleOf<S>>>::SendStream;
