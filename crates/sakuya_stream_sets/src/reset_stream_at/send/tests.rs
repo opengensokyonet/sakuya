@@ -44,6 +44,8 @@ use sakuya_wire_reset_stream_at::{ReliableSizeError, ResetStreamAt};
 use sakuya_wire_v1::application_error::ApplicationErrorCode;
 use std::sync::Arc;
 
+mod required_prefix;
+
 /// The peer of these tests advertised `reset_stream_at`.
 const SUPPORT: PeerResetStreamAtSupport =
     PeerResetStreamAtSupport::from_peer_parameter(ResetStreamAt);

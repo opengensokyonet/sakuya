@@ -5,7 +5,7 @@ use crate::send::StreamSender;
 use crate::send::termination::ResetOnAbandonTermination;
 use sakuya_stream_reset_stream_at::send::{
     LocalResetAt, LocalResetAtRequest, PeerResetStreamAtSupport, ResetAtError,
-    ResetAtWithFinalSizeError, plain_reset_error,
+    ResetAtWithFinalSizeError, ResetTarget, plain_reset_error,
 };
 use sakuya_stream_v1::connection_send_credit::ConnectionSendFlowController;
 use sakuya_stream_v1::send::SendEndState;
@@ -257,6 +257,159 @@ impl SendTerminationPolicy<LocalResetAt> for ResetOnAbandonTermination {
                 TerminationAction::Reset(reset(self.destination_exhausted_code()))
             }
             _ => TerminationAction::Keep,
+        }
+    }
+
+    fn complete_final_size(
+        &mut self,
+        request: FinalSizeRequest<LocalResetAt>,
+        _: &SendTerminationContext<LocalResetAt>,
+    ) -> VarInt {
+        request.minimum
+    }
+}
+
+// ---- a prefix that the resets of the policy keep ----
+
+/// The termination policy of a stream whose first bytes the peer needs to
+/// know what the stream belongs to (`PrefixKeepingTermination`), as the header
+/// of a WebTransport data stream.
+///
+/// Until a prefix is required it is a [`ResetOnAbandonTermination`]. From then
+/// on the resets it decides itself are RESET_STREAM_AT, and keep the prefix:
+///
+/// - STOP_SENDING resets the stream once the whole prefix is written: at once,
+///   or with the write that completes it. A reset in effect is lowered to the
+///   prefix, not to zero.
+/// - A stream writer abandoned while input is open keeps the prefix if it is
+///   written. If it is not, nothing can complete it any more, and the stream is
+///   reset as without one. So is a stream closed before that, on STOP_SENDING.
+/// - Data without a destination resets the stream at the prefix too, if the
+///   data lies past it. If some of the prefix has no destination, no reset can
+///   have it delivered, and the stream is reset as without one.
+///
+/// What the application asks for is done as asked, also if it gives up the
+/// prefix.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PrefixKeepingTermination {
+    resets: ResetOnAbandonTermination,
+    required: Option<RequiredPrefix>,
+}
+
+/// A required prefix, with what allows to keep it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct RequiredPrefix {
+    end: VarInt,
+    support: PeerResetStreamAtSupport,
+}
+
+impl PrefixKeepingTermination {
+    /// The policy with the codes of `resets`, and no prefix required.
+    pub fn new(resets: ResetOnAbandonTermination) -> Self {
+        Self {
+            resets,
+            required: None,
+        }
+    }
+
+    /// From now on the resets that this policy decides keep the first `end`
+    /// bytes of the stream, written or still to be written. `support` is the
+    /// peer's advertisement of RESET_STREAM_AT. A smaller `end` than one
+    /// required before changes nothing.
+    ///
+    /// It is told before the stream ends: an end that is committed already is
+    /// not changed.
+    pub fn require_prefix(&mut self, support: PeerResetStreamAtSupport, end: VarInt) {
+        let end = self.required.map_or(end, |earlier| earlier.end.max(end));
+        self.required = Some(RequiredPrefix { end, support });
+    }
+}
+
+impl RequiredPrefix {
+    /// The reset with `error_code` that keeps the prefix, if it is written.
+    fn reset(
+        &self,
+        error_code: ApplicationErrorCode,
+        context: &SendTerminationContext<LocalResetAt>,
+    ) -> Option<LocalResetAt> {
+        (self.end <= context.written_end).then(|| {
+            let final_size = context.minimum_final_size(self.end);
+            LocalResetAt::ResetAt(
+                ResetTarget::new(self.support, error_code, self.end, final_size)
+                    .expect("the final size is at least the prefix"),
+            )
+        })
+    }
+}
+
+impl SendTerminationPolicy<LocalResetAt> for PrefixKeepingTermination {
+    type WriteLimitReason = !;
+
+    fn on_termination_event(
+        &mut self,
+        event: SendTerminationEvent,
+        context: &SendTerminationContext<LocalResetAt>,
+    ) -> TerminationAction<!, LocalResetAt> {
+        let Some(required) = self.required else {
+            return self.resets.on_termination_event(event, context);
+        };
+        if context.connection_closed
+            || context.terminal_state.is_some()
+            || matches!(&event, SendTerminationEvent::DestinationExhausted { range }
+                if range.start < required.end || required.end > context.written_end)
+        {
+            return self.resets.on_termination_event(event, context);
+        }
+        match context.end_state {
+            SendEndState::Reset {
+                target: LocalResetAt::ResetAt(target),
+                ..
+            } if target.reliable_size() > required.end => {
+                let lowered = LocalResetAt::ResetAt(
+                    target
+                        .lowered_to(required.end)
+                        .expect("the prefix is below the reliable size"),
+                );
+                match event {
+                    SendTerminationEvent::StopSendingReceived { .. } => {
+                        TerminationAction::ResetForStopSending(lowered)
+                    }
+                    SendTerminationEvent::DestinationExhausted { .. } => {
+                        TerminationAction::Reset(lowered)
+                    }
+                    _ => TerminationAction::Keep,
+                }
+            }
+            SendEndState::Reset { .. } => TerminationAction::Keep,
+            SendEndState::Open | SendEndState::Closed { .. } => {
+                if matches!(event, SendTerminationEvent::DestinationExhausted { .. }) {
+                    return TerminationAction::Reset(
+                        required
+                            .reset(self.resets.destination_exhausted_code(), context)
+                            .expect("the prefix is written"),
+                    );
+                }
+                let abandoned = matches!(event, SendTerminationEvent::WriterAbandoned);
+                let open = matches!(context.end_state, SendEndState::Open);
+                let Some(error_code) = context.stop_sending else {
+                    if abandoned
+                        && open
+                        && let Some(reset) = required.reset(self.resets.abandon_code(), context)
+                    {
+                        return TerminationAction::Reset(reset);
+                    }
+                    return self.resets.on_termination_event(event, context);
+                };
+                match required.reset(error_code, context) {
+                    Some(reset) => TerminationAction::ResetForStopSending(reset),
+                    // the rest of the prefix can still be written
+                    None if open && !abandoned => TerminationAction::Keep,
+                    None => self.resets.on_termination_event(
+                        SendTerminationEvent::StopSendingReceived { error_code },
+                        context,
+                    ),
+                }
+            }
         }
     }
 
