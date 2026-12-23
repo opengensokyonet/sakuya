@@ -85,7 +85,8 @@ pub trait ReadObservedAddresses<L: Link>: ConnectionCloseCause {
         Self: 'a;
 
     /// Read the newest address reported on each link that has one, in no
-    /// particular order. A closed connection has none left.
+    /// particular order. Once the connection is closed or closing, there is
+    /// none left.
     ///
     /// `read` runs while the connection is borrowed, so it must not use the
     /// connection.
@@ -110,8 +111,7 @@ type ChoicesOf<S> = <<S as SharedConnection>::Composition as ConnectionCompositi
 type ProtocolOf<S> = <<S as SharedConnection>::Composition as ConnectionComposition>::Protocol;
 type LinkOf<S> = <ChoicesOf<S> as ConnectionChoices>::Link;
 
-type ReadNeeds<T, P> = List![Ref<AddressDiscoveryStateOf<T, P>>];
-type WaitNeeds<T, P> = List![
+type WatchNeeds<T, P> = List![
     Ref<AddressDiscoveryStateOf<T, P>>,
     Ref<CloseReasonRecord<CloseCauseOf<T, P>>>,
 ];
@@ -129,10 +129,7 @@ pub trait AddressDiscoveryAccess:
                       + 'static,
         Driver: Lend<
             kind::Connection<Self::Choices, Self::Protocol>,
-            ReadNeeds<Self::Choices, Self::Protocol>,
-        > + Lend<
-            kind::Connection<Self::Choices, Self::Protocol>,
-            WaitNeeds<Self::Choices, Self::Protocol>,
+            WatchNeeds<Self::Choices, Self::Protocol>,
         >,
     >
 {
@@ -148,10 +145,7 @@ impl<C> AddressDiscoveryAccess for C where
                           + 'static,
             Driver: Lend<
                 kind::Connection<Self::Choices, Self::Protocol>,
-                ReadNeeds<Self::Choices, Self::Protocol>,
-            > + Lend<
-                kind::Connection<Self::Choices, Self::Protocol>,
-                WaitNeeds<Self::Choices, Self::Protocol>,
+                WatchNeeds<Self::Choices, Self::Protocol>,
             >,
         >
 {
@@ -200,9 +194,9 @@ where
 
     fn watch_observed_addresses(&self) -> ObservedAddressesWatch<S> {
         let seen =
-            self.lend_connection::<ReadNeeds<ChoicesOf<S>, ProtocolOf<S>>, (), _>(
+            self.lend_connection::<WatchNeeds<ChoicesOf<S>, ProtocolOf<S>>, (), _>(
                 |loan| match loan {
-                    ConnectionLoan::Live(list_pat![state]) => state.observations.changes(),
+                    ConnectionLoan::Live(list_pat![state, _]) => state.observations.changes(),
                     ConnectionLoan::Ended(_) => 0,
                 },
             );
@@ -225,10 +219,13 @@ where
     fn read(&mut self, mut read: impl FnMut(ObservedAddress<'_, LinkOf<S>>)) {
         let seen = &mut self.seen;
         self.connection
-            .lend_connection::<ReadNeeds<ChoicesOf<S>, ProtocolOf<S>>, (), _>(|loan| {
-                let ConnectionLoan::Live(list_pat![state]) = loan else {
+            .lend_connection::<WatchNeeds<ChoicesOf<S>, ProtocolOf<S>>, (), _>(|loan| {
+                let ConnectionLoan::Live(list_pat![state, record]) = loan else {
                     return;
                 };
+                if record.reason().is_some() {
+                    return;
+                }
                 *seen = state.observations.changes();
                 for observation in state.observations.iter() {
                     read(ObservedAddress {
@@ -246,7 +243,7 @@ where
         poll_fn(move |cx| {
             let (found, registered) = self
                 .connection
-                .lend_connection::<WaitNeeds<ChoicesOf<S>, ProtocolOf<S>>, (), _>(|loan| {
+                .lend_connection::<WatchNeeds<ChoicesOf<S>, ProtocolOf<S>>, (), _>(|loan| {
                     let (state, record) = match loan {
                         ConnectionLoan::Live(list_pat![state, record]) => (state, record),
                         ConnectionLoan::Ended(ended) => {

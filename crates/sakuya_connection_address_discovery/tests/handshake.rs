@@ -607,9 +607,9 @@ fn a_watch_ends_with_the_connection() {
 }
 
 /// A wait ends when the connection starts to close, not only once it is
-/// gone.
+/// gone, and nothing is left to read from then on.
 #[test]
-fn a_close_wakes_a_wait_at_once() {
+fn a_close_ends_a_watch_at_once() {
     for closing in [Role::Client, Role::Server] {
         let mut pair = client_learns();
         let mut watch = pair.client.watch_observed_addresses();
@@ -628,5 +628,7 @@ fn a_close_wakes_a_wait_at_once() {
         assert!(!pair.client_ended, "{closing:?}");
         assert!(waiting.wakes() > wakes, "{closing:?}");
         assert!(matches!(waiting.poll(&mut wait), Poll::Ready(Err(_))));
+        drop(wait);
+        assert_eq!(read(&mut watch), [], "{closing:?}");
     }
 }
