@@ -14,8 +14,12 @@ pair!([v1::Part, datagram::Part]; |v1, datagram| list![v1, datagram]; ordinary);
 mod cases;
 #[path = "handshake/continued.rs"]
 mod continued;
+#[path = "handshake/hooked.rs"]
+mod hooked;
 #[path = "handshake/panic_planner.rs"]
 mod panic_planner;
+#[path = "handshake/payload_size.rs"]
+mod payload_size;
 #[path = "handshake/unread.rs"]
 mod unread;
 

@@ -1,35 +1,25 @@
-//! A layer gives the strategy one waker for all its payload waits.
-//! Only a pending future owns its task's waker: a change to either
-//! source, or cancellation, must not leave that task held by the other.
+//! A layer gives the strategy one waker for all its payload waits, and
+//! keeps the wakers of the tasks itself: a change to either source wakes
+//! them all, and a wait that is dropped takes its own back at once.
 
 use std::{
-    sync::{Arc, Mutex, Weak},
+    sync::Arc,
     task::{Wake, Waker},
 };
 
-use crate::lock;
+use sakuya_stream_v1::waker_registration::{WakerRegistration, WakerRegistry};
 
+/// The tasks of one layer's waits, which the strategy wakes as one.
 #[derive(Default)]
-struct Waiting(Mutex<Vec<Weak<Waker>>>);
-
-impl Waiting {
-    fn notify(&self) {
-        let tasks = core::mem::take(&mut *lock(&self.0));
-        for task in tasks {
-            if let Some(waker) = task.upgrade() {
-                waker.wake_by_ref();
-            }
-        }
-    }
-}
+struct Waiting(WakerRegistry);
 
 impl Wake for Waiting {
     fn wake(self: Arc<Self>) {
-        self.notify();
+        self.0.wake_all();
     }
 
     fn wake_by_ref(self: &Arc<Self>) {
-        self.notify();
+        self.0.wake_all();
     }
 }
 
@@ -49,26 +39,27 @@ impl PayloadWaiters {
     pub(super) fn peer_updated(&mut self) {
         self.peer_generation = self.peer_generation.wrapping_add(1);
         if let Some(waiting) = &self.waiting {
-            waiting.notify();
+            waiting.0.wake_all();
         }
     }
 
-    /// Register before handing the shared waker to the strategy. Reusing
-    /// it lets the strategy coalesce registrations across tasks.
+    /// Register `waker` as `registration`, before handing the shared waker
+    /// this returns to the strategy. The layer has one shared waker, so the
+    /// strategy keeps one record for all the waits.
+    ///
+    /// `registration` must be empty: the caller keeps the one the wait had
+    /// until it gave the connection back, as dropping it drops a waker.
     pub(crate) fn register(
         &mut self,
-        registration: &mut Option<Arc<Waker>>,
+        registration: &mut Option<WakerRegistration>,
         waker: &Waker,
     ) -> Waker {
+        debug_assert!(
+            registration.is_none(),
+            "dropped under the connection's borrow"
+        );
         let waiting = self.waiting.get_or_insert_with(Arc::default);
-        let task = registration.get_or_insert_with(|| Arc::new(waker.clone()));
-        if !task.will_wake(waker) {
-            *task = Arc::new(waker.clone());
-        }
-        let weak = Arc::downgrade(task);
-        let mut tasks = lock(&waiting.0);
-        tasks.retain(|other| other.strong_count() != 0 && !other.ptr_eq(&weak));
-        tasks.push(weak);
+        *registration = Some(waiting.0.register(waker));
         Waker::from(Arc::clone(waiting))
     }
 }
@@ -77,7 +68,7 @@ impl Drop for PayloadWaiters {
     fn drop(&mut self) {
         // The layer ended, also when a panic skipped its end hook.
         if let Some(waiting) = &self.waiting {
-            waiting.notify();
+            waiting.0.wake_all();
         }
     }
 }
@@ -96,24 +87,58 @@ mod tests {
         }
     }
 
+    impl Count {
+        fn wakes(&self) -> usize {
+            self.0.load(Ordering::Relaxed)
+        }
+    }
+
+    /// Register `task` for `wait`, as a poll does: the registration it had
+    /// is dropped afterwards.
+    fn register(
+        waiters: &mut PayloadWaiters,
+        wait: &mut Option<WakerRegistration>,
+        task: &Arc<Count>,
+    ) -> Waker {
+        let replaced = wait.take();
+        let shared = waiters.register(wait, &Waker::from(Arc::clone(task)));
+        drop(replaced);
+        shared
+    }
+
+    /// The peer's update wakes each task that waits once; the strategy has
+    /// one waker for them all, whose wake then finds no one.
     #[test]
-    fn peer_update_wakes_only_live_waits_and_releases_their_registrations() {
-        let mut waits = PayloadWaiters::default();
-        let task = Arc::new(Count::default());
-        let waker = Waker::from(task.clone());
-        let mut first = None;
-        let mut cancelled = None;
-        let wake = waits.register(&mut first, &waker);
-        assert!(wake.will_wake(&waits.register(&mut first, &waker)));
-        assert!(wake.will_wake(&waits.register(&mut cancelled, &waker)));
-        drop(cancelled);
-        let before = waits.peer_generation();
-        waits.peer_updated();
-        assert_ne!(waits.peer_generation(), before);
-        assert_eq!(task.0.load(Ordering::Relaxed), 1);
+    fn peer_update_wakes_each_wait_once() {
+        let mut waiters = PayloadWaiters::default();
+        let tasks = [Arc::new(Count::default()), Arc::new(Count::default())];
+        let mut waits = [None, None];
+        let wake = register(&mut waiters, &mut waits[0], &tasks[0]);
+        assert!(wake.will_wake(&register(&mut waiters, &mut waits[0], &tasks[0])));
+        assert!(wake.will_wake(&register(&mut waiters, &mut waits[1], &tasks[1])));
+        let before = waiters.peer_generation();
+        waiters.peer_updated();
+        assert_ne!(waiters.peer_generation(), before);
+        assert_eq!(tasks.each_ref().map(|task| task.wakes()), [1, 1]);
         wake.wake();
-        assert_eq!(task.0.load(Ordering::Relaxed), 1);
-        drop(first);
-        assert_eq!(Arc::strong_count(&task), 2);
+        assert_eq!(tasks.each_ref().map(|task| task.wakes()), [1, 1]);
+        assert_eq!(tasks.each_ref().map(Arc::strong_count), [1, 1]);
+    }
+
+    /// A wait polled by another task, and then dropped by a third: the
+    /// layer's end wakes only the task that polled a wait last and still
+    /// holds it.
+    #[test]
+    fn the_end_wakes_the_task_that_polled_last() {
+        let mut waiters = PayloadWaiters::default();
+        let tasks: [_; 3] = std::array::from_fn(|_| Arc::new(Count::default()));
+        let mut moved = None;
+        let mut dropped = None;
+        register(&mut waiters, &mut moved, &tasks[0]);
+        register(&mut waiters, &mut moved, &tasks[1]);
+        register(&mut waiters, &mut dropped, &tasks[2]);
+        drop(dropped);
+        drop(waiters);
+        assert_eq!(tasks.each_ref().map(|task| task.wakes()), [0, 1, 0]);
     }
 }

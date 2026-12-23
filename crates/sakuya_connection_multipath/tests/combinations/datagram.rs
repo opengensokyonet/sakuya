@@ -15,7 +15,7 @@ use sakuya_connection::{
     connection_driver::ConnectionDriver,
     kind::Established,
     prelude::*,
-    send_strategy::datagram_room::LinkPathDatagramRoom,
+    send_strategy::{AnyActiveLinkPath, datagram_room::LinkPathDatagramRoom},
     v1::{
         self,
         application_handles::established_layer::EstablishedLayerHandle,
@@ -24,7 +24,7 @@ use sakuya_connection::{
 };
 use sakuya_connection_datagram::{
     self as datagram, DatagramChoices, DatagramConnectionArgs,
-    application::Datagrams as _,
+    application::{DatagramPayloadSize as _, Datagrams as _},
     owned::OwnedDatagramQueuesConfig,
     send::{DatagramState, WithdrawReport},
 };
@@ -161,7 +161,7 @@ impl Layers {
 
     /// The datagram size the client's application is told it may send.
     fn capacity(&self) -> Option<usize> {
-        self.client.datagram_writer().max_datagram_payload()
+        self.client.datagram_payload_size(&AnyActiveLinkPath)
     }
 
     /// Run `milliseconds`, and read what the server's application
@@ -269,8 +269,7 @@ fn datagrams_go_on_both_paths_until_the_peer_abandons_one_and_then_on_the_other_
     assert!(
         layers
             .server
-            .datagram_writer()
-            .max_datagram_payload()
+            .datagram_payload_size(&AnyActiveLinkPath)
             .is_some_and(|capacity| capacity > 0)
     );
 

@@ -1,0 +1,199 @@
+//! The handle of the layer a client sends 0-RTT data on, with the queues in
+//! the connection: the peer's limit is the one the client remembers until
+//! the handshake gives the new one.
+
+use std::cell::Cell;
+
+use kasen_handshake::client::engine::EarlyDataOutcome;
+use sakuya_connection::v1::application_handles::established_layer::EstablishedLayerHandle;
+
+use super::*;
+use crate::{
+    ClientDriver,
+    datagram::application::{DatagramPayloadSize, WatchDatagramPayloadSize},
+    fixtures::Waiting,
+    hooked::Hooked,
+    new_client,
+};
+
+type ClientState = Hooked<
+    'static,
+    Rc<RefCell<sakuya_connection::connection_driver::ConnectionDriver<ClientDriver>>>,
+>;
+
+/// A client with a layer for 0-RTT data, and the server its first flight is
+/// for, which has not run yet.
+struct EarlyClient {
+    connection: ClientState,
+    client: driving::Shared<ClientState>,
+    handle: ConnectionHandle<ClientState>,
+    layer: EstablishedLayerHandle<ClientState>,
+    server: driving::Shared<ServerState>,
+    server_handle: ConnectionHandle<ServerState>,
+    client_link: common::TestLinkId,
+    server_link: common::TestLinkId,
+    client_route: Routing,
+    server_route: Routing,
+    outer: Outer,
+    server_outer: Outer,
+}
+
+/// The arguments of `role`, where the server announces `limit`.
+fn announcing(role: Role, limit: u32) -> DatagramConnectionArgs<crate::QueueConfig> {
+    let mut arguments = extension(role);
+    if let Role::Server = role {
+        arguments.transport_parameters =
+            list![Some(MaxDatagramFrameSize::new(VarInt::from_u32(limit)))];
+    }
+    arguments
+}
+
+impl EarlyClient {
+    /// The client remembers `remembered` as the server's
+    /// `max_datagram_frame_size`; the server now announces `announced`.
+    fn new(remembered: u32, announced: u32) -> Self {
+        let clock = tls_clock();
+        let client_store = client_tickets(&clock);
+        let server_store = server_tickets(&clock);
+        let target = ServerTarget::from_host_name("example.com").unwrap();
+        let scope = version_resumption_scope(sakuya_wire_v1::header::VERSION);
+        drop(loopback::handshake_with_engines(
+            client_engine_with_tickets(&clock, 1, client_store.clone()),
+            server_engine_with_tickets(&clock, server_store.clone()),
+            |role| announcing(role, remembered),
+            |_| {
+                let Some(ticket) = client_store.take(&target, &scope) else {
+                    return false;
+                };
+                assert!(ticket.early_data);
+                client_store.store(&target, &scope, ticket);
+                true
+            },
+        ));
+
+        common::reset_links();
+        events::reset();
+        advance_to(ms(0));
+        let (client_link, server_link) = (link(), link());
+        let (client_route, receiver) = Routing::new(&[cid(&CLIENT_CID)]);
+        let started = new_client(
+            args::<crate::ClientChoices, Parts>(
+                ClientOnlyStart::new(Bytes::new(), common::TestTokenSink, ContinueOnRetry),
+                AddressValidation::Validated,
+                client_capacities(),
+                FirstFlight::Datagrams(Vec::new()),
+                receiver,
+                &client_route,
+                first_local(&CLIENT_CID, 0xc1),
+            ),
+            announcing(Role::Client, announced),
+            TestLink(client_link.clone()),
+        );
+        let mut client = driving::share(
+            started,
+            client_engine_with_tickets(&clock, 1, client_store),
+            |driver| Hooked::new(Rc::new(RefCell::new(driver))),
+        );
+        let outer = Outer::new();
+        assert!(outer.poll(&mut client.driver).is_pending());
+        let first = common::take_sent();
+        assert!(!first.is_empty(), "the client sends its first flight");
+        let handle = ConnectionHandle::new(client.connection.clone());
+        let Poll::Ready(Ok(Some(layer))) = poll_now(handle.early()) else {
+            panic!("the client offered 0-RTT data")
+        };
+
+        let Peer {
+            started,
+            server_route,
+        } = start_peer(first, &server_link, announcing(Role::Server, announced));
+        let server = driving::share(
+            started,
+            server_engine_with_tickets(&clock, server_store),
+            |driver| Rc::new(RefCell::new(driver)),
+        );
+        Self {
+            connection: client.connection,
+            client: client.driver,
+            handle,
+            layer,
+            server: server.driver,
+            server_handle: ConnectionHandle::new(server.connection),
+            client_link,
+            server_link,
+            client_route,
+            server_route,
+            outer,
+            server_outer: Outer::new(),
+        }
+    }
+
+    /// The client runs once, and what it sends reaches the server.
+    fn run_client(&mut self) {
+        assert!(self.outer.poll(&mut self.client).is_pending());
+        deliver(&self.server_route, &self.server_link);
+    }
+
+    /// The server runs once, and what it sends reaches the client.
+    fn run_server(&mut self) {
+        assert!(self.server_outer.poll(&mut self.server).is_pending());
+        deliver(&self.client_route, &self.client_link);
+    }
+
+    /// Run both until the handshake completed at both ends: the client's
+    /// layer then, and what became of the 0-RTT data.
+    fn complete(&mut self) -> (EstablishedLayerHandle<ClientState>, EarlyDataOutcome) {
+        until("the end of the handshake", || {
+            self.run_server();
+            self.run_client();
+            match (
+                poll_now(self.handle.established()),
+                poll_now(self.handle.handshake_completed()),
+                poll_now(self.server_handle.handshake_completed()),
+            ) {
+                (Poll::Ready(layer), Poll::Ready(facts), Poll::Ready(_)) => {
+                    Poll::Ready((layer.unwrap(), facts.unwrap().early_data))
+                }
+                _ => Poll::Pending,
+            }
+        })
+    }
+}
+
+/// The server accepts the 0-RTT data and announces a higher limit than the
+/// client remembers: the size grows on the same layer. The watch is asked
+/// after every borrow of the connection, so that no other change that comes
+/// with the handshake stands in for this one: whenever it has nothing to
+/// tell, the size is the one last read.
+#[test]
+fn a_higher_limit_of_the_peer_ends_the_wait_on_the_early_layer() {
+    let mut pair = EarlyClient::new(100, 200);
+    let destination = AnyActiveLinkPath;
+    let mut watch = pair.layer.watch_datagram_payload_size(destination);
+    assert_eq!(watch.read(), Some(97));
+    let unread = watch.clone();
+    let mut waiting = Waiting::new(unread.changed());
+    assert!(waiting.poll().is_pending());
+
+    let last = Rc::new(Cell::new(Some(97)));
+    pair.connection.after_each_borrow({
+        let (layer, last) = (pair.layer.clone(), Rc::clone(&last));
+        move || match poll_now(watch.changed()) {
+            Poll::Ready(Ok(())) => last.set(watch.read()),
+            Poll::Ready(Err(end)) => panic!("the early layer goes on: {end:?}"),
+            Poll::Pending => assert_eq!(
+                layer.datagram_payload_size(&destination),
+                last.get(),
+                "the size changed and the watch did not tell"
+            ),
+        }
+    });
+    let (layer, early_data) = pair.complete();
+    pair.connection.unhook();
+
+    assert_eq!(early_data, EarlyDataOutcome::Accepted);
+    assert_eq!(layer.reach().id(), pair.layer.reach().id());
+    assert_eq!(last.get(), Some(197));
+    assert!(waiting.wakes() > 0, "the wait that began before is woken");
+    assert!(matches!(waiting.poll(), Poll::Ready(Ok(()))));
+}

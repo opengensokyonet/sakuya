@@ -34,7 +34,7 @@ use crate::{
     new_client, new_server,
 };
 
-type Client = Rc<RefCell<ConnectionDriver<ClientDriver>>>;
+pub(super) type Client = Rc<RefCell<ConnectionDriver<ClientDriver>>>;
 type Server = Rc<RefCell<ConnectionDriver<ServerDriver>>>;
 type ClientHandle = ConnectionHandle<Client>;
 type ServerHandle = ConnectionHandle<Server>;

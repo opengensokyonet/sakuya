@@ -32,8 +32,8 @@ pub struct LinkPathDatagramRoom<Id> {
 
 /// A send strategy that answers how much one datagram's frames may take now
 /// for a destination (`AnswerDatagramRoom`): a capability a strategy may
-/// have beside [`SendStrategy`]; what asks for the answer, such as a
-/// datagram writer, asks for it on its own `where` clause.
+/// have beside [`SendStrategy`]; what asks for the answer, such as the
+/// handle of an established layer, asks for it on its own `where` clause.
 pub trait AnswerDatagramRoom<I: SendStrategyTypes>: SendStrategy<I> {
     /// The most bytes the frames of one 1-RTT packet may take now for
     /// content sent to `destination`, from what each link path can give

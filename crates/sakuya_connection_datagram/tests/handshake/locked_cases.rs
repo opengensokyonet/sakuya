@@ -1,10 +1,10 @@
-use sakuya_connection::prelude::*;
+use sakuya_connection::{prelude::*, send_strategy::AnyActiveLinkPath};
 use std::{rc::Rc, task::Poll};
 
 use bytes::Bytes;
 use sakuya_connection_datagram::{
     ServerReceivedDatagram,
-    application::{Datagrams, DetachedDatagrams},
+    application::{DatagramPayloadSize, Datagrams, DetachedDatagrams, WatchDatagramPayloadSize},
     send::{DatagramSettlement, DatagramState, DatagramTicketCredential},
 };
 
@@ -152,4 +152,30 @@ fn a_shared_ticket_and_a_detached_writer_settle_their_datagrams() {
     );
     tickets.expect("sent").release();
     detached.expect("sent").release();
+}
+
+/// A detached writer reaches neither the link paths nor the strategy; the
+/// layer it was taken from answers how much its datagrams can hold, and
+/// tells of a change, with locked queues as with any others.
+#[test]
+fn a_layer_with_locked_queues_answers_for_its_detached_writer() {
+    handshake(
+        |_| DatagramConnectionArgs::default(),
+        |run| {
+            let Poll::Ready(Ok(server)) = poll_now(run.server_handle.established()) else {
+                return false;
+            };
+            let writer = server.datagram_writer_detached();
+            let mut watch = server.watch_datagram_payload_size(AnyActiveLinkPath);
+            let size = watch.read().expect("the server's link path carries");
+            assert!(writer.datagram_limits().peer >= size);
+            assert_eq!(server.datagram_payload_size(&AnyActiveLinkPath), Some(size));
+            assert!(poll_now(watch.changed()).is_pending());
+            writer
+                .send(Bytes::from(vec![0; size]))
+                .expect("the client announced support")
+                .release();
+            true
+        },
+    );
 }

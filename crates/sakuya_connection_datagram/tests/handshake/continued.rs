@@ -125,6 +125,9 @@ mod rejection;
 #[path = "continued/datagram_tickets.rs"]
 mod datagram_tickets;
 
+#[path = "continued/early_layer.rs"]
+mod early_layer;
+
 struct Resume {
     started: v1::handshake::Started<LateClient>,
     client_tls: crate::ClientEngine,

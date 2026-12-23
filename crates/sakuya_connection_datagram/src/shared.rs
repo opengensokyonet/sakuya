@@ -1,8 +1,9 @@
 //! The capability of the queues of an established layer through the shared
 //! connection, written once for every queues: sending and receiving on the
 //! handle of the layer ([`Datagrams`]), what a writer sends through
-//! ([`SharedDatagramSend`]), and the ticket of a datagram sent
-//! ([`SharedDatagramTicket`]).
+//! ([`SharedDatagramSend`]), the ticket of a datagram sent
+//! ([`SharedDatagramTicket`]), and the watch of how much a datagram can
+//! hold ([`DatagramPayloadSizeWatch`]).
 //!
 //! Such a capability holds the connection in its wrapper and the identity
 //! of its layer; a ticket also holds the pointer to its credential
@@ -33,6 +34,7 @@
 mod room;
 mod ticket;
 
+pub use room::DatagramPayloadSizeWatch;
 pub use ticket::SharedDatagramTicket;
 
 use core::{

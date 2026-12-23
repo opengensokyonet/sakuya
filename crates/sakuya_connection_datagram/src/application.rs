@@ -1,7 +1,9 @@
 //! What the application does with datagrams: the capability the handle of
 //! an established layer gives for the layer's queues ([`Datagrams`],
 //! [`DatagramsOwned`]), the writer that
-//! sends ([`DatagramWriter`]) and what it sends through ([`DatagramSend`]).
+//! sends ([`DatagramWriter`]) and what it sends through ([`DatagramSend`]);
+//! and, on the same handle, how much one datagram can hold now
+//! ([`DatagramPayloadSize`], [`WatchDatagramPayloadSize`]).
 //!
 //! Every implementation of the queues gives the same capability, so that
 //! the application's code does not change with the implementation; an
@@ -129,44 +131,6 @@ impl<E: DatagramSend + ?Sized> DatagramSend for &E {
     }
 }
 
-/// A send capability that can ask the strategy how much a datagram can
-/// hold now (`DatagramPayloadSize`). A detached queue has no access to
-/// the connection's link paths or its send strategy.
-pub trait DatagramPayloadSize: DatagramSend {
-    /// The largest payload in bytes for this destination, or `None` if
-    /// no eligible link path can carry a frame or the layer ended.
-    fn max_payload_for(&self, destination: &Self::Destination) -> Option<usize>;
-}
-
-impl<E: DatagramPayloadSize + ?Sized> DatagramPayloadSize for &E {
-    fn max_payload_for(&self, destination: &Self::Destination) -> Option<usize> {
-        (**self).max_payload_for(destination)
-    }
-}
-
-/// A send capability that can wait for a possible change to the largest
-/// payload (`WatchDatagramPayloadSize`).
-pub trait WatchDatagramPayloadSize: DatagramPayloadSize {
-    /// The wait returned by [`payload_size_changed`](Self::payload_size_changed).
-    type PayloadSizeChanged<'a>: Future<Output = ()> + 'a
-    where
-        Self: 'a;
-
-    /// Wait from the time of this call, even if first polled later.
-    fn payload_size_changed(&self) -> Self::PayloadSizeChanged<'_>;
-}
-
-impl<E: WatchDatagramPayloadSize + ?Sized> WatchDatagramPayloadSize for &E {
-    type PayloadSizeChanged<'a>
-        = E::PayloadSizeChanged<'a>
-    where
-        Self: 'a;
-
-    fn payload_size_changed(&self) -> Self::PayloadSizeChanged<'_> {
-        (**self).payload_size_changed()
-    }
-}
-
 /// A datagram writer (`DatagramWriter`): what the application sends
 /// datagrams with.
 ///
@@ -263,27 +227,6 @@ where
     }
 }
 
-impl<E: WatchDatagramPayloadSize> DatagramWriter<E> {
-    /// Wait until the largest payload may have changed, or the layer
-    /// ends. Make the wait **before** reading the size, then await it
-    /// and read again. Even a change before the first poll ends the
-    /// wait. The wake carries no size and the answer may be unchanged.
-    pub fn max_datagram_payload_changed(&self) -> E::PayloadSizeChanged<'_> {
-        self.share.payload_size_changed()
-    }
-}
-
-impl<E: DatagramPayloadSize> DatagramWriter<E> {
-    /// The largest payload in bytes for the writer's current destination
-    /// in a 1-RTT packet now, capped by [`DatagramFrameLimits::peer`].
-    /// The size can change before sending. It is zero if the peer takes
-    /// no DATAGRAM frames, and `None` if no eligible link path can carry
-    /// a frame or the layer ended.
-    pub fn max_datagram_payload(&self) -> Option<usize> {
-        self.share.max_payload_for(self.options.destination())
-    }
-}
-
 impl<E> fmt::Debug for DatagramWriter<E>
 where
     E: DatagramSend<Parameters: fmt::Debug, Destination: fmt::Debug>,
@@ -293,6 +236,39 @@ where
             .field("options", &self.options)
             .finish_non_exhaustive()
     }
+}
+
+// ---- how much a datagram can hold now ----
+
+/// How much one datagram can hold now on a layer (`DatagramPayloadSize`):
+/// a capability of the established layer's handle, which has the link paths
+/// and the send strategy; what sends has neither. The handle has it when
+/// the strategy answers for a destination (`AnswerDatagramRoom`).
+pub trait DatagramPayloadSize {
+    /// Where a datagram is sent.
+    type Destination;
+
+    /// The largest payload in bytes a datagram to `destination` can have in
+    /// a 1-RTT packet now, capped by [`DatagramFrameLimits::peer`]. The
+    /// size can change before the datagram is sent.
+    ///
+    /// It is zero if the peer takes no DATAGRAM frames, and `None` if no
+    /// link path the destination allows can carry a frame now, or the layer
+    /// ended.
+    fn datagram_payload_size(&self, destination: &Self::Destination) -> Option<usize>;
+}
+
+/// Waiting for a possible change to how much one datagram can hold on a
+/// layer (`WatchDatagramPayloadSize`), when the strategy also tells of a
+/// change to its answers (`WatchDatagramRoom`).
+pub trait WatchDatagramPayloadSize: DatagramPayloadSize {
+    /// The handle that reads the size and waits for its changes, such as
+    /// [`DatagramPayloadSizeWatch`](crate::shared::DatagramPayloadSizeWatch).
+    type Watch: Clone;
+
+    /// Watch how much a datagram to `destination` can hold, from now on:
+    /// until the first read, a wait is for a change after this call.
+    fn watch_datagram_payload_size(&self, destination: Self::Destination) -> Self::Watch;
 }
 
 // ---- the capability ----
