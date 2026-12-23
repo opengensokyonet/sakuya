@@ -29,6 +29,9 @@
 //! An empty target never commits a result, so a read that cannot take a byte
 //! does not end a stream that late data could still complete.
 //!
+//! [`StreamReceiver::reset_received`] tells of the peer's reset ahead of the
+//! data that a read would still deliver, and commits nothing.
+//!
 //! [`read_into`]: StreamReceiver::read_into
 use super::{Boundary, BufferPhase, Committed, Destruction, Reading, StreamReceiver};
 use bytes::BufMut;
@@ -64,6 +67,10 @@ impl Settled {
 
 /// The result a read settles on without consulting the buffer, if any.
 type SettledRead<R, Lc, F> = Option<Result<Settled, ReadError<R, Lc, F>>>;
+
+/// How reading ends at a read position without data: with the normal end of
+/// the stream or a terminal error. `None` while more may come.
+type ReadingEnd<R, Lc, F> = Option<Result<(), ReadError<R, Lc, F>>>;
 
 impl<C, Lc, F> StreamReceiver<C, Lc, F>
 where
@@ -130,8 +137,58 @@ where
         }
     }
 
+    /// The peer's reset, or the failure that ended reading, without reading:
+    /// it takes no data, and commits no result, so that the reads after it
+    /// return what they would have returned. `None` while neither came.
+    ///
+    /// - The reset counts once every byte the peer still owes after it
+    ///   ([`owed_end`](RemoteResetFacts::owed_end)) was delivered, whether or
+    ///   not a read could deliver more. It is [`ReadError::Reset`], whose
+    ///   `complete` tells whether every byte was delivered by now.
+    /// - A reset does not count where the receive termination policy has it
+    ///   suppressed ([`ResetPresentation::Suppress`]) and every byte arrived:
+    ///   the reads end with the normal end of the stream.
+    /// - A normal end of the stream is neither, before and after a read
+    ///   returned it.
+    /// - Otherwise it is the error a read made now would return: the reader
+    ///   was dropped, the layer ended, reading was abandoned, or a local limit
+    ///   ended the delivery.
+    ///
+    /// It tells what holds now. With a receive termination policy that
+    /// suppresses resets or limits the delivery, what arrives later, or a
+    /// limit below the data that arrived, can have the reads end otherwise.
+    pub fn reset_received(&self) -> Option<ReadError<C::Reason, Lc, F>> {
+        if let Some(settled) = self.settled() {
+            return settled.err();
+        }
+        if let Some(error) = self.policy_destruction() {
+            return Some(error);
+        }
+        let error = self.judge_end()?.err()?;
+        // the judgment is for a read position without data: with data there,
+        // a read goes on, and some of the errors may never come
+        let goes_on = match &error {
+            ReadError::Reset { .. } => {
+                self.fully_received() && self.reset_presentation == ResetPresentation::Suppress
+            }
+            ReadError::AcceptanceLimitReached { .. } => {
+                self.parts.delivered_end() < self.received_end
+            }
+            _ => false,
+        };
+        (!goes_on).then_some(error)
+    }
+
     /// The result of the first five priorities.
     fn settled_read(&mut self) -> SettledRead<C::Reason, Lc, F> {
+        self.settled().or_else(|| {
+            let error = self.policy_destruction()?;
+            Some(Err(self.commit_error(error)))
+        })
+    }
+
+    /// The result of the first four priorities.
+    fn settled(&self) -> SettledRead<C::Reason, Lc, F> {
         if self.is_reader_dropped() {
             return Some(Err(ReadError::ReaderDropped));
         }
@@ -147,17 +204,19 @@ where
         }
         // A result judged now would be a new one, and the connection is
         // about to close for the violation.
-        if self.is_violated() {
-            return Some(Ok(Settled::Wait));
-        }
+        self.is_violated().then_some(Ok(Settled::Wait))
+    }
+
+    /// The error of an open reader whose receive buffer the receive
+    /// termination policy destroyed.
+    fn policy_destruction(&self) -> Option<ReadError<C::Reason, Lc, F>> {
         match &self.buffer {
             BufferPhase::Destroyed(Destruction::Policy(applied)) => {
-                let error = ReadError::BufferDestroyed {
+                Some(ReadError::BufferDestroyed {
                     reason: applied.reason.clone(),
                     trigger: applied.trigger,
                     remote: self.remote_reset(),
-                };
-                Some(Err(self.commit_error(error)))
+                })
             }
             // invariant: the mechanism destroys the buffer only together with
             // dropping the reader or committing a result, both handled above,
@@ -166,58 +225,65 @@ where
         }
     }
 
-    /// Judges end of stream and gaps once no data can be delivered.
+    /// Commits the end of the stream or the terminal error that is due once no
+    /// data can be delivered, if one is.
     fn end_or_wait<T>(&mut self) -> Result<ReadOutcome<T>, ReadError<C::Reason, Lc, F>> {
+        match self.judge_end() {
+            Some(Ok(())) => {
+                self.reading = Reading::Committed(Committed::End);
+                self.destroy_buffer(Destruction::Forced);
+                self.notify_termination(TerminationEvent::ReadResultCommitted);
+                Ok(ReadOutcome::End)
+            }
+            Some(Err(error)) => Err(self.commit_error(error)),
+            None => Ok(ReadOutcome::Wait),
+        }
+    }
+
+    /// Judges end of stream and gaps at the read position, for a stream that
+    /// can deliver no data there.
+    fn judge_end(&self) -> ReadingEnd<C::Reason, Lc, F> {
         let delivered = self.parts.delivered_end();
         let remote = self.remote_reset();
         if self.parts.final_size() == Some(delivered) {
-            return match remote {
+            return Some(match remote {
                 Some(reset) if self.reset_presentation == ResetPresentation::Report => {
-                    let error = ReadError::Reset {
+                    Err(ReadError::Reset {
                         reset,
                         complete: true,
-                    };
-                    Err(self.commit_error(error))
+                    })
                 }
-                _ => {
-                    self.reading = Reading::Committed(Committed::End);
-                    self.destroy_buffer(Destruction::Forced);
-                    self.notify_termination(TerminationEvent::ReadResultCommitted);
-                    Ok(ReadOutcome::End)
-                }
-            };
+                _ => Ok(()),
+            });
         }
         if let Boundary::Fixed { limit, applied } = &self.delivery
             && delivered >= *limit
         {
-            let error = ReadError::DeliveryLimitReached {
+            return Some(Err(ReadError::DeliveryLimitReached {
                 reason: applied.reason.clone(),
                 trigger: applied.trigger,
                 remote,
-            };
-            return Err(self.commit_error(error));
+            }));
         }
         if let Some(reset) = remote
             && delivered >= reset.owed_end()
         {
-            let error = ReadError::Reset {
+            return Some(Err(ReadError::Reset {
                 reset,
                 complete: false,
-            };
-            return Err(self.commit_error(error));
+            }));
         }
         // The gap at the read position can no longer be filled.
         if let Boundary::Fixed { limit, applied } = &self.acceptance
             && delivered >= *limit
         {
-            let error = ReadError::AcceptanceLimitReached {
+            return Some(Err(ReadError::AcceptanceLimitReached {
                 reason: applied.reason.clone(),
                 trigger: applied.trigger,
                 remote,
-            };
-            return Err(self.commit_error(error));
+            }));
         }
-        Ok(ReadOutcome::Wait)
+        None
     }
 
     /// Commits a terminal error and destroys the receive buffer in the same

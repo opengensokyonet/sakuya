@@ -414,6 +414,18 @@ where
                     && !matches!(self.stop, StopRequest::Pending(_)))
     }
 
+    /// Whether reading ended: a read returned the end of the stream or a
+    /// terminal error, such as the peer's reset, this side abandoned reading
+    /// or dropped the reader, or the layer ended. No read gives data any
+    /// more.
+    ///
+    /// An end or a reset that arrived and that no read returned yet does not
+    /// count. Unlike [`is_terminal`](Self::is_terminal), this says nothing of
+    /// what the protocol still owes: a STOP request may wait to be sent.
+    pub fn is_reading_ended(&self) -> bool {
+        self.closed().is_some() || self.is_result_committed() || self.is_reader_dropped()
+    }
+
     /// The state of the receive direction ([`ReceiveStreamState`]).
     pub fn receive_state(&self) -> ReceiveStreamState {
         match &self.reading {

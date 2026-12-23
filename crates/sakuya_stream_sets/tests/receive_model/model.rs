@@ -1026,6 +1026,69 @@ impl Model {
         Ok(ReadOutcome::Wait)
     }
 
+    /// What a wait for the peer's reset gives now, without reading.
+    fn reset_received(&self) -> Option<Expected> {
+        match &self.reading {
+            Reading::Dropped { .. } => return Some(Expected::ReaderDropped),
+            _ if self.closed() => {
+                return Some(Expected::ConnectionClosed(LayerEndedError::new(
+                    LayerEnd::ConnectionClosed(close_reason()),
+                )));
+            }
+            Reading::Error(error) => return Some(error.clone()),
+            Reading::End => return None,
+            Reading::Open => {}
+        }
+        if self.link == Link::Violated {
+            return None;
+        }
+        let remote = self.reset.map(Reset::remote);
+        let local = |cause, reason, trigger| {
+            Some(Expected::Local {
+                cause,
+                reason,
+                trigger,
+                remote,
+            })
+        };
+        if let Phase::Destroyed(Some((reason, trigger))) = self.phase {
+            return local(LocalCause::BufferDestroyed, reason, trigger);
+        }
+        let complete = self.final_size == Some(self.delivered);
+        if let Some(limit) = self.delivery
+            && self.delivered >= limit.at
+            && !complete
+        {
+            return local(
+                LocalCause::DeliveryLimitReached,
+                limit.reason,
+                limit.trigger,
+            );
+        }
+        if let Some(reset) = self.reset {
+            let ends_normally =
+                self.fully_received() && self.presentation == ResetPresentation::Suppress;
+            if self.delivered >= reset.owed && !ends_normally {
+                return Some(Expected::Reset {
+                    reset: reset.remote(),
+                    complete,
+                });
+            }
+        }
+        if let Some(limit) = self.acceptance
+            && self.delivered >= limit.at
+            && self.deliverable() == 0
+            && !complete
+        {
+            return local(
+                LocalCause::AcceptanceLimitReached,
+                limit.reason,
+                limit.trigger,
+            );
+        }
+        None
+    }
+
     fn take_delivered(&mut self, len: u64) {
         for at in self.delivered..self.delivered + len {
             self.held[at as usize] = false;
@@ -1312,6 +1375,16 @@ fn check(
         );
         assert_eq!(buffer.is_destroyed(), model.destroyed(), "destroyed");
         assert_eq!(receiver.is_terminal(), model.terminal(), "terminal");
+        assert_eq!(
+            receiver.is_reading_ended(),
+            model.closed() || model.committed_or_dropped(),
+            "reading ended"
+        );
+        assert_eq!(
+            receiver.reset_received().map(observed),
+            model.reset_received(),
+            "reset received"
+        );
         assert_eq!(
             receiver.closed().cloned(),
             model

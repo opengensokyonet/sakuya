@@ -35,6 +35,7 @@ mod completion;
 mod composition;
 mod order;
 mod read;
+mod reset_received;
 mod state;
 mod stop;
 mod terminal;
