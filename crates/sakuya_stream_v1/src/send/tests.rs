@@ -198,6 +198,22 @@ fn shared_budget_unbounded_ignores_set_limit() {
     assert_eq!(budget.used(), 0);
 }
 
+/// A write that panics settles nothing with its admission; the next
+/// reconciliation gives back what it held.
+#[test]
+fn what_a_write_that_panicked_held_is_released_as_the_budget_is_reconciled() {
+    let budget = SharedSendBufferBudget::new(Some(NonZeroUsize::new(100 + OVERHEAD).unwrap()));
+    let mut policy = BudgetedSendAdmission::new(budget.clone());
+    let ctx = context(v(1000));
+    let attempt = WriteAttempt::new(v(0), v(60), v(1000), None, v(1000), v(60));
+    let _unsettled = policy.admit_write(&attempt, &ctx).unwrap();
+    assert_eq!(budget.used(), 60 + OVERHEAD);
+
+    assert_eq!(policy.sync_retained_bytes_without_wake(0), 60 + OVERHEAD);
+    assert_eq!(policy.pending_grant(), 0);
+    assert_eq!(budget.used(), 0);
+}
+
 #[test]
 fn budgeted_send_admission_tracks_used_abandoned_sync_and_drop() {
     let budget = SharedSendBufferBudget::new(Some(NonZeroUsize::new(100 + 2 * OVERHEAD).unwrap()));

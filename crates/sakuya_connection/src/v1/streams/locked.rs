@@ -822,28 +822,21 @@ where
     /// changer takes the set's lock, and the set's lock orders the two.
     /// Once the driver panicked, nothing is reclaimed.
     ///
-    /// When the events are recorded, the parts taken out of the tables come
-    /// back here, and each gives its last state once the set's lock is let
-    /// go, under its own lock; otherwise they are let go under the set's
-    /// lock.
+    /// The parts taken out of the tables come back here: once the set's lock
+    /// is let go, each gives its last state under its own lock, when the
+    /// events are recorded, and is let go.
     fn reclaim_if_done<X>(&self, changed: &LockedStreamEnd<X>, id: StreamId, publish: &mut H) {
         if !changed.is_done() || self.panic_end().is_some() {
             return;
         }
-        if self.events().is_some() {
-            let reclaimed = self.with_set(publish, |set, _| set.reclaim_if_done(id));
-            if let Some((sending, receiving)) = reclaimed {
-                if let Some(part) = sending {
-                    self.part_reclaimed(id, &part);
-                }
-                if let Some(part) = receiving {
-                    self.part_reclaimed(id, &part);
-                }
+        let reclaimed = self.with_set(publish, |set, _| set.reclaim_if_done(id));
+        if let Some((sending, receiving)) = reclaimed {
+            if let Some(part) = sending {
+                self.part_reclaimed(id, &part);
             }
-        } else {
-            self.with_set(publish, |set, _| {
-                set.reclaim_if_done(id);
-            });
+            if let Some(part) = receiving {
+                self.part_reclaimed(id, &part);
+            }
         }
     }
 

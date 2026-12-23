@@ -101,9 +101,7 @@ use crate::{
         streams::{StreamWaiter, StreamWaiterToken, send::StreamIntent},
     },
 };
-use sakuya_stream_v1::connection_send_credit::{
-    AtomicConnectionSendFlowController, ConnectionSendFlowController,
-};
+use sakuya_stream_v1::connection_send_credit::ConnectionSendFlowController;
 
 #[cfg(test)]
 mod tests;
@@ -124,15 +122,12 @@ pub(super) struct SendingAccess<'a, Lc, K, Rs: StreamResets, P, H, E> {
     publish: H,
 }
 
-/// Wakes who waits for the connection's credit when it is dropped, if some
-/// was given back: a change of a part that panics gives back what it had
-/// reserved, and leaves nobody else to wake them. The input of a write is
-/// the application's code, which may panic.
-struct SettlesOnPanic<'a>(&'a AtomicConnectionSendFlowController);
+/// Runs its closure when it is dropped, as a panic unwinds.
+struct OnPanic<F: FnMut()>(F);
 
-impl Drop for SettlesOnPanic<'_> {
+impl<F: FnMut()> Drop for OnPanic<F> {
     fn drop(&mut self) {
-        self.0.settle_release_wakes();
+        (self.0)();
     }
 }
 
@@ -151,11 +146,23 @@ where
         &mut self,
         change: impl FnOnce(&mut SendingEnd<Lc, K, Rs, P>, &mut WriterWakes) -> R,
     ) -> Result<(R, StreamId, WriterWakes), LayerEndedError<Lc>> {
-        // let go after the part's lock, also when `change` panics
-        let settles = SettlesOnPanic(&self.shared.connection_send);
+        let (part, shared) = (self.part, self.shared);
+        // The input of a write is the application's code, which may panic:
+        // what the write had reserved of the budget and of the connection's
+        // credit is given back then, and nobody else is left to wake who
+        // waits for it. Dropped after the part's lock is let go.
+        let settles = OnPanic(|| {
+            let released = part.lock().take_budget_wake();
+            if released {
+                shared.send_buffer_budget.wake_all();
+            }
+            shared.connection_send.settle_release_wakes();
+        });
         let mut wakes = WriterWakes::default();
         let mut end = self.part.lock();
         if let Some(marked) = self.shared.panic_end() {
+            // nothing changed, and what the driver left is not settled
+            core::mem::forget(settles);
             return Err(LayerEndedError::new(marked.clone()));
         }
         let before = self.shared.state_before(&*end);

@@ -393,15 +393,13 @@ impl<F: FnMut()> Buf for PanickingInput<F> {
     }
 }
 
-/// A write whose input panics gives back the credit it had reserved, which
-/// wakes a write of another stream that found none meanwhile, with the
-/// writer still held.
-#[test]
-fn a_write_whose_input_panics_wakes_who_waits_for_the_credit_it_took() {
-    let (_set, layer, _intake, _publish) = client(1000, 10);
-    let mut first = open_writer(&layer);
-    let mut other = open_writer(&layer);
-    let (seen, waker) = probe(&layer);
+/// A write whose input panics gives back what it had reserved, here all there
+/// was, which wakes a write of another stream that found none meanwhile, with
+/// the writer still held.
+fn a_write_whose_input_panics_wakes_the_other(layer: &Layer) {
+    let mut first = open_writer(layer);
+    let mut other = open_writer(layer);
+    let (seen, waker) = probe(layer);
     let mut waiting = Bytes::from(vec![2; 5]);
     let options = *first.send_options_mut();
     let mut input = PanickingInput(
@@ -420,6 +418,84 @@ fn a_write_whose_input_panics_wakes_who_waits_for_the_credit_it_took() {
 
     assert!(unwound.is_err());
     drop(input);
-    drop(waker);
     seen.assert_woken_outside();
+    assert_eq!(poll_write(&mut other, &mut waiting, &waker), Poll::Ready(5));
+}
+
+#[test]
+fn a_write_whose_input_panics_wakes_who_waits_for_the_credit_it_took() {
+    let (_set, layer, _intake, _publish) = client(1000, 10);
+    a_write_whose_input_panics_wakes_the_other(&layer);
+}
+
+/// The driver panicked while it took an acknowledgment, after the data was let
+/// go and before the budget was told: the writer's operations and its drop
+/// leave the budget as it is, and wake nobody.
+#[test]
+fn a_writer_gives_no_budget_back_once_the_driver_panicked() {
+    let (mut set, layer, _intake, _publish) = client_with_budget(1000, 1000, fixed(10));
+    let mut writer = open_writer(&layer);
+    let mut input = Bytes::from(vec![1; 10]);
+    assert_eq!(
+        poll_write(&mut writer, &mut input, Waker::noop()),
+        Poll::Ready(10)
+    );
+    {
+        let mut end = writer.share.part.lock();
+        assert_eq!(end.send_all().len(), 1);
+        end.sender.on_data_acknowledged(v(0)..v(10));
+    }
+    lent(&mut set).driver_panicked(idle_end());
+    let used = set.shared.send_buffer_budget.used();
+    assert!(used >= 10, "the budget was not told");
+    let (wakes, waker) = counting();
+    let _waits = set.shared.send_buffer_budget.register_waker(&waker);
+
+    assert!(matches!(
+        writer.close(),
+        Err(CloseError::LayerEnded { source }) if source == LayerEndedError::new(idle_end())
+    ));
+    assert_eq!(set.shared.send_buffer_budget.used(), used);
+    drop(writer);
+    assert_eq!(set.shared.send_buffer_budget.used(), used);
+    assert_eq!(wakes.count(), 0);
+}
+
+#[test]
+fn a_write_whose_input_panics_wakes_who_waits_for_the_budget_it_took() {
+    let (_set, layer, _intake, _publish) = client_with_budget(1000, 1000, fixed(10));
+    a_write_whose_input_panics_wakes_the_other(&layer);
+}
+
+/// A part leaves the tables with whatever it still holds, here a waker: that
+/// is dropped once the set's lock is let go.
+#[test]
+fn a_reclaimed_part_is_dropped_outside_the_locks() {
+    let (mut set, layer, _intake, mut publish) = client(100, 1000);
+    let (writer, reader) = layer.try_open_bi().expect("a stream");
+    let mut writer = writer.with_send_options(Urgency::default(), AnyActiveLinkPath);
+    writer.close().expect("open");
+    send_and_acknowledge(&mut set, &mut publish, &writer);
+    drop(writer);
+    let (seen, waker) = probe(&layer);
+    let part = lock(&set.shared.set).senders.get(&id(0)).cloned();
+    part.expect("the reader is still there")
+        .lock()
+        .writer
+        .push(waker);
+
+    lent(&mut set)
+        .on_reset_stream(
+            &mut publish,
+            ResetStreamFrame::new(
+                VarIntField::shortest(id(0)),
+                VarIntField::shortest(ApplicationErrorCode::new(v(2))),
+                VarIntField::shortest(v(0)),
+            ),
+        )
+        .expect("taken");
+    drop(reader);
+    assert!(is_reclaimed(&set, 0));
+    assert_eq!(Arc::strong_count(&seen), 1, "the part is gone");
+    seen.assert_outside();
 }

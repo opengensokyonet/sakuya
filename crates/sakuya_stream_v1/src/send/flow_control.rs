@@ -684,24 +684,29 @@ impl BudgetedSendAdmission {
     /// without waking waiters. When it is more than is charged, as sending
     /// split pieces, charges the rest, past the ceiling if need be.
     ///
+    /// It is called between writes: what an admission still holds then is of
+    /// a write that panicked, as its input may, and is released too.
+    ///
     /// Returns the number of bytes released; callers holding external locks
     /// should invoke [`SharedSendBufferBudget::wake_all`] after dropping them
     /// when this returns a non-zero count.
     pub fn sync_retained_bytes_without_wake(&mut self, retained: usize) -> usize {
         if self.budget.limit().is_none() {
             self.charged = 0;
+            self.pending_grant = 0;
             return 0;
         }
+        let mut released = core::mem::take(&mut self.pending_grant);
         if retained < self.charged {
-            let released = self.charged - retained;
-            self.charged = retained;
-            self.budget.release_without_wake(released);
-            released
+            released += self.charged - retained;
         } else {
             self.budget.reserve_kept(retained - self.charged);
-            self.charged = retained;
-            0
         }
+        self.charged = retained;
+        if released > 0 {
+            self.budget.release_without_wake(released);
+        }
+        released
     }
 
     /// Returns whether budget bytes were released without waking waiters since
