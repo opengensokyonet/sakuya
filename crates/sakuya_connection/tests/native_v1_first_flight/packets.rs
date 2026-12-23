@@ -154,13 +154,16 @@ pub(super) fn crypto(offset: usize, data: &[u8]) -> Vec<u8> {
     payload
 }
 
-/// A ClientHello with an empty legacy_session_id, offering TLS_AES_128_GCM_SHA256
-/// and carrying two unknown extensions.
+/// A ClientHello of TLS 1.3 with an empty legacy_session_id, offering
+/// TLS_AES_128_GCM_SHA256 and carrying two unknown extensions.
 pub(super) fn client_hello() -> Vec<u8> {
     let mut body = vec![0x03, 0x03];
     body.extend_from_slice(&[0x5a; 32]);
     body.extend_from_slice(&[0x00, 0x00, 0x02, 0x13, 0x01, 0x01, 0x00]);
-    body.extend_from_slice(&[0x00, 0x08, 0xfa, 0xfa, 0x00, 0x00, 0x1a, 0x1a, 0x00, 0x00]);
+    body.extend_from_slice(&[0x00, 0x0f, 0xfa, 0xfa, 0x00, 0x00]);
+    // supported_versions with TLS 1.3 alone.
+    body.extend_from_slice(&[0x00, 0x2b, 0x00, 0x03, 0x02, 0x03, 0x04]);
+    body.extend_from_slice(&[0x1a, 0x1a, 0x00, 0x00]);
     let len = u8::try_from(body.len()).unwrap();
     [&[0x01, 0x00, 0x00, len][..], &body].concat()
 }

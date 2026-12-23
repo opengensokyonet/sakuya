@@ -1,7 +1,10 @@
 //! Application tasks borrow the selected streams without owning the driver.
 use super::*;
 use nitori_io::ReadChunkHostExt as _;
-use sakuya_connection::v1::continuation::{ApplicationDriver, ApplicationSlot, SharedApplication};
+use sakuya_connection::v1::{
+    CloseCauseOf,
+    continuation::{ApplicationDriver, ApplicationSlot, SharedApplication},
+};
 use sakuya_stream_v1::send_options::destination::AnyActiveLinkPath;
 use std::{future::poll_fn, num::NonZeroUsize};
 
@@ -292,6 +295,34 @@ fn clones_exchange_stream_halves_and_driver_drop_ends_all_access() {
     assert!(handle.with_stream_access(|_| ()).is_none());
 }
 
+/// Polls the closing `driver` until it ends. It drives only on a wake: a poll
+/// can enqueue another closing action before the driver waits solely for its
+/// deadline.
+fn drive_to_the_end(
+    owner: &Outer,
+    driver: &mut Driver,
+) -> CloseReason<CloseCauseOf<ClientChoices, Parts>> {
+    let mut elapsed = false;
+    (0..32)
+        .find_map(|_| {
+            let wakes = owner.wakes();
+            if let Poll::Ready(end) = owner.poll(driver) {
+                return Some(end);
+            }
+            if owner.wakes() == wakes {
+                assert!(!elapsed, "the driver stalled after the closing interval");
+                elapsed = true;
+                advance_to(common::now() + ms(60_000));
+                assert!(
+                    owner.wakes() > wakes,
+                    "the closing timer must wake the owner"
+                );
+            }
+            None
+        })
+        .expect("closing must finish without polling a dormant task")
+}
+
 #[test]
 fn closing_from_the_original_handle_finishes_the_shared_driver() {
     let (client, observer, network, _server) = connected();
@@ -309,29 +340,87 @@ fn closing_from_the_original_handle_finishes_the_shared_driver() {
         matches!(closed.poll(), Poll::Ready(CloseReason::Local(reason))
         if matches!(&*reason, LocalCloseCause::Application(common::AppClose(87))))
     );
-    // Drive only on a wake. A poll can enqueue another closing action
-    // before the driver is waiting solely for its deadline.
-    let mut elapsed = false;
-    let end = (0..32)
-        .find_map(|_| {
-            let wakes = owner.wakes();
-            if let Poll::Ready(end) = owner.poll(&mut driver) {
-                return Some(end);
-            }
-            if owner.wakes() == wakes {
-                assert!(!elapsed, "the driver stalled after the closing interval");
-                elapsed = true;
-                advance_to(common::now() + ms(60_000));
-                assert!(
-                    owner.wakes() > wakes,
-                    "the closing timer must wake the owner"
-                );
-            }
-            None
-        })
-        .expect("closing must finish without polling a dormant task");
+    let end = drive_to_the_end(owner, &mut driver);
     assert!(matches!(end, CloseReason::Local(reason)
         if matches!(&*reason, LocalCloseCause::Application(common::AppClose(87)))));
     assert!(handle.with_stream_access(|_| ()).is_none());
     assert!(driver.with_driver(|_| ()).is_none());
+}
+
+/// Runs `end`, which ends the connection, on a client whose driver and handles
+/// stay, and checks that its tree is dropped with the slot let go.
+fn check_tree_drops_with_the_slot_let_go(end: impl FnOnce(&Handle, &Outer, &mut Driver)) {
+    let (client, observer, network, _server) = connected();
+    let mut storage = None;
+    let SharedApplication { handle, mut driver } = client
+        .share_established(|slot| {
+            let slot = Rc::new(RefCell::new(slot));
+            storage = Some(Rc::clone(&slot));
+            slot
+        })
+        .unwrap();
+    let storage = storage.expect("the slot was wrapped");
+    assert!(network.client_outer.poll(&mut driver).is_pending());
+
+    // Whether the storage could be borrowed at each drop of the link's wait.
+    let found = Rc::new(RefCell::new(Vec::new()));
+    common::on_link_wait_drop(Some(Rc::new({
+        let found = Rc::clone(&found);
+        move || found.borrow_mut().push(storage.try_borrow_mut().is_ok())
+    })));
+    end(&observer, &network.client_outer, &mut driver);
+    let found = found.take();
+    common::on_link_wait_drop(None);
+
+    assert!(
+        !found.is_empty(),
+        "the tree is dropped as the connection ends"
+    );
+    assert!(found.iter().all(|&free| free), "{found:?}");
+    drop((driver, handle));
+}
+
+#[test]
+fn a_finished_shared_application_drops_its_tree_once_its_storage_is_let_go() {
+    check_tree_drops_with_the_slot_let_go(|observer, outer, driver| {
+        observer.close(common::AppClose(87));
+        drive_to_the_end(outer, driver);
+    });
+}
+
+#[test]
+fn a_transport_operation_that_ends_the_connection_drops_its_tree_once_the_slot_is_let_go() {
+    use nitori_driver::{
+        need::{Mut, Requests},
+        request::NodeRequest,
+        structure::KeyAddress,
+    };
+    use nitori_hetero::{List, list_pat};
+    use sakuya_connection::{
+        kind::{Connection, ConnectionRequest},
+        v1::close::CloseReasonRecord,
+    };
+
+    type Root = Connection<ClientChoices, Parts>;
+    type EndNeeds = List![
+        Mut<CloseReasonRecord<CloseCauseOf<ClientChoices, Parts>>>,
+        Requests<NodeRequest<Root, Root>>,
+    ];
+
+    check_tree_drops_with_the_slot_let_go(|_, _, driver| {
+        driver
+            .with_driver(|transport| {
+                transport
+                    .lend::<_, EndNeeds, _>(&KeyAddress::here(), |list_pat![record, requests]| {
+                        assert!(record.record(CloseReason::IdleTimeout).is_some());
+                        requests.push(NodeRequest::new(
+                            KeyAddress::here(),
+                            ConnectionRequest::test_end_connection(),
+                        ));
+                    })
+                    .expect("the driver is live")
+                    .expect("the root exists");
+            })
+            .expect("the application is live");
+    });
 }

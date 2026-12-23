@@ -51,7 +51,7 @@ where
 }
 
 /// Borrow `connection` once for `op`, and drop what its driver gave up
-/// meanwhile, the tree of a connection that ended, once it is let go.
+/// meanwhile, such as the nodes of its tree that ended, once it is let go.
 pub(crate) fn borrow<S: SharedConnection, R>(
     connection: &S,
     op: impl FnOnce(&mut ConnectionDriver<S::Composition>) -> R,

@@ -284,6 +284,7 @@ fn the_driver_keeps_the_read_first_flight_and_moves_the_initial_receiver_to_the_
         })
         .unwrap()
         .unwrap();
+    drop(driver.take_ended().expect("the path ended"));
     assert!(receiver_poster.is_closed(), "the path owned the receiver");
     assert!(
         !is_registered(&mut driver),

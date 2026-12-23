@@ -1,8 +1,11 @@
 //! Moving a live transport between the components selected for its layers.
 
-use super::{Attachment, Change, ContinueFrom, DriverOwner, Layer, Participant, Selection, Start};
+use super::{
+    Attachment, Change, ContinueFrom, DriverOwner, Layer, Participant, Selection, Start,
+    shared::Kept,
+};
 use crate::{
-    connection_driver::{ConnectionComposition, ConnectionDriver},
+    connection_driver::{ConnectionComposition, ConnectionDriver, EndedNodesOf},
     kind,
     share::LogicalPathKeys,
     start::PartStarts,
@@ -122,6 +125,10 @@ where
     owner: R,
     current: Current<R::Composition, S, D>,
     stage: Option<Selection>,
+    /// The nodes that ended and are not dropped yet.
+    ended: EndedNodesOf<R::Composition>,
+    /// Whether whoever borrowed this owner drops the nodes that ended.
+    keeping: bool,
 }
 
 impl<R: DriverOwner> Running<R>
@@ -135,6 +142,8 @@ where
             owner,
             current: Current::new(InDriver, InDriver),
             stage: None,
+            ended: EndedNodesOf::<R::Composition>::new(),
+            keeping: false,
         }
     }
 }
@@ -156,6 +165,41 @@ where
         self.with_layer(|driver, _| op(driver))
     }
 
+    /// Run `op` with this owner borrowed from other storage. The nodes that
+    /// ended meanwhile are returned, for the caller to drop once the storage
+    /// is let go too: a drop may use an application handle, which borrows it.
+    /// They have ended, so the components were told all they hear from them.
+    pub(super) fn keeping_ended<O>(
+        &mut self,
+        op: impl FnOnce(&mut Self) -> O,
+    ) -> Kept<O, EndedNodesOf<R::Composition>> {
+        struct Keeping<'a, R: DriverOwner, S, D>(&'a mut Running<R, S, D>)
+        where
+            Application<S, D>: Layer<R::Composition>;
+
+        impl<R: DriverOwner, S, D> Drop for Keeping<'_, R, S, D>
+        where
+            Application<S, D>: Layer<R::Composition>,
+        {
+            fn drop(&mut self) {
+                self.0.keeping = false;
+            }
+        }
+
+        self.keeping = true;
+        let kept = Keeping(self);
+        let out = op(&mut *kept.0);
+        let ended = core::mem::take(&mut kept.0.ended);
+        Kept { out, ended }
+    }
+
+    /// Drop the nodes that ended, unless whoever borrowed this owner does.
+    fn drop_ended(&mut self) {
+        if !self.keeping {
+            self.ended.clear();
+        }
+    }
+
     /// Run `op` on the connection and its components, with the
     /// notifications of the layer applied before and after it. Once the
     /// layer's publisher is gone, the components are told the end after the
@@ -166,14 +210,14 @@ where
         op: impl FnOnce(&mut ConnectionDriver<R::Composition>, &mut Attached<Application<S, D>>) -> O,
     ) -> O {
         let layer = self.current.live();
-        let done = self.owner.with_driver(|driver| {
+        let done = self.owner.with_driver_keeping(&mut self.ended, |driver| {
             if !layer.0.flush(driver) {
                 return Err(op);
             }
             let out = op(driver, layer);
             Ok((out, layer.0.flush(driver)))
         });
-        match done {
+        let out = match done {
             Ok((out, live)) => {
                 if !live {
                     layer.0.ended();
@@ -182,11 +226,15 @@ where
             }
             Err(op) => {
                 layer.0.ended();
-                let out = self.owner.with_driver(|driver| op(driver, layer));
+                let out = self
+                    .owner
+                    .with_driver_keeping(&mut self.ended, |driver| op(driver, layer));
                 layer.0.ended();
                 out
             }
-        }
+        };
+        self.drop_ended();
+        out
     }
 
     /// Lend a selected extension to its author for one operation, under
@@ -225,7 +273,8 @@ where
     ) -> Option<<Application<S, D> as Layer<R::Composition>>::ExtensionRecords> {
         // Stop the tree before reading the component's last notifications.
         // This also handles cancellation before another transport poll.
-        self.owner.with_driver(ConnectionDriver::abandon);
+        self.owner
+            .with_driver_keeping(&mut self.ended, ConnectionDriver::abandon);
         let layer = &mut self.current.live().0;
         <Application<S, D> as Layer<R::Composition>>::ended(layer);
         <Application<S, D> as Layer<R::Composition>>::take_records(layer)
@@ -358,6 +407,8 @@ where
                 stage: Some(stage),
                 owner: self.owner,
                 current,
+                ended: self.ended,
+                keeping: false,
             }),
             Err(source) => {
                 let Application { streams, datagrams } =

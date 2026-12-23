@@ -30,7 +30,7 @@ use sakuya_stream_v1::connection::{AbortCause, CloseReason, LayerEnd};
 
 use super::{
     Parts, ServerChoices,
-    common::{self, Outer},
+    common::{self, Outer, advance_to, ms},
     fixtures::{CLIENT_CID, Routing, cid, client_configuration, link, poll_now, tls_clock},
     loopback::{Options, Run, ServerRoot, ServerShared, handshake, make_client},
 };
@@ -419,4 +419,49 @@ fn a_waker_of_a_dropped_tree_can_lock_the_connection() {
         poll_now(handle.closed()),
         Poll::Ready(CloseReason::Aborted(AbortCause::DriverDropped))
     ));
+}
+
+#[test]
+fn a_finished_connection_drops_its_tree_once_let_go_while_its_future_and_handles_stay() {
+    common::reset_links();
+    advance_to(ms(0));
+    let (routing, receiver) = Routing::new(&[cid(&CLIENT_CID)]);
+    let started = make_client(Bytes::new(), &routing, receiver, &link(), None);
+    let shared = sakuya_test_support::driving::share(
+        started,
+        client_configuration(&tls_clock(), 1),
+        |driver| Rc::new(RefCell::new(driver)),
+    );
+    let connection = shared.connection;
+    let mut driving = shared.driver;
+    let outer = Outer::new();
+    assert!(outer.poll(&mut driving).is_pending());
+
+    // Whether the connection could be borrowed at each drop of its link's wait.
+    let found = Rc::new(RefCell::new(Vec::new()));
+    common::on_link_wait_drop(Some(Rc::new({
+        let (found, connection) = (Rc::clone(&found), Rc::clone(&connection));
+        move || {
+            found.borrow_mut().push(connection.try_borrow_mut().is_ok());
+        }
+    })));
+
+    let handle = ConnectionHandle::new(connection);
+    handle.close(common::AppClose(7));
+    let reason = (0..100)
+        .find_map(|round| {
+            advance_to(ms(round * 1000));
+            match outer.poll(&mut driving) {
+                Poll::Ready(reason) => Some(reason),
+                Poll::Pending => None,
+            }
+        })
+        .expect("the closing period ends");
+    let found = found.take();
+    common::on_link_wait_drop(None);
+
+    assert!(matches!(reason, CloseReason::Local(_)), "{reason:?}");
+    assert!(!found.is_empty(), "the tree is dropped as the future ends");
+    assert!(found.iter().all(|&free| free), "{found:?}");
+    drop((driving, handle));
 }

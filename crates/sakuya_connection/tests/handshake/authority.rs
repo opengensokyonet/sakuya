@@ -513,3 +513,36 @@ fn only_the_client_keeps_reading_after_completion() {
     ));
     assert!(poll_now(peer.closed()).is_pending());
 }
+
+#[test]
+fn a_drop_of_the_ended_tree_finds_the_connection_closed() {
+    reset();
+    let Started { driver, handshake } = client().started;
+    let shared = Rc::new(RefCell::new(driver));
+    let handle = ConnectionHandle::new(shared.clone());
+    let mut driving = SharedConnectionDriver::new(shared);
+    let outer = Outer::new();
+    assert!(outer.poll(&mut driving).is_pending());
+
+    let found = Rc::new(RefCell::new(Vec::new()));
+    common::on_link_wait_drop(Some(Rc::new({
+        let (found, handle) = (Rc::clone(&found), handle.clone());
+        let handshake = RefCell::new(handshake);
+        move || {
+            let access = handshake.borrow_mut().interact_shared(&handle, |_| ());
+            found.borrow_mut().push(access);
+        }
+    })));
+    handle.close(common::AppClose(7));
+    assert!(outer.poll(&mut driving).is_ready());
+    let found = found.take();
+    common::on_link_wait_drop(None);
+
+    assert!(!found.is_empty(), "the tree is dropped as the future ends");
+    assert!(
+        found
+            .iter()
+            .all(|access| *access == Err(HandshakeAccessError::Closed)),
+        "{found:?}"
+    );
+}

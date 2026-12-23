@@ -103,6 +103,7 @@ fn ending_the_connection_obsoletes_queued_rebuilds_additions_and_releases() {
         ],
         "the link path's ensuing entry release has no further work",
     );
+    drop(d.take_ended().expect("the root ended"));
     assert_eq!(Rc::strong_count(&existing), 1, "the existing entry is gone");
     assert_eq!(
         d.operate(&KeyAddress::here(), |ConnView { .. }| ()),

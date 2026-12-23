@@ -2,7 +2,7 @@
 //! shared driver. Either way the borrow ends before the application waits.
 
 use crate::{
-    connection_driver::{ConnectionComposition, ConnectionDriver},
+    connection_driver::{ConnectionComposition, ConnectionDriver, EndedNodesOf},
     shared::{SharedConnection, SharedConnectionDriver, borrow},
 };
 
@@ -19,6 +19,17 @@ pub trait DriverOwner: sealed::Owner {
         &mut self,
         op: impl FnOnce(&mut ConnectionDriver<Self::Composition>) -> O,
     ) -> O;
+    /// As [`with_driver`](Self::with_driver), with the nodes that ended
+    /// meanwhile added to `ended`, for a caller that borrows this owner too.
+    /// A tree given up before its root ended is dropped here all the same,
+    /// with the connection let go: the application's components hear the end
+    /// from its drop, and are read right after.
+    #[doc(hidden)]
+    fn with_driver_keeping<O>(
+        &mut self,
+        ended: &mut EndedNodesOf<Self::Composition>,
+        op: impl FnOnce(&mut ConnectionDriver<Self::Composition>) -> O,
+    ) -> O;
 }
 
 impl<C: ConnectionComposition> sealed::Owner for ConnectionDriver<C> {}
@@ -27,6 +38,15 @@ impl<C: ConnectionComposition> DriverOwner for ConnectionDriver<C> {
     fn with_driver<O>(&mut self, op: impl FnOnce(&mut ConnectionDriver<C>) -> O) -> O {
         op(self)
     }
+    fn with_driver_keeping<O>(
+        &mut self,
+        ended: &mut EndedNodesOf<C>,
+        op: impl FnOnce(&mut ConnectionDriver<C>) -> O,
+    ) -> O {
+        let (out, mut discarded) = self.deferring(op);
+        ended.append(&mut discarded.take_ended());
+        out
+    }
 }
 
 impl<S: SharedConnection> sealed::Owner for SharedConnectionDriver<S> {}
@@ -34,5 +54,14 @@ impl<S: SharedConnection> DriverOwner for SharedConnectionDriver<S> {
     type Composition = S::Composition;
     fn with_driver<O>(&mut self, op: impl FnOnce(&mut ConnectionDriver<S::Composition>) -> O) -> O {
         borrow(self.connection(), op)
+    }
+    fn with_driver_keeping<O>(
+        &mut self,
+        ended: &mut EndedNodesOf<S::Composition>,
+        op: impl FnOnce(&mut ConnectionDriver<S::Composition>) -> O,
+    ) -> O {
+        let (out, mut discarded) = self.connection().with(|driver| driver.deferring(op));
+        ended.append(&mut discarded.take_ended());
+        out
     }
 }

@@ -21,22 +21,31 @@
 //! the other parts keep is outside the tree already, so an entry in between
 //! reads the same as every later one, and what it writes there stays.
 //!
+//! The nodes that end while the tree runs, and the whole tree once its root
+//! ended, are given up in the same way after every entry. So what they hold,
+//! such as the connection's link and its routes, is released at once, however
+//! long the driver itself is kept, and what they wake as they are dropped is
+//! woken then. A panic of such a drop unwinds through the caller of the
+//! entry alone: the entry was over, so the connection goes on as it was.
+//!
 //! Compositions that [select application components later](crate::v1::continuation)
 //! use [`Running`](crate::v1::continuation::Running) to drive the same
 //! transport through those choices. Polling the bare driver alone cannot
 //! complete a pending selection.
 
+mod ended;
 pub(crate) mod handshake_watch;
 mod host;
 mod kept;
 
+pub(crate) use ended::EndedNodesOf;
 #[doc(hidden)]
 pub use kept::{
     BasePartRetained, FindPartRetained, PartKeeps, PartsKeep, PartsRetain, PartsRetainedOf,
     RetainPart, Retained,
 };
 
-use alloc::sync::Arc;
+use alloc::{sync::Arc, vec::Vec};
 use core::{
     future::Future,
     pin::Pin,
@@ -44,6 +53,7 @@ use core::{
 };
 
 use crate::v1::continuation::Attachment;
+use ended::EndedInEntry;
 use nitori_driver::{
     call::{ClockOf, Composition, PartsOf, RootOf},
     component::ArgsOf,
@@ -291,7 +301,7 @@ impl<C: ConnectionComposition> ConnectionDriver<C> {
             },
         );
         if let Tree::Running(driver) = core::mem::replace(&mut self.tree, Tree::Dropped(after)) {
-            self.discarded.tree = Some(driver);
+            self.discarded.tree = GivenUpTree(Some(driver));
         }
     }
 
@@ -319,8 +329,17 @@ impl<C: ConnectionComposition> ConnectionDriver<C> {
         }
     }
 
+    /// Give up the nodes that ended in an entry.
+    fn give_up_ended(&mut self, ended: Option<EndedInEntry<C::Driver>>) {
+        if let Some(ended) = ended {
+            self.discarded.ended.push(ended);
+            self.drop_discarded();
+        }
+    }
+
     /// Run `op` on the driver, and wake the future that drives the
     /// connection if `op` unwinds. `Ended` once that future was dropped.
+    /// The nodes that ended in it are given up.
     /// When an operation panicked through the driver before, the tree is
     /// given up here, with the end of the connection settled before the
     /// caller reads it; this entry and the later ones report the panic until
@@ -338,7 +357,9 @@ impl<C: ConnectionComposition> ConnectionDriver<C> {
         let notice = UnwindNotice(self.outer.as_ref());
         let out = op(driver);
         notice.disarm();
+        let ended = EndedInEntry::take_from(driver);
         self.entered = false;
+        self.give_up_ended(ended);
         out
     }
 
@@ -497,10 +518,12 @@ impl<C: ConnectionComposition> ConnectionDriver<C> {
         }
         this.entered = true;
         let polled = poll(driver, cx);
+        let ended = EndedInEntry::take_from(driver);
         this.entered = false;
-        // Once ready, `Driver::poll` has transitioned to `Ended` and dropped
-        // its tree, so outside records are settled; keep the driver so
-        // subsequent entries continue to report `OperateError::Ended`.
+        this.give_up_ended(ended);
+        // Once ready, the root has ended, so outside records are settled, and
+        // its tree was given up; keep the driver so subsequent entries
+        // continue to report `OperateError::Ended`.
         polled.map(|()| this.complete())
     }
 
@@ -535,15 +558,29 @@ enum Tree<C: ConnectionComposition> {
     Dropped(OperateError),
 }
 
-/// What a driver gave up (`Discarded`): its tree, and what its driving
-/// future waited with. Dropping it runs the code of the wakers in it, and so
-/// waits until the connection is let go.
+/// What a driver gave up (`Discarded`): the nodes of its tree that ended,
+/// the tree itself, and what its driving future waited with. Dropping it runs
+/// the code of the wakers and of the host's values in it, and so waits until
+/// the connection is let go.
 #[must_use = "it is dropped once the connection is let go"]
 pub(crate) struct Discarded<C: ConnectionComposition> {
+    // Dropped in this order, also when one of them panics. The watch goes
+    // first: a drop below that uses the handshake's owner finds the
+    // connection closed.
     handshake_watch: Option<handshake_watch::Watch>,
     outer: Option<Waker>,
+    ended: EndedNodesOf<C>,
+    tree: GivenUpTree<C>,
     selection_wait: Option<WakerRegistration>,
-    tree: Option<core::mem::ManuallyDrop<Driver<C::Driver>>>,
+}
+
+impl<C: ConnectionComposition> Discarded<C> {
+    /// The nodes that ended, for a caller that borrows other state as well
+    /// and drops them once that is let go too. The rest goes before that: a
+    /// tree given up before its root ended still tells its end as it drops.
+    pub(crate) fn take_ended(&mut self) -> EndedNodesOf<C> {
+        core::mem::take(&mut self.ended)
+    }
 }
 
 /// Nothing was given up.
@@ -552,17 +589,20 @@ impl<C: ConnectionComposition> Default for Discarded<C> {
         Self {
             handshake_watch: None,
             outer: None,
+            ended: Vec::new(),
+            tree: GivenUpTree(None),
             selection_wait: None,
-            tree: None,
         }
     }
 }
 
-impl<C: ConnectionComposition> Drop for Discarded<C> {
+/// The driver that was given up, if any, with its tree unless the root had
+/// ended.
+struct GivenUpTree<C: ConnectionComposition>(Option<core::mem::ManuallyDrop<Driver<C::Driver>>>);
+
+impl<C: ConnectionComposition> Drop for GivenUpTree<C> {
     fn drop(&mut self) {
-        self.handshake_watch = None;
-        self.outer = None;
-        if let Some(driver) = self.tree.take() {
+        if let Some(driver) = self.0.take() {
             C::drop_driver(driver);
         }
     }

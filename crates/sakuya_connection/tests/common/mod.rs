@@ -10,6 +10,7 @@ use std::{
     future::Future,
     num::NonZeroUsize,
     pin::Pin,
+    rc::Rc,
     sync::{
         Arc,
         atomic::{AtomicUsize, Ordering},
@@ -61,6 +62,7 @@ thread_local! {
     static ISSUES_NEW_TOKENS: Cell<bool> = const { Cell::new(true) };
     static NEW_TOKENS_ISSUED: RefCell<Vec<Bytes>> = const { RefCell::new(Vec::new()) };
     static TOKENS_KEPT: RefCell<Vec<Bytes>> = const { RefCell::new(Vec::new()) };
+    static ON_LINK_WAIT_DROP: RefCell<Option<Rc<dyn Fn()>>> = const { RefCell::new(None) };
 }
 
 /// The test's clock: time moves only when the test says so.
@@ -527,8 +529,23 @@ pub fn end_link(link: &TestLinkId) {
     }
 }
 
-/// Ready once [`end_link`] ended the test link.
+/// Ready once [`end_link`] ended the test link. Dropped, it runs what
+/// [`on_link_wait_drop`] was given.
 pub struct TestLinkEnded(TestLinkId);
+
+/// Run `run` from now on as each wait for a test link's end is dropped, as
+/// the future of a host's link may run code of the host; nothing if `None`.
+pub fn on_link_wait_drop(run: Option<Rc<dyn Fn()>>) {
+    ON_LINK_WAIT_DROP.set(run);
+}
+
+impl Drop for TestLinkEnded {
+    fn drop(&mut self) {
+        if let Some(run) = ON_LINK_WAIT_DROP.with_borrow(Clone::clone) {
+            run();
+        }
+    }
+}
 
 impl Future for TestLinkEnded {
     type Output = ();

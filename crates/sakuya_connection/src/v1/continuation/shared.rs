@@ -3,7 +3,7 @@
 
 use super::{DriverOwner, Layer, Running, Selection};
 use crate::{
-    connection_driver::{ConnectionComposition, ConnectionDriver},
+    connection_driver::{ConnectionComposition, ConnectionDriver, EndedNodesOf},
     v1::{
         CloseCauseOf,
         packet_service::{Application, Attached},
@@ -25,7 +25,28 @@ use snafu::Snafu;
 #[doc(hidden)]
 pub trait ApplicationOwner {
     type Records;
+    /// The nodes of the connection's tree that ended and are to be dropped.
+    type Ended;
     fn finish(&mut self, permit: Finish) -> Option<Self::Records>;
+    /// Run `op`, and give what ended meanwhile, to be dropped once the slot
+    /// is let go.
+    fn keeping_ended<O>(&mut self, op: impl FnOnce(&mut Self) -> O) -> Kept<O, Self::Ended>;
+}
+
+/// What an operation in a slot gave, with what ended meanwhile.
+#[must_use = "what ended is dropped once the slot is let go"]
+pub struct Kept<O, E> {
+    pub(super) out: O,
+    pub(super) ended: E,
+}
+
+impl<O, E> Kept<O, E> {
+    /// Drop what ended, with the slot let go.
+    fn settle(self) -> O {
+        let Self { out, ended } = self;
+        drop(ended);
+        out
+    }
 }
 
 pub struct Finish(());
@@ -35,8 +56,12 @@ where
     Application<S, D>: Layer<R::Composition>,
 {
     type Records = <Application<S, D> as Layer<R::Composition>>::ExtensionRecords;
+    type Ended = EndedNodesOf<R::Composition>;
     fn finish(&mut self, _: Finish) -> Option<Self::Records> {
         self.release()
+    }
+    fn keeping_ended<O>(&mut self, op: impl FnOnce(&mut Self) -> O) -> Kept<O, Self::Ended> {
+        Running::keeping_ended(self, op)
     }
 }
 
@@ -170,7 +195,9 @@ where
     H: SharedState<State = ApplicationSlot<X>>,
 {
     pub(super) fn with_current<O>(&self, op: impl FnOnce(&mut X) -> O) -> Option<O> {
-        self.state.with(|slot| slot.running().map(op))
+        self.state
+            .with(|slot| slot.running().map(|running| running.keeping_ended(op)))
+            .map(Kept::settle)
     }
 }
 
@@ -188,10 +215,22 @@ where
         proof: D::Authority,
         op: impl FnOnce(&mut <Application<S, D> as Layer<R::Composition>>::ExtensionRecords) -> O,
     ) -> Option<O> {
-        self.state.with(|slot| match &mut slot.state {
-            State::Live(driver) => driver.with_extension_records(proof, op),
-            State::Ended(records) => records.as_mut().map(op),
-        })
+        self.state
+            .with(|slot| match &mut slot.state {
+                State::Live(driver) => {
+                    let Kept { out, ended } =
+                        driver.keeping_ended(|driver| driver.with_extension_records(proof, op));
+                    Kept {
+                        out,
+                        ended: Some(ended),
+                    }
+                }
+                State::Ended(records) => Kept {
+                    out: records.as_mut().map(op),
+                    ended: None,
+                },
+            })
+            .settle()
     }
 
     /// The selected extension can lend its component using its own proof.
@@ -222,7 +261,11 @@ where
         op: impl FnOnce(&mut ConnectionDriver<R::Composition>) -> O,
     ) -> Option<O> {
         self.state
-            .with_mut(|slot| slot.running().map(|running| running.with_driver(op)))
+            .with_mut(|slot| {
+                slot.running()
+                    .map(|running| running.keeping_ended(|running| running.with_driver(op)))
+            })
+            .map(Kept::settle)
     }
 }
 
@@ -239,19 +282,21 @@ where
         >,
     >;
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-        let (result, ended) = self.get_mut().state.with_mut(|slot| {
+        let (result, ended, finished) = self.get_mut().state.with_mut(|slot| {
             let running = slot
                 .running()
                 .expect("a completed application driver cannot be polled");
-            match running.poll_step(cx) {
-                Poll::Ready(Err(reason)) => (Poll::Ready(reason), slot.end()),
-                Poll::Pending => (Poll::Pending, None),
+            let Kept { out: step, ended } = running.keeping_ended(|running| running.poll_step(cx));
+            match step {
+                Poll::Ready(Err(reason)) => (Poll::Ready(reason), ended, slot.end()),
+                Poll::Pending => (Poll::Pending, ended, None),
                 // The transport only requests choices while advancing its
                 // unique handshake, which completed before this handoff.
                 Poll::Ready(Ok(_)) => unreachable!("the final layer was already selected"),
             }
         });
         drop(ended);
+        drop(finished);
         result
     }
 }

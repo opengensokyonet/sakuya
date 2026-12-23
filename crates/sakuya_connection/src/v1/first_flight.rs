@@ -654,8 +654,8 @@ pub enum ReadFirstFlightError<E> {
         /// The limit in effect.
         max_retained_bytes: usize,
     },
-    /// The first ClientHello could not be read, or its legacy_session_id is
-    /// not empty (RFC 9001 §8.4).
+    /// The first ClientHello could not be read, or it offers TLS 1.3 with a
+    /// legacy_session_id that is not empty (RFC 9001 §8.4).
     #[snafu(display("the first ClientHello could not be read"))]
     ClientHello {
         /// The failure.

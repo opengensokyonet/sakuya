@@ -471,3 +471,58 @@ fn completed_and_cancelled_shared_drivers_release_outer_waker_while_handles_live
         drop((handle, live_layer));
     }
 }
+
+/// Ends `server` by an operation of its own.
+fn end_by_an_operation(server: &mut sakuya_test_support::driving::Direct<ServerDriver>) {
+    use nitori_hetero::{List, list_pat};
+    use sakuya_connection::v1::close::CloseReasonRecord;
+
+    type EndNeeds = List![
+        Mut<CloseReasonRecord<Cause>>,
+        Requests<NodeRequest<Root, Root>>,
+    ];
+
+    server
+        .lend::<_, EndNeeds, _>(&root(), |list_pat![record, requests]| {
+            assert!(record.record(CloseReason::IdleTimeout).is_some());
+            requests.push(NodeRequest::new(
+                root(),
+                ConnectionRequest::test_end_connection(),
+            ));
+        })
+        .expect("the driver is live")
+        .expect("the root exists");
+}
+
+#[test]
+fn an_operation_that_ends_the_connection_drops_its_tree_before_it_returns() {
+    let mut server = server();
+    let outer = Outer::new();
+    assert!(outer.poll(&mut server).is_pending());
+    let dropped = Rc::new(std::cell::Cell::new(0));
+    common::on_link_wait_drop(Some(Rc::new({
+        let dropped = Rc::clone(&dropped);
+        move || dropped.set(dropped.get() + 1)
+    })));
+    end_by_an_operation(&mut server);
+    common::on_link_wait_drop(None);
+
+    assert!(dropped.get() > 0, "the link's wait went with the tree");
+    assert!(outer.poll(&mut server).is_ready());
+}
+
+#[test]
+fn a_panic_of_an_ended_node_as_it_drops_leaves_the_reason_of_the_end() {
+    let mut server = server();
+    let outer = Outer::new();
+    assert!(outer.poll(&mut server).is_pending());
+    common::on_link_wait_drop(Some(Rc::new(|| panic!("the link's wait panics"))));
+    let ended = catch_unwind(AssertUnwindSafe(|| end_by_an_operation(&mut server)));
+    common::on_link_wait_drop(None);
+
+    assert!(ended.is_err(), "the panic reaches the operation's caller");
+    assert!(matches!(
+        outer.poll(&mut server),
+        Poll::Ready(CloseReason::IdleTimeout)
+    ));
+}
