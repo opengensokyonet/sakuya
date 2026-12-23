@@ -67,7 +67,7 @@ mod status;
 mod wait;
 
 pub use open::{OpenPathNeeds, OpenPathWaitError, OpenPaths, TryOpenPathError};
-pub use status::{PathStatusReadNeeds, ReadPathStatuses, SetPathStatuses};
+pub use status::{PathStatusReadNeeds, ReadPathStatuses, ReadPathStatusesError, SetPathStatuses};
 use wait::{Waiter, wait_for};
 
 use states::{PathHandleStates, PathValidity, PathView};

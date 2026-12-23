@@ -318,7 +318,7 @@ fn when_both_regular_paths_hear_nothing_the_data_in_flight_is_sent_again_on_both
         "{in_flight} bytes in flight, window {window}, {} timeouts",
         expiries.len()
     );
-    assert!(wire.net.client.path_statuses(PathId::ZERO).is_some());
+    assert!(wire.net.client.path_statuses(PathId::ZERO).is_ok());
 
     // Path one gets through again; path zero stays cut. The rest of the
     // stream is sent on path one, the server receives each byte, and path
@@ -352,5 +352,5 @@ fn when_both_regular_paths_hear_nothing_the_data_in_flight_is_sent_again_on_both
         "path zero sent {datagrams} datagrams of stream data at {} instants",
         at_zero_timeouts.len()
     );
-    assert!(wire.net.client.path_statuses(PathId::ZERO).is_some());
+    assert!(wire.net.client.path_statuses(PathId::ZERO).is_ok());
 }

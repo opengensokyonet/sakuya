@@ -3,15 +3,26 @@
 //! or beside it (RFC 10069 §3.4, §4.3).
 
 use super::*;
-use sakuya_connection_multipath::paths::{PathIdStatus, PathStatuses};
+use sakuya_connection_multipath::{
+    application::ReadPathStatusesError,
+    paths::{PathIdStatus, PathStatuses},
+};
 
 /// What the client reads of the status of path one, as the peer set it and
 /// this end did not.
-fn peer_set(peer: PathStatus) -> Option<PathStatuses> {
-    Some(PathStatuses {
+fn peer_set(peer: PathStatus) -> PathStatuses {
+    PathStatuses {
         local: None,
         peer: Some(peer),
-    })
+    }
+}
+
+// The client no longer holds path one, so it has no status to read.
+fn path_one_not_held(links: &TwoLinks) -> bool {
+    matches!(
+        links.handle().path_statuses(ADDITIONAL_PATH),
+        Err(ReadPathStatusesError::PathNotHeld { path }) if path == ADDITIONAL_PATH
+    )
 }
 
 /// How the client's path table has the ID of path one.
@@ -87,7 +98,7 @@ fn the_status_of_a_path_abandoned_before_it_was_sent_is_never_sent() {
     abandon(&mut payload);
     links.deliver(3000, &payload);
     assert!(!links.has_send_side());
-    assert_eq!(links.handle().path_statuses(ADDITIONAL_PATH), None);
+    assert!(path_one_not_held(&links));
     links.run(200);
     let sent = carried_from(from);
     let statuses: Vec<_> = sent
@@ -111,7 +122,7 @@ fn a_status_frame_arriving_after_the_peer_abandoned_the_path_is_ignored() {
     peer_backup(&mut payload, ADDITIONAL_PATH, 0);
     links.deliver(next_server_packet(), &payload);
     assert_eq!(
-        links.handle().path_statuses(ADDITIONAL_PATH),
+        links.handle().path_statuses(ADDITIONAL_PATH).unwrap(),
         peer_set(PathStatus::Backup)
     );
 
@@ -119,7 +130,7 @@ fn a_status_frame_arriving_after_the_peer_abandoned_the_path_is_ignored() {
     abandon(&mut payload);
     links.deliver(next_server_packet(), &payload);
     assert!(!links.has_send_side());
-    assert_eq!(links.handle().path_statuses(ADDITIONAL_PATH), None);
+    assert!(path_one_not_held(&links));
     assert_eq!(path_one_id_status(&links), PathIdStatus::Held);
 
     // A newer status of the path, from the peer that abandoned it.
@@ -127,7 +138,7 @@ fn a_status_frame_arriving_after_the_peer_abandoned_the_path_is_ignored() {
     peer_available(&mut payload, ADDITIONAL_PATH, 1);
     links.deliver(next_server_packet(), &payload);
     assert_client_open(&mut links.client.borrow_mut());
-    assert_eq!(links.handle().path_statuses(ADDITIONAL_PATH), None);
+    assert!(path_one_not_held(&links));
 
     // The same once the path's ID has ended: the peer acknowledges what the
     // client sent on path zero, with the PATH_ABANDON that answers its own.
@@ -139,7 +150,7 @@ fn a_status_frame_arriving_after_the_peer_abandoned_the_path_is_ignored() {
     peer_backup(&mut payload, ADDITIONAL_PATH, 2);
     links.deliver(next_server_packet(), &payload);
     assert_client_open(&mut links.client.borrow_mut());
-    assert_eq!(links.handle().path_statuses(ADDITIONAL_PATH), None);
+    assert!(path_one_not_held(&links));
     assert_eq!(status_sent_from(from), []);
 }
 
@@ -168,11 +179,7 @@ fn a_status_frame_and_the_abandonment_of_its_path_in_one_packet_leave_the_path_w
         links.deliver(next_server_packet(), &payload);
         assert_client_open(&mut links.client.borrow_mut());
         assert!(!links.has_send_side(), "{order}: path one still sends");
-        assert_eq!(
-            links.handle().path_statuses(ADDITIONAL_PATH),
-            None,
-            "{order}"
-        );
+        assert!(path_one_not_held(&links), "{order}");
         assert_eq!(path_one_id_status(&links), PathIdStatus::Held, "{order}");
         // The client answers the abandonment, and nothing of a status of
         // path one goes out.

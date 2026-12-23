@@ -100,8 +100,8 @@ mod fixture;
 #[test]
 fn both_ends_handshake_in_version_two_alone_and_negotiate_multipath() {
     let wire = Wire::open(8);
-    assert!(wire.net.client.path_statuses(PATH_ONE).is_some());
-    assert!(wire.net.server.path_statuses(PATH_ONE).is_some());
+    assert!(wire.net.client.path_statuses(PATH_ONE).is_ok());
+    assert!(wire.net.server.path_statuses(PATH_ONE).is_ok());
     for role in [Role::Client, Role::Server] {
         let long_headers = long_headers(role);
         for level in [EncryptionLevel::Initial, EncryptionLevel::Handshake] {

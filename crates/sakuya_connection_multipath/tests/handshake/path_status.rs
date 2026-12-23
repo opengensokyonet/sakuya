@@ -21,10 +21,12 @@ use sakuya_connection::{
 };
 use sakuya_connection_multipath::{
     application::{
-        AbandonPaths, AwaitPathValidation, OpenPaths, ReadPathStatuses, SetPathStatuses,
+        AbandonPaths, AwaitPathValidation, OpenPaths, ReadPathStatuses, ReadPathStatusesError,
+        SetPathStatuses,
     },
     paths::{ClaimPathCap, PathStatus, PathStatuses, SetPathStatusCap, SetPathStatusError},
 };
+use sakuya_stream_v1::connection::CloseReason;
 use sakuya_wire_multipath::{error::APPLICATION_ABANDON_PATH, frame::Frame, path_id::PathId};
 use sakuya_wire_v1::{encryption_level::EncryptionLevel, frame::set::Frames, role::Role};
 
@@ -88,8 +90,8 @@ fn status_frames(role: Role, from: usize) -> Vec<StatusFrame> {
 }
 
 // What the endpoints expressed, as the two sides read it.
-fn statuses(local: Option<PathStatus>, peer: Option<PathStatus>) -> Option<PathStatuses> {
-    Some(PathStatuses { local, peer })
+fn statuses(local: Option<PathStatus>, peer: Option<PathStatus>) -> PathStatuses {
+    PathStatuses { local, peer }
 }
 
 // A datagram an endpoint sent, and where the network takes it.
@@ -125,8 +127,8 @@ impl Net {
         );
         let net = Self::new(pair);
         for _ in 0..200 {
-            if net.client.path_statuses(ADDITIONAL_PATH).is_some()
-                && net.server.path_statuses(ADDITIONAL_PATH).is_some()
+            if net.client.path_statuses(ADDITIONAL_PATH).is_ok()
+                && net.server.path_statuses(ADDITIONAL_PATH).is_ok()
             {
                 return net;
             }
@@ -324,7 +326,7 @@ fn a_status_set_through_the_connection_handle_reaches_the_peer() {
     let net = Net::prepared();
     let (client_from, server_from) = (sent_count(Role::Client), sent_count(Role::Server));
     assert_eq!(
-        net.client.path_statuses(ADDITIONAL_PATH),
+        net.client.path_statuses(ADDITIONAL_PATH).unwrap(),
         statuses(None, None)
     );
 
@@ -335,7 +337,7 @@ fn a_status_set_through_the_connection_handle_reaches_the_peer() {
         .set_path_status(ADDITIONAL_PATH, PathStatus::Available)
         .unwrap();
     assert_eq!(
-        net.client.path_statuses(ADDITIONAL_PATH),
+        net.client.path_statuses(ADDITIONAL_PATH).unwrap(),
         statuses(Some(PathStatus::Backup), None)
     );
     net.run(20, Cuts::default());
@@ -349,11 +351,11 @@ fn a_status_set_through_the_connection_handle_reaches_the_peer() {
         [frame(ADDITIONAL_PATH, PathStatus::Available, 0)]
     );
     assert_eq!(
-        net.client.path_statuses(ADDITIONAL_PATH),
+        net.client.path_statuses(ADDITIONAL_PATH).unwrap(),
         statuses(Some(PathStatus::Backup), Some(PathStatus::Available))
     );
     assert_eq!(
-        net.server.path_statuses(ADDITIONAL_PATH),
+        net.server.path_statuses(ADDITIONAL_PATH).unwrap(),
         statuses(Some(PathStatus::Available), Some(PathStatus::Backup))
     );
 }
@@ -371,22 +373,28 @@ fn the_handle_of_an_opened_path_sets_and_reads_its_status() {
     assert_eq!(handle.id(), ADDITIONAL_PATH);
     // Nobody answers on the new link, so its traffic is lost.
     net.one = Some((opened, link()));
-    assert_eq!(handle.statuses(), statuses(None, None));
+    assert_eq!(handle.statuses().unwrap(), statuses(None, None));
 
     handle.set_status(PathStatus::Backup).unwrap();
-    assert_eq!(handle.statuses(), statuses(Some(PathStatus::Backup), None));
+    assert_eq!(
+        handle.statuses().unwrap(),
+        statuses(Some(PathStatus::Backup), None)
+    );
     net.run(20, CUT_PATH_ONE);
 
     assert_eq!(
         status_frames(Role::Client, from),
         [frame(ADDITIONAL_PATH, PathStatus::Backup, 0)]
     );
-    assert_eq!(handle.statuses(), statuses(Some(PathStatus::Backup), None));
+    assert_eq!(
+        handle.statuses().unwrap(),
+        statuses(Some(PathStatus::Backup), None)
+    );
     // Another status through the handle takes the next sequence number.
     handle.set_status(PathStatus::Available).unwrap();
     net.run(20, CUT_PATH_ONE);
     assert_eq!(
-        handle.statuses(),
+        handle.statuses().unwrap(),
         statuses(Some(PathStatus::Available), None)
     );
     assert_eq!(
@@ -414,7 +422,7 @@ fn a_status_set_through_the_capability_reaches_the_peer_and_the_same_status_send
     );
     net.run(20, Cuts::default());
     assert_eq!(
-        net.server.path_statuses(ADDITIONAL_PATH),
+        net.server.path_statuses(ADDITIONAL_PATH).unwrap(),
         statuses(None, Some(PathStatus::Available))
     );
 
@@ -444,7 +452,7 @@ fn a_status_set_through_the_capability_reaches_the_peer_and_the_same_status_send
         ]
     );
     assert_eq!(
-        net.server.path_statuses(ADDITIONAL_PATH),
+        net.server.path_statuses(ADDITIONAL_PATH).unwrap(),
         statuses(None, Some(PathStatus::Backup))
     );
 }
@@ -469,7 +477,10 @@ fn a_prepared_path_takes_a_status_before_it_opens_and_an_unprepared_one_does_not
         net.client_sets(unprepared, PathStatus::Backup),
         Err(SetPathStatusError::PathNotHeld { path }) if path == unprepared
     ));
-    assert_eq!(net.client.path_statuses(unprepared), None);
+    assert!(matches!(
+        net.client.path_statuses(unprepared),
+        Err(ReadPathStatusesError::PathNotHeld { path }) if path == unprepared
+    ));
     assert!(matches!(
         net.server_sets(unprepared, PathStatus::Available),
         Err(SetPathStatusError::PathNotHeld { .. })
@@ -487,7 +498,7 @@ fn an_abandoned_path_reads_no_status_takes_none_and_does_not_resend_its_lost_one
     let net = Net::open();
     let from = sent_count(Role::Client);
     assert_eq!(
-        net.client.path_statuses(ADDITIONAL_PATH),
+        net.client.path_statuses(ADDITIONAL_PATH).unwrap(),
         statuses(None, None)
     );
 
@@ -510,7 +521,10 @@ fn an_abandoned_path_reads_no_status_takes_none_and_does_not_resend_its_lost_one
     net.client
         .abandon_path(ADDITIONAL_PATH, APPLICATION_ABANDON_PATH);
     net.run(5, CUT_CLIENT);
-    assert_eq!(net.client.path_statuses(ADDITIONAL_PATH), None);
+    assert!(matches!(
+        net.client.path_statuses(ADDITIONAL_PATH),
+        Err(ReadPathStatusesError::PathNotHeld { path }) if path == ADDITIONAL_PATH
+    ));
     assert!(matches!(
         net.client.set_path_status(ADDITIONAL_PATH, PathStatus::Available),
         Err(SetPathStatusError::PathNotHeld { path }) if path == ADDITIONAL_PATH
@@ -540,7 +554,7 @@ fn an_abandoned_path_reads_no_status_takes_none_and_does_not_resend_its_lost_one
 }
 
 #[test]
-fn a_closed_connection_refuses_a_status_and_reads_none() {
+fn a_closed_connection_refuses_a_status_and_tells_a_read_why_it_closed() {
     let net = Net::prepared();
     net.client.close(common::AppClose(5));
     assert!(matches!(
@@ -552,11 +566,33 @@ fn a_closed_connection_refuses_a_status_and_reads_none() {
         net.client_sets(ADDITIONAL_PATH, PathStatus::Backup),
         Err(SetPathStatusError::ConnectionClosed { .. })
     ));
-    assert_eq!(net.client.path_statuses(ADDITIONAL_PATH), None);
+    let told = || {
+        matches!(
+            net.client.path_statuses(ADDITIONAL_PATH),
+            Err(ReadPathStatusesError::ConnectionClosed { source })
+                if matches!(source.reason(), CloseReason::Local(_))
+        )
+    };
+    assert!(told(), "while the connection closes");
+    let mut ended = false;
+    for _ in 0..5000 {
+        advance_to(common::now() + ms(1));
+        if net
+            .pair
+            .client_outer
+            .poll(&mut *net.pair.client_driver.borrow_mut())
+            .is_ready()
+        {
+            ended = true;
+            break;
+        }
+    }
+    assert!(ended, "the connection did not end");
+    assert!(told(), "once the connection is gone");
 }
 
 #[test]
-fn a_connection_without_multipath_refuses_a_status_and_reads_none() {
+fn a_connection_without_multipath_refuses_to_set_and_to_read_statuses() {
     let net = Net::new(connect_with_ext(
         multipath_args(None),
         multipath_args(Some(ADDITIONAL_PATH)),
@@ -574,8 +610,14 @@ fn a_connection_without_multipath_refuses_a_status_and_reads_none() {
             net.server.set_path_status(end, PathStatus::Backup),
             Err(SetPathStatusError::NotNegotiated)
         ));
-        assert_eq!(net.client.path_statuses(end), None);
-        assert_eq!(net.server.path_statuses(end), None);
+        assert!(matches!(
+            net.client.path_statuses(end),
+            Err(ReadPathStatusesError::NotNegotiated)
+        ));
+        assert!(matches!(
+            net.server.path_statuses(end),
+            Err(ReadPathStatusesError::NotNegotiated)
+        ));
     }
 }
 
@@ -595,14 +637,15 @@ fn only_the_latest_status_is_sent_again_after_a_loss() {
         .unwrap();
     net.run(5, CUT_CLIENT);
     assert_eq!(
-        net.server.path_statuses(ADDITIONAL_PATH),
+        net.server.path_statuses(ADDITIONAL_PATH).unwrap(),
         statuses(None, None)
     );
 
     let mut arrived = false;
     for _ in 0..2000 {
         net.step(Cuts::default());
-        if net.server.path_statuses(ADDITIONAL_PATH) == statuses(None, Some(PathStatus::Available))
+        if net.server.path_statuses(ADDITIONAL_PATH).unwrap()
+            == statuses(None, Some(PathStatus::Available))
         {
             arrived = true;
             break;
@@ -622,7 +665,7 @@ fn only_the_latest_status_is_sent_again_after_a_loss() {
         "{sent:?}"
     );
     assert_eq!(
-        net.server.path_statuses(ADDITIONAL_PATH),
+        net.server.path_statuses(ADDITIONAL_PATH).unwrap(),
         statuses(None, Some(PathStatus::Available))
     );
 }
@@ -657,7 +700,7 @@ fn a_status_frame_arriving_after_a_newer_one_is_ignored() {
     }
     net.poll_server();
     assert_eq!(
-        net.server.path_statuses(ADDITIONAL_PATH),
+        net.server.path_statuses(ADDITIONAL_PATH).unwrap(),
         statuses(None, Some(PathStatus::Available))
     );
     for sent in older {
@@ -665,7 +708,7 @@ fn a_status_frame_arriving_after_a_newer_one_is_ignored() {
     }
     net.poll_server();
     assert_eq!(
-        net.server.path_statuses(ADDITIONAL_PATH),
+        net.server.path_statuses(ADDITIONAL_PATH).unwrap(),
         statuses(None, Some(PathStatus::Available))
     );
 }
@@ -683,11 +726,11 @@ fn the_status_of_a_path_can_travel_on_another_path() {
         .unwrap();
     net.run(100, CUT_PATH_ONE);
     assert_eq!(
-        net.server.path_statuses(ADDITIONAL_PATH),
+        net.server.path_statuses(ADDITIONAL_PATH).unwrap(),
         statuses(Some(PathStatus::Available), Some(PathStatus::Backup))
     );
     assert_eq!(
-        net.client.path_statuses(ADDITIONAL_PATH),
+        net.client.path_statuses(ADDITIONAL_PATH).unwrap(),
         statuses(Some(PathStatus::Backup), Some(PathStatus::Available))
     );
 }

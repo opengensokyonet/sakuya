@@ -263,10 +263,10 @@ fn datagrams_go_on_both_paths_until_the_peer_abandons_one_and_then_on_the_other_
     const LEN: usize = 1_000;
     let mut wire = Wire::open(8);
     let layers = Layers::of(&wire);
-    assert!(wire.net.client.path_statuses(PATH_ONE).is_some());
+    assert!(wire.net.client.path_statuses(PATH_ONE).is_ok());
     // Each end negotiated both extensions: the server too has a path one,
     // and each end's application may send a datagram of some size.
-    assert!(wire.net.server.path_statuses(PATH_ONE).is_some());
+    assert!(wire.net.server.path_statuses(PATH_ONE).is_ok());
     assert!(layers.capacity().is_some_and(|capacity| capacity > 0));
     assert!(
         layers

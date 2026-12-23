@@ -24,6 +24,7 @@ use sakuya_connection::{
 };
 use sakuya_stream_v1::connection::ConnectionClosedError;
 use sakuya_wire_multipath::path_id::PathId;
+use snafu::Snafu;
 
 use super::{ChoicesOf, DriverOf, PathAccess, PathHandle, ProtocolOf, StatusSetPos};
 use crate::{
@@ -68,15 +69,50 @@ pub trait SetPathStatuses: ConnectionCloseCause {
 
 /// Read the statuses the two endpoints expressed for a path of a connection
 /// (`ReadPathStatuses`), on either side.
-pub trait ReadPathStatuses {
+pub trait ReadPathStatuses: ConnectionCloseCause {
     /// The statuses the endpoints expressed for the path `path` now.
     ///
-    /// `None` when this endpoint no longer holds the path ID, or never
-    /// prepared it, when the connection is closed or closing, and when it
-    /// did not negotiate multipath. The peer's status is that of the latest
-    /// frame it sent for the path that arrived, as RFC 10069 §4.3 has it;
-    /// an unknown one is [`None`] in the [`PathStatuses`].
-    fn path_statuses(&self, path: PathId) -> Option<PathStatuses>;
+    /// The peer's status is that of the latest frame it sent for the path
+    /// that arrived, as RFC 10069 §4.3 has it; an unknown one is [`None`] in
+    /// the [`PathStatuses`].
+    ///
+    /// # Errors
+    ///
+    /// [`ReadPathStatusesError`] when the connection is closed or closing,
+    /// did not negotiate multipath, or does not hold `path` (never prepared,
+    /// or abandoned by either endpoint, or ended).
+    fn path_statuses(
+        &self,
+        path: PathId,
+    ) -> Result<PathStatuses, ReadPathStatusesError<Self::CloseCause>>;
+}
+
+/// Errors returned by [`ReadPathStatuses::path_statuses`]. `C` is this
+/// endpoint's reason for closing, which the connection's close reason
+/// carries.
+#[derive(Clone, Debug, PartialEq, Eq, Snafu)]
+#[snafu(module(read_path_statuses_error))]
+pub enum ReadPathStatusesError<C> {
+    /// The connection did not negotiate multipath, so its paths have no
+    /// status (RFC 10069 §2), or the handshake has not got far enough to
+    /// tell: the same error is returned until the connection is open, and in
+    /// that case a later attempt can succeed.
+    #[snafu(display("multipath was not negotiated"))]
+    NotNegotiated,
+    /// This endpoint does not hold the path ID as a prepared or open path:
+    /// it was never prepared, or either endpoint abandoned it, or it ended
+    /// (RFC 10069 §3.3).
+    #[snafu(display("the connection does not hold path {path}"))]
+    PathNotHeld {
+        /// The path ID.
+        path: PathId,
+    },
+    /// The connection is closed, or closing.
+    #[snafu(transparent)]
+    ConnectionClosed {
+        /// Why it closed.
+        source: ConnectionClosedError<C>,
+    },
 }
 
 /// What reading the statuses of a path borrows of the connection node: the
@@ -135,25 +171,36 @@ where
         + ConnectionErrorsOf
         + 'static,
 {
-    fn path_statuses(&self, path: PathId) -> Option<PathStatuses> {
+    fn path_statuses(
+        &self,
+        path: PathId,
+    ) -> Result<PathStatuses, ReadPathStatusesError<CloseCauseOf<ChoicesOf<S>, ProtocolOf<S>>>>
+    {
         self.lend_connection_with::<PathStatusReadNeeds<ChoicesOf<S>, ProtocolOf<S>>, (), _>(
             list![(), ()],
             (),
             |loan| match loan {
                 ConnectionLoan::Live(steps) => {
-                    let (closed, next) = steps.next(|record| record.reason().is_some());
-                    if closed {
-                        return None;
+                    let (reason, next) = steps.next(|record| record.reason().cloned());
+                    if let Some(reason) = reason {
+                        return Err(ConnectionClosedError::new(reason).into());
                     }
                     next.next(|tables| {
-                        tables
+                        // Without an open node, nothing was negotiated yet.
+                        let paths = tables
                             .iter()
                             .next()
-                            .and_then(|(_, table)| table.paths()?.statuses(path))
+                            .and_then(|(_, table)| table.paths())
+                            .ok_or(ReadPathStatusesError::NotNegotiated)?;
+                        paths
+                            .statuses(path)
+                            .ok_or(ReadPathStatusesError::PathNotHeld { path })
                     })
                     .0
                 }
-                ConnectionLoan::Ended(_) => None,
+                ConnectionLoan::Ended(ConnectionEnded { reason, .. }) => {
+                    Err(ConnectionClosedError::new(reason).into())
+                }
             },
         )
     }
@@ -174,7 +221,11 @@ impl<H: SetPathStatuses> PathHandle<H> {
 impl<H: ReadPathStatuses> PathHandle<H> {
     /// The statuses the endpoints expressed for the path, as
     /// [`ReadPathStatuses::path_statuses`] for the path's ID.
-    pub fn statuses(&self) -> Option<PathStatuses> {
+    ///
+    /// # Errors
+    ///
+    /// [`ReadPathStatusesError`] as there.
+    pub fn statuses(&self) -> Result<PathStatuses, ReadPathStatusesError<H::CloseCause>> {
         self.connection.path_statuses(self.path)
     }
 }

@@ -76,8 +76,8 @@ fn a_path_the_peer_marked_as_backup_carries_no_stream_data_beside_a_regular_one(
     peer_backup(&mut payload, PathId::ZERO, 0);
     links.deliver(next_server_packet(), &payload);
     assert_eq!(
-        links.handle().path_statuses(PathId::ZERO).map(|s| s.peer),
-        Some(Some(PathStatus::Backup))
+        links.handle().path_statuses(PathId::ZERO).unwrap().peer,
+        Some(PathStatus::Backup)
     );
     let _stream = links.queue_stream(SMALL);
     let sent = links.run_acknowledging_path_zero(50);

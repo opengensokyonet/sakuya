@@ -116,8 +116,8 @@ mod fixture;
 #[test]
 fn the_client_begins_in_version_one_and_both_ends_go_to_version_two_and_negotiate_multipath() {
     let wire = Wire::open(8);
-    assert!(wire.net.client.path_statuses(PATH_ONE).is_some());
-    assert!(wire.net.server.path_statuses(PATH_ONE).is_some());
+    assert!(wire.net.client.path_statuses(PATH_ONE).is_ok());
+    assert!(wire.net.server.path_statuses(PATH_ONE).is_ok());
 
     let client = long_headers(Role::Client);
     let server = long_headers(Role::Server);
