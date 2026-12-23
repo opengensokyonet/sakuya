@@ -478,6 +478,35 @@ impl SendDestination for Nowhere {
     }
 }
 
+/// A destination that prefers one link path and falls back to another,
+/// once.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Preferred {
+    PreferPrimary,
+    Primary,
+    Backup,
+}
+
+impl SendDestination for Preferred {
+    type Current = Self;
+
+    fn current(&self) -> Self {
+        match self {
+            Self::PreferPrimary => Self::Primary,
+            other => *other,
+        }
+    }
+
+    fn on_unfulfilled(&mut self, _: Unfulfilled) -> DestinationFallback {
+        if matches!(self, Self::PreferPrimary) {
+            *self = Self::Backup;
+            DestinationFallback::Degraded
+        } else {
+            DestinationFallback::Exhausted
+        }
+    }
+}
+
 /// An intent that was not fulfilled is published again while its
 /// destination degrades, with the same ticket; withdrawn once its
 /// destination has nothing left.

@@ -479,14 +479,16 @@ where
 
     // ---- sending ----
 
-    /// Take `payload` into the send queue for a holder, publishing its
-    /// intent through `publish` with `parameters` to `destination`: its key.
-    fn send_held_through<H>(
+    /// Take `payload` into the send queue, publishing its intent through
+    /// `publish` with `parameters` to `destination`: its key. A ticket holds
+    /// it from the start if `held` says so.
+    fn send_through<H>(
         &mut self,
         publish: &mut H,
         payload: Bytes,
         parameters: Urgency,
         destination: D,
+        held: bool,
     ) -> Result<DatagramKey, SendDatagramError<Lc>>
     where
         D: SendDestination<Current = D>,
@@ -543,7 +545,7 @@ where
             destination,
             ticket: Some(ticket),
             progress: ProgressState::new(),
-            held: true,
+            held,
         };
         datagram.leave(key, &self.left);
         self.datagrams.insert(key, datagram);
@@ -907,12 +909,35 @@ where
             PublishOutcome<DatagramIntent<Urgency>, StrategyDestinationOf<I>, Outcome = Kp>,
         Pub: StrategyPublisherForTicket<DatagramIntent<Urgency>, Ij, Kp, StrategyDestinationOf<I>>,
     {
-        self.send_held_through(
+        self.send_through(
             &mut placed::<_, Ij>(publish),
             payload,
             *parameters,
             destination.clone(),
+            true,
         )
+    }
+
+    fn send_and_release<Ij, Kp, Pub>(
+        &mut self,
+        publish: &mut Pub,
+        payload: Bytes,
+        parameters: &Urgency,
+        destination: &StrategyDestinationOf<I>,
+    ) -> Result<(), SendDatagramError<Lc>>
+    where
+        StrategyPublisherOf<I>:
+            PublishOutcome<DatagramIntent<Urgency>, StrategyDestinationOf<I>, Outcome = Kp>,
+        Pub: StrategyPublisherForTicket<DatagramIntent<Urgency>, Ij, Kp, StrategyDestinationOf<I>>,
+    {
+        self.send_through(
+            &mut placed::<_, Ij>(publish),
+            payload,
+            *parameters,
+            destination.clone(),
+            false,
+        )
+        .map(|_| ())
     }
 
     fn poll_receive(

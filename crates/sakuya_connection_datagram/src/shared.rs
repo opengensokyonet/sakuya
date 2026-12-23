@@ -399,7 +399,8 @@ impl<S, I> fmt::Debug for SharedDatagramSend<S, I> {
 }
 
 /// Datagrams use the send strategy's destination and an urgency; each send
-/// lends the layer once, and the queues keep the datagram for its ticket.
+/// lends the layer once, and the queues keep the datagram for its ticket,
+/// if it has one.
 impl<S, Ix> DatagramSend for SharedDatagramSend<S, (Ix, In<0>)>
 where
     S: SharedConnection<Composition: DatagramAccess>,
@@ -449,6 +450,20 @@ where
             credential: Some(DatagramTicketCredential::new(key)),
             give_back: SharedDatagramTicket::<S, (Ix, In<0>), DatagramTicketCredential>::give_back,
             places: PhantomData,
+        })
+    }
+
+    fn send_and_release_with(
+        &self,
+        payload: Bytes,
+        parameters: &Urgency,
+        destination: &SendDestinationOf<ChoicesOf<S>, ProtocolOf<S>>,
+    ) -> Result<(), SendDatagramError<CloseCauseOf<ChoicesOf<S>, ProtocolOf<S>>>> {
+        reach_queues::<S, Ix, _>(&self.layer, |reach| match reach {
+            QueuesReach::Queues(queues, publish) => queues
+                .queues_mut()
+                .send_and_release::<(Ix, In<0>), _, _>(publish, payload, parameters, destination),
+            QueuesReach::Gone(_, end) => Err(LayerEndedError::new(end).into()),
         })
     }
 

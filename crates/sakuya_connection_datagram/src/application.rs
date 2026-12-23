@@ -105,6 +105,20 @@ pub trait DatagramSend {
         destination: &Self::Destination,
     ) -> Result<Self::Ticket, SendDatagramError<Self::CloseCause>>;
 
+    /// Takes `payload` as one datagram whose outcome no one asks for: the
+    /// same as [`send_with`](Self::send_with) with the ticket released at
+    /// once, in one operation that makes no ticket.
+    ///
+    /// # Errors
+    ///
+    /// As [`send_with`](Self::send_with).
+    fn send_and_release_with(
+        &self,
+        payload: Bytes,
+        parameters: &Self::Parameters,
+        destination: &Self::Destination,
+    ) -> Result<(), SendDatagramError<Self::CloseCause>>;
+
     /// What a datagram may hold: what fits any link path in use, and the
     /// peer's limit.
     fn datagram_limits(&self) -> DatagramFrameLimits;
@@ -124,6 +138,15 @@ impl<E: DatagramSend + ?Sized> DatagramSend for &E {
         destination: &E::Destination,
     ) -> Result<E::Ticket, SendDatagramError<E::CloseCause>> {
         (**self).send_with(payload, parameters, destination)
+    }
+
+    fn send_and_release_with(
+        &self,
+        payload: Bytes,
+        parameters: &E::Parameters,
+        destination: &E::Destination,
+    ) -> Result<(), SendDatagramError<E::CloseCause>> {
+        (**self).send_and_release_with(payload, parameters, destination)
     }
 
     fn datagram_limits(&self) -> DatagramFrameLimits {
@@ -208,6 +231,23 @@ impl<E: DatagramSend> DatagramWriter<E> {
     /// As [`DatagramSend::send_with`].
     pub fn send(&self, payload: Bytes) -> Result<E::Ticket, SendDatagramError<E::CloseCause>> {
         self.share.send_with(
+            payload,
+            self.options.parameters(),
+            self.options.destination(),
+        )
+    }
+
+    /// Send `payload` as one datagram, with the writer's options, when its
+    /// outcome does not matter: the same as [`send`](Self::send) with the
+    /// ticket released at once, in one operation. The datagram takes the
+    /// same room in the send queue, and its destination decides alike when
+    /// its intent is not fulfilled.
+    ///
+    /// # Errors
+    ///
+    /// As [`DatagramSend::send_with`].
+    pub fn send_and_release(&self, payload: Bytes) -> Result<(), SendDatagramError<E::CloseCause>> {
+        self.share.send_and_release_with(
             payload,
             self.options.parameters(),
             self.options.destination(),

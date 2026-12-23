@@ -6,11 +6,13 @@ use std::cell::Cell;
 
 use kasen_handshake::client::engine::EarlyDataOutcome;
 use sakuya_connection::v1::application_handles::established_layer::EstablishedLayerHandle;
+use sakuya_stream_v1::connection::LayerEnd;
+use sakuya_wire_v1::encryption_level::EncryptionLevel;
 
 use super::*;
 use crate::{
     ClientDriver,
-    datagram::application::{DatagramPayloadSize, WatchDatagramPayloadSize},
+    datagram::application::{DatagramPayloadSize, SendDatagramError, WatchDatagramPayloadSize},
     fixtures::Waiting,
     hooked::Hooked,
     new_client,
@@ -196,4 +198,82 @@ fn a_higher_limit_of_the_peer_ends_the_wait_on_the_early_layer() {
     assert_eq!(last.get(), Some(197));
     assert!(waiting.wakes() > 0, "the wait that began before is woken");
     assert!(matches!(waiting.poll(), Poll::Ready(Ok(()))));
+}
+
+/// The server rejects the 0-RTT data, as it announces a lower limit than the
+/// client remembers. The early layer ends for the watch and for the writer
+/// taken from it, and what was sent on it with no ticket, written or still
+/// in the queue, does not go on the layer that follows.
+#[test]
+fn a_rejection_ends_the_watch_and_drops_what_was_sent_for_no_ticket() {
+    let mut pair = EarlyClient::new(1300, 1200);
+    let mut watch = pair.layer.watch_datagram_payload_size(AnyActiveLinkPath);
+    let writer = pair.layer.datagram_writer();
+    watch.read();
+    writer
+        .send_and_release(Bytes::from_static(b"written"))
+        .expect("the client remembers a limit");
+    pair.run_client();
+    assert!(
+        events::recorded(Role::Client).iter().any(|event| matches!(
+            event,
+            events::Recorded::Sent {
+                level: EncryptionLevel::ZeroRtt,
+                whole: true,
+                ..
+            }
+        )),
+        "one is written in a 0-RTT packet"
+    );
+    // It is taken under the remembered limit, and fits no packet of the link
+    // path: it is still in the queue as the layer ends.
+    writer
+        .send_and_release(Bytes::from(vec![0; 1290]))
+        .expect("within the remembered limit");
+    let unread = watch.clone();
+    let mut waiting = Waiting::new(unread.changed());
+    let _ = waiting.poll();
+
+    let (layer, early_data) = pair.complete();
+    assert_eq!(early_data, EarlyDataOutcome::Rejected);
+    assert_ne!(layer.reach().id(), pair.layer.reach().id());
+    for ended in [waiting.poll(), poll_now(watch.changed())] {
+        assert!(
+            matches!(&ended, Poll::Ready(Err(error)) if matches!(error.end(), LayerEnd::ZeroRttRejected)),
+            "{ended:?}"
+        );
+    }
+    assert_eq!(watch.read(), None);
+    let late = writer.send_and_release(Bytes::from_static(b"late"));
+    assert!(
+        matches!(
+            &late,
+            Err(SendDatagramError::LayerEnded { source })
+                if matches!(source.end(), LayerEnd::ZeroRttRejected)
+        ),
+        "{late:?}"
+    );
+
+    layer
+        .datagram_writer()
+        .send_and_release(Bytes::from_static(b"fresh"))
+        .expect("the server announced support");
+    let server = poll_now(pair.server_handle.established());
+    let Poll::Ready(Ok(server)) = server else {
+        panic!("the server's layer is there")
+    };
+    let first = until("a datagram on the layer that follows", || {
+        pair.run_client();
+        pair.run_server();
+        poll_now(server.recv_datagram())
+    })
+    .unwrap();
+    assert!(!first.received_zero_rtt());
+    assert_eq!(first.into_bytes(), Bytes::from_static(b"fresh"));
+    for _ in 0..100 {
+        pair.run_client();
+        pair.run_server();
+        advance_to(common::now() + ms(1));
+    }
+    assert!(poll_now(server.recv_datagram()).is_pending());
 }

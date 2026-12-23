@@ -15,6 +15,8 @@ mod cases;
 
 #[path = "handshake/client_role.rs"]
 mod client_role;
+#[path = "handshake/send_and_release.rs"]
+mod send_and_release;
 #[path = "handshake/unread.rs"]
 mod unread;
 

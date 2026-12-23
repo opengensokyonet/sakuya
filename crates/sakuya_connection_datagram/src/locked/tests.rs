@@ -17,6 +17,7 @@ use sakuya_wire::parts::{In, Sum1};
 use sakuya_wire_datagram::MaxDatagramFrameSize;
 use sakuya_wire_v1::frame::NoLength;
 
+mod released;
 mod wakes;
 
 use super::*;

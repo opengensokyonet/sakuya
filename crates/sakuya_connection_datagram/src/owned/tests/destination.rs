@@ -1,37 +1,11 @@
 //! A queue keeps the fallback policy and publishes only its current choice.
 
 use super::*;
+use crate::send::tests::Preferred as Destination;
 use sakuya_connection::send_strategy::MinimumLengths;
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-enum Destination {
-    PreferPrimary,
-    Primary,
-    Backup,
-}
-
-impl SendDestination for Destination {
-    type Current = Self;
-
-    fn current(&self) -> Self {
-        match self {
-            Self::PreferPrimary => Self::Primary,
-            other => other.clone(),
-        }
-    }
-
-    fn on_unfulfilled(&mut self, _: Unfulfilled) -> DestinationFallback {
-        if matches!(self, Self::PreferPrimary) {
-            *self = Self::Backup;
-            DestinationFallback::Degraded
-        } else {
-            DestinationFallback::Exhausted
-        }
-    }
-}
-
 #[derive(Default)]
-struct Publications(Vec<(DatagramKey, Destination)>);
+pub(super) struct Publications(pub(super) Vec<(DatagramKey, Destination)>);
 
 impl IntentPublisher<DatagramIntent<Urgency>, Destination> for Publications {
     type Ticket = ();
@@ -66,11 +40,12 @@ fn publishes_the_current_choice_and_keeps_the_fallback_for_the_same_datagram() {
     );
     let mut publications = Publications::default();
     let key = queues
-        .send_held_through(
+        .send_through(
             &mut publications,
             Bytes::from_static(b"data"),
             Urgency::default(),
             Destination::PreferPrimary,
+            true,
         )
         .expect("taken");
     assert_eq!(publications.0, [(key, Destination::Primary)]);

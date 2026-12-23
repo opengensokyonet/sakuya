@@ -567,6 +567,27 @@ pub trait DatagramQueues<Lc, I: HostSendStrategyTypes>: Sized {
             PublishOutcome<DatagramIntent<Urgency>, StrategyDestinationOf<I>, Outcome = Kp>,
         Pub: StrategyPublisherForTicket<DatagramIntent<Urgency>, Ij, Kp, StrategyDestinationOf<I>>;
 
+    /// Takes `payload` as one datagram that no ticket holds, as
+    /// [`send_held`](Self::send_held) followed at once by
+    /// [`release_held`](Self::release_held) does, in one operation: it takes
+    /// the same room in the send queue, and its destination decides alike
+    /// when its intent is not fulfilled.
+    ///
+    /// # Errors
+    ///
+    /// As [`send_held`](Self::send_held).
+    fn send_and_release<Ij, Kp, Pub>(
+        &mut self,
+        publish: &mut Pub,
+        payload: Bytes,
+        parameters: &Urgency,
+        destination: &StrategyDestinationOf<I>,
+    ) -> Result<(), SendDatagramError<Lc>>
+    where
+        StrategyPublisherOf<I>:
+            PublishOutcome<DatagramIntent<Urgency>, StrategyDestinationOf<I>, Outcome = Kp>,
+        Pub: StrategyPublisherForTicket<DatagramIntent<Urgency>, Ij, Kp, StrategyDestinationOf<I>>;
+
     /// The next datagram received, in the order they arrived; `Pending`
     /// with the waker of `cx` kept while none is there.
     ///

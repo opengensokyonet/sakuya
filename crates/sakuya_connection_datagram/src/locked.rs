@@ -422,6 +422,18 @@ where
         .map(|cell| cell.key())
     }
 
+    /// Take `payload` into the send queue as [`send`](Self::send) does, for
+    /// no ticket: the queues alone hold it, as after its ticket was released.
+    fn send_and_release(
+        &self,
+        payload: Bytes,
+        parameters: Urgency,
+        destination: D,
+    ) -> Result<(), SendDatagramError<Lc>> {
+        self.send_cell(payload, parameters, destination, |_, _| {})
+            .map(drop)
+    }
+
     /// Take `payload` into the send queue, publishing its intent through the
     /// intake, with `parameters`, to `destination`: the datagram's cell, with
     /// the next key of the queues. `taken` is given it under the queues' lock.
@@ -835,6 +847,23 @@ where
             .send_held(payload, *parameters, destination.clone())
     }
 
+    /// Published through the intake.
+    fn send_and_release<Ij, Kp, Pub>(
+        &mut self,
+        _: &mut Pub,
+        payload: Bytes,
+        parameters: &Urgency,
+        destination: &StrategyDestinationOf<I>,
+    ) -> Result<(), SendDatagramError<Lc>>
+    where
+        StrategyPublisherOf<I>:
+            PublishOutcome<DatagramIntent<Urgency>, StrategyDestinationOf<I>, Outcome = Kp>,
+        Pub: StrategyPublisherForTicket<DatagramIntent<Urgency>, Ij, Kp, StrategyDestinationOf<I>>,
+    {
+        self.shared
+            .send_and_release(payload, *parameters, destination.clone())
+    }
+
     fn poll_receive(
         &mut self,
         cx: &mut Context<'_>,
@@ -1111,6 +1140,20 @@ where
         match &self.queue {
             SendQueueReach::Queues(shared) => {
                 shared.send(payload, *parameters, destination.clone())
+            }
+            SendQueueReach::Ended(end) => Err(LayerEndedError::new(end.clone()).into()),
+        }
+    }
+
+    fn send_and_release_with(
+        &self,
+        payload: Bytes,
+        parameters: &Urgency,
+        destination: &D,
+    ) -> Result<(), SendDatagramError<Lc>> {
+        match &self.queue {
+            SendQueueReach::Queues(shared) => {
+                shared.send_and_release(payload, *parameters, destination.clone())
             }
             SendQueueReach::Ended(end) => Err(LayerEndedError::new(end.clone()).into()),
         }

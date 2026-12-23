@@ -82,11 +82,8 @@ macro_rules! exchange_datagrams {
         let layer = &$layer;
         datagrams::exchange(
             limits.guaranteed,
-            |payload| match writer.send(payload) {
-                Ok(ticket) => {
-                    ticket.release();
-                    Sending::Taken
-                }
+            |payload| match writer.send_and_release(payload) {
+                Ok(()) => Sending::Taken,
                 Err(SendDatagramError::QueueFull) => Sending::Full,
                 Err(error) => Sending::Refused(crate::report(&error)),
             },

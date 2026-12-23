@@ -37,6 +37,15 @@ impl DatagramSend for Sent {
         Ok(())
     }
 
+    fn send_and_release_with(
+        &self,
+        payload: Bytes,
+        parameters: &Urgency,
+        destination: &Destination,
+    ) -> Result<(), SendDatagramError<()>> {
+        self.send_with(payload, parameters, destination)
+    }
+
     fn datagram_limits(&self) -> DatagramFrameLimits {
         DatagramFrameLimits {
             guaranteed: 0,
@@ -69,6 +78,7 @@ fn a_writer_sends_with_the_options_it_has_then() {
     other.set_urgency(urgency(5));
     send(&other);
     send(&writer);
+    writer.send_and_release(Bytes::new()).expect("taken");
     send(&writer.with_send_options(urgency(0), Destination::AnyActive));
     assert_eq!(
         sent.0.take(),
@@ -77,6 +87,7 @@ fn a_writer_sends_with_the_options_it_has_then() {
             (urgency(1), Destination::AnyActive),
             (urgency(7), Destination::AnyActive),
             (urgency(5), Destination::Backup),
+            (urgency(1), Destination::Backup),
             (urgency(1), Destination::Backup),
             (urgency(0), Destination::AnyActive),
         ]

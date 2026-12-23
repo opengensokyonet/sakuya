@@ -323,11 +323,8 @@ async fn serve(
                         };
                         let payload = datagram.copy_to_bytes(datagram.remaining());
                         let size = payload.len();
-                        match writer.send(payload) {
-                            Ok(ticket) => {
-                                ticket.release();
-                                echoed += 1;
-                            }
+                        match writer.send_and_release(payload) {
+                            Ok(()) => echoed += 1,
                             Err(error) => eprintln!(
                                 "sakuya server: connection {number}: a datagram of {size} bytes is not sent back: {}",
                                 crate::report(&error)

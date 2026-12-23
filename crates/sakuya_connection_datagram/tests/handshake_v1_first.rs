@@ -20,6 +20,8 @@ mod hooked;
 mod panic_planner;
 #[path = "handshake/payload_size.rs"]
 mod payload_size;
+#[path = "handshake/send_and_release.rs"]
+mod send_and_release;
 #[path = "handshake/unread.rs"]
 mod unread;
 
