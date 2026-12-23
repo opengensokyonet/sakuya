@@ -418,7 +418,8 @@ where
     let payload = &bytes[opened.payload];
     let crypto = &mut state.crypto;
     let mut closed = None;
-    let mut crypto_ranges = Vec::new();
+    // only the layout keeps them
+    let mut crypto_ranges = state.layout.is_some().then(Vec::new);
     let mut ping = false;
     let packet_facts = read_frames::<L, Ie, _>(
         payload,
@@ -440,7 +441,9 @@ where
                     let start = u64::from(offset);
                     // the frame read, its end is within the stream's
                     // limit of 2^62 (RFC 9000 §19.6)
-                    crypto_ranges.push(start..start + frame.data().len() as u64);
+                    if let Some(ranges) = &mut crypto_ranges {
+                        ranges.push(start..start + frame.data().len() as u64);
+                    }
                     crypto
                         .receive_frame(offset, frame.into_data())
                         .map_err(|source| connection::<L, Ie>(ConnectionError::Crypto { source }))
@@ -458,7 +461,7 @@ where
     if let Some(close) = closed {
         return Err(ReadFirstFlightError::PeerClosed { close });
     }
-    if let Some(layout) = state.layout.as_mut() {
+    if let (Some(layout), Some(mut crypto_ranges)) = (state.layout.as_mut(), crypto_ranges) {
         if let Some(token) = token {
             state.retained_bytes += token.len();
             layout.token.get_or_insert(token);
