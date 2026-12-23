@@ -37,7 +37,7 @@ use super::{
     },
     host::{
         HostClient, ServerConfiguration, ServerStart, Shared, Task, World, client_configuration,
-        ran, reset, server_configuration, server_task, start_client, start_server,
+        ran, reset, server_configuration, start_client, start_server,
     },
 };
 
@@ -69,6 +69,28 @@ impl LendHandshake for MoreAfterFinished {
     }
 }
 
+/// Hands the handshake back when the function drops its access.
+struct HandsBack<C: HandshakeConnection> {
+    io: Option<HandshakeIo<C>>,
+    handle: ConnectionHandle<Shared<C>>,
+    back: Rc<RefCell<Option<HandshakeIo<C>>>>,
+}
+
+impl<C: HandshakeConnection> LendHandshake for HandsBack<C> {
+    type Composition = C;
+
+    fn lend(&mut self) -> HandshakeView<'_, C> {
+        let io = self.io.as_mut().expect("it is handed back at the end");
+        io.with_handle(&self.handle)
+    }
+}
+
+impl<C: HandshakeConnection> Drop for HandsBack<C> {
+    fn drop(&mut self) {
+        *self.back.borrow_mut() = self.io.take();
+    }
+}
+
 /// RFC 9001 §4.1.3: the server has read all it reads at the Handshake level.
 #[test]
 fn bytes_after_the_clients_finished_close_the_connection_and_not_the_function() {
@@ -85,7 +107,15 @@ fn bytes_after_the_clients_finished_close_the_connection_and_not_the_function() 
         Task::new(async move { ran(kasen_handshake::client::handshake(access, config).await) });
     client_task.turn();
     let (server, io) = start_server(server_capacities(), client.poll(), ServerStart::default());
-    let server_task = server_task(&server, io, configuration(&clock, server_tickets(&clock)));
+    let back = Rc::default();
+    let access = HostAccess::new(HandsBack {
+        io: Some(io),
+        handle: server.handle.clone(),
+        back: Rc::clone(&back),
+    });
+    let config = configuration(&clock, server_tickets(&clock));
+    let server_task =
+        Task::new(async move { ran(kasen_handshake::server::handshake(access, config).await) });
     let mut world = World {
         client,
         client_task,
@@ -101,6 +131,8 @@ fn bytes_after_the_clients_finished_close_the_connection_and_not_the_function() 
         world.server_task.output
     );
     assert!(poll_now(world.server.handle.handshake_completed()).is_ready());
+    let io = back.take().expect("the function dropped its access");
+    assert!(io.is_complete(), "what goes wrong later does not undo it");
     let Poll::Ready(CloseReason::Local(cause)) = poll_now(world.server.handle.closed()) else {
         panic!("the server closed the connection");
     };

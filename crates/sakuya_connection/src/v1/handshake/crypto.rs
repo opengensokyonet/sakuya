@@ -123,7 +123,10 @@ where
             .with_crypto_input(|receiver| receiver.ensure_initial_window(window))
     }
     fn fail(&mut self, error: HandshakeError<Self::Alert, Self::Error>) {
-        self.progress = Progress::Failed;
+        // The result stays published. The close reason alone ends the access.
+        if self.progress != Progress::Complete {
+            self.progress = Progress::Failed;
+        }
         self.fields
             .close(CloseReason::Local(Arc::new(LocalCloseCause::Handshake(
                 error,
