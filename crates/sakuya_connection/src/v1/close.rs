@@ -400,18 +400,24 @@ impl<C> CloseReasonRecord<C> {
         self.reason.is_some()
     }
 
+    /// The reason the connection ends with: the first one written, or what
+    /// the connection driver settled as it gave the tree up.
+    pub(crate) fn reason_at_end(&self) -> CloseReason<C> {
+        self.reason
+            .clone()
+            .or_else(|| self.retained.as_ref()?.reason())
+            .unwrap_or(CloseReason::Aborted(AbortCause::DriverDropped))
+    }
+
     /// The end reported to components of an established layer. A rejection
-    /// belongs to the layer. Otherwise, a recorded close reason is used,
-    /// falling back to `DriverDropped` when no reason was written.
+    /// belongs to the layer. Otherwise it is the first close reason written.
+    /// Without one the connection was aborted: `Panicked` after a panic in
+    /// what its owner selected, and else `DriverDropped`.
     pub fn established_end(&self, cause: EndCause<'_, EstablishedEnd>) -> Option<LayerEnd<C>> {
         if let EndCause::Reason(EstablishedEnd::ZeroRttRejected) = cause {
             return Some(LayerEnd::ZeroRttRejected);
         }
-        Some(LayerEnd::ConnectionClosed(
-            self.reason()
-                .cloned()
-                .unwrap_or(CloseReason::Aborted(AbortCause::DriverDropped)),
-        ))
+        Some(LayerEnd::ConnectionClosed(self.reason_at_end()))
     }
 }
 
@@ -608,6 +614,16 @@ mod tests {
             Some(fallback.clone())
         );
         assert_eq!(record.established_end(EndCause::Dropped), Some(fallback));
+
+        // What the connection ended with, as its driver gave the tree up.
+        let retained = Arc::new(RetainedCloseReason::new());
+        record.retain_reason(Arc::clone(&retained));
+        let panicked = CloseReason::Aborted(AbortCause::Panicked);
+        retained.keep(&panicked);
+        assert_eq!(
+            record.established_end(EndCause::Dropped),
+            Some(LayerEnd::ConnectionClosed(panicked))
+        );
 
         let recorded = CloseReason::Local(Arc::new(Cause::Connection(Violation)));
         assert!(record.record(recorded.clone()).is_some());

@@ -162,7 +162,7 @@ pub struct ConnectionDriver<C: ConnectionComposition> {
     /// components are to be selected.
     selection_wait: Option<WakerRegistration>,
     /// Whether an entry into the tree runs. Still set at the next entry, the
-    /// last one unwound.
+    /// last one unwound, or an operation on what the owner selected did.
     entered: bool,
     /// Whether whoever borrowed the connection drops what it gives up.
     deferring: bool,
@@ -375,6 +375,32 @@ impl<C: ConnectionComposition> ConnectionDriver<C> {
         self.entered = false;
         self.give_up_ended(ended);
         out
+    }
+
+    /// Run `op`, which uses what the owner of the connection selected and
+    /// keeps outside the tree. If it unwinds, that may be left half changed,
+    /// so the connection ends as after a panic in an entry. `op` itself may
+    /// enter the driver.
+    pub(crate) fn with_selected<R>(&mut self, op: impl FnOnce(&mut Self) -> R) -> R {
+        struct Selected<'a, C: ConnectionComposition>(&'a mut ConnectionDriver<C>);
+
+        impl<C: ConnectionComposition> Drop for Selected<'_, C> {
+            fn drop(&mut self) {
+                self.0.entered = true;
+                self.0.wake_driver();
+            }
+        }
+
+        let selected = Selected(self);
+        let out = op(&mut *selected.0);
+        core::mem::forget(selected);
+        out
+    }
+
+    /// Whether an operation panicked through the driver or through what its
+    /// owner selected, or the tree was given up.
+    pub(crate) fn is_stopped(&self) -> bool {
+        self.entered || matches!(self.tree, Tree::Dropped(_))
     }
 
     /// Give the tree up if an earlier entry unwound. It is not entered

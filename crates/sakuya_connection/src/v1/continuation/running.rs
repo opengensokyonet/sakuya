@@ -239,7 +239,8 @@ where
 
     /// Lend a selected extension to its author for one operation, under
     /// the same authority as on a shared application handle. The stream
-    /// component is never part of the loan.
+    /// component is never part of the loan. A panic in `op` ends the
+    /// connection, and the extension is not lent again.
     #[doc(hidden)]
     pub fn with_extension<O>(
         &mut self,
@@ -288,7 +289,8 @@ where
         op: impl FnOnce(&mut ConnectionDriver<R::Composition>, &mut Application<S, D>) -> O,
     ) -> Option<O> {
         self.with_layer(|driver, layer| {
-            matches!(driver.attachment, Attachment::Selected).then(|| op(driver, &mut layer.0))
+            (matches!(driver.attachment, Attachment::Selected) && !driver.is_stopped())
+                .then(|| driver.with_selected(|driver| op(driver, &mut layer.0)))
         })
     }
 }
@@ -311,12 +313,21 @@ where
     where
         Attached<Application<S, D>>: Respond<C::Driver>,
     {
-        <Application<S, D> as Layer<C>>::register(&mut self.current.live().0, cx.waker());
-        self.with_layer(|driver, layer| match driver.poll_attached(cx, layer) {
-            Poll::Ready(reason) => Poll::Ready(Err(reason)),
-            Poll::Pending => driver
-                .selection()
-                .map_or(Poll::Pending, |choice| Poll::Ready(Ok(choice))),
+        self.with_layer(|driver, layer| {
+            // What the components are notified of from here on is applied
+            // before this poll returns, or wakes `cx`. After a panic they are
+            // not lent again, and this poll ends the connection.
+            if !driver.is_stopped() {
+                driver.with_selected(|_| {
+                    <Application<S, D> as Layer<C>>::register(&mut layer.0, cx.waker());
+                });
+            }
+            match driver.poll_attached(cx, layer) {
+                Poll::Ready(reason) => Poll::Ready(Err(reason)),
+                Poll::Pending => driver
+                    .selection()
+                    .map_or(Poll::Pending, |choice| Poll::Ready(Ok(choice))),
+            }
         })
     }
 

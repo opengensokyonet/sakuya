@@ -9,7 +9,6 @@ use nitori_driver::{
     react::{NodeStarted, Reaction},
 };
 
-use sakuya_stream_v1::connection::{AbortCause, CloseReason};
 use sakuya_wire_v1::role::Role;
 
 use crate::{
@@ -166,9 +165,8 @@ where
     ) {
         if <EventsOf<T, P> as ConnectionEvents<InstantOf<T>>>::ENABLED {
             if matches!(cause, EndCause::Dropped) {
-                let aborted = CloseReason::Aborted(AbortCause::DriverDropped);
-                let reason = record.reason().unwrap_or(&aborted);
-                sink.future_dropped::<InstantOf<T>>(crate::v1::connection_closed_event(reason));
+                let reason = record.reason_at_end();
+                sink.future_dropped::<InstantOf<T>>(crate::v1::connection_closed_event(&reason));
             }
             sink.node_ended(clock.now());
         }

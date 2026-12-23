@@ -167,7 +167,9 @@ enum EarlyLayer {
 /// live state answers the waits from the same records.
 pub struct ConnectionHandleRemains<C, F, A> {
     /// The first reason in the record of why the connection closed, shared
-    /// with that record: written before the state hears of it.
+    /// with that record: written before the state hears of it. Without one,
+    /// the reason the connection ended with, for the tree's components to
+    /// read as they end after it.
     first_close: Arc<RetainedCloseReason<C>>,
     /// The reason the connection closed for, once the record has one.
     closed: Option<CloseReason<C>>,
@@ -297,6 +299,7 @@ impl<C, F, A> ConnectionHandleRemains<C, F, A> {
                 .end
                 .get_or_insert_with(|| LayerEnd::ConnectionClosed(reason.clone()));
         }
+        self.first_close.keep(&reason);
         self.closed = Some(reason);
         self.ended = true;
     }

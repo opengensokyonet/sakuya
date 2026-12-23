@@ -1,9 +1,14 @@
 //! Application tasks borrow the selected streams without owning the driver.
 use super::*;
+use nitori_driver::driver::ExternalAuthority;
 use nitori_io::ReadChunkHostExt as _;
 use sakuya_connection::v1::{
     CloseCauseOf,
-    continuation::{ApplicationDriver, ApplicationSlot, SharedApplication},
+    continuation::{
+        ApplicationDriver, ApplicationHandle, ApplicationSlot, ContinueFrom, Participant,
+        SharedApplication, Start,
+    },
+    send_planning::PublisherOf,
 };
 use sakuya_stream_v1::send_options::destination::AnyActiveLinkPath;
 use std::{future::poll_fn, num::NonZeroUsize};
@@ -422,5 +427,125 @@ fn a_transport_operation_that_ends_the_connection_drops_its_tree_once_the_slot_i
                     .expect("the root exists");
             })
             .expect("the application is live");
+    });
+}
+
+struct Interrupted;
+
+/// An extension that keeps no state in the tree, so that nothing its author
+/// runs on it enters the driver.
+#[derive(Default)]
+struct Extension {
+    panics_at_polls: bool,
+}
+
+impl ExternalAuthority for Extension {
+    type Authority = ();
+}
+
+impl Participant<ClientChoices, Parts> for Extension {
+    const SELECTED: bool = true;
+    fn register(&mut self, _: &std::task::Waker) {
+        if self.panics_at_polls {
+            std::panic::panic_any(Interrupted);
+        }
+    }
+    fn synchronize(&mut self, _: Option<&mut PublisherOf<ClientChoices, Parts>>) {}
+}
+
+impl ContinueFrom<ClientChoices, Parts, InDriver> for Extension {
+    type Next = Self;
+    fn continue_from(self, _: Option<InDriver>, _: &mut Start<'_, ClientChoices, Parts>) -> Self {
+        self
+    }
+}
+
+type Extended =
+    Running<Owner, SelectedStreams<ClientChoices, Parts, LockedStreamSetFamily>, Extension>;
+type ExtendedStorage = Rc<RefCell<ApplicationSlot<Extended>>>;
+
+/// Runs `op` as the author of the extension.
+fn with_extension<O>(
+    handle: &ApplicationHandle<ExtendedStorage>,
+    op: impl FnOnce(&mut Extension) -> O,
+) -> Option<O> {
+    handle
+        .with_extension((), |running| {
+            running.with_extension((), |_, extension| op(extension))
+        })
+        .flatten()
+}
+
+/// Checks that a panic of the extension in `interrupt`, which no entry of the
+/// driver sees, ends the connection as one in an entry does.
+fn check_an_interrupted_extension_ends_the_connection(
+    interrupt: impl FnOnce(
+        &ApplicationHandle<ExtendedStorage>,
+        &Outer,
+        &mut ApplicationDriver<ExtendedStorage, Extended>,
+    ),
+) {
+    let (client, observer, network, _server) = at_selection();
+    let client = client
+        .select(
+            UseStreams::<LockedStreamSetFamily>::new(Default::default()),
+            Extension::default(),
+        )
+        .expect("the handshake completed");
+    let SharedApplication { handle, mut driver } = client
+        .share_established(|slot| Rc::new(RefCell::new(slot)))
+        .unwrap();
+    let owner = &network.client_outer;
+    assert!(owner.poll(&mut driver).is_pending());
+    let mut closed = Waiting::new(observer.closed());
+    assert!(closed.poll().is_pending());
+    assert!(with_extension(&handle, |_| ()).is_some());
+    let opened = handle
+        .with_stream_access(|access| access.open_held(Directionality::Bidirectional, None))
+        .expect("the application is live");
+    let Ok(HeldStream::Bidirectional { writer, reader }) = opened else {
+        panic!("the server grants a stream in the handshake")
+    };
+
+    let wakes = owner.wakes();
+    let unwound = catch_unwind(AssertUnwindSafe(|| interrupt(&handle, owner, &mut driver)));
+    assert!(unwound.is_err_and(|payload| payload.is::<Interrupted>()));
+
+    assert!(owner.wakes() > wakes, "the driving task is to end it");
+    // The component may be half changed: nobody is lent it again.
+    assert!(with_extension(&handle, |_| ()).is_none());
+    for end in [writer.end(), reader.end()] {
+        assert!(matches!(
+            end,
+            Some(LayerEnd::ConnectionClosed(CloseReason::Aborted(
+                AbortCause::Panicked
+            )))
+        ));
+    }
+    assert!(handle.with_stream_access(|_| ()).is_none());
+    assert!(closed.wakes() > 0);
+    assert!(matches!(
+        closed.poll(),
+        Poll::Ready(CloseReason::Aborted(AbortCause::Panicked))
+    ));
+    assert!(matches!(
+        owner.poll(&mut driver),
+        Poll::Ready(CloseReason::Aborted(AbortCause::Panicked))
+    ));
+    assert!(with_extension(&handle, |_| ()).is_none());
+}
+
+#[test]
+fn a_panic_of_an_operation_on_an_extension_ends_the_shared_application() {
+    check_an_interrupted_extension_ends_the_connection(|handle, _, _| {
+        with_extension(handle, |_| std::panic::panic_any(Interrupted));
+    });
+}
+
+#[test]
+fn a_panic_of_an_extension_as_it_takes_the_driving_waker_ends_the_shared_application() {
+    check_an_interrupted_extension_ends_the_connection(|handle, owner, driver| {
+        with_extension(handle, |extension| extension.panics_at_polls = true);
+        let _ = owner.poll(driver);
     });
 }
