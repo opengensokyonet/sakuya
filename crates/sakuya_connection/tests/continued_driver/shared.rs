@@ -537,5 +537,68 @@ fn the_borrowed_halves_reset_stop_and_abandon_a_stream() {
         .unwrap();
 }
 
+/// A wait for the acknowledgments is polled again with what its last poll
+/// left, and leaves nothing once it is over.
+#[test]
+fn a_wait_over_several_borrows_is_polled_again_with_its_registration() {
+    use sakuya_connection::v1::application_handles::stream::AllAcknowledgedError;
+    use sakuya_stream_v1::send_options::destination::AnyActiveLinkPath;
+    use sakuya_var_int::VarInt;
+    use sakuya_wire_v1::application_error::ApplicationErrorCode;
+
+    let (mut client, _handle, _network, _server) = connected();
+    let waiting = Outer::new();
+    let mut cx = Context::from_waker(waiting.waker());
+    let (writer, _reader) = client
+        .with_stream_access(|access| {
+            let HeldStream::Bidirectional { writer, reader } = access
+                .open_held(Directionality::Bidirectional, None)
+                .unwrap()
+            else {
+                panic!("a local bidirectional stream gives both halves");
+            };
+            let mut data = &b"waited for"[..];
+            assert!(matches!(
+                access.writer(&writer).unwrap().poll_write_with(
+                    &mut cx,
+                    &mut data,
+                    &Default::default(),
+                    &AnyActiveLinkPath,
+                ),
+                Poll::Ready(Ok(_))
+            ));
+            (writer, reader)
+        })
+        .unwrap();
+
+    let mut registration = None;
+    for _ in 0..2 {
+        client
+            .with_stream_access(|access| {
+                let mut writer = access.writer(&writer).unwrap();
+                assert!(
+                    writer
+                        .poll_all_acknowledged(&mut registration, &mut cx)
+                        .is_pending()
+                );
+            })
+            .unwrap();
+        assert!(registration.is_some());
+    }
+    client
+        .with_stream_access(|access| {
+            let mut writer = access.writer(&writer).unwrap();
+            writer
+                .reset(ApplicationErrorCode::new(VarInt::from_u32(5)))
+                .unwrap();
+            assert!(matches!(
+                writer.poll_all_acknowledged(&mut registration, &mut cx),
+                Poll::Ready(Err(AllAcknowledgedError::Reset { .. }))
+            ));
+        })
+        .unwrap();
+    assert!(registration.is_none());
+}
+
 #[path = "shared/application.rs"]
 mod application;

@@ -146,10 +146,11 @@ where
 {
     /// One poll of [`all_acknowledged`](StreamWrite::all_acknowledged), for a
     /// wait that outlasts this borrow: while it is `Pending`, `registration`
-    /// holds the wait, until it is dropped.
+    /// holds the wait, until it is dropped; once it is `Ready`, it is empty.
     ///
-    /// `registration` is empty when this is called: the caller takes out the
-    /// one an earlier poll left.
+    /// What an earlier poll left in `registration` is dropped with its waker,
+    /// while the connection is borrowed; a caller that takes it out first
+    /// drops it outside.
     ///
     /// # Errors
     ///
@@ -159,8 +160,13 @@ where
         registration: &mut Option<WakerRegistration>,
         cx: &mut Context<'_>,
     ) -> Poll<Result<(), AllAcknowledgedError<CloseCauseOf<T, P>>>> {
-        self.streams
-            .poll_all_acknowledged(self.id, registration, cx)
+        // dropped under no lock of the set
+        let earlier = registration.take();
+        let polled = self
+            .streams
+            .poll_all_acknowledged(self.id, registration, cx);
+        drop(earlier);
+        polled
     }
 }
 
