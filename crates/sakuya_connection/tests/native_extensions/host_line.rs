@@ -16,9 +16,9 @@ include!("../common/choices.rs");
 use bytes::Bytes;
 use common::{TestClock, TestLink, TestLinkId, TestReceiver, ms};
 use fixtures::{
-    CLIENT_CID, CLIENT_DCID, ClientEngine, Routing, SERVER_CID, ServerEngine, args, arrived, cid,
-    client_capacities, client_engine, first_local, link, server_capacities, server_engine,
-    tls_clock,
+    CLIENT_CID, CLIENT_DCID, ClientConfiguration, Routing, SERVER_CID, ServerConfiguration, args,
+    arrived, cid, client_capacities, client_configuration, first_local, link, server_capacities,
+    server_configuration, tls_clock,
 };
 use nitori_crypto_aws_lc::AwsLcBackend;
 use nitori_driver::structure::KeyAddress;
@@ -42,12 +42,12 @@ use sakuya_wire_reset_stream_at::ResetStreamAt;
 type Events = common::events::RecordingEvents<sakuya_wire::parts::Sum![datagram::DatagramEvent]>;
 choices!(
     pub ClientChoices,
-    v1::Client<ClientEngine, common::TestTokenSink, ContinueOnRetry>,
+    v1::Client<ClientConfiguration, common::TestTokenSink, ContinueOnRetry>,
     Events
 );
 choices!(
     pub ServerChoices,
-    v1::Server<ServerEngine, common::TestNewTokenIssuer>,
+    v1::Server<ServerConfiguration, common::TestNewTokenIssuer>,
     Events
 );
 

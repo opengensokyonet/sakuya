@@ -84,7 +84,7 @@ const PREFERRED_TOKEN: [u8; 16] = [0x2b; 16];
 
 choices!(
     pub MigrationClient,
-    v1::Client<ClientEngine, common::TestTokenSink, ContinueOnRetry>,
+    v1::Client<ClientConfiguration, common::TestTokenSink, ContinueOnRetry>,
     events::RecordingEvents
 );
 

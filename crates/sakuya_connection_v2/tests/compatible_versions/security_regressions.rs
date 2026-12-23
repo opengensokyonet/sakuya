@@ -33,8 +33,8 @@ use sakuya_wire_v1::{
 
 use crate::common::{
     self, CLIENT_CID, CLIENT_DCID, ClientChoices, Endpoint, Routing, SERVER_CID, ServerChoices,
-    build_sealed_initial_with_frames, cid, client_base_args, client_engine, link, poll_now,
-    reset_test_env, server_base_args, server_engine, tls_clock,
+    build_sealed_initial_with_frames, cid, client_base_args, client_configuration, link, poll_now,
+    reset_test_env, server_base_args, server_configuration, tls_clock,
 };
 use crate::{
     CompatibleClientHost, CompatibleProtocol, CompatibleServerHost, close_reason_of,
@@ -202,7 +202,7 @@ fn first_flight_discards_v2_initial_sealed_with_v1_keys() {
     );
     let mut client = Endpoint::new(
         client_driver,
-        client_engine(&clock),
+        client_configuration(&clock),
         client_routing,
         client_link,
     );
@@ -252,7 +252,7 @@ fn client_locks_negotiated_initial_keys_after_server_hello_against_forged_v2_ini
     );
     let mut client = Endpoint::new(
         client_driver,
-        client_engine(&clock),
+        client_configuration(&clock),
         client_routing,
         client_link,
     );
@@ -276,7 +276,7 @@ fn client_locks_negotiated_initial_keys_after_server_hello_against_forged_v2_ini
     );
     let mut server = Endpoint::new(
         server_driver,
-        server_engine(&clock),
+        server_configuration(&clock),
         server_routing,
         server_link,
     );

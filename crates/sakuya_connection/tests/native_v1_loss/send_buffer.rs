@@ -55,9 +55,9 @@ use sakuya_test_support::connection_driver::{ClientChoices, ClientDriver};
 use crate::{
     common::{self, Outer, TestClock, TestLink, TestLinkId, TestReceiver, advance_to, ms, now},
     fixtures::{
-        CLIENT_CID, CLIENT_DCID, Routing, SERVER_CID, ServerEngine, args, arrived, cid,
-        client_capacities, client_engine, first_local, link, poll_now, server_capacities,
-        server_engine, tls_clock,
+        CLIENT_CID, CLIENT_DCID, Routing, SERVER_CID, ServerConfiguration, args, arrived, cid,
+        client_capacities, client_configuration, first_local, link, poll_now, server_capacities,
+        server_configuration, tls_clock,
     },
 };
 
@@ -250,7 +250,7 @@ impl ConnectionChoices for ServerChoices {
 }
 
 impl V1Choices for ServerChoices {
-    type Side = v1::Server<ServerEngine, common::TestNewTokenIssuer>;
+    type Side = v1::Server<ServerConfiguration, common::TestNewTokenIssuer>;
     type Host = Self;
 }
 
@@ -323,7 +323,7 @@ impl Pair {
                 SoleLogicalPath,
                 TestLink(client_link.clone()),
             ),
-            client_engine(&clock, 1),
+            client_configuration(&clock, 1),
         );
         let outer = Outer::new();
         assert!(outer.poll(&mut client).is_pending());
@@ -351,7 +351,7 @@ impl Pair {
         let sakuya_test_support::driving::SharedStart {
             connection: server,
             driver,
-        } = sakuya_test_support::driving::share(started, server_engine(&clock), |driver| {
+        } = sakuya_test_support::driving::share(started, server_configuration(&clock), |driver| {
             Rc::new(RefCell::new(driver))
         });
         let mut pair = Self {

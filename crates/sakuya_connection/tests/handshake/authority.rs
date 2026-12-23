@@ -2,7 +2,6 @@
 
 use std::{
     cell::{Cell, RefCell},
-    pin::pin,
     rc::Rc,
     sync::Arc,
     task::{Context, Poll, Wake, Waker},
@@ -24,20 +23,20 @@ use sakuya_connection::{
         retry::ContinueOnRetry,
     },
 };
-use sakuya_connection_handshake::quic::{ClientHandshake, ResizeError, ServerHandshake};
+use sakuya_connection_handshake::connection_io::{HandshakeIo, SharedHandshakeIo};
 use sakuya_stream_v1::connection::{AbortCause, CloseReason};
+use sakuya_test_support::driving::TestHandshake as _;
 
 use super::{
-    AddressValidation, CLIENT_DCID, ClientChoices, ClientDriver, FirstFlight, MessageLimits, Outer,
-    Parts, Routing, SERVER_CID, ServerChoices, ServerDriver, TestLink, advance_to, args, cid,
-    common, first_local,
+    AddressValidation, CLIENT_DCID, ClientChoices, ClientDriver, FirstFlight, Outer, Parts,
+    Routing, SERVER_CID, ServerChoices, TestLink, advance_to, args, cid, common, first_local,
     fixtures::{
-        CLIENT_CID, RECEIVE_AREA_BYTES, arrived, client_capacities, client_engine_with_tickets,
-        client_tickets, poll_now,
+        CLIENT_CID, RECEIVE_AREA_BYTES, arrived, client_capacities,
+        client_configuration_with_tickets, client_tickets, poll_now,
     },
     link,
     loopback::make_client,
-    ms, new_client, new_server, server_capacities, server_engine, tls_clock,
+    ms, new_client, new_server, server_capacities, server_configuration, tls_clock,
 };
 
 fn reset() {
@@ -318,7 +317,33 @@ fn the_initial_receiver_can_grow_but_never_shrinks() {
 }
 
 #[test]
-fn cancelling_a_borrow_preserves_tls_and_only_the_client_keeps_reading_after_completion() {
+fn dropping_the_running_function_gives_the_handshake_up() {
+    reset();
+    let fixture = client();
+    let started = fixture.started;
+    let shared = Rc::new(RefCell::new(started.driver));
+    let handle = ConnectionHandle::new(shared.clone());
+    let clock = tls_clock();
+    let tickets = client_tickets(&clock);
+    let mut function = client_configuration_with_tickets(&clock, 1, tickets).run_shared(
+        SharedHandshakeIo::new(HandshakeIo::new(started.handshake), handle.clone()),
+    );
+    let outer = Outer::new();
+    assert!(outer.poll(&mut *shared.borrow_mut()).is_pending());
+    assert!(Outer::new().poll(&mut function).is_pending());
+    let before = outer.wakes();
+    drop(function);
+    assert!(outer.wakes() > before);
+    assert!(poll_now(handle.closed()).is_pending());
+    let _ = outer.poll(&mut *shared.borrow_mut());
+    assert!(matches!(
+        poll_now(handle.closed()),
+        Poll::Ready(CloseReason::Local(reason)) if matches!(&*reason, LocalCloseCause::HandshakeAbandoned)
+    ));
+}
+
+#[test]
+fn only_the_client_keeps_reading_after_completion() {
     reset();
     let clock = tls_clock();
     let store = client_tickets(&clock);
@@ -348,20 +373,20 @@ fn cancelling_a_borrow_preserves_tls_and_only_the_client_keeps_reading_after_com
         .unwrap();
     let shared = Rc::new(RefCell::new(driver));
     let handle = ConnectionHandle::new(shared.clone());
-    let mut client = ClientHandshake::<ClientDriver, _>::new(
-        handshake,
-        client_engine_with_tickets(&clock, 1, store.clone()),
-        MessageLimits::default(),
-    );
+    let mut io = SharedHandshakeIo::new(HandshakeIo::new(handshake), handle.clone());
+    // A host enlarges the receiver before it gives the connection away.
     assert!(
-        client
-            .ensure_receive_queue_byte_capacity_shared(&handle, RECEIVE_AREA_BYTES * 2)
+        io.io_mut()
+            .with_handle(&handle)
+            .interact(|transport| {
+                transport.ensure_receive_queue_byte_capacity(RECEIVE_AREA_BYTES * 2)
+            })
+            .unwrap()
             .unwrap()
     );
-    {
-        let mut borrowed = pin!(client.run_shared(&handle));
-        assert!(Outer::new().poll(&mut borrowed).is_pending());
-    }
+    let mut client = client_configuration_with_tickets(&clock, 1, store.clone()).run_shared(io);
+    let tls = Outer::new();
+    assert!(tls.poll(&mut client).is_pending());
     assert!(poll_now(handle.closed()).is_pending());
     assert!(outer.poll(&mut *shared.borrow_mut()).is_pending());
     let first = common::take_sent();
@@ -387,36 +412,24 @@ fn cancelling_a_borrow_preserves_tls_and_only_the_client_keeps_reading_after_com
         TestLink(server_link.clone()),
     );
     let mut server = started.driver;
-    let mut issuing = Some(ServerHandshake::<ServerDriver, _>::new(
-        started.handshake,
-        server_engine(&clock),
-        MessageLimits::default(),
-    ));
-    let tls = Outer::new();
+    let mut issuing =
+        Some(server_configuration(&clock).run_direct(HandshakeIo::new(started.handshake)));
     let mut cx = Context::from_waker(tls.waker());
     let mut received = false;
     for tick in 0..100 {
         advance_to(ms(tick));
         assert!(outer.poll(&mut server).is_pending());
-        if let Some(flow) = &mut issuing
-            && let Poll::Ready(result) = flow.poll(&mut server, &mut cx)
+        if let Some(function) = &mut issuing
+            && function(&mut server, &mut cx).is_ready()
         {
-            result.unwrap();
-            assert!(flow.is_complete());
-            assert!(matches!(
-                flow.ensure_receive_queue_byte_capacity(&mut server, RECEIVE_AREA_BYTES * 2),
-                Err(ResizeError::Growth {
-                    source: ReceiveQueueGrowthError::HandshakeEnded
-                })
-            ));
-            drop(issuing.take());
+            issuing = None;
         }
         assert!(outer.poll(&mut server).is_pending());
         for (_, bytes) in common::take_sent() {
             client_routing.deliver(bytes, &client_link);
         }
         assert!(outer.poll(&mut *shared.borrow_mut()).is_pending());
-        assert!(client.poll_shared(&handle, &mut cx).is_pending());
+        assert!(tls.poll(&mut client).is_pending());
         assert!(outer.poll(&mut *shared.borrow_mut()).is_pending());
         for (_, bytes) in common::take_sent() {
             server_routing.deliver(bytes, &server_link);
@@ -426,13 +439,10 @@ fn cancelling_a_borrow_preserves_tls_and_only_the_client_keeps_reading_after_com
             break;
         }
     }
-    assert!(received, "the resumed reader must receive a real ticket");
-    assert!(client.is_complete());
+    assert!(received, "the client must receive a real ticket");
     assert!(matches!(
-        client.ensure_receive_queue_byte_capacity_shared(&handle, RECEIVE_AREA_BYTES * 3),
-        Err(ResizeError::Growth {
-            source: ReceiveQueueGrowthError::HandshakeEnded
-        })
+        poll_now(handle.handshake_completed()),
+        Poll::Ready(Ok(_))
     ));
     let server = Rc::new(RefCell::new(server));
     let peer = ConnectionHandle::new(server.clone());

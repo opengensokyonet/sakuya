@@ -442,7 +442,7 @@ macro_rules! server_choices {
         }
 
         impl V1Choices for $name {
-            type Side = v1::Server<ServerEngine, common::TestNewTokenIssuer>;
+            type Side = v1::Server<ServerConfiguration, common::TestNewTokenIssuer>;
             type Host = Self;
         }
 

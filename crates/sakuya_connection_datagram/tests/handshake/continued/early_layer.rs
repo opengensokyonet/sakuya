@@ -62,9 +62,9 @@ impl EarlyClient {
         let server_store = server_tickets(&clock);
         let target = ServerTarget::from_host_name("example.com").unwrap();
         let scope = version_resumption_scope(sakuya_wire_v1::header::VERSION);
-        drop(loopback::handshake_with_engines(
-            client_engine_with_tickets(&clock, 1, client_store.clone()),
-            server_engine_with_tickets(&clock, server_store.clone()),
+        drop(loopback::handshake_with_configurations(
+            client_configuration_with_tickets(&clock, 1, client_store.clone()),
+            server_configuration_with_tickets(&clock, server_store.clone()),
             |role| announcing(role, remembered),
             |_| {
                 let Some(ticket) = client_store.take(&target, &scope) else {
@@ -96,7 +96,7 @@ impl EarlyClient {
         );
         let mut client = driving::share(
             started,
-            client_engine_with_tickets(&clock, 1, client_store),
+            client_configuration_with_tickets(&clock, 1, client_store),
             |driver| Hooked::new(Rc::new(RefCell::new(driver))),
         );
         let outer = Outer::new();
@@ -114,7 +114,7 @@ impl EarlyClient {
         } = start_peer(first, &server_link, announcing(Role::Server, announced));
         let server = driving::share(
             started,
-            server_engine_with_tickets(&clock, server_store),
+            server_configuration_with_tickets(&clock, server_store),
             |driver| Rc::new(RefCell::new(driver)),
         );
         Self {

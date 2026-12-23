@@ -4,15 +4,16 @@ use bytes::Bytes;
 use nitori_crypto_aws_lc::AwsLcBackend;
 use sakuya_connection::{
     share::{LogicalPathKeys, SoleLogicalPath},
-    v1,
+    v1::{self, handshake::HandshakeConnection},
 };
 use sakuya_connection_version_negotiation::{self as vn, VersionSuite, VnConnectionArgs};
+use sakuya_test_support::driving::TestHandshake;
 use sakuya_wire::parts::List;
 
 use crate::common::{
-    CLIENT_CID, CLIENT_DCID, ClientChoices, Endpoint, Routing, SERVER_CID, ServerChoices, cid,
-    client_base_args, client_engine, link, reset_test_env, server_base_args, server_engine,
-    test_common, tls_clock,
+    CLIENT_CID, CLIENT_DCID, ClientChoices, ClientConfiguration, Endpoint, Routing, SERVER_CID,
+    ServerChoices, ServerConfiguration, cid, client_base_args, client_configuration, link,
+    reset_test_env, server_base_args, server_configuration, test_common, tls_clock,
 };
 
 type VnClientEndpoint<CH> = Endpoint<CH>;
@@ -35,9 +36,11 @@ where
     VS: VersionSuite,
     VS::Version: sakuya_packet_protection_v1::version::VersionProtection<AwsLcBackend>,
     List![vn::Part<VS>]: LogicalPathKeys<Key = SoleLogicalPath>,
-    CH: crate::common::TestComposition<Choices = ClientChoices, Protocol = List![vn::Part<VS>]>,
-    SH: crate::common::TestComposition<Choices = ServerChoices, Protocol = List![vn::Part<VS>]>,
+    CH: HandshakeConnection<Choices = ClientChoices, Protocol = List![vn::Part<VS>]>,
+    SH: HandshakeConnection<Choices = ServerChoices, Protocol = List![vn::Part<VS>]>,
     sakuya_test_support::driving::Direct<CH>: core::future::Future,
+    ClientConfiguration: TestHandshake<CH>,
+    ServerConfiguration: TestHandshake<SH>,
     v1::recovery::RecoveryConfigOf<ClientChoices, List![vn::Part<VS>]>: Default,
     v1::recovery::RecoveryConfigOf<ServerChoices, List![vn::Part<VS>]>: Default,
 {
@@ -45,7 +48,7 @@ where
         client_args,
         original_server,
         server_args,
-        client_engine,
+        client_configuration,
         <[Bytes]>::to_vec,
     )
 }
@@ -56,16 +59,18 @@ pub(super) fn spawn_vn_pair_with_flight<CH, SH, VS>(
     client_args: VS::ClientArgs,
     original_server: VS::Version,
     server_args: VS::ServerArgs,
-    make_client: impl FnOnce(&crate::common::TlsClock) -> crate::common::ClientEngine,
+    make_client: impl FnOnce(&crate::common::TlsClock) -> ClientConfiguration,
     deliver: impl FnOnce(&[Bytes]) -> Vec<Bytes>,
 ) -> Handshake<CH, SH>
 where
     VS: VersionSuite,
     VS::Version: sakuya_packet_protection_v1::version::VersionProtection<AwsLcBackend>,
     List![vn::Part<VS>]: LogicalPathKeys<Key = SoleLogicalPath>,
-    CH: crate::common::TestComposition<Choices = ClientChoices, Protocol = List![vn::Part<VS>]>,
-    SH: crate::common::TestComposition<Choices = ServerChoices, Protocol = List![vn::Part<VS>]>,
+    CH: HandshakeConnection<Choices = ClientChoices, Protocol = List![vn::Part<VS>]>,
+    SH: HandshakeConnection<Choices = ServerChoices, Protocol = List![vn::Part<VS>]>,
     sakuya_test_support::driving::Direct<CH>: core::future::Future,
+    ClientConfiguration: TestHandshake<CH>,
+    ServerConfiguration: TestHandshake<SH>,
     v1::recovery::RecoveryConfigOf<ClientChoices, List![vn::Part<VS>]>: Default,
     v1::recovery::RecoveryConfigOf<ServerChoices, List![vn::Part<VS>]>: Default,
 {
@@ -115,7 +120,7 @@ where
     );
     let server = Endpoint::new(
         server_driver,
-        server_engine(&clock),
+        server_configuration(&clock),
         server_routing,
         server_link,
     );

@@ -32,12 +32,12 @@ use sakuya_wire_v1::transport_error::TransportErrorCode;
 
 use crate::{
     common::{self, TestClock, TestLink, TestLinkId, TestReceiver},
-    fixtures::{CLIENT_CID, ClientEngine, Routing, args, client_capacities, first_local},
+    fixtures::{CLIENT_CID, ClientConfiguration, Routing, args, client_capacities, first_local},
 };
 
 choices!(
     pub ClientChoices,
-    v1::Client<ClientEngine, common::TestTokenSink, ContinueOnRetry>,
+    v1::Client<ClientConfiguration, common::TestTokenSink, ContinueOnRetry>,
     common::events::RecordingEvents,
     no_viable_path = ScriptedNoViablePath
 );

@@ -59,8 +59,8 @@ fn follow_ticket(expected: EarlyDataOutcome) {
         client_route,
         ..
     } = resume_pair();
-    let mut tls: ClientHandshake<LateClient, _> =
-        ClientHandshake::new(started.handshake, client_tls, MessageLimits::default());
+    let mut tls: DirectFunction<LateClient> =
+        client_tls.run_direct(HandshakeIo::new(started.handshake));
     let transport = Rc::new(RefCell::new(started.driver));
     let observer = ConnectionHandle::new(transport.clone());
     let mut client = Running::new(SharedConnectionDriver::new(transport));
@@ -168,7 +168,7 @@ fn follow_ticket(expected: EarlyDataOutcome) {
         shared
             .driver
             .with_driver(|driver| {
-                assert!(tls.poll(driver, &mut cx).is_pending());
+                assert!(tls(driver, &mut cx).is_pending());
             })
             .unwrap();
         assert!(outer.poll(&mut shared.driver).is_pending());

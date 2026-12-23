@@ -12,7 +12,7 @@
 //!   reordering, duplication, corruption, blackholes, path MTU changes,
 //!   rebinding) that follow from a seed, on tokio's paused time.
 //! - `tls`, with the `handshake-state` feature, supplies the handshake
-//!   engines, manual clocks and ticket stores used in connection tests.
+//!   configurations, manual clocks and ticket stores used in connection tests.
 //! - `lent_layer`, with the `handshake-state` feature, opens and accepts
 //!   streams on a stream set a test reaches in its own way.
 //! - `driving`, with the `driving` feature, runs the connection and the

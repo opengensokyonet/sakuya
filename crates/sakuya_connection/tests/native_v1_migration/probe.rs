@@ -49,9 +49,9 @@ use super::connection::{ObservedLinkPathRole, Parts};
 use crate::{
     common::{self, Outer, TestClock, TestLink, TestLinkId, TestReceiver, advance_to, ms},
     fixtures::{
-        CLIENT_CID, CLIENT_DCID, ClientEngine, Routing, SERVER_CID, args, arrived, cid,
-        client_capacities, client_engine, first_local, link, poll_now, ready, server_capacities,
-        server_engine, tls_clock,
+        CLIENT_CID, CLIENT_DCID, ClientConfiguration, Routing, SERVER_CID, args, arrived, cid,
+        client_capacities, client_configuration, first_local, link, poll_now, ready,
+        server_capacities, server_configuration, tls_clock,
     },
 };
 
@@ -83,7 +83,7 @@ impl ConnectionChoices for WaitClientChoices {
 }
 
 impl V1Choices for WaitClientChoices {
-    type Side = v1::Client<ClientEngine, common::TestTokenSink, ContinueOnRetry>;
+    type Side = v1::Client<ClientConfiguration, common::TestTokenSink, ContinueOnRetry>;
     type Host = Self;
 }
 
@@ -285,7 +285,7 @@ pub(super) fn setup_wait_pair(
     let sakuya_test_support::driving::SharedStart {
         connection: client,
         driver: mut client_driver,
-    } = sakuya_test_support::driving::share(started, client_engine(&clock, 1), |driver| {
+    } = sakuya_test_support::driving::share(started, client_configuration(&clock, 1), |driver| {
         Rc::new(RefCell::new(driver))
     });
     let client_outer = Outer::new();
@@ -341,7 +341,7 @@ pub(super) fn setup_wait_pair(
     let sakuya_test_support::driving::SharedStart {
         connection: server,
         driver: server_driver,
-    } = sakuya_test_support::driving::share(started, server_engine(&clock), |driver| {
+    } = sakuya_test_support::driving::share(started, server_configuration(&clock), |driver| {
         Rc::new(RefCell::new(driver))
     });
     let server_outer = Outer::new();

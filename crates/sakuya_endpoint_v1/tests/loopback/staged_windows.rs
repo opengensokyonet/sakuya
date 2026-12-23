@@ -1,9 +1,11 @@
 //! Start both real UDP connections with only the Initial window. The
-//! external readers grant the later levels when installing their keys.
+//! handshakes grant the later levels when installing their keys.
 
-use std::task::{Context, Poll, Waker};
-
-use kasen_handshake::engine::CryptoLevel::{self, Handshake, Initial, OneRtt};
+use kasen_handshake::{
+    client as tls_client,
+    engine::CryptoLevel::{self, Handshake, Initial, OneRtt},
+    server as tls_server,
+};
 use sakuya_connection::{
     shared::SharedConnectionDriver,
     v1::{
@@ -15,14 +17,17 @@ use sakuya_connection::{
         handshake::transport::ServerEarlyLayer,
     },
 };
-use sakuya_connection_handshake::quic;
+use sakuya_connection_handshake::connection_io::{HandshakeIo, SharedHandshakeIo};
 
-use super::*;
+use super::{
+    handshake_function::{assert_short, mistake, spawn_beside_transport},
+    *,
+};
 
 fn staged_client(
     starts: ClientStarts,
 ) -> Configured<ClientConfig<ClientChoices, Parts, ClientTokens, ContinueOnRetry>, ClientStarts> {
-    let initial = InitialWindow::client_message_requirement(&starts.limits());
+    let initial = InitialWindow::client_message_requirement(&MessageLimits::default());
     Configured::new(
         starts,
         ClientConfig::new_initial(
@@ -54,23 +59,6 @@ fn opened_client(
     )
 }
 
-// Drive the supplied flow, including its ticket work, alongside the transport.
-// The usual spawn_connection! constructs a flow for already-open windows.
-macro_rules! run_with_windows {
-    ($driver:expr, $flow:expr) => {{
-        let connection = Rc::new(RefCell::new($driver));
-        let driver = SharedConnectionDriver::new(connection.clone());
-        let handle = ConnectionHandle::new(connection);
-        let reader = handle.clone();
-        let mut flow = $flow;
-        let task = tokio::task::spawn_local(async move {
-            let (_, result) = futures_util::future::join(driver, flow.run_shared(&reader)).await;
-            result.unwrap();
-        });
-        (handle, task)
-    }};
-}
-
 #[test]
 fn initial_only_connections_complete_the_handshake_and_receive_a_ticket() {
     complete_after(Short::Nothing);
@@ -96,41 +84,31 @@ fn a_server_can_raise_the_handshake_window_its_connection_opened() {
     complete_after(Short::ServerOpenHandshake);
 }
 
-/// What is smaller at first than the engine needs or its flow is given, and
+/// What is smaller at first than the handshake needs or is given, and
 /// is then corrected on the same connection.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Short {
     Nothing,
-    /// The later windows the client's flow is given, each in turn.
+    /// The later windows the client's handshake is given, each in turn.
     ClientGrants,
     /// The later windows the client's connection opens as it is made.
     ClientOpenWindows,
     /// The server's Initial window.
     ServerInitial,
     /// The Handshake window the server's connection opens as it is made. The
-    /// flow is given more, as for an engine that asks for a certificate.
+    /// handshake is given more, as for one that asks for a certificate.
     ServerOpenHandshake,
 }
 
-/// QUIC's minimum, which is less than an engine needs.
+/// QUIC's minimum, which is less than a handshake needs.
 const MINIMUM: usize = 4096;
-
-fn assert_short<E>(
-    result: Poll<Result<(), quic::HandshakeRunError<E>>>,
-    expected: CryptoCapacityError,
-) {
-    let Poll::Ready(Err(quic::HandshakeRunError::Capacity { source })) = result else {
-        panic!("expected a local window error for {:?}", expected.level);
-    };
-    assert_eq!(source, expected);
-}
 
 /// Complete a handshake that starts with `short`, and receive a ticket.
 fn complete_after(short: Short) {
     run(async {
         let starts = ServerStarts::new(false);
-        let server_need = InitialWindow::server_message_requirement(&starts.limits());
-        // The configuration holds to QUIC's minimum, not to the engine's.
+        let server_need = InitialWindow::server_message_requirement(&MessageLimits::default());
+        // The configuration holds to QUIC's minimum, not to the handshake's.
         let server_initial = if short == Short::ServerInitial {
             server_need - 1
         } else {
@@ -177,7 +155,7 @@ fn complete_after(short: Short) {
         let starts = ClientStarts::new(&Arc::default());
         let mut stored = starts.tickets.stored.subscribe();
         let settings = if short == Short::ClientOpenWindows {
-            let initial = InitialWindow::client_message_requirement(&starts.limits());
+            let initial = InitialWindow::client_message_requirement(&MessageLimits::default());
             opened_client(
                 starts,
                 ClientCryptoReceiveCapacities {
@@ -197,10 +175,8 @@ fn complete_after(short: Short) {
         };
         assert_eq!(client_windows.window_state(Handshake), later);
         assert_eq!(client_windows.window_state(OneRtt), later);
-        let engine = settings
-            .handshake()
-            .start(&ServerTarget::from_host_name("example.com").unwrap());
-        let limits = settings.handshake().limits();
+        let mut configuration = client_tls!(settings);
+        let limits = configuration.settings.limits;
         let need = ClientCryptoReceiveCapacities {
             initial: settings.initial_capacity(),
             handshake: HandshakeWindow::client_message_requirement(&limits),
@@ -218,30 +194,24 @@ fn complete_after(short: Short) {
                 settings.config,
                 ServerTarget::from_host_name("example.com").unwrap(),
             );
-        let mut started = outgoing.start().unwrap();
-        let initial = client_windows.initial_window();
+        let started = outgoing.start().unwrap();
+        let connection = Rc::new(RefCell::new(started.driver));
         let handshake = HandshakeWindow::check(need.handshake, need.handshake).unwrap();
         let tickets = OneRttWindow::check(need.one_rtt, need.one_rtt).unwrap();
-        let mut client_flow = if short == Short::ClientOpenWindows {
-            quic::ClientHandshake::new(started.handshake, engine, limits)
-        } else {
-            quic::ClientHandshake::with_windows(
-                started.handshake,
-                engine,
-                limits,
-                initial,
-                if short == Short::ClientGrants {
-                    HandshakeWindow::check(need.handshake - 1, 0).unwrap()
-                } else {
-                    handshake
-                },
-                tickets,
-            )
-        };
+        let mut io = HandshakeIo::new(started.handshake);
+        if short != Short::ClientOpenWindows {
+            io.set_one_rtt_window(tickets);
+            io.set_handshake_window(if short == Short::ClientGrants {
+                HandshakeWindow::check(need.handshake - 1, 0).unwrap()
+            } else {
+                handshake
+            });
+        }
+        let mut io = SharedHandshakeIo::new(io, ConnectionHandle::new(Rc::clone(&connection)));
         if matches!(short, Short::ClientGrants | Short::ClientOpenWindows) {
-            let mut cx = Context::from_waker(Waker::noop());
+            let mut returned = mistake(tls_client::handshake(io, configuration));
             assert_short(
-                client_flow.poll(&mut started.driver, &mut cx),
+                returned.source,
                 CryptoCapacityError {
                     level: Handshake,
                     capacity: match later {
@@ -251,67 +221,54 @@ fn complete_after(short: Short) {
                     minimum: need.handshake,
                 },
             );
-            let short = OneRttWindow::check(need.one_rtt - 1, 0).unwrap();
-            client_flow.set_windows(initial, handshake, short).unwrap();
+            let windows = returned.io.io_mut();
+            windows.set_handshake_window(handshake);
+            windows.set_one_rtt_window(OneRttWindow::check(need.one_rtt - 1, 0).unwrap());
+            let mut returned = mistake(tls_client::handshake(returned.io, returned.config));
             assert_short(
-                client_flow.poll(&mut started.driver, &mut cx),
+                returned.source,
                 CryptoCapacityError {
                     level: OneRtt,
                     capacity: need.one_rtt - 1,
                     minimum: need.one_rtt,
                 },
             );
-            client_flow
-                .set_windows(initial, handshake, tickets)
-                .unwrap();
-            assert!(client_flow.poll(&mut started.driver, &mut cx).is_pending());
-            assert!(matches!(
-                client_flow.set_windows(initial, handshake, short),
-                Err(quic::HandshakeAlreadyStartedError)
-            ));
+            returned.io.io_mut().set_one_rtt_window(tickets);
+            (io, configuration) = (returned.io, returned.config);
         }
-        let (client_conn, client_task) = run_with_windows!(started.driver, client_flow);
+        let (client_conn, client_task) =
+            spawn_beside_transport!(connection, tls_client::handshake(io, configuration));
 
-        let mut started = ready(&mut server.attempts)
+        let started = ready(&mut server.attempts)
             .await
             .start::<Server>(server.connection.clone())
             .unwrap();
-        let initial = server_windows.initial_window();
+        let connection = Rc::new(RefCell::new(started.driver));
+        let mut io = HandshakeIo::new(started.handshake);
         let handshake = if short == Short::ServerOpenHandshake {
-            HandshakeWindow::check(2 * MINIMUM, 0).unwrap()
+            2 * MINIMUM
         } else {
-            HandshakeWindow::check(MINIMUM, 0).unwrap()
+            MINIMUM
         };
-        let starts = server.connection.handshake();
-        let mut server_flow = quic::ServerHandshake::with_windows(
-            started.handshake,
-            starts.start(),
-            starts.limits(),
-            initial,
-            handshake,
-            ServerEarlyLayer::Enable,
-        );
+        io.set_handshake_window(HandshakeWindow::check(handshake, 0).unwrap());
+        let mut io = SharedHandshakeIo::new(io, ConnectionHandle::new(Rc::clone(&connection)));
+        let mut configuration = server_tls!(server.connection);
         if short == Short::ServerInitial {
-            let mut cx = Context::from_waker(Waker::noop());
+            let returned = mistake(tls_server::handshake(io, configuration));
             assert_short(
-                server_flow.poll(&mut started.driver, &mut cx),
+                returned.source,
                 CryptoCapacityError {
                     level: Initial,
                     capacity: server_need - 1,
                     minimum: server_need,
                 },
             );
+            (io, configuration) = (returned.io, returned.config);
             let initial = InitialWindow::check(server_need, server_need).unwrap();
-            server_flow
-                .set_windows(initial, handshake, ServerEarlyLayer::Enable)
-                .unwrap();
-            assert!(server_flow.poll(&mut started.driver, &mut cx).is_pending());
-            assert!(matches!(
-                server_flow.set_windows(initial, handshake, ServerEarlyLayer::Enable),
-                Err(quic::HandshakeAlreadyStartedError)
-            ));
+            assert_eq!(io.ensure_initial_window(initial), Ok(true));
         }
-        let (server_conn, server_task) = run_with_windows!(started.driver, server_flow);
+        let (server_conn, server_task) =
+            spawn_beside_transport!(connection, tls_server::handshake(io, configuration));
 
         within("client handshake", client_conn.handshake_completed())
             .await
@@ -351,25 +308,26 @@ fn an_open_later_window_that_is_too_small_can_be_raised() {
 
 /// A window is only raised: a grant smaller than the open one is no error.
 #[test]
-fn an_open_later_window_is_kept_when_the_flow_is_given_a_smaller_one() {
+fn an_open_later_window_is_kept_when_the_handshake_is_given_a_smaller_one() {
     first_flight(Handshake, ShortWindow::GrantBelowOpen);
     first_flight(OneRtt, ShortWindow::GrantBelowOpen);
 }
 
-/// Where the window is that holds QUIC's minimum but not what the engine
+/// Where the window is that holds QUIC's minimum but not what the handshake
 /// reads.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ShortWindow {
     /// The connection opened it as it was made.
     Open,
-    /// The flow is given it for a level that is not open.
+    /// The handshake is given it for a level that is not open.
     Grant,
-    /// The flow is given it for a level the connection opened with enough.
+    /// The handshake is given it for a level the connection opened with enough.
     GrantBelowOpen,
 }
 
 /// Start a client with a window for `level` that is short as `short` says.
-/// Unless the connection has enough, the flow fails until it is given more.
+/// Unless the connection has enough, the handshake comes back until it is given
+/// more.
 /// Then it sends the first flight. The peer is a plain socket, so it shows
 /// whatever the client sends.
 fn first_flight(level: CryptoLevel, short: ShortWindow) {
@@ -377,7 +335,7 @@ fn first_flight(level: CryptoLevel, short: ShortWindow) {
 
     run(async move {
         let starts = ClientStarts::new(&Arc::default());
-        let limits = starts.limits();
+        let limits = MessageLimits::default();
         let need = ClientCryptoReceiveCapacities {
             initial: InitialWindow::client_message_requirement(&limits),
             handshake: HandshakeWindow::client_message_requirement(&limits),
@@ -396,8 +354,7 @@ fn first_flight(level: CryptoLevel, short: ShortWindow) {
             ShortWindow::GrantBelowOpen => opened_client(starts, need),
         };
         let target = ServerTarget::from_host_name("example.com").unwrap();
-        let engine = settings.handshake().start(&target);
-        let initial = settings.checked_crypto_receive().initial_window();
+        let mut configuration = settings.handshake().start(&target);
 
         let peer = tokio::net::UdpSocket::bind((Ipv4Addr::LOCALHOST, 0))
             .await
@@ -407,7 +364,7 @@ fn first_flight(level: CryptoLevel, short: ShortWindow) {
             .add_connect_only_binding(bind(), BindingDeclarations::default())
             .unwrap();
         let binding_task = tokio::task::spawn_local(driver);
-        let mut started = within(
+        let started = within(
             "take the client link",
             binding.connect_link(peer.local_addr().unwrap()),
         )
@@ -417,24 +374,19 @@ fn first_flight(level: CryptoLevel, short: ShortWindow) {
         .start()
         .unwrap();
 
-        let mut flow: quic::ClientHandshake<ClientComposition, _> = match short {
-            ShortWindow::Open => quic::ClientHandshake::new(started.handshake, engine, limits),
-            ShortWindow::Grant | ShortWindow::GrantBelowOpen => {
-                quic::ClientHandshake::with_windows(
-                    started.handshake,
-                    engine,
-                    limits,
-                    initial,
-                    HandshakeWindow::check(windows.handshake, 0).unwrap(),
-                    OneRttWindow::check(windows.one_rtt, 0).unwrap(),
-                )
-            }
-        };
-        let mut cx = Context::from_waker(Waker::noop());
+        let connection = Rc::new(RefCell::new(started.driver));
+        let mut io = HandshakeIo::new(started.handshake);
+        if short != ShortWindow::Open {
+            io.set_handshake_window(HandshakeWindow::check(windows.handshake, 0).unwrap());
+            io.set_one_rtt_window(OneRttWindow::check(windows.one_rtt, 0).unwrap());
+        }
+        let mut io = SharedHandshakeIo::new(io, ConnectionHandle::new(Rc::clone(&connection)));
+        let mut transport = SharedConnectionDriver::new(connection);
         let mut packet = [0; 2048];
         if short != ShortWindow::GrantBelowOpen {
+            let returned = mistake(tls_client::handshake(io, configuration));
             assert_short(
-                flow.poll(&mut started.driver, &mut cx),
+                returned.source,
                 CryptoCapacityError {
                     level,
                     capacity: MINIMUM,
@@ -443,25 +395,29 @@ fn first_flight(level: CryptoLevel, short: ShortWindow) {
             );
             // Nothing was written, so there is nothing to send.
             let received = pin!(peer.recv_from(&mut packet));
-            let sent = select(&mut started.driver, received);
+            let sent = select(&mut transport, received);
             let quiet = tokio::time::timeout(Duration::from_millis(200), sent).await;
             assert!(quiet.is_err(), "the client sent something or stopped");
-            flow.set_windows(
-                initial,
+            (io, configuration) = (returned.io, returned.config);
+            let windows = io.io_mut();
+            windows.set_handshake_window(
                 HandshakeWindow::check(need.handshake, need.handshake).unwrap(),
-                OneRttWindow::check(need.one_rtt, need.one_rtt).unwrap(),
-            )
-            .unwrap();
+            );
+            windows.set_one_rtt_window(OneRttWindow::check(need.one_rtt, need.one_rtt).unwrap());
         }
-        assert!(flow.poll(&mut started.driver, &mut cx).is_pending());
-        let received = pin!(peer.recv_from(&mut packet));
-        let sent = select(&mut started.driver, received);
-        let Either::Right((received, _)) = within("the first flight", sent).await else {
-            panic!("the client stopped before it sent its first flight");
-        };
-        received.unwrap();
+        let handshake = tls_client::handshake(io, configuration);
+        {
+            // The connection goes with the block, so that the endpoint can stop.
+            let running = pin!(futures_util::future::join(transport, handshake));
+            let received = pin!(peer.recv_from(&mut packet));
+            let Either::Right((received, _)) =
+                within("the first flight", select(running, received)).await
+            else {
+                panic!("the client stopped before it sent its first flight");
+            };
+            received.unwrap();
+        }
 
-        drop((flow, started.driver));
         client.close();
         within("client binding", binding_task).await.unwrap();
     });
@@ -480,7 +436,6 @@ fn defer_waits_for_establishment_unless_the_server_accepts_early_data() {
             aead_tokens(),
             16 << 20,
         ));
-        let windows = server.connection.checked_crypto_receive();
         let starts = ClientStarts::new(&Arc::default());
         let mut stored = starts.tickets.stored.subscribe();
         let settings = resuming_client_config(starts);
@@ -498,10 +453,9 @@ fn defer_waits_for_establishment_unless_the_server_accepts_early_data() {
                 settings.clone(),
                 ServerTarget::from_host_name("example.com").unwrap(),
             );
-            let shared =
-                share_with_limits(outgoing.start().unwrap(), client_tls!(settings), |driver| {
-                    Rc::new(RefCell::new(driver))
-                });
+            let shared = share(outgoing.start().unwrap(), client_tls!(settings), |driver| {
+                Rc::new(RefCell::new(driver))
+            });
             let client_conn = ConnectionHandle::new(shared.connection);
 
             // Pause the client after its first flight. It cannot return a
@@ -513,16 +467,14 @@ fn defer_waits_for_establishment_unless_the_server_accepts_early_data() {
                 panic!("the client stopped before its first flight arrived");
             };
             let started = input.start::<Server>(server.connection.clone()).unwrap();
-            let starts = server.connection.handshake();
-            let flow = quic::ServerHandshake::with_windows(
-                started.handshake,
-                starts.start(),
-                starts.limits(),
-                windows.initial_window(),
-                HandshakeWindow::check(windows.capacity(Handshake).unwrap(), 0).unwrap(),
-                ServerEarlyLayer::Defer,
+            let connection = Rc::new(RefCell::new(started.driver));
+            let mut io = HandshakeIo::new(started.handshake);
+            io.set_server_early_layer(ServerEarlyLayer::Defer);
+            let io = SharedHandshakeIo::new(io, ConnectionHandle::new(Rc::clone(&connection)));
+            let (server_conn, server_task) = spawn_beside_transport!(
+                connection,
+                tls_server::handshake(io, server_tls!(server.connection))
             );
-            let (server_conn, server_task) = run_with_windows!(started.driver, flow);
             let early = within("early decision before Finished", server_conn.early())
                 .await
                 .unwrap();

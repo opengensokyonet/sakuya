@@ -10,34 +10,98 @@ use core::{
     sync::atomic::{AtomicUsize, Ordering},
     task::{Context, Poll, Waker},
 };
+use std::hash::RandomState;
+
 use kasen_handshake::{
-    client::engine::{
-        ClientHandshakeSteps, ClientTransport, EarlyDataOffered, EarlyDataOutcome,
-        EncryptedExtensionsRead, ServerFinishedRead, ServerHelloRead, ServerIdentity,
+    client::{
+        engine::{
+            ClientHandshake, ClientHandshakeSteps, ClientTransport, EarlyDataOffered,
+            EarlyDataOutcome, EncryptedExtensionsRead, ServerFinishedRead, ServerHelloRead,
+            ServerIdentity,
+        },
+        identity::NoClientCertificate,
+        offering::PreferenceOffering,
     },
     engine::{CryptoInput, CryptoLevel, CryptoOutput, ResumptionScope},
     extension::OpaqueData,
     message::{MessageLimits, new_session_ticket::TicketLifetime},
     schedule::OneRttSendTrafficSecret,
     server::{
+        choice::PreferenceTable,
         engine::{
-            Negotiated, ReadFirstClientHello, ServerHandshakeCompleted, ServerHandshakeSteps,
-            ServerHelloWritten, ServerTransport,
+            Negotiated, ReadFirstClientHello, ServerHandshake, ServerHandshakeCompleted,
+            ServerHandshakeSteps, ServerHelloWritten, ServerTransport,
         },
-        targets::SelectedTarget,
+        identity::CertifiedKey,
+        layers::PassThroughLayers,
+        peer::NoCertificateRequest,
+        targets::{SelectedTarget, SniTargets},
         ticket::TicketState,
     },
 };
 use nitori_call::{LentCall, Receiver, ReceiverFamily};
 use nitori_crypto::AeadAlgorithm;
+use nitori_crypto_aws_lc::{AwsLcBackend, Ed25519SigningKey};
 use nitori_io::{Read, ReadSegment, Write, WriteSegment};
 use sakuya_connection::v1::crypto::{
     CryptoReceiveCapacities, CryptoReceiver, FragmentedCryptoReceiveBuffer,
 };
-use sakuya_test_support::tls::{self, ClientEngine, ServerEngine};
+use sakuya_test_support::tls::{self, ClientConfiguration, ServerConfiguration};
 use sakuya_var_int::VarInt;
 
 use super::{client, server};
+
+// What the stepped operations run, made from the configurations of the tests.
+type ClientEngine = ClientHandshake<
+    AwsLcBackend,
+    PreferenceOffering<tls::TlsSynchronization, RandomState>,
+    tls::ClientTickets,
+    tls::Verifier,
+    NoClientCertificate,
+    tls::TlsClock,
+    (),
+>;
+type ServerEngine<K = Ed25519SigningKey> = ServerHandshake<
+    AwsLcBackend,
+    PreferenceTable,
+    tls::ServerTickets,
+    PassThroughLayers,
+    SniTargets<&'static str>,
+    CertifiedKey<K>,
+    NoCertificateRequest,
+    tls::TlsClock,
+    (),
+>;
+
+fn client_engine(ClientConfiguration(configuration): ClientConfiguration) -> ClientEngine {
+    ClientHandshake::new(
+        configuration.backend,
+        configuration.offering,
+        configuration.tickets,
+        configuration.verifier,
+        configuration.identity,
+        configuration.clock,
+        (),
+        configuration.target,
+        configuration.application_protocols,
+        configuration.settings,
+    )
+}
+
+fn server_engine(ServerConfiguration(configuration): ServerConfiguration) -> ServerEngine {
+    ServerHandshake::new(
+        configuration.backend,
+        configuration.choice,
+        configuration.tickets,
+        configuration.layers,
+        configuration.targets,
+        configuration.identity,
+        configuration.peer,
+        configuration.clock,
+        (),
+        configuration.settings,
+    )
+}
 
 #[derive(Debug, Eq, PartialEq)]
 enum Event {
@@ -416,8 +480,8 @@ enum Tickets {
 }
 
 fn exchange(
-    client_engine: ClientEngine,
-    server_engine: ServerEngine,
+    client_configuration: ClientConfiguration,
+    server_configuration: ServerConfiguration,
     hello: ClientHello,
     early: EarlyDataOutcome,
     tickets: Tickets,
@@ -430,7 +494,7 @@ fn exchange(
     let resumed = early != EarlyDataOutcome::NotOffered;
     server.accept_early = early == EarlyDataOutcome::Accepted;
     let mut client_work = pin!(LentCall::<Side, _>::new(client::Handshake::new(
-        client_engine,
+        client_engine(client_configuration),
     )));
     assert!(poll!(client_work, client).is_pending());
     assert_eq!(
@@ -452,7 +516,7 @@ fn exchange(
         })
     };
     let mut server_work = pin!(LentCall::<Side, _>::new(server::Handshake::new(
-        server_engine,
+        server_engine(server_configuration),
         first,
         limits,
     )));
@@ -597,8 +661,8 @@ fn one_ticket(clock: &tls::TlsClock, capacity: usize) -> tls::ServerTickets {
 fn a_full_ticket_table_does_not_fail_the_completed_handshake() {
     let clock = tls::tls_clock();
     exchange(
-        tls::client_engine(&clock, 1),
-        tls::server_engine_with_tickets(&clock, one_ticket(&clock, 0)),
+        tls::client_configuration(&clock, 1),
+        tls::server_configuration_with_tickets(&clock, one_ticket(&clock, 0)),
         ClientHello::ReadDuringHandshake,
         EarlyDataOutcome::NotOffered,
         Tickets::TableFull,
@@ -619,8 +683,8 @@ fn the_client_keeps_reading_tickets_and_can_resume_with_or_without_early_data() 
             (ClientHello::AlreadyRead, early),
         ] {
             exchange(
-                tls::client_engine_with_tickets(&clock, 1, client.clone()),
-                tls::server_engine_with_tickets(&clock, server.clone()),
+                tls::client_configuration_with_tickets(&clock, 1, client.clone()),
+                tls::server_configuration_with_tickets(&clock, server.clone()),
                 hello,
                 expected,
                 Tickets::Issued,
@@ -629,40 +693,19 @@ fn the_client_keeps_reading_tickets_and_can_resume_with_or_without_early_data() 
     }
 }
 
-fn require_second_hello(clock: &tls::TlsClock, tickets: tls::ServerTickets) -> ServerEngine {
-    use kasen_handshake::{
-        cipher_suite::CipherSuite,
-        server::{
-            choice::{GroupPreference, PreferenceTable},
-            engine::ServerHandshakeSettings,
-            identity::CertifiedKey,
-            layers::PassThroughLayers,
-            peer::NoCertificateRequest,
-            targets::SniTargets,
-        },
-    };
+fn require_second_hello(clock: &tls::TlsClock, tickets: tls::ServerTickets) -> ServerConfiguration {
+    use kasen_handshake::{cipher_suite::CipherSuite, server::choice::GroupPreference};
     use nitori_crypto::NamedGroup;
 
     // The test client offers just X25519 in the first flight. Asking for
     // its other supported group makes it write a second ClientHello.
-    let mut targets = SniTargets::new();
-    targets.insert("example.com", "web", vec![tls::h3()]);
-    ServerEngine::new(
-        Default::default(),
-        PreferenceTable::new(
-            vec![CipherSuite::TLS_AES_128_GCM_SHA256],
-            vec![NamedGroup::SECP256R1],
-            GroupPreference::KeyShareFirst,
-        ),
-        tickets,
-        PassThroughLayers,
-        targets,
-        CertifiedKey::new(vec![Bytes::from(tls::pki::leaf())], tls::pki::key(2)).unwrap(),
-        NoCertificateRequest,
-        clock.clone(),
-        (),
-        ServerHandshakeSettings::default(),
-    )
+    let mut configuration = tls::server_configuration_with_tickets(clock, tickets);
+    configuration.choice = PreferenceTable::new(
+        vec![CipherSuite::TLS_AES_128_GCM_SHA256],
+        vec![NamedGroup::SECP256R1],
+        GroupPreference::KeyShareFirst,
+    );
+    configuration
 }
 
 #[test]
@@ -672,7 +715,7 @@ fn hello_retry_request_stops_early_sending_once_before_the_next_client_hello() {
     let server = tls::server_tickets(&clock);
     for outcome in [EarlyDataOutcome::NotOffered, EarlyDataOutcome::Rejected] {
         exchange(
-            tls::client_engine_with_tickets(&clock, 1, client.clone()),
+            tls::client_configuration_with_tickets(&clock, 1, client.clone()),
             require_second_hello(&clock, server.clone()),
             ClientHello::RequestAnother,
             outcome,
@@ -696,12 +739,12 @@ fn authentication_failure_reaches_the_caller_without_completing_either_side() {
         Side::new(CryptoReceiveCapacities::server(limits, false, 20_000, 4096).unwrap());
     // The server certificate is signed by root 1. This client trusts only root 3.
     let mut client_work = pin!(LentCall::<Side, _>::new(client::Handshake::new(
-        tls::client_engine(&clock, 3),
+        client_engine(tls::client_configuration(&clock, 3)),
     )));
     assert!(poll!(client_work, client).is_pending());
     client.deliver(&mut server);
     let mut server_work = pin!(LentCall::<Side, _>::new(server::Handshake::new(
-        tls::server_engine(&clock),
+        server_engine(tls::server_configuration(&clock)),
         None,
         limits,
     )));

@@ -64,7 +64,7 @@ use sakuya_wire_v1::{
 handshake_args!();
 choices!(
     pub ClientChoices,
-    v1::Client<ClientEngine, common::TestTokenSink, ContinueOnRetry>,
+    v1::Client<ClientConfiguration, common::TestTokenSink, ContinueOnRetry>,
     common::events::RecordingEvents,
     common::ending::IntentEndingSendStrategy<I>,
     LockedStreamSetFamily
@@ -154,7 +154,7 @@ fn a_stream_intent_ended_by_a_role_change_is_published_again() {
     let sakuya_test_support::driving::SharedStart {
         connection: shared,
         driver: mut client,
-    } = sakuya_test_support::driving::share(started, client_engine(&clock, 1), |driver| {
+    } = sakuya_test_support::driving::share(started, client_configuration(&clock, 1), |driver| {
         Rc::new(RefCell::new(driver))
     });
     let client_outer = Outer::new();
@@ -186,7 +186,7 @@ fn a_stream_intent_ended_by_a_role_change_is_published_again() {
             SoleLogicalPath,
             TestLink(server_link.clone()),
         ),
-        server_engine(&clock),
+        server_configuration(&clock),
     );
     let server_outer = Outer::new();
     let deadline = ms(100);

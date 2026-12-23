@@ -41,7 +41,7 @@ use sakuya_wire::parts::List;
 use sakuya_wire_v1::{role::Role, transport_parameters::TransportParameters};
 use std::task::Poll;
 
-choices!(pub OwnedServerChoices, v1::Server<ServerEngine, common::TestNewTokenIssuer>, DatagramEventSink);
+choices!(pub OwnedServerChoices, v1::Server<ServerConfiguration, common::TestNewTokenIssuer>, DatagramEventSink);
 sakuya_connection_defaults::extension_choices!(impl for OwnedServerChoices {});
 
 macro_rules! empty_server_args {
@@ -79,7 +79,8 @@ fn preread_server_args(
         first_local(&CLIENT_CID, 0xc1),
     );
     let started = new_client(client_args, datagram_args(), TestLink(link()));
-    let mut client = sakuya_test_support::driving::Direct::new(started, client_engine(&clock, 1));
+    let mut client =
+        sakuya_test_support::driving::Direct::new(started, client_configuration(&clock, 1));
     assert!(Outer::new().poll(&mut client).is_pending());
     let sent = common::take_sent();
     assert!(!sent.is_empty(), "the client sends its first flight");

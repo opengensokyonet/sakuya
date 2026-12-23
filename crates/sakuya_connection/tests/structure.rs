@@ -17,7 +17,6 @@ use std::{cell::RefCell, rc::Rc, task::Poll};
 use bytes::Bytes;
 use common::{Outer, TestClock, TestLink, TestLinkId, TestReceiver, advance_to, events, ms};
 use fixtures::*;
-use kasen_handshake::message::MessageLimits;
 use nitori_driver::{
     driver::OperateError,
     need::{Ref, Requests},
@@ -39,8 +38,10 @@ use sakuya_connection::{
         retry::ContinueOnRetry,
     },
 };
-use sakuya_test_support::connection_driver::{
-    ClientChoices, ClientDriver, ServerChoices, ServerDriver, ended,
+use sakuya_connection_handshake::connection_io::{HandshakeIo, SharedHandshakeIo};
+use sakuya_test_support::{
+    connection_driver::{ClientChoices, ClientDriver, ServerChoices, ServerDriver, ended},
+    driving::TestHandshake as _,
 };
 
 type Parts = sakuya_wire::parts::List![v1::Part];
@@ -86,7 +87,7 @@ fn server() -> sakuya_test_support::driving::Direct<ServerDriver> {
             &routing,
             link(),
         ),
-        server_engine(&tls_clock()),
+        server_configuration(&tls_clock()),
     )
 }
 
@@ -125,7 +126,6 @@ fn connected_server() -> (SharedServer, Outer, TestLinkId) {
     let server_link = link();
     let (client_routing, client_receiver) = Routing::new(&[cid(&CLIENT_CID)]);
     let (server_routing, server_receiver) = Routing::new(&[cid(&CLIENT_DCID), cid(&SERVER_CID)]);
-    let limits = MessageLimits::default();
 
     let (client_start, client_args) = args::<ClientChoices, Parts>(
         ClientOnlyStart::new(Bytes::new(), common::TestTokenSink, ContinueOnRetry),
@@ -145,7 +145,7 @@ fn connected_server() -> (SharedServer, Outer, TestLinkId) {
             SoleLogicalPath,
             TestLink(client_link.clone()),
         ),
-        client_engine(&clock, 1),
+        client_configuration(&clock, 1),
     );
     let client_outer = Outer::new();
     assert!(client_outer.poll(&mut client).is_pending());
@@ -165,14 +165,13 @@ fn connected_server() -> (SharedServer, Outer, TestLinkId) {
     let deadline = ms(100);
     // The caller takes over the original driver after authentication.
     // Dropping a temporary SharedConnectionDriver here would end its tree.
-    let mut tls = sakuya_connection_handshake::quic::ServerHandshake::<ServerDriver, _>::new(
-        server.handshake,
-        server_engine(&clock),
-        limits,
-    );
+    let handshake = HandshakeIo::new(server.handshake);
     let server = Rc::new(RefCell::new(server.driver));
     let tls_handle = sakuya_connection::v1::application_handles::connection::ConnectionHandle::new(
         server.clone(),
+    );
+    let mut tls = Some(
+        server_configuration(&clock).run_shared(SharedHandshakeIo::new(handshake, tls_handle)),
     );
     let handle = v1::application_handles::connection::ConnectionHandle::new(Rc::clone(&server));
     let mut established = std::pin::pin!(handle.established());
@@ -184,12 +183,9 @@ fn connected_server() -> (SharedServer, Outer, TestLinkId) {
             server_routing.deliver(datagram, &server_link);
         }
         assert!(server_outer.poll(&mut *server.borrow_mut()).is_pending());
-        if !tls.is_complete() {
-            if let Poll::Ready(result) = tls.poll_shared(
-                &tls_handle,
-                &mut std::task::Context::from_waker(server_outer.waker()),
-            ) {
-                result.expect("server handshake");
+        if let Some(function) = &mut tls {
+            if server_outer.poll(function).is_ready() {
+                tls = None;
             }
             assert!(server_outer.poll(&mut *server.borrow_mut()).is_pending());
         }

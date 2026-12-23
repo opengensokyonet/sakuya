@@ -76,14 +76,14 @@ use client::{ClientChoices, ClientDriver, Parts};
 use common::{Outer, TestClock, TestLink, TestReceiver, advance_to, ms};
 use extension_args::extension_args;
 use fixtures::{
-    CLIENT_CID, CLIENT_DCID, ClientEngine, Routing, SERVER_CID, ServerEngine, TlsSynchronization,
-    args, arrived, cid, client_engine, first_local, link, poll_now, ready, server_capacities,
-    server_engine, tls_clock,
+    CLIENT_CID, CLIENT_DCID, ClientConfiguration, Routing, SERVER_CID, ServerConfiguration,
+    TlsSynchronization, args, arrived, cid, client_configuration, first_local, link, poll_now,
+    ready, server_capacities, server_configuration, tls_clock,
 };
 
 choices!(
     pub ServerChoices,
-    v1::Server<ServerEngine, common::TestNewTokenIssuer>,
+    v1::Server<ServerConfiguration, common::TestNewTokenIssuer>,
     common::events::RecordingEvents
 );
 impl ResetStreamAtChoices for ServerChoices {}
@@ -204,7 +204,7 @@ fn constructs_server_before_receiving_a_first_flight() {
         TestLink(server_link.clone()),
     );
     let mut server =
-        sakuya_test_support::driving::Direct::new(started, server_engine(&tls_clock()));
+        sakuya_test_support::driving::Direct::new(started, server_configuration(&tls_clock()));
     assert_eq!(
         server.operate(&initial_recovery::<ServerChoices>(&server_link), |_| ()),
         Ok(Some(()))
@@ -218,20 +218,20 @@ fn run_announcing(
     clock: &Arc<ManualClock<TlsSynchronization>>,
     done: impl FnMut(&Run) -> bool,
 ) {
-    run_with_engines(
-        (server_engine(clock), server_announces),
-        (client_engine(clock, 1), client_announces),
+    run_with_configurations(
+        (server_configuration(clock), server_announces),
+        (client_configuration(clock, 1), client_announces),
         |_| (),
         done,
     );
 }
 
-/// As [`run_announcing`], each side with its TLS engine and whether it
+/// As [`run_announcing`], each side with its TLS configuration and whether it
 /// announces `reset_stream_at`; `before_server` uses the client's handle
 /// after its ClientHello, before the server exists.
-fn run_with_engines(
-    (server_engine, server_announces): (ServerEngine, bool),
-    (client_engine, client_announces): (ClientEngine, bool),
+fn run_with_configurations(
+    (server_configuration, server_announces): (ServerConfiguration, bool),
+    (client_configuration, client_announces): (ClientConfiguration, bool),
     before_server: impl FnOnce(&ClientHandle),
     mut done: impl FnMut(&Run) -> bool,
 ) {
@@ -249,7 +249,7 @@ fn run_with_engines(
     let SharedStart {
         connection: client,
         driver: mut client_driver,
-    } = driving::share(client_start, client_engine, |driver| {
+    } = driving::share(client_start, client_configuration, |driver| {
         Rc::new(RefCell::new(driver))
     });
     assert_eq!(
@@ -286,7 +286,7 @@ fn run_with_engines(
     let SharedStart {
         connection: server,
         driver: mut server_driver,
-    } = driving::share(server_start, server_engine, |driver| {
+    } = driving::share(server_start, server_configuration, |driver| {
         Rc::new(RefCell::new(driver))
     });
     assert_eq!(
@@ -531,7 +531,7 @@ mod locked_client {
 
     choices!(
         pub LockedClientChoices,
-        v1::Client<fixtures::ClientEngine, common::TestTokenSink, ContinueOnRetry>,
+        v1::Client<fixtures::ClientConfiguration, common::TestTokenSink, ContinueOnRetry>,
         common::events::RecordingEvents,
         common::ending::IntentEndingSendStrategy<I>,
         LockedStreamSetFamily
@@ -589,7 +589,7 @@ macro_rules! writers_agree_on_the_layer_end {
         let SharedStart {
             connection: client,
             driver: mut client_driver,
-        } = driving::share(client_start, client_engine(&clock, 1), |driver| {
+        } = driving::share(client_start, client_configuration(&clock, 1), |driver| {
             Rc::new(RefCell::new(driver))
         });
         let client_outer = Outer::new();
@@ -614,10 +614,11 @@ macro_rules! writers_agree_on_the_layer_end {
             SoleLogicalPath,
             TestLink(server_link.clone()),
         );
-        let mut server_driver = driving::share(server_start, server_engine(&clock), |driver| {
-            Rc::new(RefCell::new(driver))
-        })
-        .driver;
+        let mut server_driver =
+            driving::share(server_start, server_configuration(&clock), |driver| {
+                Rc::new(RefCell::new(driver))
+            })
+            .driver;
         let client_handle = ConnectionHandle::new(Rc::clone(&client));
         let server_outer = Outer::new();
 

@@ -99,8 +99,8 @@ fn with_shared_server(after_handshake: impl FnOnce(Shared<ServerConnection>, &Te
     let clock = tls_clock();
     let mut drivers = native_drivers(
         ServerFirstFlight::Read,
-        client_engine(&clock, 1),
-        server_engine(&clock),
+        client_configuration(&clock, 1),
+        server_configuration(&clock),
         None,
     );
     drivers.run_handshake();

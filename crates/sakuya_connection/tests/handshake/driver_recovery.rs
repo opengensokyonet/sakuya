@@ -41,7 +41,7 @@ use sakuya_v1_test_server::Protocol as ProtocolParts;
 
 use super::{
     CLIENT_DCID, Outer, Routing, SERVER_CID, ServerChoices, TestClock, TestLink, TestReceiver,
-    advance_to, args, cid, common, first_local, link, ms, server_capacities, server_engine,
+    advance_to, args, cid, common, first_local, link, ms, server_capacities, server_configuration,
     tls_clock,
 };
 use common::TestLinkId;

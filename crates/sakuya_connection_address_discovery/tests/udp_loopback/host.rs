@@ -14,18 +14,16 @@ use bytes::Bytes;
 use kasen_handshake::{
     cipher_suite::CipherSuite,
     client::{
-        ServerTarget,
-        engine::{ClientHandshake, ClientHandshakeSettings},
-        identity::NoClientCertificate,
-        offering::PreferenceOffering,
-        ticket::TakeOnceTicketMap,
+        ServerTarget, engine::ClientHandshakeSettings, handshake::ClientHandshakeConfiguration,
+        identity::NoClientCertificate, offering::PreferenceOffering, ticket::TakeOnceTicketMap,
     },
     clock::SystemClock,
     extension::alpn::{ProtocolName, ProtocolNameList},
-    message::{MessageLimits, new_session_ticket::TicketLifetime},
+    message::new_session_ticket::TicketLifetime,
     server::{
         choice::{GroupPreference, PreferenceTable},
-        engine::{ServerHandshake, ServerHandshakeSettings},
+        engine::ServerHandshakeSettings,
+        handshake::ServerHandshakeConfiguration,
         identity::CertifiedKey,
         layers::PassThroughLayers,
         peer::NoCertificateRequest,
@@ -131,7 +129,7 @@ impl v1::close::ApplicationClose for AppClose {
 /// What the tests choose of version 1: their application error, and the
 /// default of everything else; the endpoint fixes the rest.
 pub(super) struct Mine;
-sakuya_test_support::engine_handshake_types!(Mine, server ServerEngine, client ClientEngine);
+sakuya_test_support::handshake_types!(Mine, server ServerConfiguration, client ClientConfiguration);
 
 impl<T: v1::state_choices::StateMakerChoices> v1::common_choices::CommonHostChoices<T> for Mine {
     type ApplicationError = AppClose;
@@ -164,7 +162,7 @@ pub(super) type Client =
 /// The family the TLS stores keep their shared state in.
 pub(super) type TlsSynchronization = MutexSynchronization;
 
-pub(super) type ServerEngine = ServerHandshake<
+pub(super) type ServerConfiguration = ServerHandshakeConfiguration<
     AwsLcBackend,
     PreferenceTable,
     ZeroRttOnceTicketTable<
@@ -180,9 +178,11 @@ pub(super) type ServerEngine = ServerHandshake<
     NoCertificateRequest,
     SystemClock,
     (),
+    (),
+    (),
 >;
 
-pub(super) type ClientEngine = ClientHandshake<
+pub(super) type ClientConfiguration = ClientHandshakeConfiguration<
     AwsLcBackend,
     PreferenceOffering<TlsSynchronization, RandomState>,
     Arc<TakeOnceTicketMap<SystemClock, TlsSynchronization, RandomState>>,
@@ -190,30 +190,31 @@ pub(super) type ClientEngine = ClientHandshake<
     NoClientCertificate,
     SystemClock,
     (),
+    (),
 >;
 
 fn h3() -> ProtocolName<Bytes> {
     ProtocolName::new(Bytes::from_static(b"h3")).unwrap()
 }
 
-/// Makes each server connection's engine afresh.
+/// Makes each server connection's handshake configuration afresh.
 #[derive(Clone)]
 pub(super) struct ServerStarts;
 
 impl ServerHandshakeConfig for ServerStarts {
-    type Start = ServerEngine;
+    type Start = ServerConfiguration;
 
-    fn start(&self) -> ServerEngine {
+    fn start(&self) -> ServerConfiguration {
         let mut targets = SniTargets::new();
         targets.insert("example.com", "web", vec![h3()]);
-        ServerHandshake::new(
-            AwsLcBackend,
-            PreferenceTable::new(
+        ServerHandshakeConfiguration {
+            backend: AwsLcBackend,
+            choice: PreferenceTable::new(
                 vec![CipherSuite::TLS_AES_128_GCM_SHA256],
                 vec![NamedGroup::X25519],
                 GroupPreference::KeyShareFirst,
             ),
-            ZeroRttOnceTicketTable::new(
+            tickets: ZeroRttOnceTicketTable::new(
                 AwsLcBackend,
                 SystemClock,
                 2,
@@ -221,26 +222,25 @@ impl ServerHandshakeConfig for ServerStarts {
                 false,
                 16,
             ),
-            PassThroughLayers,
+            layers: PassThroughLayers,
             targets,
-            CertifiedKey::new(
+            identity: CertifiedKey::new(
                 vec![Bytes::from(pki::leaf(2, 1, "example.com"))],
                 pki::key(2),
             )
             .unwrap(),
-            NoCertificateRequest,
-            SystemClock,
-            (),
-            ServerHandshakeSettings::default(),
-        )
-    }
-
-    fn limits(&self) -> MessageLimits {
-        ServerHandshakeSettings::default().limits
+            peer: NoCertificateRequest,
+            clock: SystemClock,
+            key_log: (),
+            ticket_issue_failures: (),
+            protocol_configuration: (),
+            settings: ServerHandshakeSettings::default(),
+        }
     }
 }
 
-/// Makes each client connection's engine, which trusts the test root.
+/// Makes each client connection's handshake configuration, which trusts the
+/// test root.
 #[derive(Clone)]
 pub(super) struct ClientStarts {
     tickets: Arc<TakeOnceTicketMap<SystemClock, TlsSynchronization, RandomState>>,
@@ -248,31 +248,28 @@ pub(super) struct ClientStarts {
 
 impl ClientHandshakeConfig for ClientStarts {
     type ServerName = ServerTarget;
-    type Start = ClientEngine;
+    type Start = ClientConfiguration;
 
-    fn start(&self, server_name: &ServerTarget) -> ClientEngine {
+    fn start(&self, server_name: &ServerTarget) -> ClientConfiguration {
         let roots = AnchorStore::from_certificates([pki::root(1).as_slice()]).unwrap();
-        ClientHandshake::new(
-            AwsLcBackend,
-            PreferenceOffering::new(
+        ClientHandshakeConfiguration {
+            backend: AwsLcBackend,
+            offering: PreferenceOffering::new(
                 vec![CipherSuite::TLS_AES_128_GCM_SHA256],
                 vec![NamedGroup::X25519],
                 vec![NamedGroup::X25519],
             )
             .unwrap(),
-            Arc::clone(&self.tickets),
-            test_roots_verifier(AwsLcBackend, roots, SystemClock),
-            NoClientCertificate,
-            SystemClock,
-            (),
-            server_name.clone(),
-            Some(ProtocolNameList::new(vec![h3()]).unwrap()),
-            ClientHandshakeSettings::default(),
-        )
-    }
-
-    fn limits(&self) -> MessageLimits {
-        ClientHandshakeSettings::default().limits
+            tickets: Arc::clone(&self.tickets),
+            verifier: test_roots_verifier(AwsLcBackend, roots, SystemClock),
+            identity: NoClientCertificate,
+            clock: SystemClock,
+            key_log: (),
+            target: server_name.clone(),
+            application_protocols: Some(ProtocolNameList::new(vec![h3()]).unwrap()),
+            protocol_configuration: (),
+            settings: ClientHandshakeSettings::default(),
+        }
     }
 }
 

@@ -6,7 +6,6 @@
 
 use std::{
     cell::RefCell,
-    error::Error,
     future::Future,
     ops::{Deref, DerefMut},
     pin::Pin,
@@ -14,186 +13,45 @@ use std::{
     task::{Context, Poll},
 };
 
-use kasen_handshake::{
-    client::engine::ClientHandshakeSteps, message::MessageLimits, schedule::Exporter,
-    server::engine::ServerHandshakeSteps,
-};
 use sakuya_connection::{
-    connection_driver::{ConnectionComposition, ConnectionDriver},
-    error::ConnectionErrorOf,
+    connection_driver::ConnectionDriver,
     shared::{SharedConnection, SharedConnectionDriver},
     v1::{
-        ServerSide, Side,
         application_handles::connection::ConnectionHandle,
-        common_choices::{
-            Client, ClientHandshakeTypes, CommonSide, Server, ServerHandshakeTypes, V1Choices,
-        },
-        handshake::{
-            Handshake, HandshakeConnection, Started,
-            transport::{ClientTransport, ServerTransport},
-        },
+        handshake::{HandshakeConnection, Started},
     },
 };
-use sakuya_connection_handshake::quic::{ClientHandshake, HandshakeRunError, ServerHandshake};
+use sakuya_connection_handshake::connection_io::{HandshakeIo, SharedHandshakeIo};
 
 mod configured;
+mod functions;
 pub use configured::{ClientHandshakeConfig, Configured, ServerHandshakeConfig};
-
-type Role<C> = <<C as ConnectionComposition>::Choices as V1Choices>::Side;
-type Local<C> = Rc<RefCell<ConnectionDriver<C>>>;
-type Failure<C> = HandshakeRunError<ConnectionErrorOf<<C as ConnectionComposition>::Protocol>>;
-
-/// What a test runs a connection's handshake with: the engine, and the
-/// limits it reads messages within.
-pub struct HandshakeStart<E> {
-    engine: E,
-    limits: MessageLimits,
-}
-
-impl<E> HandshakeStart<E> {
-    /// `engine` within `limits`.
-    pub fn new(engine: E, limits: MessageLimits) -> Self {
-        Self { engine, limits }
-    }
-}
-
-/// The engine within the default limits.
-impl<E> From<E> for HandshakeStart<E> {
-    fn from(engine: E) -> Self {
-        Self::new(engine, MessageLimits::default())
-    }
-}
-
-/// The type a side takes its handshake's types from. Most test
-/// compositions name the engine itself there, so it is the engine a test
-/// runs unless it says otherwise.
-pub trait DeclaredHandshake {
-    /// The type.
-    type Handshake;
-}
-
-impl<H, Tk, Rp> DeclaredHandshake for Client<H, Tk, Rp> {
-    type Handshake = H;
-}
-
-impl<H, Ti> DeclaredHandshake for Server<H, Ti> {
-    type Handshake = H;
-}
-
-type Declared<C> = <Role<C> as DeclaredHandshake>::Handshake;
-
-/// Select the real kasen flow, with the engine `E`, for a test
-/// composition's side. The side's handshake types are those of the engine.
-pub trait HandshakeRole<C: HandshakeConnection, E> {
-    /// The movable handshake and its ticket work. The direct driver
-    /// never constructs the shared wrapper.
-    type Flow<S: SharedConnection<Composition = C> + 'static>;
-
-    /// Take responsibility for this connection's handshake.
-    fn start<S: SharedConnection<Composition = C> + 'static>(
-        handshake: Handshake<C>,
-        start: HandshakeStart<E>,
-    ) -> Self::Flow<S>;
-
-    /// Borrow the driver for the current poll only.
-    fn poll(
-        flow: &mut Self::Flow<Local<C>>,
-        driver: &mut ConnectionDriver<C>,
-        cx: &mut Context<'_>,
-    ) -> Poll<Result<(), Failure<C>>>;
-
-    /// Borrow the shared connection for each QUIC operation separately.
-    fn poll_shared<S: SharedConnection<Composition = C> + 'static>(
-        flow: &mut Self::Flow<S>,
-        handle: &ConnectionHandle<S>,
-        cx: &mut Context<'_>,
-    ) -> Poll<Result<(), Failure<C>>>;
-}
-
-macro_rules! run {
-    ($flow:ident) => {
-        type Flow<S: SharedConnection<Composition = C> + 'static> = $flow<C, E, S>;
-
-        fn start<S: SharedConnection<Composition = C> + 'static>(
-            handshake: Handshake<C>,
-            start: HandshakeStart<E>,
-        ) -> Self::Flow<S> {
-            $flow::new(handshake, start.engine, start.limits)
-        }
-
-        fn poll(
-            flow: &mut Self::Flow<Local<C>>,
-            driver: &mut ConnectionDriver<C>,
-            cx: &mut Context<'_>,
-        ) -> Poll<Result<(), Failure<C>>> {
-            flow.poll(driver, cx)
-        }
-
-        fn poll_shared<S: SharedConnection<Composition = C> + 'static>(
-            flow: &mut Self::Flow<S>,
-            handle: &ConnectionHandle<S>,
-            cx: &mut Context<'_>,
-        ) -> Poll<Result<(), Failure<C>>> {
-            flow.poll_shared(handle, cx)
-        }
-    };
-}
-
-impl<C, E, H, Tk, Rp> HandshakeRole<C, E> for Client<H, Tk, Rp>
-where
-    C: HandshakeConnection<Choices: V1Choices<Side = Self>>,
-    Self: Side + CommonSide<AlertError = E::AlertError>,
-    H: ClientHandshakeTypes,
-    E: ClientHandshakeSteps + 'static,
-    for<'a, 'v> C::Interaction<'a, 'v>: ClientTransport<Exporter = Exporter<E::Crypto>>,
-{
-    run!(ClientHandshake);
-}
-
-impl<C, E, H, Ti> HandshakeRole<C, E> for Server<H, Ti>
-where
-    C: HandshakeConnection<Choices: V1Choices<Side = Self>>,
-    Self: ServerSide + CommonSide<AlertError = E::AlertError>,
-    H: ServerHandshakeTypes,
-    E: ServerHandshakeSteps + 'static,
-    for<'a, 'v> C::Interaction<'a, 'v>:
-        ServerTransport<Target = E::Target, Exporter = Exporter<E::Crypto>>,
-{
-    run!(ServerHandshake);
-}
+pub use functions::{DirectFunction, SharedFunction, TestHandshake};
 
 // The first transport poll starts the path and delivers pending input.
 // A handshake poll can now write CRYPTO, change keys or request closure.
 // Give the transport one more turn to service those wakes (in particular,
 // send the first ClientHello). Both polls use the caller's real waker.
 // Never loop to consume another application message or wait for TLS.
-fn advance<D, H, E>(
+fn advance<D, H>(
     driver: &mut D,
     work: &mut Option<H>,
     cx: &mut Context<'_>,
-    poll: impl FnOnce(&mut H, &mut D, &mut Context<'_>) -> Poll<Result<(), HandshakeRunError<E>>>,
+    poll: impl FnOnce(&mut H, &mut D, &mut Context<'_>) -> Poll<()>,
 ) -> Poll<D::Output>
 where
     D: Future + Unpin,
-    HandshakeRunError<E>: Error,
 {
     let first = Pin::new(&mut *driver).poll(cx);
     if first.is_ready() {
         *work = None;
         return first;
     }
-    let Some(flow) = work.as_mut() else {
+    let Some(function) = work.as_mut() else {
         return Poll::Pending;
     };
-    match poll(flow, driver, cx) {
-        Poll::Pending => {}
-        Poll::Ready(Ok(()) | Err(HandshakeRunError::Reported)) => *work = None,
-        Poll::Ready(Err(error)) => {
-            panic!(
-                "cannot run the test handshake: {}",
-                snafu::Report::from_error(error)
-            );
-        }
+    if poll(function, driver, cx).is_ready() {
+        *work = None;
     }
     let result = Pin::new(driver).poll(cx);
     if result.is_ready() {
@@ -205,54 +63,38 @@ where
 /// A connection and its handshake driven together, with direct access
 /// to the original transport between polls.
 #[must_use = "poll this driver to run the connection and its handshake"]
-pub struct Direct<C: HandshakeConnection, E = Declared<C>>
-where
-    Role<C>: HandshakeRole<C, E>,
-{
+pub struct Direct<C: HandshakeConnection> {
     driver: ConnectionDriver<C>,
-    work: Option<<Role<C> as HandshakeRole<C, E>>::Flow<Local<C>>>,
+    work: Option<DirectFunction<C>>,
 }
 
-impl<C: HandshakeConnection, E> Direct<C, E>
-where
-    Role<C>: HandshakeRole<C, E>,
-{
-    /// Start both parts of a native connection in this test task, with an
-    /// engine within the default limits.
-    pub fn new(started: Started<C>, engine: E) -> Self {
-        Self::with_limits(started, engine.into())
-    }
-
-    /// As [`new`](Self::new), with the limits the engine reads within.
-    pub fn with_limits(started: Started<C>, start: HandshakeStart<E>) -> Self {
+impl<C: HandshakeConnection> Direct<C> {
+    /// Start both parts of a native connection in this test task.
+    pub fn new(started: Started<C>, configuration: impl TestHandshake<C>) -> Self {
         Self {
             driver: started.driver,
-            work: Some(<Role<C> as HandshakeRole<C, E>>::start::<Local<C>>(
-                started.handshake,
-                start,
-            )),
+            work: Some(configuration.run_direct(HandshakeIo::new(started.handshake))),
         }
     }
 
     /// Switch a running direct test to local handles without restarting
     /// the handshake or losing pending ticket processing.
-    pub fn into_shared(self) -> SharedStart<Rc<RefCell<ConnectionDriver<C>>>, E> {
+    ///
+    /// The handshake still borrows the driver for each poll.
+    pub fn into_shared(self) -> SharedStart<Rc<RefCell<ConnectionDriver<C>>>> {
         let connection = Rc::new(RefCell::new(self.driver));
-        let driver = Shared {
-            driver: SharedConnectionDriver::new(connection.clone()),
-            work: self.work.map(|flow| SharedWork {
-                handle: ConnectionHandle::new(connection.clone()),
-                flow,
-            }),
-        };
-        SharedStart { connection, driver }
+        SharedStart {
+            driver: Shared {
+                driver: SharedConnectionDriver::new(connection.clone()),
+                connection: connection.clone(),
+                work: self.work.map(SharedWork::Lent),
+            },
+            connection,
+        }
     }
 }
 
-impl<C: HandshakeConnection, E> Deref for Direct<C, E>
-where
-    Role<C>: HandshakeRole<C, E>,
-{
+impl<C: HandshakeConnection> Deref for Direct<C> {
     type Target = ConnectionDriver<C>;
 
     fn deref(&self) -> &Self::Target {
@@ -260,23 +102,16 @@ where
     }
 }
 
-impl<C: HandshakeConnection, E> DerefMut for Direct<C, E>
-where
-    Role<C>: HandshakeRole<C, E>,
-{
+impl<C: HandshakeConnection> DerefMut for Direct<C> {
     fn deref_mut(&mut self) -> &mut Self::Target {
         &mut self.driver
     }
 }
 
 // The handshake owns the pins for its active calls.
-impl<C: HandshakeConnection, E> Unpin for Direct<C, E> where Role<C>: HandshakeRole<C, E> {}
+impl<C: HandshakeConnection> Unpin for Direct<C> {}
 
-impl<C: HandshakeConnection, E> Future for Direct<C, E>
-where
-    Role<C>: HandshakeRole<C, E>,
-    Failure<C>: Error,
-{
+impl<C: HandshakeConnection> Future for Direct<C> {
     type Output = <ConnectionDriver<C> as Future>::Output;
 
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
@@ -285,108 +120,79 @@ where
             &mut this.driver,
             &mut this.work,
             cx,
-            <Role<C> as HandshakeRole<C, E>>::poll,
+            |function, driver, cx| function(driver, cx),
         )
     }
 }
 
-type Composition<S> = <S as SharedConnection>::Composition;
-type SharedRole<S> = Role<Composition<S>>;
-
-struct SharedWork<S: SharedConnection<Composition: HandshakeConnection> + 'static, E>
-where
-    SharedRole<S>: HandshakeRole<Composition<S>, E>,
-{
-    handle: ConnectionHandle<S>,
-    flow: <SharedRole<S> as HandshakeRole<Composition<S>, E>>::Flow<S>,
+enum SharedWork<S: SharedConnection> {
+    /// Has the shared connection, and borrows it for each operation.
+    Shared(SharedFunction),
+    /// Began with the driver, and borrows it for each poll.
+    Lent(DirectFunction<S::Composition>),
 }
 
 /// A shared transport driver and the external handshake that operates
-/// through a matching handle. No borrow spans a call into the TLS engine.
+/// through a matching handle. No borrow spans a wait of the handshake.
 #[must_use = "poll this driver to run the connection and its handshake"]
-pub struct Shared<
-    S: SharedConnection<Composition: HandshakeConnection> + 'static,
-    E = Declared<Composition<S>>,
-> where
-    SharedRole<S>: HandshakeRole<Composition<S>, E>,
-{
+pub struct Shared<S: SharedConnection> {
     driver: SharedConnectionDriver<S>,
-    work: Option<SharedWork<S, E>>,
+    connection: S,
+    work: Option<SharedWork<S>>,
 }
 
 // As in Direct, no field is pinned structurally.
-impl<S: SharedConnection<Composition: HandshakeConnection> + 'static, E> Unpin for Shared<S, E> where
-    SharedRole<S>: HandshakeRole<Composition<S>, E>
-{
-}
+impl<S: SharedConnection> Unpin for Shared<S> {}
 
-impl<S: SharedConnection<Composition: HandshakeConnection> + 'static, E> Future for Shared<S, E>
-where
-    SharedRole<S>: HandshakeRole<Composition<S>, E>,
-    Failure<Composition<S>>: Error,
-{
+impl<S: SharedConnection> Future for Shared<S> {
     type Output = <SharedConnectionDriver<S> as Future>::Output;
 
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         let this = self.get_mut();
-        advance(&mut this.driver, &mut this.work, cx, |work, _, cx| {
-            <SharedRole<S> as HandshakeRole<Composition<S>, E>>::poll_shared(
-                &mut work.flow,
-                &work.handle,
-                cx,
-            )
-        })
+        let connection = &this.connection;
+        advance(
+            &mut this.driver,
+            &mut this.work,
+            cx,
+            |work, _, cx| match work {
+                SharedWork::Shared(function) => function.as_mut().poll(cx),
+                SharedWork::Lent(function) => connection.with(|driver| function(driver, cx)),
+            },
+        )
     }
 }
 
 /// The wrapper for creating application handles and the future to run.
 #[must_use = "run the driver alongside the application"]
-pub struct SharedStart<
-    S: SharedConnection<Composition: HandshakeConnection> + 'static,
-    E = Declared<Composition<S>>,
-> where
-    SharedRole<S>: HandshakeRole<Composition<S>, E>,
-{
+pub struct SharedStart<S: SharedConnection> {
     /// The original wrapper, also used by the driver and the handshake.
     pub connection: S,
     /// The task to spawn or poll.
-    pub driver: Shared<S, E>,
+    pub driver: Shared<S>,
 }
 
 /// Wrap the transport once, for example with `Rc<RefCell<_>>` or
-/// `Arc<Mutex<_>>`. The handshake runs outside that wrapper, with an engine
-/// within the default limits.
-pub fn share<C, S, E>(
+/// `Arc<Mutex<_>>`. The handshake runs outside that wrapper.
+pub fn share<C, S>(
     started: Started<C>,
-    engine: E,
+    configuration: impl TestHandshake<C>,
     wrap: impl FnOnce(ConnectionDriver<C>) -> S,
-) -> SharedStart<S, E>
+) -> SharedStart<S>
 where
     C: HandshakeConnection,
     S: SharedConnection<Composition = C> + 'static,
-    Role<C>: HandshakeRole<C, E>,
-{
-    share_with_limits(started, engine.into(), wrap)
-}
-
-/// As [`share`], with the limits the engine reads within.
-pub fn share_with_limits<C, S, E>(
-    started: Started<C>,
-    start: HandshakeStart<E>,
-    wrap: impl FnOnce(ConnectionDriver<C>) -> S,
-) -> SharedStart<S, E>
-where
-    C: HandshakeConnection,
-    S: SharedConnection<Composition = C> + 'static,
-    Role<C>: HandshakeRole<C, E>,
 {
     let connection = wrap(started.driver);
-    let driver = Shared {
-        driver: SharedConnectionDriver::new(connection.clone()),
-        work: Some(SharedWork {
-            handle: ConnectionHandle::new(connection.clone()),
-            flow: <Role<C> as HandshakeRole<C, E>>::start::<S>(started.handshake, start),
-        }),
-    };
-    SharedStart { connection, driver }
+    let io = SharedHandshakeIo::new(
+        HandshakeIo::new(started.handshake),
+        ConnectionHandle::new(connection.clone()),
+    );
+    SharedStart {
+        driver: Shared {
+            driver: SharedConnectionDriver::new(connection.clone()),
+            connection: connection.clone(),
+            work: Some(SharedWork::Shared(configuration.run_shared(io))),
+        },
+        connection,
+    }
 }

@@ -142,7 +142,7 @@ macro_rules! endpoint {
 }
 
 impl Pair {
-    pub(super) fn start(client_tls: ClientEngine, server_tls: ServerEngine) -> Self {
+    pub(super) fn start(client_tls: ClientConfiguration, server_tls: ServerConfiguration) -> Self {
         common::reset_links();
         common::events::reset();
         common::advance_to(ms(0));
@@ -254,7 +254,10 @@ impl Pair {
 #[test]
 fn negotiates_both_extensions_and_exchanges_datagrams_after_handshake() {
     let clock = tls_clock();
-    let mut pair = Pair::start(client_engine(&clock, 1), server_engine(&clock));
+    let mut pair = Pair::start(
+        client_configuration(&clock, 1),
+        server_configuration(&clock),
+    );
     pair.complete();
 
     pair.check_parameters_at_client();

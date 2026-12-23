@@ -31,7 +31,7 @@ use sakuya_stream_v1::connection::{AbortCause, CloseReason, LayerEnd};
 use super::{
     Parts, ServerChoices,
     common::{self, Outer},
-    fixtures::{CLIENT_CID, Routing, cid, client_engine, link, poll_now, tls_clock},
+    fixtures::{CLIENT_CID, Routing, cid, client_configuration, link, poll_now, tls_clock},
     loopback::{Options, Run, ServerRoot, ServerShared, handshake, make_client},
 };
 
@@ -98,10 +98,11 @@ fn a_dropped_wait_of_a_handshake_takes_its_waker_along() {
     common::reset_links();
     let (routing, receiver) = Routing::new(&[cid(&CLIENT_CID)]);
     let started = make_client(Bytes::new(), &routing, receiver, &link(), None);
-    let shared =
-        sakuya_test_support::driving::share(started, client_engine(&tls_clock(), 1), |driver| {
-            Rc::new(RefCell::new(driver))
-        });
+    let shared = sakuya_test_support::driving::share(
+        started,
+        client_configuration(&tls_clock(), 1),
+        |driver| Rc::new(RefCell::new(driver)),
+    );
     let handle = ConnectionHandle::new(shared.connection.clone());
 
     assert_eq!(kept_after_dropping(|| handle.early()), 0);
@@ -115,10 +116,11 @@ fn a_wait_keeps_the_waker_of_its_last_poll_only() {
     common::reset_links();
     let (routing, receiver) = Routing::new(&[cid(&CLIENT_CID)]);
     let started = make_client(Bytes::new(), &routing, receiver, &link(), None);
-    let shared =
-        sakuya_test_support::driving::share(started, client_engine(&tls_clock(), 1), |driver| {
-            Rc::new(RefCell::new(driver))
-        });
+    let shared = sakuya_test_support::driving::share(
+        started,
+        client_configuration(&tls_clock(), 1),
+        |driver| Rc::new(RefCell::new(driver)),
+    );
     let handle = ConnectionHandle::new(shared.connection.clone());
 
     let mut closed = pin!(handle.closed());
@@ -390,10 +392,11 @@ fn a_waker_of_a_dropped_tree_can_lock_the_connection() {
         clippy::arc_with_non_send_sync,
         reason = "the tests' link stays on one thread; what matters is the lock"
     )]
-    let shared =
-        sakuya_test_support::driving::share(started, client_engine(&tls_clock(), 1), |driver| {
-            Arc::new(Mutex::new(driver))
-        });
+    let shared = sakuya_test_support::driving::share(
+        started,
+        client_configuration(&tls_clock(), 1),
+        |driver| Arc::new(Mutex::new(driver)),
+    );
     let connection = shared.connection.clone();
     let mut driving = shared.driver;
     assert!(Outer::new().poll(&mut driving).is_pending());

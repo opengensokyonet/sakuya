@@ -21,7 +21,7 @@ type Owner = SharedConnectionDriver<Shared>;
 type Live = Running<Owner, SelectedStreams<ClientChoices, Parts, LockedStreamSetFamily>>;
 
 struct Network {
-    flow: Option<ClientHandshake<Client, ClientEngine>>,
+    flow: Option<DirectFunction<Client>>,
     client_outer: Outer,
     client_routing: Routing,
     client_link: TestLinkId,
@@ -53,11 +53,7 @@ fn start(clock: &TlsClock) -> (Running<Owner>, Handle, NetworkStart) {
     let shared = Rc::new(RefCell::new(started.driver));
     let handle = ConnectionHandle::new(shared.clone());
     let running = Running::new(SharedConnectionDriver::new(shared));
-    let flow = ClientHandshake::new(
-        started.handshake,
-        client_engine(clock, 1),
-        MessageLimits::default(),
-    );
+    let flow = client_configuration(clock, 1).run_direct(HandshakeIo::new(started.handshake));
     (
         running,
         handle,
@@ -70,7 +66,7 @@ fn start(clock: &TlsClock) -> (Running<Owner>, Handle, NetworkStart) {
 }
 
 struct NetworkStart {
-    flow: ClientHandshake<Client, ClientEngine>,
+    flow: DirectFunction<Client>,
     routing: Routing,
     link: TestLinkId,
 }

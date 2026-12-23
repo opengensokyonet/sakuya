@@ -46,8 +46,8 @@ fn resume(edit_ticket: impl FnOnce(&mut StoredTicket)) -> Pair {
     let client = client_tickets(&clock);
     let server = server_tickets(&clock);
     let mut original = Pair::start(
-        client_engine_with_tickets(&clock, 1, client.clone()),
-        server_engine_with_tickets(&clock, server.clone()),
+        client_configuration_with_tickets(&clock, 1, client.clone()),
+        server_configuration_with_tickets(&clock, server.clone()),
     );
     original.complete();
 
@@ -71,8 +71,8 @@ fn resume(edit_ticket: impl FnOnce(&mut StoredTicket)) -> Pair {
     drop(original);
 
     Pair::start(
-        client_engine_with_tickets(&clock, 1, client),
-        server_engine_with_tickets(&clock, server),
+        client_configuration_with_tickets(&clock, 1, client),
+        server_configuration_with_tickets(&clock, server),
     )
 }
 

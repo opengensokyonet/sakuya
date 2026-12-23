@@ -105,7 +105,7 @@ impl<I> PacketEvents<I, Parts> for OfferEvents {
 /// What the observing client's connections choose: as [`Mine`], with
 /// [`OfferEvents`].
 struct Observing;
-sakuya_test_support::engine_handshake_types!(Observing, server ServerEngine, client ClientEngine);
+sakuya_test_support::handshake_types!(Observing, server ServerConfiguration, client ClientConfiguration);
 
 impl<T: StateMakerChoices> CommonHostChoices<T> for Observing {
     type ApplicationError = AppClose;

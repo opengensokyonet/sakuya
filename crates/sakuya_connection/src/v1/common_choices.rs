@@ -15,12 +15,8 @@ use core::{fmt::Debug, marker::PhantomData};
 
 use bytes::Bytes;
 use kasen_handshake::{
-    alert::CallsForAlert,
-    client::engine::ClientHandshakeSteps,
-    engine::HandshakeError,
-    extension::alpn::ProtocolName,
-    schedule::Exporter,
-    server::{engine::ServerHandshakeSteps, targets::SelectedTarget},
+    alert::CallsForAlert, engine::HandshakeError, extension::alpn::ProtocolName,
+    server::targets::SelectedTarget,
 };
 use sakuya_link::Link;
 use sakuya_wire_v1::{role::Role, transport_parameters::TransportParameterSlots};
@@ -111,7 +107,7 @@ pub trait CommonSide: 'static {
     /// on a server together with the selected target.
     type LayerSelection: application_handles::established_layer::LayerSelection + 'static;
 
-    /// How this side's handshake engine fails with an alert: the failure
+    /// How this side's handshake fails with an alert: the failure
     /// that [`HandshakeError`] holds for it.
     type AlertError: CallsForAlert + 'static;
 }
@@ -146,7 +142,7 @@ pub type SharedEventsOf<T, L> = <EventsOf<T, L> as events::ConnectionEvents<Inst
 
 /// This endpoint's reason for closing a connection of the choices `T` and
 /// the list of parts `L`: the connection's error, the handshake's error,
-/// which holds the alert failure of the side's handshake engine, the
+/// which holds the alert failure of the side's handshake, the
 /// application's error, or why the choices' link ended.
 pub type CloseCauseOf<T, L> = LocalCloseCause<
     ConnectionErrorOf<L>,
@@ -157,8 +153,10 @@ pub type CloseCauseOf<T, L> = LocalCloseCause<
 
 /// Types a client handshake supplies to the connection, which keeps the
 /// exporter for the application and uses the alert type for the original
-/// alert failure. A kasen engine has them; an application with a handshake of
-/// its own implements this on a type that names them.
+/// alert failure. The host implements this on a type that names them: for a
+/// handshake function of kasen, [`Exporter`](kasen_handshake::schedule::Exporter)
+/// and
+/// [`SharedClientAlertError`](kasen_handshake::client::handshake::SharedClientAlertError).
 pub trait ClientHandshakeTypes {
     /// The exporter the handshake gives when it completes. The connection
     /// only keeps it and hands it to the application, so it need not come
@@ -168,14 +166,11 @@ pub trait ClientHandshakeTypes {
     type AlertError: CallsForAlert;
 }
 
-impl<E: ClientHandshakeSteps<Crypto: 'static>> ClientHandshakeTypes for E {
-    type Exporter = Exporter<<E as ClientHandshakeSteps>::Crypto>;
-    type AlertError = <E as ClientHandshakeSteps>::AlertError;
-}
-
 /// Types a server handshake supplies to the connection. The selected
 /// target is also part of the established layer's application state. As for
-/// [`ClientHandshakeTypes`], a kasen engine has them.
+/// [`ClientHandshakeTypes`], the host names them; the failure of kasen's
+/// function is
+/// [`SharedServerAlertError`](kasen_handshake::server::handshake::SharedServerAlertError).
 pub trait ServerHandshakeTypes {
     /// The exporter the handshake gives when it completes, as for
     /// [`ClientHandshakeTypes::Exporter`].
@@ -184,12 +179,6 @@ pub trait ServerHandshakeTypes {
     type AlertError: CallsForAlert;
     /// The target selected for this connection.
     type Target;
-}
-
-impl<E: ServerHandshakeSteps<Crypto: 'static>> ServerHandshakeTypes for E {
-    type Exporter = Exporter<<E as ServerHandshakeSteps>::Crypto>;
-    type AlertError = <E as ServerHandshakeSteps>::AlertError;
-    type Target = <E as ServerHandshakeSteps>::Target;
 }
 
 /// The server's side, with the types `H` of its handshake

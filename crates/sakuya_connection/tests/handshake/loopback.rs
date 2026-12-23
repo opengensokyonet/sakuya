@@ -53,8 +53,9 @@ use super::{
 };
 use common::{Outer, TestLink, TestLinkId, advance_to, ms};
 use fixtures::{
-    CLIENT_CID, CLIENT_DCID, Routing, SERVER_CID, arrived, cid, client_capacities, client_engine,
-    first_local, link, poll_now, server_capacities, server_engine, tls_clock,
+    CLIENT_CID, CLIENT_DCID, Routing, SERVER_CID, arrived, cid, client_capacities,
+    client_configuration, first_local, link, poll_now, server_capacities, server_configuration,
+    tls_clock,
 };
 
 pub(super) type ClientRoot = Connection<ClientChoices, Parts>;
@@ -267,7 +268,7 @@ pub(super) fn handshake(options: Options, mut done: impl FnMut(&Run) -> bool) ->
         driver: mut driving_client,
     } = sakuya_test_support::driving::share(
         started,
-        client_engine(&tls_clock(), options.root_seed),
+        client_configuration(&tls_clock(), options.root_seed),
         |driver| Rc::new(RefCell::new(driver)),
     );
     assert!(outer.poll(&mut driving_client).is_pending());
@@ -362,9 +363,11 @@ pub(super) fn handshake(options: Options, mut done: impl FnMut(&Run) -> bool) ->
                 let sakuya_test_support::driving::SharedStart {
                     connection: server,
                     driver,
-                } = sakuya_test_support::driving::share(started, server_engine(&clock), |driver| {
-                    Rc::new(RefCell::new(driver))
-                });
+                } = sakuya_test_support::driving::share(
+                    started,
+                    server_configuration(&clock),
+                    |driver| Rc::new(RefCell::new(driver)),
+                );
                 if let Some(preferred) = options.server_preferred_address_without_id {
                     state_preferred_address(&server, preferred);
                 }

@@ -7,8 +7,9 @@ use sakuya_connection::{
     share::SoleLogicalPath,
     v1::{driver_declarations as decl, first_flight::FirstFlightReadState, handshake::Started},
 };
+use sakuya_connection_handshake::connection_io::HandshakeIo;
 use sakuya_connection_handshake::first_flight::read_first_flight;
-use sakuya_connection_handshake::quic::ServerHandshake;
+use sakuya_test_support::driving::TestHandshake as _;
 use sakuya_v1_test_server::Protocol as ProtocolParts;
 use sakuya_wire_v1::transport_parameters::connection_id::InitialSourceConnectionId;
 
@@ -76,11 +77,7 @@ fn the_native_server_writes_its_first_hello_from_the_read_client_flight() {
         SoleLogicalPath,
         TestLink(server_link),
     );
-    let mut flow = ServerHandshake::<ServerHelloChoices, _>::new(
-        handshake,
-        server_engine(&clock),
-        MessageLimits::default(),
-    );
+    let mut flow = server_configuration(&clock).run_direct(HandshakeIo::new(handshake));
 
     let observe =
         |driver: &mut ConnectionDriver<ServerHelloChoices>| {
@@ -133,7 +130,7 @@ fn the_native_server_writes_its_first_hello_from_the_read_client_flight() {
     // queued CRYPTO before the test inspects both encryption levels.
     let task = Outer::new();
     let mut cx = std::task::Context::from_waker(task.waker());
-    assert!(flow.poll(&mut driver, &mut cx).is_pending());
+    assert!(flow(&mut driver, &mut cx).is_pending());
     assert_eq!(
         observe(&mut driver),
         (true, Some(server_id), Some(client_id), true, true, true)
@@ -141,7 +138,7 @@ fn the_native_server_writes_its_first_hello_from_the_read_client_flight() {
     type Layer = sakuya_connection::kind::Established<ServerChoices, ProtocolParts>;
     let layer = Layer::at();
     assert_eq!(driver.operate(&layer, |_| ()), Ok(Some(())));
-    assert!(flow.poll(&mut driver, &mut cx).is_pending());
+    assert!(flow(&mut driver, &mut cx).is_pending());
     driver
         .operate(
             &sakuya_connection::kind::Open::<ServerChoices, ProtocolParts>::at(),

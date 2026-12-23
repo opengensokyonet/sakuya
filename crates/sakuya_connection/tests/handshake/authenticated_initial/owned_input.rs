@@ -18,7 +18,7 @@ use super::*;
 
 choices!(
     pub ClientChoices,
-    v1::Client<ClientEngine, common::TestTokenSink, ContinueOnRetry>,
+    v1::Client<ClientConfiguration, common::TestTokenSink, ContinueOnRetry>,
     common::events::RecordingEvents,
     common::ending::IntentEndingSendStrategy<I>
 );

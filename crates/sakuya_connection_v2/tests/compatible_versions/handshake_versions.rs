@@ -276,7 +276,7 @@ fn compatible_v1_to_v2_client_handles_server_v1_initial_ack_before_v2_initial() 
         client_args,
         V1OrV2::V1,
         server_args,
-        common::client_engine_with_large_hello,
+        common::client_configuration_with_large_hello,
         |flight| {
             assert!(flight.len() > 1, "the ClientHello spans datagrams");
             vec![flight[0].clone()]

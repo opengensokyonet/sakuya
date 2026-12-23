@@ -4,7 +4,7 @@ mod common;
 mod fixtures;
 
 use common::{TestClock, TestLink, TestReceiver};
-use fixtures::{ClientEngine, ServerEngine};
+use fixtures::{ClientConfiguration, ServerConfiguration};
 use nitori_crypto_aws_lc::AwsLcBackend;
 use sakuya_connection::{
     clock::ConnectionChoices,
@@ -18,9 +18,9 @@ use sakuya_wire::parts::{Sum, list};
 include!("../../../sakuya_connection/tests/common/choices.rs");
 
 type DatagramEventSink = common::events::RecordingEvents<Sum![datagram::DatagramEvent]>;
-choices!(pub ClientChoices, v1::Client<ClientEngine, common::TestTokenSink, ContinueOnRetry>,
+choices!(pub ClientChoices, v1::Client<ClientConfiguration, common::TestTokenSink, ContinueOnRetry>,
     DatagramEventSink, ClientStrategy<I>);
-choices!(pub ServerChoices, v1::Server<ServerEngine, common::TestNewTokenIssuer>,
+choices!(pub ServerChoices, v1::Server<ServerConfiguration, common::TestNewTokenIssuer>,
     DatagramEventSink);
 
 sakuya_connection_defaults::extension_choices!(impl for ClientChoices {

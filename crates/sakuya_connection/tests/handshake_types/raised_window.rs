@@ -1,14 +1,15 @@
-//! A window the connection opened too small is raised by the flow that runs
+//! A window the connection opened too small is raised by the function that runs
 //! the handshake, and then holds what the peer sends ahead of a lost packet.
 
-use std::{
-    cell::RefCell,
-    rc::Rc,
-    task::{Context, Poll},
-};
+use std::{cell::RefCell, pin::pin, rc::Rc, task::Poll};
 
 use bytes::Bytes;
-use kasen_handshake::{engine::CryptoLevel, message::MessageLimits};
+use kasen_handshake::{
+    client::{self, handshake::ClientHandshakeConfigurationError},
+    engine::CryptoLevel,
+    handshake::RunHandshakeError,
+    message::MessageLimits,
+};
 use nitori_hetero::list;
 use sakuya_connection::{
     connection_driver::ConnectionComposition,
@@ -18,14 +19,19 @@ use sakuya_connection::{
         self,
         amplification::AddressValidation,
         application_handles::connection::ConnectionHandle,
-        crypto::{CryptoReceiveCapacities, HandshakeWindow, InitialWindow, OneRttWindow},
+        crypto::{
+            CryptoReceiveCapacities, CryptoWindowError, HandshakeWindow, InitialWindow,
+            OneRttWindow,
+        },
         first_flight::FirstFlight,
         handshake_done::ClientOnlyStart,
         new_token::ServerOnlyStart,
         retry::ContinueOnRetry,
     },
 };
-use sakuya_connection_handshake::quic::{ClientHandshake, HandshakeRunError};
+use sakuya_connection_handshake::connection_io::{
+    HandshakeIo, ReceiveWindowError, ReceiveWindowOperationError, SharedHandshakeIo,
+};
 use sakuya_test_support::{
     common::{Outer, TestClock, TestLink, advance_to, ms},
     connection_driver::{ClientChoices, ClientDriver, ServerChoices, ServerDriver},
@@ -35,9 +41,9 @@ use sakuya_test_support::{
 use crate::{
     common,
     fixtures::{
-        CLIENT_CID, CLIENT_DCID, PATH, Routing, SERVER_CID, args, arrived, cid, client_engine,
-        first_local, link, poll_now, server_capacities, server_engine_with_chain, server_tickets,
-        tls_clock,
+        CLIENT_CID, CLIENT_DCID, PATH, Routing, SERVER_CID, args, arrived, cid,
+        client_configuration, first_local, link, poll_now, server_capacities,
+        server_configuration_with_chain, server_tickets, tls_clock,
     },
 };
 
@@ -78,18 +84,30 @@ fn a_raised_handshake_window_holds_a_certificate_chain_sent_past_a_gap() {
         PATH,
         TestLink(client_link.clone()),
     );
-    let mut flow = ClientHandshake::new(started.handshake, client_engine(&clock, 1), limits);
     let shared = Rc::new(RefCell::new(started.driver));
     let handle = ConnectionHandle::new(shared.clone());
     let mut driver = SharedConnectionDriver::new(shared);
     let client_task = Outer::new();
-    let mut cx = Context::from_waker(client_task.waker());
+    let io = SharedHandshakeIo::new(HandshakeIo::new(started.handshake), handle.clone());
     assert!(client_task.poll(&mut driver).is_pending());
 
-    let Poll::Ready(Err(HandshakeRunError::Capacity { source })) =
-        flow.poll_shared(&handle, &mut cx)
+    let Poll::Ready(Err(RunHandshakeError::Configuration {
+        source: mut returned,
+    })) = poll_now(client::handshake(io, client_configuration(&clock, 1).0))
     else {
-        panic!("the open window holds less than the engine reads");
+        panic!("the open window holds less than the handshake reads");
+    };
+    let ClientHandshakeConfigurationError::HandshakeWindow {
+        source:
+            ReceiveWindowOperationError::Window {
+                source:
+                    ReceiveWindowError::Window {
+                        source: CryptoWindowError::Insufficient { source },
+                    },
+            },
+    } = returned.source
+    else {
+        panic!("the Handshake window is too small");
     };
     assert_eq!(
         (source.level, source.capacity),
@@ -97,15 +115,13 @@ fn a_raised_handshake_window_holds_a_certificate_chain_sent_past_a_gap() {
     );
     let handshake = HandshakeWindow::client_message_requirement(&limits);
     let tickets = OneRttWindow::client_message_requirement(&limits);
-    flow.set_windows(
-        initial,
-        HandshakeWindow::check(handshake, handshake).unwrap(),
-        OneRttWindow::check(tickets, tickets).unwrap(),
-    )
-    .unwrap();
+    let windows = returned.io.io_mut();
+    windows.set_handshake_window(HandshakeWindow::check(handshake, handshake).unwrap());
+    windows.set_one_rtt_window(OneRttWindow::check(tickets, tickets).unwrap());
+    let mut function = pin!(client::handshake(returned.io, returned.config));
     let mut poll_client = || {
         assert!(client_task.poll(&mut driver).is_pending());
-        assert!(flow.poll_shared(&handle, &mut cx).is_pending());
+        assert!(client_task.poll(&mut function).is_pending());
         assert!(client_task.poll(&mut driver).is_pending());
     };
     poll_client();
@@ -133,8 +149,8 @@ fn a_raised_handshake_window_holds_a_certificate_chain_sent_past_a_gap() {
     );
     // Sent whole within the initial congestion window, but for the gap.
     let chain = vec![Bytes::from(vec![0; 2000]); 4];
-    let engine = server_engine_with_chain(&clock, server_tickets(&clock), chain);
-    let mut server = Direct::new(started, engine);
+    let configuration = server_configuration_with_chain(&clock, server_tickets(&clock), chain);
+    let mut server = Direct::new(started, configuration);
     let server_task = Outer::new();
 
     // Lose the first datagram that holds nothing but Handshake packets: the

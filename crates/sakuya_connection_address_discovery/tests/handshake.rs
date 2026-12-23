@@ -15,7 +15,7 @@ use std::{cell::RefCell, marker::PhantomData, net::SocketAddr, rc::Rc, task::Pol
 
 use bytes::Bytes;
 use common::{TestAdmission, TestClock, TestLink, TestLinkId, TestReceiver, ms};
-use fixtures::{ClientEngine, SERVER_CID, ServerEngine, link_to, poll_now, ready};
+use fixtures::{ClientConfiguration, SERVER_CID, ServerConfiguration, link_to, poll_now, ready};
 use nitori_crypto_aws_lc::AwsLcBackend;
 use nitori_driver::{driver::ViewField, structure::KeyAddress};
 use nitori_io::calls::WriteAllHostExt as _;
@@ -47,12 +47,12 @@ use pair::{CLIENT_AT, Pair, SERVER_AT, at};
 
 choices!(
     pub ClientChoices,
-    v1::Client<ClientEngine, common::TestTokenSink, ContinueOnRetry>,
+    v1::Client<ClientConfiguration, common::TestTokenSink, ContinueOnRetry>,
     common::events::RecordingEvents
 );
 choices!(
     pub ServerChoices,
-    v1::Server<ServerEngine, common::TestNewTokenIssuer>,
+    v1::Server<ServerConfiguration, common::TestNewTokenIssuer>,
     common::events::RecordingEvents
 );
 

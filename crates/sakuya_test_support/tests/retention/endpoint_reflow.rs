@@ -22,10 +22,11 @@ use kasen_handshake::{
     cipher_suite::CipherSuite,
     clock::SystemClock,
     extension::alpn::ProtocolName,
-    message::{MessageLimits, new_session_ticket::TicketLifetime},
+    message::new_session_ticket::TicketLifetime,
     server::{
         choice::{GroupPreference, PreferenceTable},
-        engine::{ServerHandshake, ServerHandshakeSettings},
+        engine::ServerHandshakeSettings,
+        handshake::ServerHandshakeConfiguration,
         identity::CertifiedKey,
         layers::PassThroughLayers,
         peer::NoCertificateRequest,
@@ -129,7 +130,7 @@ impl v1::close::ApplicationClose for AppClose {
 }
 
 struct Mine;
-sakuya_test_support::engine_handshake_types!(Mine, server ServerEngine);
+sakuya_test_support::handshake_types!(Mine, server ServerConfiguration);
 
 impl<T: v1::state_choices::StateMakerChoices> v1::common_choices::CommonHostChoices<T> for Mine {
     type ApplicationError = AppClose;
@@ -171,7 +172,7 @@ impl ServerStarts {
     }
 }
 
-type ServerEngine = ServerHandshake<
+type ServerConfiguration = ServerHandshakeConfiguration<
     AwsLcBackend,
     PreferenceTable,
     ServerTickets,
@@ -181,42 +182,42 @@ type ServerEngine = ServerHandshake<
     NoCertificateRequest,
     SystemClock,
     (),
+    (),
+    (),
 >;
 
 impl ServerHandshakeConfig for ServerStarts {
-    type Start = ServerEngine;
+    type Start = ServerConfiguration;
 
-    fn start(&self) -> ServerEngine {
+    fn start(&self) -> ServerConfiguration {
         let mut targets = SniTargets::new();
         targets.insert(
             "example.com",
             "web",
             vec![ProtocolName::new(Bytes::from_static(b"h3")).unwrap()],
         );
-        ServerHandshake::new(
-            AwsLcBackend,
-            PreferenceTable::new(
+        ServerHandshakeConfiguration {
+            backend: AwsLcBackend,
+            choice: PreferenceTable::new(
                 vec![CipherSuite::TLS_AES_128_GCM_SHA256],
                 vec![NamedGroup::X25519],
                 GroupPreference::KeyShareFirst,
             ),
-            self.tickets.clone(),
-            PassThroughLayers,
+            tickets: self.tickets.clone(),
+            layers: PassThroughLayers,
             targets,
-            CertifiedKey::new(
+            identity: CertifiedKey::new(
                 vec![Bytes::from(pki::leaf(2, 1, "example.com"))],
                 pki::key(2),
             )
             .unwrap(),
-            NoCertificateRequest,
-            SystemClock,
-            (),
-            ServerHandshakeSettings::default(),
-        )
-    }
-
-    fn limits(&self) -> MessageLimits {
-        ServerHandshakeSettings::default().limits
+            peer: NoCertificateRequest,
+            clock: SystemClock,
+            key_log: (),
+            ticket_issue_failures: (),
+            protocol_configuration: (),
+            settings: ServerHandshakeSettings::default(),
+        }
     }
 }
 
@@ -388,13 +389,13 @@ pub async fn run_reflow_quota_zero_checks() {
         endpoint.quota_used_bytes().incoming > INITIAL_LEN
     })
     .await;
-    let engine = config.handshake().start();
+    let configuration = config.handshake().start();
     let started = within(input.initial_arrived())
         .await
         .expect("the Initial is already present")
         .start::<Server>(config.config)
         .expect("incoming connection starts");
-    let driver = sakuya_test_support::driving::Direct::new(started, engine);
+    let driver = sakuya_test_support::driving::Direct::new(started, configuration);
     let conn_task = tokio::task::spawn_local(async move {
         let _ = driver.await;
     });

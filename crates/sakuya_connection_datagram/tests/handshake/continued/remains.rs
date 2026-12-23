@@ -146,7 +146,7 @@ fn drain_shared(peer_close: bool) {
         shared
             .driver
             .with_driver(|driver| {
-                assert!(tls.poll(driver, &mut cx).is_pending());
+                assert!(tls(driver, &mut cx).is_pending());
             })
             .unwrap();
         assert!(outer.poll(&mut shared.driver).is_pending());

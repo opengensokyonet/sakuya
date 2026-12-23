@@ -125,9 +125,9 @@ fn resume(expected: EarlyDataOutcome, write_early: bool) {
     let server_store = server_tickets(&clock);
     let target = ServerTarget::from_host_name("example.com").unwrap();
     let scope = version_resumption_scope(sakuya_wire_v1::header::VERSION);
-    drop(loopback::handshake_with_engines(
-        client_engine_with_tickets(&clock, 1, client_store.clone()),
-        server_engine_with_tickets(&clock, server_store.clone()),
+    drop(loopback::handshake_with_configurations(
+        client_configuration_with_tickets(&clock, 1, client_store.clone()),
+        server_configuration_with_tickets(&clock, server_store.clone()),
         extension,
         |_| {
             let Some(ticket) = client_store.take(&target, &scope) else {
@@ -159,11 +159,9 @@ fn resume(expected: EarlyDataOutcome, write_early: bool) {
         SoleLogicalPath,
         TestLink(client_link.clone()),
     );
-    let mut tls: ClientHandshake<LateClient, _> = ClientHandshake::new(
-        started.handshake,
-        client_engine_with_tickets(&clock, 1, client_store),
-        MessageLimits::default(),
-    );
+    let mut tls: DirectFunction<LateClient> =
+        client_configuration_with_tickets(&clock, 1, client_store)
+            .run_direct(HandshakeIo::new(started.handshake));
     let shared = Rc::new(RefCell::new(started.driver));
     let observer = ConnectionHandle::new(shared.clone());
     let mut client = Running::new(SharedConnectionDriver::new(shared));
@@ -254,7 +252,7 @@ fn resume(expected: EarlyDataOutcome, write_early: bool) {
     );
     let mut server = driving::share(
         started,
-        server_engine_with_tickets(&clock, server_store),
+        server_configuration_with_tickets(&clock, server_store),
         |driver| Rc::new(RefCell::new(driver)),
     );
     let handle = ConnectionHandle::new(server.connection);

@@ -7,14 +7,7 @@ use core::{
 };
 use kasen_handshake::{
     cipher_suite::CipherSuite,
-    server::{
-        choice::{GroupPreference, PreferenceTable},
-        engine::{ServerHandshake, ServerHandshakeSettings},
-        identity::CertifiedKey,
-        layers::PassThroughLayers,
-        peer::NoCertificateRequest,
-        targets::SniTargets,
-    },
+    server::{choice::GroupPreference, engine::ServerHandshakeSettings},
 };
 use nitori_crypto::{NamedGroup, Signature, SignatureScheme, SigningKey};
 
@@ -114,7 +107,7 @@ fn the_server_returns_the_connection_before_and_during_certificate_signing() {
     );
 
     let mut client_work = pin!(LentCall::<Side, _>::new(client::Handshake::new(
-        tls::client_engine(&clock, 1),
+        client_engine(tls::client_configuration(&clock, 1)),
     )));
     assert!(poll!(client_work, client).is_pending());
     client.deliver(&mut shared.borrow_mut());

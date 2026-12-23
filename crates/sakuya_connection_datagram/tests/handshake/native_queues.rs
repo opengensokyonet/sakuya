@@ -209,7 +209,7 @@ fn the_formal_datagram_handshake_writes_its_local_limit() {
         TestLink(server_link),
     );
     let mut driver =
-        sakuya_test_support::driving::Direct::new(started, server_engine(&tls_clock()));
+        sakuya_test_support::driving::Direct::new(started, server_configuration(&tls_clock()));
     super::assert_datagram_handshake_limit!(driver, ProtocolParts, maximum);
 }
 

@@ -16,8 +16,8 @@ use smallvec::{SmallVec, smallvec};
 use crate::common::{
     CLIENT_CID, CLIENT_DCID, ClientChoices, DEADLINE_MILLIS, Endpoint, RETRY_SCID, Routing,
     SERVER_CID, ServerChoices, WirePacketKind, assert_transport_close, build_retry_packet, cid,
-    client_base_args, client_engine, inspect_datagram, link, reset_test_env, server_base_args,
-    server_engine, step_pair, test_common, tls_clock,
+    client_base_args, client_configuration, inspect_datagram, link, reset_test_env,
+    server_base_args, server_configuration, step_pair, test_common, tls_clock,
 };
 use crate::{
     BadClientHost, BadServerHost, OnlyV2ClientHost, OnlyV2Protocol, OnlyV2ServerHost,
@@ -44,7 +44,7 @@ fn retry_uses_original_version_keys_and_drops_wrong_version_tag() {
     );
     let mut client = Endpoint::new(
         client_driver,
-        client_engine(&clock),
+        client_configuration(&clock),
         client_routing,
         client_link,
     );
@@ -104,7 +104,7 @@ fn retry_uses_original_version_keys_and_drops_wrong_version_tag() {
     );
     let mut server = Endpoint::new(
         server_driver,
-        server_engine(&clock),
+        server_configuration(&clock),
         server_routing,
         server_link,
     );
@@ -236,7 +236,7 @@ fn only_v2_and_server_validate_version_information_errors() {
             );
             let mut client = Endpoint::new(
                 client_driver,
-                client_engine(&clock),
+                client_configuration(&clock),
                 client_routing,
                 client_link,
             );
@@ -258,7 +258,7 @@ fn only_v2_and_server_validate_version_information_errors() {
             );
             let mut server = Endpoint::new(
                 server_driver,
-                server_engine(&clock),
+                server_configuration(&clock),
                 server_routing,
                 server_link,
             );

@@ -13,7 +13,8 @@ use sakuya_connection::{
         keys::{HandshakeKeys, OneRttKeys},
     },
 };
-use sakuya_connection_handshake::quic;
+use sakuya_connection_handshake::connection_io::HandshakeIo;
+use sakuya_test_support::driving::TestHandshake as _;
 use sakuya_var_int::{VarIntField, VarIntWidth};
 use sakuya_wire_v1::frame::crypto::CryptoFrame;
 
@@ -21,7 +22,7 @@ use super::*;
 
 choices!(
     pub CapturedServer,
-    v1::Server<ServerEngine, common::TestNewTokenIssuer>,
+    v1::Server<ServerConfiguration, common::TestNewTokenIssuer>,
     common::events::RecordingEvents,
     sakuya_connection::send_strategy::ranked::RankedSendStrategy<I>,
     v1::streams::owned::OwnedStreamSetFamily,
@@ -250,11 +251,7 @@ fn native_client_and_server_complete_their_handshake_through_the_crypto_bridge()
             link.clone(),
         )
     });
-    let mut client_flow = quic::ClientHandshake::<ClientRun, _>::new(
-        handshake,
-        client_engine(&clock, 1),
-        MessageLimits::default(),
-    );
+    let mut client_flow = client_configuration(&clock, 1).run_direct(HandshakeIo::new(handshake));
     let (server_routing, server_receiver) = Routing::new(&[cid(&CLIENT_DCID), cid(&SERVER_CID)]);
     let server_args = args::<CapturedServer, P>(
         v1::new_token::ServerOnlyStart::new(common::TestNewTokenIssuer),
@@ -279,11 +276,7 @@ fn native_client_and_server_complete_their_handshake_through_the_crypto_bridge()
             link.clone(),
         )
     });
-    let mut server_flow = quic::ServerHandshake::<ServerRun, _>::new(
-        handshake,
-        server_engine(&clock),
-        MessageLimits::default(),
-    );
+    let mut server_flow = server_configuration(&clock).run_direct(HandshakeIo::new(handshake));
 
     learn_initial!(
         server,
@@ -300,7 +293,7 @@ fn native_client_and_server_complete_their_handshake_through_the_crypto_bridge()
     // a captured range or send HANDSHAKE_DONE ahead of our assertions.
     let mut client_cx = std::task::Context::from_waker(client_outer.waker());
     let mut server_cx = std::task::Context::from_waker(server_outer.waker());
-    assert!(client_flow.poll(&mut client, &mut client_cx).is_pending());
+    assert!(client_flow(&mut client, &mut client_cx).is_pending());
     let path = ServerPath::at(SoleLogicalPath);
     let server_link = ServerPath::below(
         SoleLogicalPath,
@@ -340,7 +333,7 @@ fn native_client_and_server_complete_their_handshake_through_the_crypto_bridge()
                 .unwrap();
         }
     }
-    assert!(server_flow.poll(&mut server, &mut server_cx).is_pending());
+    assert!(server_flow(&mut server, &mut server_cx).is_pending());
     learn_initial!(
         client,
         Client,
@@ -352,17 +345,12 @@ fn native_client_and_server_complete_their_handshake_through_the_crypto_bridge()
     );
     assert!(transfer!(server_capture, client, client_views, CapturedClient) > 0);
 
-    assert!(client_flow.poll(&mut client, &mut client_cx).is_pending());
+    assert!(client_flow(&mut client, &mut client_cx).is_pending());
     assert!(transfer!(client_capture, server, server_views, CapturedServer) > 0);
-    assert!(matches!(
-        server_flow.poll(&mut server, &mut server_cx),
-        Poll::Ready(Ok(()))
-    ));
+    assert!(server_flow(&mut server, &mut server_cx).is_ready());
     transfer!(server_capture, client, client_views, CapturedClient);
-    assert!(client_flow.poll(&mut client, &mut client_cx).is_pending());
+    assert!(client_flow(&mut client, &mut client_cx).is_pending());
 
-    assert!(client_flow.is_complete());
-    assert!(server_flow.is_complete());
     assert!(completed!(client, client_views, CapturedClient));
     assert!(completed!(server, server_views, CapturedServer));
     let client_layer = ClientLayer::at();

@@ -61,12 +61,12 @@ use sakuya_wire_v1::{
 handshake_args!();
 choices!(
     pub ClientChoices,
-    v1::Client<ClientEngine, common::TestTokenSink, ContinueOnRetry>,
+    v1::Client<ClientConfiguration, common::TestTokenSink, ContinueOnRetry>,
     common::events::RecordingEvents
 );
 choices!(
     pub ServerChoices,
-    v1::Server<ServerEngine, common::TestNewTokenIssuer>,
+    v1::Server<ServerConfiguration, common::TestNewTokenIssuer>,
     common::events::RecordingEvents
 );
 type Protocol = sakuya_wire::parts::List![v1::Part];

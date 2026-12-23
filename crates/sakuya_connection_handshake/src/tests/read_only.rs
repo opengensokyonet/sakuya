@@ -86,8 +86,8 @@ pub(super) fn preread(
 fn a_split_client_hello_read_without_level_access_completes_the_handshake() {
     let clock = tls::tls_clock();
     exchange(
-        tls::client_engine(&clock, 1),
-        tls::server_engine_with_tickets(&clock, one_ticket(&clock, 1)),
+        tls::client_configuration(&clock, 1),
+        tls::server_configuration_with_tickets(&clock, one_ticket(&clock, 1)),
         ClientHello::ReadOnly,
         EarlyDataOutcome::NotOffered,
         Tickets::Issued,

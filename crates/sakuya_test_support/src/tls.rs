@@ -1,27 +1,31 @@
 //! TLS handshakes for connection tests against `example.com`.
 //!
 //! Each call to [`tls_clock`] starts an independent timeline. To resume a
-//! session, pass the same ticket stores to [`client_engine_with_tickets`]
-//! and [`server_engine_with_tickets`] across connections.
+//! session, pass the same ticket stores to
+//! [`client_configuration_with_tickets`] and
+//! [`server_configuration_with_tickets`] across connections.
 
-use std::{hash::RandomState, sync::Arc, time::Duration};
+use std::{
+    hash::RandomState,
+    ops::{Deref, DerefMut},
+    sync::Arc,
+    time::Duration,
+};
 
 use bytes::Bytes;
 use kasen_handshake::{
     cipher_suite::CipherSuite,
     client::{
-        ServerTarget,
-        engine::{ClientHandshake, ClientHandshakeSettings},
-        identity::NoClientCertificate,
-        offering::PreferenceOffering,
-        ticket::TakeOnceTicketMap,
+        ServerTarget, engine::ClientHandshakeSettings, handshake::ClientHandshakeConfiguration,
+        identity::NoClientCertificate, offering::PreferenceOffering, ticket::TakeOnceTicketMap,
     },
     clock::ManualClock,
     extension::alpn::{ProtocolName, ProtocolNameList},
     message::new_session_ticket::TicketLifetime,
     server::{
         choice::{GroupPreference, PreferenceTable},
-        engine::{ServerHandshake, ServerHandshakeSettings},
+        engine::ServerHandshakeSettings,
+        handshake::ServerHandshakeConfiguration,
         identity::CertifiedKey,
         layers::PassThroughLayers,
         peer::NoCertificateRequest,
@@ -38,10 +42,14 @@ use nitori_crypto_aws_lc::{AwsLcBackend, Ed25519SigningKey};
 use nitori_sync::MutexSynchronization;
 use time::UtcDateTime;
 
+mod types;
+
+pub use types::{ClientTypesSource, ServerTypesSource};
+
 /// The family the TLS stores of the tests keep their shared state in.
 pub type TlsSynchronization = MutexSynchronization;
 
-/// A manually advanced clock shared by the engines and stores of one test.
+/// A manually advanced clock shared by the handshakes and stores of one test.
 pub type TlsClock = Arc<ManualClock<TlsSynchronization>>;
 
 /// The client's verifier with a test root and an expired transparency log list.
@@ -61,8 +69,14 @@ pub type ServerTickets =
 /// The client's store of tickets that can each be taken once.
 pub type ClientTickets = Arc<TakeOnceTicketMap<TlsClock, TlsSynchronization, RandomState>>;
 
-/// The test server's TLS handshake engine.
-pub type ServerEngine = ServerHandshake<
+/// What the test server runs its handshakes with.
+///
+/// It also names the types of those handshakes in the choices of a server's
+/// connections.
+pub struct ServerConfiguration(pub KasenServerConfiguration);
+
+/// The configuration of kasen in a [`ServerConfiguration`].
+pub type KasenServerConfiguration = ServerHandshakeConfiguration<
     AwsLcBackend,
     PreferenceTable,
     ServerTickets,
@@ -72,10 +86,18 @@ pub type ServerEngine = ServerHandshake<
     NoCertificateRequest,
     TlsClock,
     (),
+    (),
+    (),
 >;
 
-/// The test client's TLS handshake engine.
-pub type ClientEngine = ClientHandshake<
+/// What the test client runs its handshakes with.
+///
+/// It also names the types of those handshakes in the choices of a client's
+/// connections.
+pub struct ClientConfiguration(pub KasenClientConfiguration);
+
+/// The configuration of kasen in a [`ClientConfiguration`].
+pub type KasenClientConfiguration = ClientHandshakeConfiguration<
     AwsLcBackend,
     PreferenceOffering<TlsSynchronization, RandomState>,
     ClientTickets,
@@ -83,7 +105,39 @@ pub type ClientEngine = ClientHandshake<
     NoClientCertificate,
     TlsClock,
     (),
+    (),
 >;
+
+crate::handshake_types!(ServerConfiguration, server KasenServerConfiguration);
+crate::handshake_types!(ClientConfiguration, client KasenClientConfiguration);
+
+impl Deref for ServerConfiguration {
+    type Target = KasenServerConfiguration;
+
+    fn deref(&self) -> &KasenServerConfiguration {
+        &self.0
+    }
+}
+
+impl DerefMut for ServerConfiguration {
+    fn deref_mut(&mut self) -> &mut KasenServerConfiguration {
+        &mut self.0
+    }
+}
+
+impl Deref for ClientConfiguration {
+    type Target = KasenClientConfiguration;
+
+    fn deref(&self) -> &KasenClientConfiguration {
+        &self.0
+    }
+}
+
+impl DerefMut for ClientConfiguration {
+    fn deref_mut(&mut self) -> &mut KasenClientConfiguration {
+        &mut self.0
+    }
+}
 
 /// The server certificate and the client's trust policy for the handshake tests.
 pub mod pki {
@@ -131,13 +185,13 @@ pub fn h3() -> ProtocolName<Bytes> {
 }
 
 /// A server with a fresh ticket store.
-pub fn server_engine(clock: &TlsClock) -> ServerEngine {
-    server_engine_with_tickets(clock, server_tickets(clock))
+pub fn server_configuration(clock: &TlsClock) -> ServerConfiguration {
+    server_configuration_with_tickets(clock, server_tickets(clock))
 }
 
 /// A client with a fresh ticket store that trusts only the chosen test root.
-pub fn client_engine(clock: &TlsClock, root_seed: u8) -> ClientEngine {
-    client_engine_with_tickets(clock, root_seed, client_tickets(clock))
+pub fn client_configuration(clock: &TlsClock, root_seed: u8) -> ClientConfiguration {
+    client_configuration_with_tickets(clock, root_seed, client_tickets(clock))
 }
 
 /// A fresh server ticket store using the test clock.
@@ -153,25 +207,28 @@ pub fn server_tickets(clock: &TlsClock) -> ServerTickets {
 }
 
 /// A server using the supplied ticket store.
-pub fn server_engine_with_tickets(clock: &TlsClock, tickets: ServerTickets) -> ServerEngine {
-    server_engine_with_chain(clock, tickets, Vec::new())
+pub fn server_configuration_with_tickets(
+    clock: &TlsClock,
+    tickets: ServerTickets,
+) -> ServerConfiguration {
+    server_configuration_with_chain(clock, tickets, Vec::new())
 }
 
 /// A server using the supplied ticket store that sends `intermediates` after
 /// its certificate. The test root issued the certificate itself, so a client
 /// need not read them.
-pub fn server_engine_with_chain(
+pub fn server_configuration_with_chain(
     clock: &TlsClock,
     tickets: ServerTickets,
     intermediates: Vec<Bytes>,
-) -> ServerEngine {
+) -> ServerConfiguration {
     let mut chain = vec![Bytes::from(pki::leaf())];
     chain.extend(intermediates);
     let mut targets = SniTargets::new();
     targets.insert("example.com", "web", vec![h3()]);
-    ServerHandshake::new(
-        AwsLcBackend,
-        PreferenceTable::new(
+    ServerConfiguration(ServerHandshakeConfiguration {
+        backend: AwsLcBackend,
+        choice: PreferenceTable::new(
             vec![
                 CipherSuite::TLS_AES_128_GCM_SHA256,
                 CipherSuite::TLS_AES_256_GCM_SHA384,
@@ -180,14 +237,16 @@ pub fn server_engine_with_chain(
             GroupPreference::KeyShareFirst,
         ),
         tickets,
-        PassThroughLayers,
+        layers: PassThroughLayers,
         targets,
-        CertifiedKey::new(chain, pki::key(2)).unwrap(),
-        NoCertificateRequest,
-        Arc::clone(clock),
-        (),
-        ServerHandshakeSettings::default(),
-    )
+        identity: CertifiedKey::new(chain, pki::key(2)).unwrap(),
+        peer: NoCertificateRequest,
+        clock: Arc::clone(clock),
+        key_log: (),
+        ticket_issue_failures: (),
+        protocol_configuration: (),
+        settings: ServerHandshakeSettings::default(),
+    })
 }
 
 /// A fresh client ticket store using the test clock.
@@ -200,14 +259,14 @@ pub fn client_tickets(clock: &TlsClock) -> ClientTickets {
 }
 
 /// A client using the supplied tickets and trusting only the selected test root.
-pub fn client_engine_with_tickets(
+pub fn client_configuration_with_tickets(
     clock: &TlsClock,
     root_seed: u8,
     tickets: ClientTickets,
-) -> ClientEngine {
-    ClientHandshake::new(
-        AwsLcBackend,
-        PreferenceOffering::new(
+) -> ClientConfiguration {
+    ClientConfiguration(ClientHandshakeConfiguration {
+        backend: AwsLcBackend,
+        offering: PreferenceOffering::new(
             vec![
                 CipherSuite::TLS_AES_128_GCM_SHA256,
                 CipherSuite::TLS_AES_256_GCM_SHA384,
@@ -217,12 +276,13 @@ pub fn client_engine_with_tickets(
         )
         .unwrap(),
         tickets,
-        pki::verifier(root_seed, clock),
-        NoClientCertificate,
-        Arc::clone(clock),
-        (),
-        ServerTarget::from_host_name("example.com").unwrap(),
-        Some(ProtocolNameList::new(vec![h3()]).unwrap()),
-        ClientHandshakeSettings::default(),
-    )
+        verifier: pki::verifier(root_seed, clock),
+        identity: NoClientCertificate,
+        clock: Arc::clone(clock),
+        key_log: (),
+        protocol_configuration: (),
+        target: ServerTarget::from_host_name("example.com").unwrap(),
+        application_protocols: Some(ProtocolNameList::new(vec![h3()]).unwrap()),
+        settings: ClientHandshakeSettings::default(),
+    })
 }

@@ -11,7 +11,8 @@ use kasen_handshake::{
     cipher_suite::CipherSuite,
     client::{
         ServerTarget,
-        engine::{ClientHandshake, ClientHandshakeSettings},
+        engine::ClientHandshakeSettings,
+        handshake::ClientHandshakeConfiguration,
         identity::NoClientCertificate,
         offering::PreferenceOffering,
         ticket::{ClientTicketStore, StoredTicket, TakeOnceTicketMap},
@@ -22,8 +23,8 @@ use kasen_handshake::{
 use nitori_crypto::NamedGroup;
 use nitori_crypto_aws_lc::AwsLcBackend;
 pub use sakuya_test_support::tls::{
-    ServerEngine, ServerTickets, TlsClock, TlsSynchronization, Verifier, server_engine,
-    server_engine_with_tickets, server_tickets, tls_clock,
+    ServerConfiguration, ServerTickets, TlsClock, TlsSynchronization, Verifier,
+    server_configuration, server_configuration_with_tickets, server_tickets, tls_clock,
 };
 use sakuya_test_support::tls::{h3, pki};
 
@@ -98,7 +99,11 @@ impl ClientTicketStore for ObservedTicketStore {
 
 pub type ClientTickets = Arc<ObservedTicketStore>;
 
-pub type ClientEngine = ClientHandshake<
+/// Names the types of the client's handshakes in the choices of its connections.
+pub struct ClientHandshakes;
+sakuya_test_support::handshake_types!(ClientHandshakes, client ClientConfiguration);
+
+pub type ClientConfiguration = ClientHandshakeConfiguration<
     AwsLcBackend,
     PreferenceOffering<TlsSynchronization, RandomState>,
     ClientTickets,
@@ -106,36 +111,40 @@ pub type ClientEngine = ClientHandshake<
     NoClientCertificate,
     TlsClock,
     (),
+    (),
 >;
 
 pub fn client_tickets(clock: &TlsClock) -> ClientTickets {
     ObservedTicketStore::new(clock)
 }
 
-pub fn client_engine_with_tickets(clock: &TlsClock, tickets: ClientTickets) -> ClientEngine {
-    client_engine_with_protocols(clock, tickets, vec![h3()])
+pub fn client_configuration_with_tickets(
+    clock: &TlsClock,
+    tickets: ClientTickets,
+) -> ClientConfiguration {
+    client_configuration_with_protocols(clock, tickets, vec![h3()])
 }
 
 /// Keep h3 as the first choice and make the ClientHello span several Initials.
-pub fn client_engine_with_large_hello(clock: &TlsClock) -> ClientEngine {
+pub fn client_configuration_with_large_hello(clock: &TlsClock) -> ClientConfiguration {
     let mut protocols = vec![h3()];
     for i in 0..15u8 {
         let mut name = vec![b'x'; 200];
         name[0] = b'a' + i;
         protocols.push(ProtocolName::new(Bytes::from(name)).unwrap());
     }
-    client_engine_with_protocols(clock, client_tickets(clock), protocols)
+    client_configuration_with_protocols(clock, client_tickets(clock), protocols)
 }
 
-fn client_engine_with_protocols(
+fn client_configuration_with_protocols(
     clock: &TlsClock,
     tickets: ClientTickets,
     protocols: Vec<ProtocolName<Bytes>>,
-) -> ClientEngine {
+) -> ClientConfiguration {
     let verifier = pki::verifier(1, clock);
-    ClientHandshake::new(
-        AwsLcBackend,
-        PreferenceOffering::new(
+    ClientHandshakeConfiguration {
+        backend: AwsLcBackend,
+        offering: PreferenceOffering::new(
             vec![
                 CipherSuite::TLS_AES_128_GCM_SHA256,
                 CipherSuite::TLS_AES_256_GCM_SHA384,
@@ -146,15 +155,16 @@ fn client_engine_with_protocols(
         .unwrap(),
         tickets,
         verifier,
-        NoClientCertificate,
-        Arc::clone(clock),
-        (),
-        ServerTarget::from_host_name("example.com").unwrap(),
-        Some(ProtocolNameList::new(protocols).unwrap()),
-        ClientHandshakeSettings::default(),
-    )
+        identity: NoClientCertificate,
+        clock: Arc::clone(clock),
+        key_log: (),
+        target: ServerTarget::from_host_name("example.com").unwrap(),
+        application_protocols: Some(ProtocolNameList::new(protocols).unwrap()),
+        protocol_configuration: (),
+        settings: ClientHandshakeSettings::default(),
+    }
 }
 
-pub fn client_engine(clock: &TlsClock) -> ClientEngine {
-    client_engine_with_tickets(clock, client_tickets(clock))
+pub fn client_configuration(clock: &TlsClock) -> ClientConfiguration {
+    client_configuration_with_tickets(clock, client_tickets(clock))
 }

@@ -535,7 +535,6 @@ fn connected_kept_server() -> (SharedKeptServer, Outer, TestLinkId) {
     let server_link = link();
     let (client_routing, client_receiver) = Routing::new(&[cid(&CLIENT_CID)]);
     let (server_routing, server_receiver) = Routing::new(&[cid(&CLIENT_DCID), cid(&SERVER_CID)]);
-    let limits = MessageLimits::default();
 
     let client_args = args::<ClientChoices, KeptParts>(
         ClientOnlyStart::new(Bytes::new(), common::TestTokenSink, ContinueOnRetry),
@@ -553,7 +552,7 @@ fn connected_kept_server() -> (SharedKeptServer, Outer, TestLinkId) {
             list![0],
             TestLink(client_link.clone()),
         ),
-        client_engine(&clock, 1),
+        client_configuration(&clock, 1),
     );
     let client_outer = Outer::new();
     assert!(client_outer.poll(&mut client).is_pending());
@@ -583,14 +582,13 @@ fn connected_kept_server() -> (SharedKeptServer, Outer, TestLinkId) {
     let deadline = ms(100);
     // The caller takes over the original driver after authentication.
     // Dropping a temporary SharedConnectionDriver here would end its tree.
-    let mut tls = sakuya_connection_handshake::quic::ServerHandshake::<KeptServerComp, _>::new(
-        server.handshake,
-        server_engine(&clock),
-        limits,
-    );
+    let handshake = HandshakeIo::new(server.handshake);
     let server = Rc::new(RefCell::new(server.driver));
     let tls_handle = sakuya_connection::v1::application_handles::connection::ConnectionHandle::new(
         server.clone(),
+    );
+    let mut tls = Some(
+        server_configuration(&clock).run_shared(SharedHandshakeIo::new(handshake, tls_handle)),
     );
     let handle = ConnectionHandle::new(Rc::clone(&server));
     let mut established = std::pin::pin!(handle.established());
@@ -602,12 +600,9 @@ fn connected_kept_server() -> (SharedKeptServer, Outer, TestLinkId) {
             server_routing.deliver(datagram, &server_link);
         }
         assert!(server_outer.poll(&mut *server.borrow_mut()).is_pending());
-        if !tls.is_complete() {
-            if let Poll::Ready(result) = tls.poll_shared(
-                &tls_handle,
-                &mut std::task::Context::from_waker(server_outer.waker()),
-            ) {
-                result.expect("server handshake");
+        if let Some(function) = &mut tls {
+            if server_outer.poll(function).is_ready() {
+                tls = None;
             }
             assert!(server_outer.poll(&mut *server.borrow_mut()).is_pending());
         }

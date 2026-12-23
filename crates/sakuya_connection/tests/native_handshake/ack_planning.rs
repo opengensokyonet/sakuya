@@ -9,7 +9,7 @@ use super::*;
 
 choices!(
     pub RecordingServer,
-    v1::Server<ServerEngine, common::TestNewTokenIssuer>,
+    v1::Server<ServerConfiguration, common::TestNewTokenIssuer>,
     common::events::RecordingEvents,
     strategy::EventLoggingSendStrategy<I>
 );

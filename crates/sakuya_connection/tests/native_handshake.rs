@@ -344,19 +344,19 @@ fn with_native_drivers_with_idle_timeouts(
     ),
 ) {
     let clock = tls_clock();
-    with_native_drivers_with_engines(
+    with_native_drivers_with_configurations(
         server_first_flight,
-        client_engine(&clock, client_root_seed),
-        server_engine(&clock),
+        client_configuration(&clock, client_root_seed),
+        server_configuration(&clock),
         idle_timeouts,
         body,
     );
 }
 
-fn with_native_drivers_with_engines(
+fn with_native_drivers_with_configurations(
     server_first_flight: ServerFirstFlight,
-    client_tls: ClientEngine,
-    server_tls: ServerEngine,
+    client_tls: ClientConfiguration,
+    server_tls: ServerConfiguration,
     idle_timeouts: Option<[u32; 2]>,
     body: impl FnOnce(
         &mut sakuya_test_support::driving::Direct<ClientDriver>,
@@ -410,12 +410,12 @@ impl NativeDrivers {
     }
 }
 
-/// The drivers [`with_native_drivers_with_engines`] lends, for a test that
+/// The drivers [`with_native_drivers_with_configurations`] lends, for a test that
 /// shares them with handles.
 fn native_drivers(
     server_first_flight: ServerFirstFlight,
-    client_tls: ClientEngine,
-    server_tls: ServerEngine,
+    client_tls: ClientConfiguration,
+    server_tls: ServerConfiguration,
     idle_timeouts: Option<[u32; 2]>,
 ) -> NativeDrivers {
     common::reset_links();

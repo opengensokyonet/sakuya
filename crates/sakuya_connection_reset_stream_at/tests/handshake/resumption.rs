@@ -5,7 +5,8 @@ use sakuya_connection::v1::advancing::version_resumption_scope;
 
 use super::*;
 use crate::fixtures::{
-    client_engine_with_tickets, client_tickets, server_engine_with_tickets, server_tickets,
+    client_configuration_with_tickets, client_tickets, server_configuration_with_tickets,
+    server_tickets,
 };
 
 /// Runs a connection with a server that announces `reset_stream_at` or not
@@ -21,15 +22,15 @@ fn resume(
     let (client_store, server_store) = (client_tickets(&clock), server_tickets(&clock));
     let target = ServerTarget::from_host_name("example.com").expect("a host name");
     let scope = version_resumption_scope(sakuya_wire_v1::header::VERSION);
-    let engines = || {
+    let configurations = || {
         (
-            server_engine_with_tickets(&clock, server_store.clone()),
-            client_engine_with_tickets(&clock, 1, client_store.clone()),
+            server_configuration_with_tickets(&clock, server_store.clone()),
+            client_configuration_with_tickets(&clock, 1, client_store.clone()),
         )
     };
 
-    let (server, client) = engines();
-    run_with_engines(
+    let (server, client) = configurations();
+    run_with_configurations(
         (server, remembered),
         (client, true),
         |_| (),
@@ -42,8 +43,8 @@ fn resume(
             true
         },
     );
-    let (server, client) = engines();
-    run_with_engines((server, announced), (client, true), early, done);
+    let (server, client) = configurations();
+    run_with_configurations((server, announced), (client, true), early, done);
 }
 
 /// The early layer answers from the ticket before the server is heard, and

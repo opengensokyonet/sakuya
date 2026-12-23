@@ -37,19 +37,17 @@ use bytes::Bytes;
 use kasen_handshake::{
     cipher_suite::CipherSuite,
     client::{
-        ServerTarget,
-        engine::{ClientHandshake, ClientHandshakeSettings},
-        identity::NoClientCertificate,
-        offering::PreferenceOffering,
-        ticket::TakeOnceTicketMap,
+        ServerTarget, engine::ClientHandshakeSettings, handshake::ClientHandshakeConfiguration,
+        identity::NoClientCertificate, offering::PreferenceOffering, ticket::TakeOnceTicketMap,
     },
     clock::SystemClock,
     extension::alpn::{ProtocolName, ProtocolNameList},
     key_log::{KeyLog, KeyLogLabel},
-    message::{HelloRandom, MessageLimits, new_session_ticket::TicketLifetime},
+    message::{HelloRandom, new_session_ticket::TicketLifetime},
     server::{
         choice::{GroupPreference, PreferenceTable},
-        engine::{ServerHandshake, ServerHandshakeSettings},
+        engine::ServerHandshakeSettings,
+        handshake::ServerHandshakeConfiguration,
         identity::CertifiedKey,
         layers::PassThroughLayers,
         peer::NoCertificateRequest,
@@ -185,7 +183,7 @@ impl v1::close::ApplicationClose for AppClose {
 /// What the tests choose of version 1: their application error, and the
 /// default of everything else; the endpoint fixes the rest.
 struct Mine;
-sakuya_test_support::engine_handshake_types!(Mine, server ServerEngine, client ClientEngine);
+sakuya_test_support::handshake_types!(Mine, server ServerConfiguration, client ClientConfiguration);
 
 impl<T: v1::state_choices::StateMakerChoices> v1::common_choices::CommonHostChoices<T> for Mine {
     type ApplicationError = AppClose;
@@ -214,7 +212,7 @@ sakuya_connection::composition!(impl for ClientComposition: ClientChoices => sak
 /// The family the TLS stores keep their shared state in.
 type TlsSynchronization = MutexSynchronization;
 
-type ServerEngine = ServerHandshake<
+type ServerConfiguration = ServerHandshakeConfiguration<
     AwsLcBackend,
     PreferenceTable,
     ZeroRttOnceTicketTable<
@@ -230,9 +228,11 @@ type ServerEngine = ServerHandshake<
     NoCertificateRequest,
     SystemClock,
     (),
+    (),
+    (),
 >;
 
-type ClientEngine = ClientHandshake<
+type ClientConfiguration = ClientHandshakeConfiguration<
     AwsLcBackend,
     PreferenceOffering<TlsSynchronization, RandomState>,
     Arc<TakeOnceTicketMap<SystemClock, TlsSynchronization, RandomState>>,
@@ -240,30 +240,31 @@ type ClientEngine = ClientHandshake<
     NoClientCertificate,
     SystemClock,
     Arc<RecordedLabels>,
+    (),
 >;
 
 fn h3() -> ProtocolName<Bytes> {
     ProtocolName::new(Bytes::from_static(b"h3")).unwrap()
 }
 
-/// Makes each server connection's engine afresh.
+/// Makes each server connection's handshake configuration afresh.
 #[derive(Clone)]
 struct ServerStarts;
 
 impl ServerHandshakeConfig for ServerStarts {
-    type Start = ServerEngine;
+    type Start = ServerConfiguration;
 
-    fn start(&self) -> ServerEngine {
+    fn start(&self) -> ServerConfiguration {
         let mut targets = SniTargets::new();
         targets.insert("example.com", "web", vec![h3()]);
-        ServerHandshake::new(
-            AwsLcBackend,
-            PreferenceTable::new(
+        ServerHandshakeConfiguration {
+            backend: AwsLcBackend,
+            choice: PreferenceTable::new(
                 vec![CipherSuite::TLS_AES_128_GCM_SHA256],
                 vec![NamedGroup::X25519],
                 GroupPreference::KeyShareFirst,
             ),
-            ZeroRttOnceTicketTable::new(
+            tickets: ZeroRttOnceTicketTable::new(
                 AwsLcBackend,
                 SystemClock,
                 2,
@@ -271,26 +272,24 @@ impl ServerHandshakeConfig for ServerStarts {
                 false,
                 16,
             ),
-            PassThroughLayers,
+            layers: PassThroughLayers,
             targets,
-            CertifiedKey::new(
+            identity: CertifiedKey::new(
                 vec![Bytes::from(pki::leaf(2, 1, "example.com"))],
                 pki::key(2),
             )
             .unwrap(),
-            NoCertificateRequest,
-            SystemClock,
-            (),
-            ServerHandshakeSettings::default(),
-        )
-    }
-
-    fn limits(&self) -> MessageLimits {
-        ServerHandshakeSettings::default().limits
+            peer: NoCertificateRequest,
+            clock: SystemClock,
+            key_log: (),
+            ticket_issue_failures: (),
+            protocol_configuration: (),
+            settings: ServerHandshakeSettings::default(),
+        }
     }
 }
 
-/// The labels the client's engines logged a secret under.
+/// The labels the client's handshakes logged a secret under.
 #[derive(Default)]
 struct RecordedLabels(Mutex<Vec<KeyLogLabel>>);
 
@@ -312,8 +311,8 @@ impl RecordedLabels {
     }
 }
 
-/// Makes each client connection's engine, which logs to `labels` and
-/// trusts the test root.
+/// Makes each client connection's handshake configuration, which logs to
+/// `labels` and trusts the test root.
 #[derive(Clone)]
 struct ClientStarts {
     labels: Arc<RecordedLabels>,
@@ -322,31 +321,28 @@ struct ClientStarts {
 
 impl ClientHandshakeConfig for ClientStarts {
     type ServerName = ServerTarget;
-    type Start = ClientEngine;
+    type Start = ClientConfiguration;
 
-    fn start(&self, server_name: &ServerTarget) -> ClientEngine {
+    fn start(&self, server_name: &ServerTarget) -> ClientConfiguration {
         let roots = AnchorStore::from_certificates([pki::root(1).as_slice()]).unwrap();
-        ClientHandshake::new(
-            AwsLcBackend,
-            PreferenceOffering::new(
+        ClientHandshakeConfiguration {
+            backend: AwsLcBackend,
+            offering: PreferenceOffering::new(
                 vec![CipherSuite::TLS_AES_128_GCM_SHA256],
                 vec![NamedGroup::X25519],
                 vec![NamedGroup::X25519],
             )
             .unwrap(),
-            Arc::clone(&self.tickets),
-            test_roots_verifier(AwsLcBackend, roots, SystemClock),
-            NoClientCertificate,
-            SystemClock,
-            Arc::clone(&self.labels),
-            server_name.clone(),
-            Some(ProtocolNameList::new(vec![h3()]).unwrap()),
-            ClientHandshakeSettings::default(),
-        )
-    }
-
-    fn limits(&self) -> MessageLimits {
-        ClientHandshakeSettings::default().limits
+            tickets: Arc::clone(&self.tickets),
+            verifier: test_roots_verifier(AwsLcBackend, roots, SystemClock),
+            identity: NoClientCertificate,
+            clock: SystemClock,
+            key_log: Arc::clone(&self.labels),
+            target: server_name.clone(),
+            application_protocols: Some(ProtocolNameList::new(vec![h3()]).unwrap()),
+            protocol_configuration: (),
+            settings: ClientHandshakeSettings::default(),
+        }
     }
 }
 
@@ -712,7 +708,7 @@ fn a_client_and_a_server_exchange_a_request_and_its_answer_on_the_loopback_inter
         let relay = Relay::new(server_address);
 
         let target = ServerTarget::from_host_name("example.com").unwrap();
-        let client_engine = outgoing_config.handshake().start(&target);
+        let client_configuration = outgoing_config.handshake().start(&target);
         let outgoing = within(
             "the client takes a link",
             client_handle.connect_link(relay.address),
@@ -723,7 +719,7 @@ fn a_client_and_a_server_exchange_a_request_and_its_answer_on_the_loopback_inter
         let SharedStart {
             connection: client_connection,
             driver: client_task,
-        } = driving::share(outgoing.start().unwrap(), client_engine, |driver| {
+        } = driving::share(outgoing.start().unwrap(), client_configuration, |driver| {
             Rc::new(RefCell::new(driver))
         });
         let client_conn = ConnectionHandle::new(client_connection);
@@ -735,13 +731,13 @@ fn a_client_and_a_server_exchange_a_request_and_its_answer_on_the_loopback_inter
         let input = within("the first Initial", registered.initial_arrived())
             .await
             .unwrap();
-        let server_engine = config.handshake().start();
+        let server_configuration = config.handshake().start();
         let SharedStart {
             connection: server_connection,
             driver: server_task,
         } = driving::share(
             input.start::<Server>(config.config).unwrap(),
-            server_engine,
+            server_configuration,
             |driver| Rc::new(RefCell::new(driver)),
         );
         let server_conn = ConnectionHandle::new(server_connection);

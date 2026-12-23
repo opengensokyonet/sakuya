@@ -12,8 +12,8 @@ use crate::common::{
     CLIENT_CID, CLIENT_DCID, ClientChoices, DEADLINE_MILLIS, Endpoint, RETRY_SCID, Routing,
     SERVER_CID, ServerChoices, WirePacketKind, assert_transport_close,
     build_dummy_handshake_packet, build_retry_packet, build_sealed_initial_packet,
-    build_version_negotiation, cid, client_base_args, client_engine, inspect_datagram, link,
-    reset_test_env, server_base_args, server_engine, step_pair, test_common, tls_clock,
+    build_version_negotiation, cid, client_base_args, client_configuration, inspect_datagram, link,
+    reset_test_env, server_base_args, server_configuration, step_pair, test_common, tls_clock,
 };
 use crate::vn_pair::{VnPair, spawn_vn_pair};
 use crate::{
@@ -164,7 +164,7 @@ fn retry_uses_original_version_keys_and_drops_wrong_version_tag() {
     );
     let mut client = Endpoint::new(
         client_driver,
-        client_engine(&clock),
+        client_configuration(&clock),
         client_routing,
         client_link,
     );
@@ -212,7 +212,7 @@ fn retry_uses_original_version_keys_and_drops_wrong_version_tag() {
     );
     let mut server = Endpoint::new(
         server_driver,
-        server_engine(&clock),
+        server_configuration(&clock),
         server_routing,
         server_link,
     );

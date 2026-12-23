@@ -21,9 +21,10 @@ use sakuya_wire_v2::VERSION as V2_VERSION;
 use crate::common::{
     CLIENT_CID, CLIENT_DCID, ClientChoices, ClientTickets, DEADLINE_MILLIS, Endpoint, Routing,
     SERVER_CID, ServerChoices, ServerTickets, TicketOp, TlsClock, WirePacketKind, cid,
-    client_base_args, client_engine_with_tickets, client_tickets, handle_for, inspect_datagram,
-    link, poll_now, reset_test_env, server_base_args, server_engine_with_tickets, server_tickets,
-    step_pair, step_rc_pair, test_common, tls_clock,
+    client_base_args, client_configuration_with_tickets, client_tickets, handle_for,
+    inspect_datagram, link, poll_now, reset_test_env, server_base_args,
+    server_configuration_with_tickets, server_tickets, step_pair, step_rc_pair, test_common,
+    tls_clock,
 };
 use crate::{
     CompatibleClientHost, CompatibleProtocol, CompatibleServerHost, complete_pair_with,
@@ -52,7 +53,7 @@ fn start_compatible_client(
     );
     Endpoint::new(
         driver,
-        client_engine_with_tickets(clock, tickets),
+        client_configuration_with_tickets(clock, tickets),
         client_routing,
         client_link,
     )
@@ -83,7 +84,7 @@ fn start_compatible_server(
     );
     Endpoint::new(
         driver,
-        server_engine_with_tickets(clock, tickets),
+        server_configuration_with_tickets(clock, tickets),
         server_routing,
         server_link,
     )

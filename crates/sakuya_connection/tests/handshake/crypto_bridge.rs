@@ -26,7 +26,7 @@ use super::*;
 
 choices!(
     pub CapturedClient,
-    v1::Client<ClientEngine, common::TestTokenSink, ContinueOnRetry>,
+    v1::Client<ClientConfiguration, common::TestTokenSink, ContinueOnRetry>,
     common::events::RecordingEvents,
     sakuya_connection::send_strategy::ranked::RankedSendStrategy<I>,
     v1::streams::owned::OwnedStreamSetFamily,
@@ -106,7 +106,7 @@ impl CryptoCapture {
     }
 }
 
-/// A regular send buffer that also records the engine's appended bytes.
+/// A regular send buffer that also records the handshake's appended bytes.
 pub struct ObservedCryptoSendBuffer {
     inner: OffsetMapCryptoSendBuffer,
     level: CryptoLevel,

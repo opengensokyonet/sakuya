@@ -21,7 +21,8 @@ use crate::{
     common::{self, Outer, TestClock, TestLink, TestLinkId, advance_to, ms},
     fixtures::{
         CLIENT_CID, CLIENT_DCID, Routing, SERVER_CID, args, arrived, cid, client_capacities,
-        client_engine, first_local, link_to, server_capacities, server_engine, tls_clock,
+        client_configuration, first_local, link_to, server_capacities, server_configuration,
+        tls_clock,
     },
 };
 
@@ -107,7 +108,7 @@ impl Pair {
         let SharedStart {
             connection: client,
             driver: mut client_driver,
-        } = driving::share(started, client_engine(&clock, 1), |driver| {
+        } = driving::share(started, client_configuration(&clock, 1), |driver| {
             Rc::new(RefCell::new(driver))
         });
         assert!(outer.poll(&mut client_driver).is_pending());
@@ -140,7 +141,7 @@ impl Pair {
         let SharedStart {
             connection: server,
             driver: server_driver,
-        } = driving::share(started, server_engine(&clock), |driver| {
+        } = driving::share(started, server_configuration(&clock), |driver| {
             Rc::new(RefCell::new(driver))
         });
 

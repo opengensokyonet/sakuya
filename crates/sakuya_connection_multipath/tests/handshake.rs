@@ -53,13 +53,14 @@ use sakuya_wire_v1::transport_parameters::preferred_address::PreferredAddress;
 use client::ClientChoices;
 use common::{Outer, TestClock, TestLink, TestLinkId, TestReceiver, advance_to, ms};
 use fixtures::{
-    CLIENT_CID, CLIENT_DCID, Routing, SERVER_CID, ServerEngine, args, arrived, cid, client_engine,
-    first_local, link, ready, server_capacities, server_engine, tls_clock,
+    CLIENT_CID, CLIENT_DCID, Routing, SERVER_CID, ServerConfiguration, args, arrived, cid,
+    client_configuration, first_local, link, ready, server_capacities, server_configuration,
+    tls_clock,
 };
 
 choices!(
     pub ServerChoices,
-    v1::Server<ServerEngine, common::TestNewTokenIssuer>,
+    v1::Server<ServerConfiguration, common::TestNewTokenIssuer>,
     common::events::RecordingEvents
 );
 impl MultipathChoices for ServerChoices {}
@@ -354,7 +355,7 @@ fn start_with_offer(
         client_receiver,
         &client_routing,
     );
-    let mut client = Direct::new(started, client_engine(&clock, 1));
+    let mut client = Direct::new(started, client_configuration(&clock, 1));
     let client_outer = Outer::new();
     assert!(client_outer.poll(&mut client).is_pending());
     let first_flight: Vec<_> = common::take_sent()
@@ -384,7 +385,7 @@ fn start_with_offer(
         TestLink(server_link.clone()),
     );
 
-    let server = Direct::new(started, server_engine(&clock));
+    let server = Direct::new(started, server_configuration(&clock));
     let server_outer = Outer::new();
     Connected {
         client,
@@ -526,7 +527,7 @@ fn zero_length_local_id_suppresses_the_offer_before_the_first_flight() {
         PathId::ZERO,
         TestLink(link()),
     );
-    let mut server = Direct::new(started, server_engine(&tls_clock()));
+    let mut server = Direct::new(started, server_configuration(&tls_clock()));
     let open = sakuya_connection::kind::Open::<ServerChoices, Parts>::at();
     server
         .operate(&open, |view| {

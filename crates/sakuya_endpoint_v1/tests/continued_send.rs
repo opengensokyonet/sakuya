@@ -61,7 +61,7 @@ impl v1::close::ApplicationClose for DoneError {
 }
 
 struct Host;
-sakuya_test_support::engine_handshake_types!(Host, server tls::ServerEngine);
+sakuya_test_support::handshake_types!(Host, server tls::KasenServerConfiguration);
 impl<T: v1::state_choices::StateMakerChoices> v1::common_choices::CommonHostChoices<T> for Host {
     type ApplicationError = DoneError;
     type Streams = DeferredStreams;

@@ -9,7 +9,7 @@ use sakuya_connection::{
 use sakuya_wire::parts::List;
 
 use crate::common::{self, TestClock, TestLink, TestReceiver};
-use tls_types::{ClientEngine, ServerEngine};
+use tls_types::{ClientConfiguration, ServerConfiguration};
 
 #[path = "../../sakuya_connection/tests/common/tls_types.rs"]
 mod tls_types;
@@ -28,13 +28,13 @@ pub mod receive;
 choices!(
     #[doc = "Connection choices for the shared native client."]
     pub ClientChoices,
-    v1::Client<ClientEngine, common::TestTokenSink, ContinueOnRetry>,
+    v1::Client<ClientConfiguration, common::TestTokenSink, ContinueOnRetry>,
     common::events::RecordingEvents
 );
 choices!(
     #[doc = "Connection choices for the shared native server."]
     pub ServerChoices,
-    v1::Server<ServerEngine, common::TestNewTokenIssuer>,
+    v1::Server<ServerConfiguration, common::TestNewTokenIssuer>,
     common::events::RecordingEvents
 );
 

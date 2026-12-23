@@ -193,7 +193,7 @@ fn an_unconfirmed_handshake_blocks_an_open() {
     );
     let shared = driving::share(
         client,
-        crate::fixtures::client_engine(&tls_clock(), 1),
+        crate::fixtures::client_configuration(&tls_clock(), 1),
         |driver| Rc::new(RefCell::new(driver)),
     );
     let handle = ConnectionHandle::new(shared.connection);

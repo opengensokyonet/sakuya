@@ -133,7 +133,7 @@ fn server_connection_config_constructs_validates_and_updates_fields() {
     assert_eq!(connection.crypto_receive(), Some(larger_capacities));
 
     // Only QUIC's own minimum is checked here: what a handshake reads is
-    // known when its engine is given.
+    // known when its handshake is configured.
     let below_minimum = ServerCryptoReceiveCapacities {
         handshake: 4095,
         ..minimum_capacities
@@ -214,34 +214,32 @@ fn start_after_preread(body_limit: u32, initial: usize) {
     }
 
     impl ServerHandshakeConfig for LimitedHandshake {
-        type Start = ServerEngine;
+        type Start = ServerConfiguration;
 
-        fn start(&self) -> ServerEngine {
+        fn start(&self) -> ServerConfiguration {
             let mut targets = SniTargets::new();
             targets.insert("example.com", "web", vec![h3()]);
-            ServerHandshake::new(
-                AwsLcBackend,
-                PreferenceTable::new(
+            ServerHandshakeConfiguration {
+                backend: AwsLcBackend,
+                choice: PreferenceTable::new(
                     vec![CipherSuite::TLS_AES_128_GCM_SHA256],
                     vec![NamedGroup::X25519],
                     GroupPreference::KeyShareFirst,
                 ),
-                self.starts.tickets.clone(),
-                PassThroughLayers,
+                tickets: self.starts.tickets.clone(),
+                layers: PassThroughLayers,
                 targets,
-                CertifiedKey::new(vec![Bytes::from(pki::leaf())], pki::key(2)).unwrap(),
-                NoCertificateRequest,
-                SystemClock,
-                (),
-                ServerHandshakeSettings {
+                identity: CertifiedKey::new(vec![Bytes::from(pki::leaf())], pki::key(2)).unwrap(),
+                peer: NoCertificateRequest,
+                clock: SystemClock,
+                key_log: (),
+                ticket_issue_failures: (),
+                protocol_configuration: (),
+                settings: ServerHandshakeSettings {
                     limits: self.limits,
                     ..Default::default()
                 },
-            )
-        }
-
-        fn limits(&self) -> MessageLimits {
-            self.limits
+            }
         }
     }
 
@@ -249,8 +247,10 @@ fn start_after_preread(body_limit: u32, initial: usize) {
         let read = receive_settings();
         assert_eq!(read.window.capacity(), 16 * 1024 + 4);
         let starts = ServerStarts::new(false);
-        let mut limits = starts.limits();
-        limits.client_hello = kasen_handshake::message::MessageLimit::new(body_limit).unwrap();
+        let limits = MessageLimits {
+            client_hello: kasen_handshake::message::MessageLimit::new(body_limit).unwrap(),
+            ..Default::default()
+        };
         let connection = Configured::new(
             LimitedHandshake { starts, limits },
             ServerConnectionConfig::<ServerChoices, Parts>::new(

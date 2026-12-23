@@ -26,8 +26,8 @@ use sakuya_connection::{
 use sakuya_stream_v1::connection::{AbortCause, CloseReason, LayerEnd};
 
 use super::{
-    ServerChoices, ServerParts, client_engine, common, datagram, fixtures::poll_now, link::Pair,
-    server, server_engine, tls_clock, v1,
+    ServerChoices, ServerParts, client_configuration, common, datagram, fixtures::poll_now,
+    link::Pair, server, server_configuration, tls_clock, v1,
 };
 use datagram::{
     application::{DatagramReader, Datagrams},
@@ -79,7 +79,10 @@ impl SharedServer<'_> {
 /// A pair after its handshake, with the server's driver shared.
 fn with_server(test: impl FnOnce(&Server<'_>)) {
     let clock = tls_clock();
-    let mut pair = Pair::start(client_engine(&clock, 1), server_engine(&clock));
+    let mut pair = Pair::start(
+        client_configuration(&clock, 1),
+        server_configuration(&clock),
+    );
     pair.complete();
     let server = SharedServer(Rc::new(RefCell::new(&mut pair)));
     test(&server);

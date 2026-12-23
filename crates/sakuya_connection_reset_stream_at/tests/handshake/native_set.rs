@@ -69,8 +69,9 @@ use sakuya_wire_v1::{
 };
 
 use crate::fixtures::{
-    CLIENT_DCID, Routing, SERVER_CID, ServerEngine, args, arrived, cid, client_engine, first_local,
-    link, poll_now, server_capacities, server_engine, tls_clock,
+    CLIENT_DCID, Routing, SERVER_CID, ServerConfiguration, args, arrived, cid,
+    client_configuration, first_local, link, poll_now, server_capacities, server_configuration,
+    tls_clock,
 };
 use crate::{client, common, extension_args::extension_args};
 use common::{Outer, TestClock, TestLink, TestReceiver, advance_to, ms};
@@ -85,7 +86,7 @@ mod refresh;
 
 choices!(
     pub ServerChoices,
-    v1::Server<ServerEngine, common::TestNewTokenIssuer>,
+    v1::Server<ServerConfiguration, common::TestNewTokenIssuer>,
     common::events::RecordingEvents,
     sakuya_connection::send_strategy::ranked::RankedSendStrategy<I>,
     LockedStreamSetFamily
@@ -147,7 +148,7 @@ macro_rules! native_stream_set {
                         client_receiver,
                         &client_routing,
                     );
-                    let mut client = sakuya_test_support::driving::Direct::new(started, client_engine(&tls_clock(), 1));
+                    let mut client = sakuya_test_support::driving::Direct::new(started, client_configuration(&tls_clock(), 1));
                     assert!(Outer::new().poll(&mut client).is_pending());
                     let sent = common::take_sent();
                     assert!(!sent.is_empty(), "the client sends its first flight");
@@ -346,7 +347,7 @@ macro_rules! native_stream_set {
                 let started = HandshakeServer::connection(
                     TestClock, list![$($args),*], SoleLogicalPath, TestLink(server_link),
                 );
-                let mut driver = sakuya_test_support::driving::Direct::new(started, server_engine(&tls_clock()));
+                let mut driver = sakuya_test_support::driving::Direct::new(started, server_configuration(&tls_clock()));
                 let open = sakuya_connection::kind::Open::<ServerChoices, Parts>::at();
                 driver.operate(&open, |view| {
                     assert!(ViewField::<

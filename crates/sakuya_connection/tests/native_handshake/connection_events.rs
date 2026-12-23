@@ -248,8 +248,8 @@ fn server_ticket_issue_failure_keeps_connection_open() {
     );
     let mut drivers = native_drivers(
         ServerFirstFlight::Datagrams,
-        client_engine(&clock, 1),
-        server_engine_with_tickets(&clock, full_tickets),
+        client_configuration(&clock, 1),
+        server_configuration_with_tickets(&clock, full_tickets),
         None,
     );
     drivers.run_handshake();
@@ -354,7 +354,8 @@ fn client_discards_zero_rtt_keys_on_hello_retry_request_before_server_finished()
         client::{ServerTarget, engine::EarlyDataOutcome, ticket::ClientTicketStore as _},
         server::{
             choice::{GroupPreference, PreferenceTable},
-            engine::{ServerHandshake, ServerHandshakeSettings},
+            engine::ServerHandshakeSettings,
+            handshake::ServerHandshakeConfiguration,
             identity::CertifiedKey,
             layers::PassThroughLayers,
             peer::NoCertificateRequest,
@@ -369,10 +370,10 @@ fn client_discards_zero_rtt_keys_on_hello_retry_request_before_server_finished()
     let server_store = server_tickets(&clock);
 
     // First handshake: populate a 0-RTT ticket in `client_store`.
-    with_native_drivers_with_engines(
+    with_native_drivers_with_configurations(
         ServerFirstFlight::Datagrams,
-        client_engine_with_tickets(&clock, 1, Arc::clone(&client_store)),
-        server_engine_with_tickets(&clock, server_store.clone()),
+        client_configuration_with_tickets(&clock, 1, Arc::clone(&client_store)),
+        server_configuration_with_tickets(&clock, server_store.clone()),
         None,
         |client, co, cr, cl, server, sr, sl, so| {
             run_native_handshake(client, co, cr, cl, server, sr, sl, so);
@@ -395,9 +396,9 @@ fn client_discards_zero_rtt_keys_on_hello_retry_request_before_server_finished()
     // Second handshake: server requires SECP256R1 while client's first flight offers X25519 -> HRR.
     let mut targets = SniTargets::new();
     targets.insert("example.com", "web", vec![h3()]);
-    let hrr_server = ServerHandshake::new(
-        AwsLcBackend,
-        PreferenceTable::new(
+    let hrr_server = ServerConfiguration(ServerHandshakeConfiguration {
+        backend: AwsLcBackend,
+        choice: PreferenceTable::new(
             vec![
                 CipherSuite::TLS_AES_128_GCM_SHA256,
                 CipherSuite::TLS_AES_256_GCM_SHA384,
@@ -405,19 +406,21 @@ fn client_discards_zero_rtt_keys_on_hello_retry_request_before_server_finished()
             vec![NamedGroup::SECP256R1],
             GroupPreference::KeyShareFirst,
         ),
-        server_store,
-        PassThroughLayers,
+        tickets: server_store,
+        layers: PassThroughLayers,
         targets,
-        CertifiedKey::new(vec![Bytes::from(pki::leaf())], pki::key(2)).unwrap(),
-        NoCertificateRequest,
-        Arc::clone(&clock),
-        (),
-        ServerHandshakeSettings::default(),
-    );
+        identity: CertifiedKey::new(vec![Bytes::from(pki::leaf())], pki::key(2)).unwrap(),
+        peer: NoCertificateRequest,
+        clock: Arc::clone(&clock),
+        key_log: (),
+        ticket_issue_failures: (),
+        protocol_configuration: (),
+        settings: ServerHandshakeSettings::default(),
+    });
 
-    with_native_drivers_with_engines(
+    with_native_drivers_with_configurations(
         ServerFirstFlight::Datagrams,
-        client_engine_with_tickets(&clock, 1, client_store),
+        client_configuration_with_tickets(&clock, 1, client_store),
         hrr_server,
         None,
         |client, co, cr, cl, server, sr, sl, so| {

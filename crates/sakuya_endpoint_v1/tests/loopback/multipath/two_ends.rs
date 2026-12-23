@@ -559,10 +559,9 @@ impl Ends {
             settings.clone(),
             ServerTarget::from_host_name("example.com").unwrap(),
         );
-        let started =
-            share_with_limits(outgoing.start().unwrap(), client_tls!(settings), |driver| {
-                Rc::new(RefCell::new(driver))
-            });
+        let started = share(outgoing.start().unwrap(), client_tls!(settings), |driver| {
+            Rc::new(RefCell::new(driver))
+        });
         let client_state = started.connection;
         tasks.push(tokio::task::spawn_local(async move {
             let _ = started.driver.await;
@@ -572,7 +571,7 @@ impl Ends {
             .initial_arrived()
             .await
             .unwrap();
-        let started = share_with_limits(
+        let started = share(
             input.start::<Server>(connection.clone()).unwrap(),
             server_tls!(connection),
             |driver| Rc::new(RefCell::new(driver)),

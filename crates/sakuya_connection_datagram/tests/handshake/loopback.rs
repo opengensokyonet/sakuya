@@ -29,7 +29,7 @@ use crate::{
     common::{self, Outer, TestLink, advance_to, ms},
     fixtures::{
         self, CLIENT_CID, CLIENT_DCID, Routing, SERVER_CID, arrived, cid, client_capacities,
-        client_engine, first_local, link, server_capacities, server_engine, tls_clock,
+        client_configuration, first_local, link, server_capacities, server_configuration, tls_clock,
     },
     new_client, new_server,
 };
@@ -114,7 +114,7 @@ fn constructs_server_before_receiving_a_first_flight() {
         Default::default(),
         TestLink(server_link.clone()),
     );
-    let mut server = sakuya_test_support::driving::Direct::new(started, server_engine(&tls_clock()));
+    let mut server = sakuya_test_support::driving::Direct::new(started, server_configuration(&tls_clock()));
     assert_eq!(
         server.operate(&initial_recovery::<ServerChoices>(&server_link), |_| ()),
         Ok(Some(()))
@@ -126,17 +126,17 @@ pub(super) fn handshake(
     done: impl FnMut(&Run) -> bool,
 ) -> Run {
     let clock = tls_clock();
-    handshake_with_engines(
-        client_engine(&clock, 1),
-        server_engine(&clock),
+    handshake_with_configurations(
+        client_configuration(&clock, 1),
+        server_configuration(&clock),
         extension,
         done,
     )
 }
 
-pub(super) fn handshake_with_engines(
-    client_tls: fixtures::ClientEngine,
-    server_tls: fixtures::ServerEngine,
+pub(super) fn handshake_with_configurations(
+    client_tls: fixtures::ClientConfiguration,
+    server_tls: fixtures::ServerConfiguration,
     extension: impl Fn(Role) -> sakuya_connection_datagram::DatagramConnectionArgs<QueueConfig>,
     mut done: impl FnMut(&Run) -> bool,
 ) -> Run {

@@ -16,8 +16,8 @@ pub(super) use common::{
     strategy::{self, EventLoggingSendStrategy, take_strategy_events},
 };
 pub(super) use handshake::{
-    CLIENT_CID, CLIENT_DCID, Routing, SERVER_CID, ServerEngine, args, arrived, cid, first_local,
-    link, server_capacities,
+    CLIENT_CID, CLIENT_DCID, Routing, SERVER_CID, ServerConfiguration, args, arrived, cid,
+    first_local, link, server_capacities,
 };
 use kasen_handshake::schedule::TrafficSecret;
 use nitori_crypto::HashAlgorithm;
@@ -67,7 +67,7 @@ impl ConnectionChoices for ServerChoices {
 }
 
 impl V1Choices for ServerChoices {
-    type Side = v1::Server<ServerEngine, common::TestNewTokenIssuer>;
+    type Side = v1::Server<ServerConfiguration, common::TestNewTokenIssuer>;
     type Host = Self;
 }
 

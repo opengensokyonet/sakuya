@@ -339,14 +339,14 @@ type ObservedHandle = ConnectionHandle<
 
 async fn finish_resumption<T>(
     started: Started<ServerComposition>,
-    tls: HandshakeStart<ServerEngine>,
+    tls: ServerConfiguration,
     client_conn: ObservedHandle,
     client_task: tokio::task::JoinHandle<T>,
     front: UdpSocket,
     back: UdpSocket,
     queued: bool,
 ) {
-    let started = share_with_limits(started, tls, |driver| Rc::new(RefCell::new(driver)));
+    let started = share(started, tls, |driver| Rc::new(RefCell::new(driver)));
     let shared = started.connection;
     let server_conn = ConnectionHandle::new(shared.clone());
     let server_task = tokio::task::spawn_local(started.driver);

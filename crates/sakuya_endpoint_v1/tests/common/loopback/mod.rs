@@ -26,7 +26,8 @@ pub use kasen_handshake::{
     cipher_suite::CipherSuite,
     client::{
         ServerTarget,
-        engine::{ClientHandshake, ClientHandshakeSettings, EarlyDataOutcome},
+        engine::{ClientHandshakeSettings, EarlyDataOutcome},
+        handshake::ClientHandshakeConfiguration,
         identity::NoClientCertificate,
         offering::PreferenceOffering,
         ticket::{ClientTicketStore, StoredTicket, TakeOnceTicketMap},
@@ -39,7 +40,8 @@ pub use kasen_handshake::{
     message::{MessageLimits, new_session_ticket::TicketLifetime},
     server::{
         choice::{GroupPreference, PreferenceTable},
-        engine::{ServerHandshake, ServerHandshakeSettings},
+        engine::ServerHandshakeSettings,
+        handshake::ServerHandshakeConfiguration,
         identity::CertifiedKey,
         layers::PassThroughLayers,
         peer::NoCertificateRequest,
@@ -111,8 +113,7 @@ pub use sakuya_stream_v1::connection::{
 };
 pub use sakuya_stream_v1::send_options::destination::Unfulfilled;
 pub use sakuya_test_support::driving::{
-    ClientHandshakeConfig, Configured, Direct, HandshakeStart, ServerHandshakeConfig,
-    share_with_limits,
+    ClientHandshakeConfig, Configured, Direct, ServerHandshakeConfig, share,
 };
 pub use sakuya_udp_tokio::{
     UdpBinding, UdpBindingConfig, UdpBindingRequest, UdpLink, UdpLinkDriver,
@@ -191,7 +192,7 @@ impl v1::close::ApplicationClose for AppClose {
 /// What the tests choose of version 1: their application error, and the
 /// default of everything else; the endpoint fixes the rest.
 pub struct Mine;
-sakuya_test_support::engine_handshake_types!(Mine, server ServerEngine, client ClientEngine);
+sakuya_test_support::handshake_types!(Mine, server ServerConfiguration, client ClientConfiguration);
 
 impl<T: v1::state_choices::StateMakerChoices> v1::common_choices::CommonHostChoices<T> for Mine {
     type ApplicationError = AppClose;
@@ -221,7 +222,7 @@ pub type Verifier = WebPkiVerifier<
     SystemClock,
 >;
 
-pub type ServerEngine = ServerHandshake<
+pub type ServerConfiguration = ServerHandshakeConfiguration<
     AwsLcBackend,
     PreferenceTable,
     ServerTickets,
@@ -231,9 +232,11 @@ pub type ServerEngine = ServerHandshake<
     NoCertificateRequest,
     SystemClock,
     (),
+    (),
+    (),
 >;
 
-pub type ClientEngine = ClientHandshake<
+pub type ClientConfiguration = ClientHandshakeConfiguration<
     AwsLcBackend,
     PreferenceOffering<TlsSynchronization, RandomState>,
     Arc<WatchedTickets>,
@@ -241,6 +244,7 @@ pub type ClientEngine = ClientHandshake<
     NoClientCertificate,
     SystemClock,
     Arc<RecordedLabels>,
+    (),
 >;
 
 pub fn h3() -> ProtocolName<Bytes> {
@@ -255,15 +259,15 @@ pub type ServerTickets = ZeroRttOnceTicketTable<
     RandomState,
 >;
 
-/// Makes each server connection's engine afresh, on one table of tickets
-/// that the engines share (a clone of the table shares it).
+/// Makes each server connection's handshake configuration afresh, on one table
+/// of tickets that the handshakes share (a clone of the table shares it).
 #[derive(Clone)]
 pub struct ServerStarts {
     pub tickets: ServerTickets,
 }
 
 impl ServerStarts {
-    /// Engines whose table of tickets allows 0-RTT when `early_data` is set.
+    /// Configurations whose table of tickets allows 0-RTT when `early_data` is set.
     pub fn new(early_data: bool) -> Self {
         Self {
             tickets: ZeroRttOnceTicketTable::new(
@@ -279,35 +283,33 @@ impl ServerStarts {
 }
 
 impl ServerHandshakeConfig for ServerStarts {
-    type Start = ServerEngine;
+    type Start = ServerConfiguration;
 
-    fn start(&self) -> ServerEngine {
+    fn start(&self) -> ServerConfiguration {
         let mut targets = SniTargets::new();
         targets.insert("example.com", "web", vec![h3()]);
-        ServerHandshake::new(
-            AwsLcBackend,
-            PreferenceTable::new(
+        ServerHandshakeConfiguration {
+            backend: AwsLcBackend,
+            choice: PreferenceTable::new(
                 vec![CipherSuite::TLS_AES_128_GCM_SHA256],
                 vec![NamedGroup::X25519],
                 GroupPreference::KeyShareFirst,
             ),
-            self.tickets.clone(),
-            PassThroughLayers,
+            tickets: self.tickets.clone(),
+            layers: PassThroughLayers,
             targets,
-            CertifiedKey::new(vec![Bytes::from(pki::leaf())], pki::key(2)).unwrap(),
-            NoCertificateRequest,
-            SystemClock,
-            (),
-            ServerHandshakeSettings::default(),
-        )
-    }
-
-    fn limits(&self) -> MessageLimits {
-        ServerHandshakeSettings::default().limits
+            identity: CertifiedKey::new(vec![Bytes::from(pki::leaf())], pki::key(2)).unwrap(),
+            peer: NoCertificateRequest,
+            clock: SystemClock,
+            key_log: (),
+            ticket_issue_failures: (),
+            protocol_configuration: (),
+            settings: ServerHandshakeSettings::default(),
+        }
     }
 }
 
-/// The labels the client's engines logged a secret under.
+/// The labels the client's handshakes logged a secret under.
 #[derive(Default)]
 pub struct RecordedLabels(Mutex<Vec<KeyLogLabel>>);
 
@@ -329,7 +331,8 @@ impl RecordedLabels {
     }
 }
 
-/// Makes each client connection's engine, which logs to `labels`.
+/// Makes each client connection's handshake configuration, which logs to
+/// `labels`.
 #[derive(Clone)]
 pub struct ClientStarts {
     pub labels: Arc<RecordedLabels>,
@@ -337,7 +340,7 @@ pub struct ClientStarts {
 }
 
 impl ClientStarts {
-    /// Engines logging to `labels`, with a store of tickets of their own.
+    /// Configurations logging to `labels`, with a store of tickets of their own.
     pub fn new(labels: &Arc<RecordedLabels>) -> Self {
         Self {
             labels: Arc::clone(labels),
@@ -369,30 +372,27 @@ impl ClientTicketStore for WatchedTickets {
 
 impl ClientHandshakeConfig for ClientStarts {
     type ServerName = ServerTarget;
-    type Start = ClientEngine;
+    type Start = ClientConfiguration;
 
-    fn start(&self, server_name: &ServerTarget) -> ClientEngine {
-        ClientHandshake::new(
-            AwsLcBackend,
-            PreferenceOffering::new(
+    fn start(&self, server_name: &ServerTarget) -> ClientConfiguration {
+        ClientHandshakeConfiguration {
+            backend: AwsLcBackend,
+            offering: PreferenceOffering::new(
                 vec![CipherSuite::TLS_AES_128_GCM_SHA256],
                 vec![NamedGroup::X25519],
                 vec![NamedGroup::X25519],
             )
             .unwrap(),
-            Arc::clone(&self.tickets),
-            pki::verifier(1),
-            NoClientCertificate,
-            SystemClock,
-            Arc::clone(&self.labels),
-            server_name.clone(),
-            Some(ProtocolNameList::new(vec![h3()]).unwrap()),
-            ClientHandshakeSettings::default(),
-        )
-    }
-
-    fn limits(&self) -> MessageLimits {
-        ClientHandshakeSettings::default().limits
+            tickets: Arc::clone(&self.tickets),
+            verifier: pki::verifier(1),
+            identity: NoClientCertificate,
+            clock: SystemClock,
+            key_log: Arc::clone(&self.labels),
+            target: server_name.clone(),
+            application_protocols: Some(ProtocolNameList::new(vec![h3()]).unwrap()),
+            protocol_configuration: (),
+            settings: ClientHandshakeSettings::default(),
+        }
     }
 }
 
@@ -578,13 +578,7 @@ pub fn client_config_on(
 
 /// What a server connection made with `$config` runs its handshake with.
 macro_rules! server_tls {
-    ($config:expr) => {{
-        let starts = $config.handshake();
-        HandshakeStart::new(
-            ServerHandshakeConfig::start(starts),
-            ServerHandshakeConfig::limits(starts),
-        )
-    }};
+    ($config:expr) => {{ ServerHandshakeConfig::start($config.handshake()) }};
 }
 pub(crate) use server_tls;
 
@@ -592,13 +586,9 @@ pub(crate) use server_tls;
 /// handshake with.
 macro_rules! client_tls {
     ($config:expr) => {{
-        let starts = $config.handshake();
-        HandshakeStart::new(
-            ClientHandshakeConfig::start(
-                starts,
-                &ServerTarget::from_host_name("example.com").unwrap(),
-            ),
-            ClientHandshakeConfig::limits(starts),
+        ClientHandshakeConfig::start(
+            $config.handshake(),
+            &ServerTarget::from_host_name("example.com").unwrap(),
         )
     }};
 }
@@ -607,7 +597,7 @@ pub(crate) use client_tls;
 /// Run the transport and the matching external handshake on the same task.
 macro_rules! spawn_connection {
     ($started:expr, $tls:expr) => {{
-        let started = share_with_limits($started, $tls, |driver| Rc::new(RefCell::new(driver)));
+        let started = share($started, $tls, |driver| Rc::new(RefCell::new(driver)));
         let handle = ConnectionHandle::new(started.connection);
         (handle, tokio::task::spawn_local(started.driver))
     }};

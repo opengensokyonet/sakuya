@@ -80,7 +80,7 @@ macro_rules! native_composition {
             }
         }
     };
-    // Only the fixtures that drive an engine need a host composition.
+    // Only the fixtures that drive a handshake need a host composition.
     // The watch part has no parameters, but still occupies a check slot.
     (@external client [$plan:ident];) => {
         crate::native_composition::native_composition! {

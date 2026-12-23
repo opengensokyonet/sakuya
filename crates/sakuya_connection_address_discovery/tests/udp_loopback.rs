@@ -112,7 +112,7 @@ fn a_client_behind_a_relay_learns_the_address_the_server_sees() {
 
         let target = ServerTarget::from_host_name("example.com").unwrap();
         let config = client_config();
-        let engine = config.handshake().start(&target);
+        let configuration = config.handshake().start(&target);
         let outgoing = within(
             "a link to the relay",
             client_binding.connect_link(relay_address),
@@ -120,7 +120,7 @@ fn a_client_behind_a_relay_learns_the_address_the_server_sees() {
         .await
         .unwrap()
         .configure::<Client>(config.config, target);
-        let started = driving::share(outgoing.start().unwrap(), engine, |driver| {
+        let started = driving::share(outgoing.start().unwrap(), configuration, |driver| {
             Rc::new(RefCell::new(driver))
         });
         let connection = ConnectionHandle::new(started.connection);
@@ -134,10 +134,10 @@ fn a_client_behind_a_relay_learns_the_address_the_server_sees() {
             .await
             .unwrap();
         let config = server_config();
-        let engine = config.handshake().start();
+        let configuration = config.handshake().start();
         let started = driving::share(
             input.start::<Server>(config.config).unwrap(),
-            engine,
+            configuration,
             |driver| Rc::new(RefCell::new(driver)),
         );
         let server_task = spawn_local(started.driver);

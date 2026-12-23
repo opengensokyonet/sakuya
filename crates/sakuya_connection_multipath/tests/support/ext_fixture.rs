@@ -462,7 +462,7 @@ pub struct ServerRole;
 impl<Ev: v1::events::ConnectionEvents<core::time::Duration> + 'static> v1::common_choices::V1Choices
     for ExtChoices<ServerRole, Ev>
 {
-    type Side = v1::Server<crate::fixtures::ServerEngine, common::TestNewTokenIssuer>;
+    type Side = v1::Server<crate::fixtures::ServerConfiguration, common::TestNewTokenIssuer>;
     type Host = Self;
 }
 

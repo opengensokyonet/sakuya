@@ -22,7 +22,7 @@ use self::{
 use crate::{
     Routing, TestReceiver, common,
     ext_fixture::{ExtChoices, ServerRole, mock_ext},
-    fixtures::ClientEngine,
+    fixtures::ClientConfiguration,
 };
 use sakuya_connection_multipath::application::ReadPathStatuses as _;
 
@@ -34,7 +34,7 @@ use sakuya_connection_multipath::application::ReadPathStatuses as _;
 mod version_paths;
 
 type ClientChoices =
-    ExtChoices<v1::Client<ClientEngine, common::TestTokenSink, v1::retry::ContinueOnRetry>>;
+    ExtChoices<v1::Client<ClientConfiguration, common::TestTokenSink, v1::retry::ContinueOnRetry>>;
 type ServerChoices = ExtChoices<ServerRole>;
 
 type Parts = List![OnlyV2Part, multipath::Part, mock_ext::Part];

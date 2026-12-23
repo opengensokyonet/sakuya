@@ -22,7 +22,8 @@ use sakuya_connection::{
         send_planning::poll_datagram_plan,
     },
 };
-use sakuya_connection_handshake::quic::ClientHandshake;
+use sakuya_connection_handshake::connection_io::HandshakeIo;
+use sakuya_test_support::driving::TestHandshake as _;
 use sakuya_wire::parts::{Alternative, Sum2};
 use sakuya_wire_v1::transport_parameters::connection_id::InitialSourceConnectionId;
 
@@ -304,11 +305,7 @@ fn the_native_client_writes_its_first_hello_and_sends_its_first_local_id() {
         mut driver,
         handshake,
     } = start_client(link.clone());
-    let mut flow = ClientHandshake::<ClientHelloChoices, _>::new(
-        handshake,
-        client_engine(&tls_clock(), 1),
-        MessageLimits::default(),
-    );
+    let mut flow = client_configuration(&tls_clock(), 1).run_direct(HandshakeIo::new(handshake));
     let link_path = Path::below(
         SoleLogicalPath,
         KeyAddress::<Path, Path>::child::<LinkNode, _>(link.clone()),
@@ -362,7 +359,7 @@ fn the_native_client_writes_its_first_hello_and_sends_its_first_local_id() {
     // CRYPTO intent, just as it would before filling the first packet.
     let outer = Outer::new();
     let mut cx = std::task::Context::from_waker(outer.waker());
-    assert!(flow.poll(&mut driver, &mut cx).is_pending());
+    assert!(flow(&mut driver, &mut cx).is_pending());
     assert_eq!(observe(&mut driver), (true, Some(first_id), false));
     let layer = Layer::at();
     assert_eq!(driver.operate(&layer, |_| ()), Ok(None));
@@ -443,14 +440,10 @@ fn closing_wakes_the_waiting_handshake_and_stops_it_reading_crypto() {
         mut driver,
         handshake,
     } = start_client(link());
-    let mut flow = ClientHandshake::<ClientHelloChoices, _>::new(
-        handshake,
-        client_engine(&tls_clock(), 1),
-        MessageLimits::default(),
-    );
+    let mut flow = client_configuration(&tls_clock(), 1).run_direct(HandshakeIo::new(handshake));
     let outer = Outer::new();
     let mut cx = std::task::Context::from_waker(outer.waker());
-    assert!(flow.poll(&mut driver, &mut cx).is_pending());
+    assert!(flow(&mut driver, &mut cx).is_pending());
 
     let wakes = outer.wakes();
     driver
@@ -466,10 +459,7 @@ fn closing_wakes_the_waiting_handshake_and_stops_it_reading_crypto() {
         .unwrap()
         .expect("the root exists");
     assert!(outer.wakes() > wakes);
-    assert!(matches!(
-        flow.poll(&mut driver, &mut cx),
-        Poll::Ready(Ok(()))
-    ));
+    assert!(flow(&mut driver, &mut cx).is_ready());
 
     driver
         .operate(
@@ -512,7 +502,7 @@ fn an_application_close_ends_the_client_before_its_first_flight() {
 
     let mut driver = sakuya_test_support::driving::Direct::new(
         start_client(link()),
-        client_engine(&tls_clock(), 1),
+        client_configuration(&tls_clock(), 1),
     );
     let root = KeyAddress::<Root, Root>::here();
     driver

@@ -22,7 +22,7 @@ handshake_args!();
 
 choices!(
     pub ServerChoices,
-    v1::Server<ServerEngine, common::TestNewTokenIssuer>,
+    v1::Server<ServerConfiguration, common::TestNewTokenIssuer>,
     common::events::RecordingEvents
 );
 #[derive(nitori_driver::id::Numbered)]

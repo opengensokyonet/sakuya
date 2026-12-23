@@ -21,7 +21,7 @@ use crate::{
 
 choices!(
     pub ClientChoices,
-    v1::Client<crate::fixtures::ClientEngine, common::TestTokenSink, ContinueOnRetry>,
+    v1::Client<crate::fixtures::ClientConfiguration, common::TestTokenSink, ContinueOnRetry>,
     common::events::RecordingEvents,
     common::ending::IntentEndingSendStrategy<I>
 );

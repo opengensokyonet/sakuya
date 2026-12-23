@@ -3,7 +3,6 @@
 #![recursion_limit = "1024"]
 
 use bytes::Bytes;
-use kasen_handshake::message::MessageLimits;
 use nitori_crypto_aws_lc::AwsLcBackend;
 use nitori_driver::call::Respond;
 use nitori_hetero::list;
@@ -40,7 +39,7 @@ use fixtures::*;
 
 choices!(
     ClientChoices,
-    v1::Client<ClientEngine, common::TestTokenSink, ContinueOnRetry>,
+    v1::Client<ClientConfiguration, common::TestTokenSink, ContinueOnRetry>,
     common::events::RecordingEvents,
     sakuya_connection::send_strategy::ranked::RankedSendStrategy<I>,
     DeferredStreams
@@ -107,11 +106,11 @@ use sakuya_connection::{
         streams::{StreamWaiter, owner::HeldStream},
     },
 };
-use sakuya_connection_handshake::quic::ClientHandshake;
+use sakuya_connection_handshake::connection_io::HandshakeIo;
 use sakuya_link::MIN_DATAGRAM_SIZE;
 use sakuya_test_support::{
     connection_driver::{ServerChoices, ServerDriver},
-    driving::Direct,
+    driving::{Direct, DirectFunction, TestHandshake as _},
 };
 use sakuya_wire_v1::{
     encryption_level::EncryptionLevel,
@@ -138,18 +137,17 @@ fn start_server(
         first_local(&SERVER_CID, 0x5e),
     );
     let started = ServerDriver::connection(TestClock, list![args], PATH, TestLink(link.clone()));
-    (Direct::new(started, server_engine(clock)), routing)
+    (Direct::new(started, server_configuration(clock)), routing)
 }
 
 fn poll_handshake(
     driver: &mut ConnectionDriver<Client>,
-    flow: &mut Option<ClientHandshake<Client, ClientEngine>>,
+    flow: &mut Option<DirectFunction<Client>>,
     cx: &mut Context<'_>,
 ) {
     if let Some(tls) = flow
-        && let Poll::Ready(result) = tls.poll(driver, cx)
+        && tls(driver, cx).is_ready()
     {
-        result.expect("the client handshake and ticket reader must not fail");
         *flow = None;
     }
 }
@@ -184,11 +182,8 @@ fn a_direct_client_selects_owned_streams_and_receives_the_servers_first_stream()
     advance_to(ms(0));
     let clock = tls_clock();
     let (started, client_routing, client_link) = start_client();
-    let mut flow = Some(ClientHandshake::new(
-        started.handshake,
-        client_engine(&clock, 1),
-        MessageLimits::default(),
-    ));
+    let mut flow =
+        Some(client_configuration(&clock, 1).run_direct(HandshakeIo::new(started.handshake)));
     let mut client = Running::new(started.driver);
     let client_outer = Outer::new();
     let mut cx = Context::from_waker(client_outer.waker());

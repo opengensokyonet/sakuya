@@ -25,8 +25,8 @@ use sakuya_recovery_v1::ack_obligation::{AckDue, AckObligation, Rfc9000AckObliga
 use sakuya_wire_v1::packet_number::PacketNumber;
 
 use super::{
-    CLIENT_DCID, Outer, Routing, SERVER_CID, ServerEngine, TestClock, TestLink, TestReceiver,
-    advance_to, args, cid, common, first_local, ms, server_capacities,
+    CLIENT_DCID, Outer, Routing, SERVER_CID, ServerConfiguration, TestClock, TestLink,
+    TestReceiver, advance_to, args, cid, common, first_local, ms, server_capacities,
 };
 
 thread_local! {
@@ -90,7 +90,7 @@ impl ConnectionChoices for AckChoices {
 }
 
 impl V1Choices for AckChoices {
-    type Side = v1::Server<ServerEngine, common::TestNewTokenIssuer>;
+    type Side = v1::Server<ServerConfiguration, common::TestNewTokenIssuer>;
     type Host = Self;
 }
 

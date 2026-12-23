@@ -16,7 +16,7 @@ use sakuya_test_support::common;
 
 #[path = "common/handshake_native.rs"]
 mod fixtures;
-use fixtures::{ClientEngine, ServerEngine};
+use fixtures::{ClientConfiguration, ServerConfiguration};
 
 #[path = "handshake/driver_panic.rs"]
 mod driver_panic;
@@ -44,14 +44,14 @@ static ALLOCATOR: sakuya_test_support::measure::CountingAllocator =
 include!("common/choices.rs");
 choices!(
     pub ClientChoices,
-    v1::Client<ClientEngine, common::TestTokenSink, ContinueOnRetry>,
+    v1::Client<ClientConfiguration, common::TestTokenSink, ContinueOnRetry>,
     common::events::RecordingEvents,
     common::ending::IntentEndingSendStrategy<I>,
     LockedStreamSetFamily
 );
 choices!(
     pub ServerChoices,
-    v1::Server<ServerEngine, common::TestNewTokenIssuer>,
+    v1::Server<ServerConfiguration, common::TestNewTokenIssuer>,
     common::events::RecordingEvents,
     RankedSendStrategy<I>,
     LockedStreamSetFamily

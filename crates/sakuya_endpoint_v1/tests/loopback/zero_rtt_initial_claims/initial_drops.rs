@@ -74,7 +74,7 @@ impl<I> PacketEvents<I, Parts> for DropEvents {
 
 /// What the server's connections choose: as [`Mine`], with [`DropEvents`].
 pub(super) struct Recording;
-sakuya_test_support::engine_handshake_types!(Recording, server ServerEngine, client ClientEngine);
+sakuya_test_support::handshake_types!(Recording, server ServerConfiguration, client ClientConfiguration);
 
 impl<T: StateMakerChoices> CommonHostChoices<T> for Recording {
     type ApplicationError = AppClose;

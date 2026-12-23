@@ -1,4 +1,4 @@
-//! The handshake tests' engines, argument samples, routing and wait helpers.
+//! The handshake tests' configurations, argument samples, routing and wait helpers.
 #![allow(
     dead_code,
     reason = "each handshake target uses a subset of the fixtures"
@@ -52,7 +52,7 @@ use sakuya_recovery_v1::{loss::LossThresholds, receive_journals::MaxAckRanges};
 use sakuya_stream_v1::connection::{AbortCause, CloseReason, LayerEnd};
 #[allow(
     unused_imports,
-    reason = "a test that starts connections without a handshake needs no engine"
+    reason = "a test that starts connections without a handshake needs no configuration of one"
 )]
 pub(crate) use sakuya_test_support::tls::*;
 use sakuya_var_int::VarInt;

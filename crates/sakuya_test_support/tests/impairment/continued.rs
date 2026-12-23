@@ -2,10 +2,10 @@
 
 use std::{future::poll_fn, pin::Pin, task::Poll};
 
+use kasen_handshake::client;
 use sakuya_connection::{
     shared::SharedConnectionDriver,
     v1::{
-        common_choices::V1Choices,
         continuation::{ApplicationHandle, ApplicationSlot, Running, Selection, UseStreams},
         preferred_address::probe::PreferredAddressOutcome,
         streams::{
@@ -15,16 +15,16 @@ use sakuya_connection::{
         },
     },
 };
+use sakuya_connection_handshake::connection_io::{HandshakeIo, SharedHandshakeIo};
 use sakuya_connection_migration::{MigrationStatus, migrate_to_preferred_address};
 use sakuya_stream_v1::send_options::destination::AnyActiveLinkPath;
-use sakuya_test_support::driving::HandshakeRole;
 use sakuya_wire_v1::stream_id::Directionality;
 use tokio::sync::oneshot;
 
 use super::*;
 
 struct Deferred;
-sakuya_test_support::engine_handshake_types!(Deferred, client ClientEngine);
+sakuya_test_support::handshake_types!(Deferred, client ClientConfiguration);
 
 impl<T: v1::state_choices::StateMakerChoices> v1::common_choices::CommonHostChoices<T>
     for Deferred
@@ -39,7 +39,6 @@ type Choices = ClientConnectionChoices<InMemory, Deferred, ClientTokens, Continu
 struct Composition;
 sakuya_connection::composition!(impl for Composition: client Choices, [v1::Part]);
 type Role = ConnectingClient<Composition, Parts, ClientTokens, ContinueOnRetry>;
-type Side = <Choices as V1Choices>::Side;
 type State = Rc<RefCell<ConnectionDriver<Composition>>>;
 type Selected = SelectedStreams<Choices, Parts, OwnedStreamSetFamily>;
 type Live = Running<SharedConnectionDriver<State>, Selected>;
@@ -53,7 +52,7 @@ struct Connected {
 fn start(link: OutgoingLink<InMemory>) -> ClientTask<impl Future<Output = Connected>> {
     let target = ServerTarget::from_host_name("example.com").unwrap();
     let config = client_config!(Choices, None);
-    let engine = config.handshake().start(&target);
+    let configuration = config.handshake().start(&target);
     let started = link
         .configure::<Role>(config.config, target)
         .start()
@@ -61,21 +60,15 @@ fn start(link: OutgoingLink<InMemory>) -> ClientTask<impl Future<Output = Connec
     let state = Rc::new(RefCell::new(started.driver));
     let connection = ConnectionHandle::new(state.clone());
     let mut running = Running::new(SharedConnectionDriver::new(state));
-    let mut tls = Some(<Side as HandshakeRole<Composition, ClientEngine>>::start::<
-        State,
-    >(started.handshake, engine.into()));
+    let io = SharedHandshakeIo::new(HandshakeIo::new(started.handshake), connection.clone());
+    let mut tls = Some(Box::pin(client::handshake(io, configuration)));
     let (ready, app) = oneshot::channel();
-    let handle = connection.clone();
     let driver = spawn_local(async move {
         let mut advance_tls = |cx: &mut std::task::Context<'_>| {
-            let Some(flow) = tls.as_mut() else {
+            let Some(function) = tls.as_mut() else {
                 return false;
             };
-            if let Poll::Ready(result) =
-                <Side as HandshakeRole<Composition, ClientEngine>>::poll_shared::<State>(
-                    flow, &handle, cx,
-                )
-            {
+            if let Poll::Ready(result) = function.as_mut().poll(cx) {
                 result.expect("external TLS and ticket processing");
                 tls = None;
             }

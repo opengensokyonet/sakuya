@@ -138,7 +138,7 @@ impl Peer {
                 SoleLogicalPath,
                 TestLink(client_link.clone()),
             ),
-            client_engine(&clock, 1),
+            client_configuration(&clock, 1),
         );
         let client_outer = Outer::new();
         assert!(client_outer.poll(&mut client).is_pending());
@@ -167,7 +167,7 @@ impl Peer {
                 SoleLogicalPath,
                 TestLink(original.clone()),
             ),
-            server_engine(&clock),
+            server_configuration(&clock),
         );
         let outer = Outer::new();
         let spare_for = link();

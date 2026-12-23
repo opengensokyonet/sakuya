@@ -1,0 +1,84 @@
+//! Call the handshake functions of kasen as a host does that looks at what
+//! they return. `spawn_connection!` panics on a mistake in the configuration.
+
+use futures_util::FutureExt as _;
+use kasen_handshake::{
+    client::handshake::ClientHandshakeConfigurationError,
+    engine::CryptoLevel,
+    handshake::{ReturnedHandshakeError, RunHandshakeError},
+    server::handshake::ServerHandshakeConfigurationError,
+};
+use sakuya_connection::v1::crypto::{CryptoCapacityError, CryptoWindowError};
+use sakuya_connection_handshake::connection_io::{ReceiveWindowError, ReceiveWindowOperationError};
+
+use super::*;
+
+/// Run `$function`, which has a handle of `$connection`, beside the transport.
+/// Gives a handle of the connection and the task, which panics when the
+/// function fails.
+macro_rules! spawn_beside_transport {
+    ($connection:expr, $function:expr) => {{
+        let connection = $connection;
+        let transport =
+            sakuya_connection::shared::SharedConnectionDriver::new(Rc::clone(&connection));
+        let function = $function;
+        let task = tokio::task::spawn_local(async move {
+            let (_, result) = futures_util::future::join(transport, function).await;
+            result.unwrap();
+        });
+        (ConnectionHandle::new(connection), task)
+    }};
+}
+pub(super) use spawn_beside_transport;
+
+/// What a handshake function gives back at once for a mistake of the host.
+pub(super) fn mistake<A, G, H, F, C>(
+    function: impl Future<Output = Result<(), RunHandshakeError<ReturnedHandshakeError<A, G, H>, F, C>>>,
+) -> ReturnedHandshakeError<A, G, H> {
+    let Some(Err(RunHandshakeError::Configuration { source })) = function.now_or_never() else {
+        panic!("the configuration has a mistake");
+    };
+    source
+}
+
+type WindowError = ReceiveWindowOperationError<ReceiveWindowError>;
+
+/// A mistake about the window of a level.
+pub(super) trait WindowMistake {
+    /// The level, and the connection's answer.
+    fn window(self) -> (CryptoLevel, WindowError);
+}
+
+impl WindowMistake for ClientHandshakeConfigurationError<WindowError> {
+    fn window(self) -> (CryptoLevel, WindowError) {
+        match self {
+            Self::InitialWindow { source } => (CryptoLevel::Initial, source),
+            Self::HandshakeWindow { source } => (CryptoLevel::Handshake, source),
+            Self::OneRttWindow { source } => (CryptoLevel::OneRtt, source),
+            Self::Offer { source } => panic!("the offer has a mistake: {source}"),
+        }
+    }
+}
+
+impl WindowMistake for ServerHandshakeConfigurationError<WindowError> {
+    fn window(self) -> (CryptoLevel, WindowError) {
+        match self {
+            Self::InitialWindow { source } => (CryptoLevel::Initial, source),
+            Self::HandshakeWindow { source } => (CryptoLevel::Handshake, source),
+            Self::FirstMessageReadElsewhere => panic!("the first message was read elsewhere"),
+        }
+    }
+}
+
+/// The mistake is that the window of `expected` is too small.
+#[track_caller]
+pub(super) fn assert_short(mistake: impl WindowMistake, expected: CryptoCapacityError) {
+    let source = CryptoWindowError::from(expected).into();
+    assert_eq!(
+        mistake.window(),
+        (
+            expected.level,
+            ReceiveWindowOperationError::Window { source }
+        )
+    );
+}

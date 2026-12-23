@@ -38,7 +38,7 @@ use crate::v1_edition::{Recognizer, Version, client_head, routing, server_head};
 use crate::{
     common,
     ext_fixture::{ExtChoices, ServerRole, mock_ext},
-    fixtures::{ClientEngine, poll_now, ready},
+    fixtures::{ClientConfiguration, poll_now, ready},
 };
 
 /// The argument list: those of the version and of multipath, those of the
@@ -57,8 +57,10 @@ macro_rules! arguments {
 mod fixture;
 
 type Events = common::events::RecordingEvents;
-type ClientChoices =
-    ExtChoices<v1::Client<ClientEngine, common::TestTokenSink, v1::retry::ContinueOnRetry>, Events>;
+type ClientChoices = ExtChoices<
+    v1::Client<ClientConfiguration, common::TestTokenSink, v1::retry::ContinueOnRetry>,
+    Events,
+>;
 type ServerChoices = ExtChoices<ServerRole, Events>;
 impl<S: 'static> ResetStreamAtChoices for ExtChoices<S, Events> {}
 

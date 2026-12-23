@@ -64,8 +64,8 @@ use crate::{
     common,
     ext_fixture::{RoutedIssuer, ext_args, mock_ext},
     fixtures::{
-        arrived, client_capacities, client_engine, first_local, link, server_capacities,
-        server_engine, tls_clock,
+        arrived, client_capacities, client_configuration, first_local, link, server_capacities,
+        server_configuration, tls_clock,
     },
     ms, native_link,
 };
@@ -170,7 +170,7 @@ pub(super) fn connect(path_cid_length: usize, key_update: KeyUpdateThreshold) ->
     let SharedStart {
         connection: client,
         driver: mut client_driver,
-    } = driving::share(client_start, client_engine(&clock, 1), |driver| {
+    } = driving::share(client_start, client_configuration(&clock, 1), |driver| {
         Rc::new(RefCell::new(driver))
     });
     let client_outer = common::Outer::new();
@@ -216,7 +216,7 @@ pub(super) fn connect(path_cid_length: usize, key_update: KeyUpdateThreshold) ->
     let SharedStart {
         connection: server,
         driver: mut server_driver,
-    } = driving::share(server_start, server_engine(&clock), |driver| {
+    } = driving::share(server_start, server_configuration(&clock), |driver| {
         Rc::new(RefCell::new(driver))
     });
     let server_outer = common::Outer::new();

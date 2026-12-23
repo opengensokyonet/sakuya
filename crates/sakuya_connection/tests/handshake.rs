@@ -2,7 +2,6 @@
 #![recursion_limit = "512"]
 
 use common::{Outer, TestClock, TestLink, TestReceiver, advance_to, ms};
-use kasen_handshake::message::MessageLimits;
 use nitori_hetero::list;
 use sakuya_connection::{
     connection_driver::ConnectionDriver,
@@ -18,8 +17,8 @@ use sakuya_wire_v1::role::Role;
 #[path = "common/handshake_native.rs"]
 mod fixtures;
 use fixtures::{
-    CLIENT_DCID, Routing, SERVER_CID, ServerEngine, args, cid, first_local, link,
-    server_capacities, server_engine, tls_clock,
+    CLIENT_DCID, Routing, SERVER_CID, ServerConfiguration, args, cid, first_local, link,
+    server_capacities, server_configuration, tls_clock,
 };
 
 #[path = "handshake/authority.rs"]

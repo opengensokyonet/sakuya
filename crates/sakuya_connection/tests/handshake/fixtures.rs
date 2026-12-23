@@ -7,14 +7,14 @@ use sakuya_test_support::connection_driver::{
 
 choices!(
     pub ServerChoices,
-    v1::Server<ServerEngine, common::TestNewTokenIssuer>,
+    v1::Server<ServerConfiguration, common::TestNewTokenIssuer>,
     common::events::RecordingEvents
 );
 // the client's strategy plans as the ranked one does, and ends the intents
 // a test marks when its link path's role next changes
 choices!(
     pub ClientChoices,
-    v1::Client<ClientEngine, common::TestTokenSink, ContinueOnRetry>,
+    v1::Client<ClientConfiguration, common::TestTokenSink, ContinueOnRetry>,
     common::events::RecordingEvents,
     common::ending::IntentEndingSendStrategy<I>
 );
@@ -54,5 +54,5 @@ fn first_flight_client(
         nitori_hetero::list![args, (), ()],
         PATH,
         TestLink(link()),
-    ), client_engine(clock, 1))
+    ), client_configuration(clock, 1))
 }

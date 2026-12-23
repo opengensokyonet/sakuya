@@ -53,9 +53,9 @@ use sakuya_wire_v1::{encryption_level::EncryptionLevel, role::Role};
 use common::{Outer, TestClock, TestLink, TestReceiver, advance_to, ms};
 use extensions::{custom_ext, empty};
 use fixtures::{
-    CLIENT_CID, CLIENT_DCID, ClientEngine, Routing, SERVER_CID, ServerEngine, arrived, cid,
-    client_capacities, client_engine, first_local, link, poll_now, ready, server_capacities,
-    server_engine, tls_clock,
+    CLIENT_CID, CLIENT_DCID, ClientConfiguration, Routing, SERVER_CID, ServerConfiguration,
+    arrived, cid, client_capacities, client_configuration, first_local, link, poll_now, ready,
+    server_capacities, server_configuration, tls_clock,
 };
 
 include!("../../sakuya_connection/tests/common/choices.rs");
@@ -63,12 +63,12 @@ include!("../../sakuya_connection/tests/common/choices.rs");
 type DatagramEventSink = common::events::RecordingEvents<Sum![datagram::DatagramEvent]>;
 choices!(
     pub ClientChoices,
-    v1::Client<ClientEngine, common::TestTokenSink, ContinueOnRetry>,
+    v1::Client<ClientConfiguration, common::TestTokenSink, ContinueOnRetry>,
     DatagramEventSink
 );
 choices!(
     pub ServerChoices,
-    v1::Server<ServerEngine, common::TestNewTokenIssuer>,
+    v1::Server<ServerConfiguration, common::TestNewTokenIssuer>,
     DatagramEventSink
 );
 
@@ -274,7 +274,7 @@ fn exchange_with_loss(sender: Role) {
     let SharedStart {
         connection: client,
         driver: mut client_driver,
-    } = driving::share(client_start, client_engine(&clock, 1), |driver| {
+    } = driving::share(client_start, client_configuration(&clock, 1), |driver| {
         Rc::new(RefCell::new(driver))
     });
     let outer = Outer::new();
@@ -304,7 +304,7 @@ fn exchange_with_loss(sender: Role) {
     let SharedStart {
         connection: server,
         driver: mut server_driver,
-    } = driving::share(server_start, server_engine(&clock), |driver| {
+    } = driving::share(server_start, server_configuration(&clock), |driver| {
         Rc::new(RefCell::new(driver))
     });
     let client_handle = ConnectionHandle::new(client.clone());
@@ -463,7 +463,8 @@ fn writes_custom_frame_when_optional_datagram_queue_is_absent_and_returns_loans(
         DatagramConnectionArgs::default(),
         TestLink(client_link),
     );
-    let mut driver = sakuya_test_support::driving::Direct::new(started, client_engine(&clock, 1));
+    let mut driver =
+        sakuya_test_support::driving::Direct::new(started, client_configuration(&clock, 1));
 
     let _ = poll_now(&mut driver);
 

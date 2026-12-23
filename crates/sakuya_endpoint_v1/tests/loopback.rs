@@ -25,7 +25,7 @@ type Client = ConnectingClient<ClientComposition, Parts, ClientTokens, ContinueO
 /// in 0-RTT: as [`Mine`], with a local connection ID strategy that issues
 /// as soon as it is told a limit ([`EagerConnectionIds`]).
 struct Eager;
-sakuya_test_support::engine_handshake_types!(Eager, client ClientEngine);
+sakuya_test_support::handshake_types!(Eager, client ClientConfiguration);
 
 impl<T: v1::state_choices::StateMakerChoices> v1::common_choices::CommonHostChoices<T> for Eager {
     type ApplicationError = AppClose;
@@ -383,7 +383,7 @@ fn a_refused_connection_ends_on_the_client_without_a_handshake() {
             settings.clone(),
             ServerTarget::from_host_name("example.com").unwrap(),
         );
-        let connection = tokio::task::spawn_local(Direct::with_limits(
+        let connection = tokio::task::spawn_local(Direct::new(
             outgoing.start().unwrap(),
             client_tls!(settings),
         ));
@@ -1814,3 +1814,6 @@ mod binding_connect;
 
 #[path = "loopback/staged_windows.rs"]
 mod staged_windows;
+
+#[path = "loopback/handshake_function.rs"]
+mod handshake_function;

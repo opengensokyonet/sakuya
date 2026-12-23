@@ -1,7 +1,7 @@
 //! What goes wrong once a server's handshake completed. Its function returns
 //! `Ok(())`.
 
-use std::{sync::Arc, task::Poll};
+use std::{cell::RefCell, rc::Rc, sync::Arc, task::Poll};
 
 use bytes::Bytes;
 use kasen_handshake::{
@@ -18,7 +18,10 @@ use sakuya_connection::{
         close::{LocalCloseCause, TransportClose as _},
         crypto::CryptoLevelMoveError,
         error::ConnectionError,
-        handshake::transport::Transport as _,
+        handshake::{
+            HandshakeConnection,
+            transport::{ReceiveQueueGrowthError, Transport as _},
+        },
     },
 };
 use sakuya_stream_v1::connection::CloseReason;
@@ -29,8 +32,8 @@ use super::{
     super::{HandshakeIo, HandshakeView},
     access::{HostAccess, LendHandshake},
     fixtures::{
-        ServerTickets, TlsClock, client_capacities, client_tickets, poll_now, server_capacities,
-        server_tickets, tls_clock,
+        RECEIVE_AREA_BYTES, ServerTickets, TlsClock, client_capacities, client_tickets, poll_now,
+        server_capacities, server_tickets, tls_clock,
     },
     host::{
         HostClient, ServerConfiguration, ServerStart, Shared, Task, World, client_configuration,
@@ -153,4 +156,72 @@ fn a_ticket_that_cannot_be_issued_is_told_to_the_observer_alone() {
     assert!(poll_now(world.server.handle.closed()).is_pending());
     assert!(poll_now(world.client.handle.closed()).is_pending());
     assert!(world.client_task.output.is_none());
+}
+
+/// Tries to enlarge the receiver at the first visit after the handshake
+/// completed.
+struct GrowsLate<C: HandshakeConnection> {
+    io: HandshakeIo<C>,
+    handle: ConnectionHandle<Shared<C>>,
+    answer: Rc<RefCell<Option<Result<bool, ReceiveQueueGrowthError>>>>,
+}
+
+impl<C: HandshakeConnection> LendHandshake for GrowsLate<C> {
+    type Composition = C;
+
+    fn lend(&mut self) -> HandshakeView<'_, C> {
+        if self.io.is_complete() && self.answer.borrow().is_none() {
+            let answer = self
+                .io
+                .with_handle(&self.handle)
+                .interact(|transport| {
+                    transport.ensure_receive_queue_byte_capacity(RECEIVE_AREA_BYTES * 2)
+                })
+                .expect("the connection is open");
+            *self.answer.borrow_mut() = Some(answer);
+        }
+        self.io.with_handle(&self.handle)
+    }
+}
+
+#[test]
+fn the_receiver_does_not_grow_once_the_handshake_completed() {
+    reset();
+    let clock = tls_clock();
+    let answers = [Rc::default(), Rc::default()];
+    let (mut client, io) = start_client(client_capacities());
+    let access = HostAccess::new(GrowsLate {
+        io,
+        handle: client.handle.clone(),
+        answer: Rc::clone(&answers[0]),
+    });
+    let config = client_configuration(&clock, client_tickets(&clock), 1);
+    let mut client_task =
+        Task::new(async move { ran(kasen_handshake::client::handshake(access, config).await) });
+    client_task.turn();
+    let (server, io) = start_server(server_capacities(), client.poll(), ServerStart::default());
+    let access = HostAccess::new(GrowsLate {
+        io,
+        handle: server.handle.clone(),
+        answer: Rc::clone(&answers[1]),
+    });
+    let config = configuration(&clock, server_tickets(&clock));
+    let server_task =
+        Task::new(async move { ran(kasen_handshake::server::handshake(access, config).await) });
+    let mut world = World {
+        client,
+        client_task,
+        server,
+        server_task,
+    };
+    world.until(
+        "both functions visit the connection after completion",
+        |_| answers.iter().all(|answer| answer.borrow().is_some()),
+    );
+    for answer in answers {
+        assert!(matches!(
+            *answer.borrow(),
+            Some(Err(ReceiveQueueGrowthError::HandshakeEnded))
+        ));
+    }
 }

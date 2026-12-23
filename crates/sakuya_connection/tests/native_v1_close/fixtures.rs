@@ -113,9 +113,11 @@ impl Server {
             TestLink(link.clone()),
         );
         let sakuya_test_support::driving::SharedStart { connection, driver } =
-            sakuya_test_support::driving::share(started, server_engine(&tls_clock()), |driver| {
-                Rc::new(RefCell::new(driver))
-            });
+            sakuya_test_support::driving::share(
+                started,
+                server_configuration(&tls_clock()),
+                |driver| Rc::new(RefCell::new(driver)),
+            );
         Self {
             handle: ConnectionHandle::new(Rc::clone(&connection)),
             driver,
@@ -325,7 +327,7 @@ impl Client {
         let sakuya_test_support::driving::SharedStart { connection, driver } =
             sakuya_test_support::driving::share(
                 started,
-                client_engine(&tls_clock(), 1),
+                client_configuration(&tls_clock(), 1),
                 |driver| Rc::new(RefCell::new(driver)),
             );
         Self {

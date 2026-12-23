@@ -22,8 +22,8 @@ use sakuya_wire::parts::List;
 
 use common::{
     CLIENT_DCID, DEADLINE_MILLIS, DatagramClientChoices, DatagramServerChoices, Endpoint, Routing,
-    SERVER_CID, cid, client_base_args, client_engine, handle_for, link, poll_now, reset_test_env,
-    server_base_args, server_engine, step_rc_pair, tls_clock,
+    SERVER_CID, cid, client_base_args, client_configuration, handle_for, link, poll_now,
+    reset_test_env, server_base_args, server_configuration, step_rc_pair, tls_clock,
 };
 
 struct CompatibleDatagramClient;
@@ -65,7 +65,7 @@ fn compatible_v1_to_v2_works_with_datagram_extension() {
     );
     let mut client = Endpoint::new(
         client_driver,
-        client_engine(&clock),
+        client_configuration(&clock),
         client_routing,
         client_link,
     );
@@ -92,7 +92,7 @@ fn compatible_v1_to_v2_works_with_datagram_extension() {
     );
     let mut server = Endpoint::new(
         server_driver,
-        server_engine(&clock),
+        server_configuration(&clock),
         server_routing,
         server_link,
     );

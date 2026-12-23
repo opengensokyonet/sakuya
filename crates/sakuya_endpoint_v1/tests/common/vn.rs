@@ -29,7 +29,8 @@ pub use kasen_handshake::{
     cipher_suite::CipherSuite,
     client::{
         ServerTarget,
-        engine::{ClientHandshake, ClientHandshakeSettings, EarlyDataOutcome},
+        engine::{ClientHandshakeSettings, EarlyDataOutcome},
+        handshake::ClientHandshakeConfiguration,
         identity::NoClientCertificate,
         offering::PreferenceOffering,
         ticket::{ClientTicketStore, StoredTicket, TakeOnceTicketMap},
@@ -40,7 +41,8 @@ pub use kasen_handshake::{
     message::{MessageLimits, new_session_ticket::TicketLifetime},
     server::{
         choice::{GroupPreference, PreferenceTable},
-        engine::{ServerHandshake, ServerHandshakeSettings},
+        engine::ServerHandshakeSettings,
+        handshake::ServerHandshakeConfiguration,
         identity::CertifiedKey,
         layers::PassThroughLayers,
         peer::NoCertificateRequest,
@@ -117,7 +119,7 @@ pub use sakuya_packet_protection_v2::{V1OrV2, V1OrV2Recognizer, V2};
 pub use sakuya_recovery_v1::{loss::LossThresholds, receive_journals::MaxAckRanges};
 pub use sakuya_stream_v1::connection::{CloseReason, ImmediateClose, TransportImmediateClose};
 pub use sakuya_test_support::{
-    driving::{ClientHandshakeConfig, Configured, HandshakeStart, ServerHandshakeConfig},
+    driving::{ClientHandshakeConfig, Configured, ServerHandshakeConfig},
     pki as shared_pki,
 };
 pub use sakuya_udp_tokio::{
@@ -415,13 +417,7 @@ where
 
 /// What a server connection made with `$config` runs its handshake with.
 macro_rules! server_tls {
-    ($config:expr) => {{
-        let starts = $config.handshake();
-        sakuya_test_support::driving::HandshakeStart::new(
-            sakuya_test_support::driving::ServerHandshakeConfig::start(starts),
-            sakuya_test_support::driving::ServerHandshakeConfig::limits(starts),
-        )
-    }};
+    ($config:expr) => {{ sakuya_test_support::driving::ServerHandshakeConfig::start($config.handshake()) }};
 }
 pub(crate) use server_tls;
 
@@ -429,13 +425,9 @@ pub(crate) use server_tls;
 /// handshake with.
 macro_rules! client_tls {
     ($config:expr) => {{
-        let starts = $config.handshake();
-        sakuya_test_support::driving::HandshakeStart::new(
-            sakuya_test_support::driving::ClientHandshakeConfig::start(
-                starts,
-                &kasen_handshake::client::ServerTarget::from_host_name("example.com").unwrap(),
-            ),
-            sakuya_test_support::driving::ClientHandshakeConfig::limits(starts),
+        sakuya_test_support::driving::ClientHandshakeConfig::start(
+            $config.handshake(),
+            &kasen_handshake::client::ServerTarget::from_host_name("example.com").unwrap(),
         )
     }};
 }
@@ -443,7 +435,7 @@ pub(crate) use client_tls;
 
 macro_rules! drive_connection {
     ($started:expr, $tls:expr) => {{
-        let shared = sakuya_test_support::driving::share_with_limits($started, $tls, |driver| {
+        let shared = sakuya_test_support::driving::share($started, $tls, |driver| {
             ::std::rc::Rc::new(::std::cell::RefCell::new(driver))
         });
         let handle = sakuya_connection::v1::application_handles::connection::ConnectionHandle::new(

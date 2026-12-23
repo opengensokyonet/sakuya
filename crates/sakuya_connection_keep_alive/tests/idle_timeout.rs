@@ -13,7 +13,7 @@ include!("../../sakuya_connection/tests/common/choices.rs");
 use std::{future::Future, pin::pin, task::Poll};
 
 use common::{Outer, TestClock, TestLink, TestReceiver, ms};
-use fixtures::{ClientEngine, ServerEngine, poll_now};
+use fixtures::{ClientConfiguration, ServerConfiguration, poll_now};
 use nitori_crypto_aws_lc::AwsLcBackend;
 use sakuya_connection::{
     clock::ConnectionChoices,
@@ -28,12 +28,12 @@ use pair::Pair;
 
 choices!(
     pub ClientChoices,
-    v1::Client<ClientEngine, common::TestTokenSink, ContinueOnRetry>,
+    v1::Client<ClientConfiguration, common::TestTokenSink, ContinueOnRetry>,
     common::events::RecordingEvents
 );
 choices!(
     pub ServerChoices,
-    v1::Server<ServerEngine, common::TestNewTokenIssuer>,
+    v1::Server<ServerConfiguration, common::TestNewTokenIssuer>,
     common::events::RecordingEvents
 );
 

@@ -575,7 +575,7 @@ fn endpoints_register_distinct_ids_on_both_paths_and_exchange_a_stream() {
                 ServerTarget::from_host_name("example.com").unwrap(),
             );
         let client_link = outgoing.link().clone();
-        let started = share_with_limits(
+        let started = share(
             outgoing.start().unwrap(),
             client_tls!(client_config),
             |driver| Rc::new(RefCell::new(driver)),
@@ -589,7 +589,7 @@ fn endpoints_register_distinct_ids_on_both_paths_and_exchange_a_stream() {
             .initial_arrived()
             .await
             .unwrap();
-        let started = share_with_limits(
+        let started = share(
             input.start::<Server>(connection.clone()).unwrap(),
             server_tls!(connection),
             |driver| Rc::new(RefCell::new(driver)),

@@ -189,7 +189,7 @@ impl<I, L: ExtractVersionInfo> PacketEvents<I, L> for ObservedEvents<L> {
 }
 
 pub struct ObservedHost;
-sakuya_test_support::engine_handshake_types!(ObservedHost, server ServerEngine, client ClientEngine);
+sakuya_test_support::handshake_types!(ObservedHost, server ServerConfiguration, client ClientConfiguration);
 
 impl<T: v1::state_choices::StateMakerChoices> CommonHostChoices<T> for ObservedHost {
     type ApplicationError = AppClose;
@@ -247,7 +247,7 @@ pub type ServerTickets = ZeroRttOnceTicketTable<
     RandomState,
 >;
 
-pub type ServerEngine = ServerHandshake<
+pub type ServerConfiguration = ServerHandshakeConfiguration<
     AwsLcBackend,
     PreferenceTable,
     ServerTickets,
@@ -257,15 +257,18 @@ pub type ServerEngine = ServerHandshake<
     NoCertificateRequest,
     SystemClock,
     (),
+    (),
+    (),
 >;
 
-pub type ClientEngine = ClientHandshake<
+pub type ClientConfiguration = ClientHandshakeConfiguration<
     AwsLcBackend,
     PreferenceOffering<TlsSynchronization, RandomState>,
     Arc<WatchedTickets>,
     Verifier,
     NoClientCertificate,
     SystemClock,
+    (),
     (),
 >;
 
@@ -294,31 +297,29 @@ impl ServerStarts {
 }
 
 impl ServerHandshakeConfig for ServerStarts {
-    type Start = ServerEngine;
+    type Start = ServerConfiguration;
 
-    fn start(&self) -> ServerEngine {
+    fn start(&self) -> ServerConfiguration {
         let mut targets = SniTargets::new();
         targets.insert("example.com", "web", vec![h3()]);
-        ServerHandshake::new(
-            AwsLcBackend,
-            PreferenceTable::new(
+        ServerHandshakeConfiguration {
+            backend: AwsLcBackend,
+            choice: PreferenceTable::new(
                 vec![CipherSuite::TLS_AES_128_GCM_SHA256],
                 vec![NamedGroup::X25519],
                 GroupPreference::KeyShareFirst,
             ),
-            self.tickets.clone(),
-            PassThroughLayers,
+            tickets: self.tickets.clone(),
+            layers: PassThroughLayers,
             targets,
-            CertifiedKey::new(vec![Bytes::from(pki::leaf())], pki::key(2)).unwrap(),
-            NoCertificateRequest,
-            SystemClock,
-            (),
-            ServerHandshakeSettings::default(),
-        )
-    }
-
-    fn limits(&self) -> MessageLimits {
-        ServerHandshakeSettings::default().limits
+            identity: CertifiedKey::new(vec![Bytes::from(pki::leaf())], pki::key(2)).unwrap(),
+            peer: NoCertificateRequest,
+            clock: SystemClock,
+            key_log: (),
+            ticket_issue_failures: (),
+            protocol_configuration: (),
+            settings: ServerHandshakeSettings::default(),
+        }
     }
 }
 
@@ -398,30 +399,27 @@ impl ClientStarts {
 
 impl ClientHandshakeConfig for ClientStarts {
     type ServerName = ServerTarget;
-    type Start = ClientEngine;
+    type Start = ClientConfiguration;
 
-    fn start(&self, server_name: &ServerTarget) -> ClientEngine {
-        ClientHandshake::new(
-            AwsLcBackend,
-            PreferenceOffering::new(
+    fn start(&self, server_name: &ServerTarget) -> ClientConfiguration {
+        ClientHandshakeConfiguration {
+            backend: AwsLcBackend,
+            offering: PreferenceOffering::new(
                 vec![CipherSuite::TLS_AES_128_GCM_SHA256],
                 vec![NamedGroup::X25519],
                 vec![NamedGroup::X25519],
             )
             .unwrap(),
-            Arc::clone(&self.tickets),
-            pki::verifier(1),
-            NoClientCertificate,
-            SystemClock,
-            (),
-            server_name.clone(),
-            Some(ProtocolNameList::new(vec![h3()]).unwrap()),
-            ClientHandshakeSettings::default(),
-        )
-    }
-
-    fn limits(&self) -> MessageLimits {
-        ClientHandshakeSettings::default().limits
+            tickets: Arc::clone(&self.tickets),
+            verifier: pki::verifier(1),
+            identity: NoClientCertificate,
+            clock: SystemClock,
+            key_log: (),
+            target: server_name.clone(),
+            application_protocols: Some(ProtocolNameList::new(vec![h3()]).unwrap()),
+            protocol_configuration: (),
+            settings: ClientHandshakeSettings::default(),
+        }
     }
 }
 

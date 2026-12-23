@@ -24,14 +24,14 @@ use super::super::{
     CLIENT_CID, CLIENT_DCID, Routing, SERVER_CID, TestClock, TestLink, TestLinkId, advance_to,
     arrived, cid, common, first_local,
     fixtures::{
-        ClientEngine, client_capacities, client_engine, link, server_capacities, server_engine,
-        tls_clock,
+        ClientConfiguration, client_capacities, client_configuration, link, server_capacities,
+        server_configuration, tls_clock,
     },
     ms, native_link,
 };
 
 pub type ExtClientChoices =
-    ExtChoices<v1::Client<ClientEngine, common::TestTokenSink, ContinueOnRetry>>;
+    ExtChoices<v1::Client<ClientConfiguration, common::TestTokenSink, ContinueOnRetry>>;
 pub type ExtServerChoices = ExtChoices<crate::ext_fixture::ServerRole>;
 
 pub type ExtParts = sakuya_wire::parts::List![v1::Part, multipath::Part, mock_ext::Part];
@@ -149,7 +149,7 @@ pub(super) fn start_configured(
     let SharedStart {
         connection: client,
         driver: mut client_driver,
-    } = driving::share(client_start, client_engine(&clock, 1), |driver| {
+    } = driving::share(client_start, client_configuration(&clock, 1), |driver| {
         Rc::new(RefCell::new(driver))
     });
     let client_outer = common::Outer::new();
@@ -184,7 +184,7 @@ pub(super) fn start_configured(
     let SharedStart {
         connection: server,
         driver: server_driver,
-    } = driving::share(server_start, server_engine(&clock), |driver| {
+    } = driving::share(server_start, server_configuration(&clock), |driver| {
         Rc::new(RefCell::new(driver))
     });
     let server_outer = common::Outer::new();

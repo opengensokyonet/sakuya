@@ -5,9 +5,10 @@ mod wire;
 
 #[allow(unused_imports)]
 pub use tls::{
-    ClientEngine, ClientTickets, ServerEngine, ServerTickets, TicketOp, TlsClock, client_engine,
-    client_engine_with_large_hello, client_engine_with_tickets, client_tickets, server_engine,
-    server_engine_with_tickets, server_tickets, tls_clock,
+    ClientConfiguration, ClientHandshakes, ClientTickets, ServerConfiguration, ServerTickets,
+    TicketOp, TlsClock, client_configuration, client_configuration_with_large_hello,
+    client_configuration_with_tickets, client_tickets, server_configuration,
+    server_configuration_with_tickets, server_tickets, tls_clock,
 };
 #[allow(unused_imports)]
 pub use wire::WirePacketKind;
@@ -180,22 +181,22 @@ macro_rules! define_choices {
 
 define_choices!(
     ClientChoices,
-    v1::Client<ClientEngine, test_common::TestTokenSink, ContinueOnRetry>,
+    v1::Client<ClientHandshakes, test_common::TestTokenSink, ContinueOnRetry>,
     test_common::events::RecordingEvents<NoPartEvents>
 );
 define_choices!(
     ServerChoices,
-    v1::Server<ServerEngine, test_common::TestNewTokenIssuer>,
+    v1::Server<ServerConfiguration, test_common::TestNewTokenIssuer>,
     test_common::events::RecordingEvents<NoPartEvents>
 );
 define_choices!(
     DatagramClientChoices,
-    v1::Client<ClientEngine, test_common::TestTokenSink, ContinueOnRetry>,
+    v1::Client<ClientHandshakes, test_common::TestTokenSink, ContinueOnRetry>,
     test_common::events::RecordingEvents<sakuya_wire::parts::Sum![sakuya_connection_datagram::DatagramEvent]>
 );
 define_choices!(
     DatagramServerChoices,
-    v1::Server<ServerEngine, test_common::TestNewTokenIssuer>,
+    v1::Server<ServerConfiguration, test_common::TestNewTokenIssuer>,
     test_common::events::RecordingEvents<sakuya_wire::parts::Sum![sakuya_connection_datagram::DatagramEvent]>
 );
 
@@ -364,7 +365,7 @@ where
             Receiver = TestReceiver,
             ResetTokenRegistry = test_common::TestResetTokenRegistry,
             ConnectionIdIssuer = test_common::TestConnectionIdIssuer,
-            Side = v1::Client<ClientEngine, test_common::TestTokenSink, ContinueOnRetry>,
+            Side = v1::Client<ClientHandshakes, test_common::TestTokenSink, ContinueOnRetry>,
             Host: v1::HostChoices<
                 C,
                 ConnectionIdFactory = test_common::TestConnectionIdFactory,
@@ -412,7 +413,7 @@ where
             Receiver = TestReceiver,
             ResetTokenRegistry = test_common::TestResetTokenRegistry,
             ConnectionIdIssuer = test_common::TestConnectionIdIssuer,
-            Side = v1::Server<ServerEngine, test_common::TestNewTokenIssuer>,
+            Side = v1::Server<ServerConfiguration, test_common::TestNewTokenIssuer>,
             Host: v1::HostChoices<
                 S,
                 ConnectionIdFactory = test_common::TestConnectionIdFactory,
@@ -449,42 +450,24 @@ where
 
 use kasen_handshake::message::MessageLimits;
 use sakuya_connection::v1::handshake::{HandshakeConnection, Started};
-use sakuya_test_support::driving::{DeclaredHandshake, Direct, HandshakeRole};
+use sakuya_test_support::driving::{Direct, TestHandshake};
 
-pub trait TestComposition:
-    HandshakeConnection<
-    Choices: V1Choices<Side: DeclaredHandshake + HandshakeRole<Self, EngineOf<Self>>>,
->
-{
-}
-
-impl<Q> TestComposition for Q where
-    Q: HandshakeConnection<
-        Choices: V1Choices<Side: DeclaredHandshake + HandshakeRole<Self, EngineOf<Self>>>,
-    >
-{
-}
-
-type SideOf<Q> = <<Q as sakuya_connection::connection_driver::ConnectionComposition>::Choices as V1Choices>::Side;
-/// The engine the composition's side names, which these tests run.
-type EngineOf<Q> = <SideOf<Q> as DeclaredHandshake>::Handshake;
-
-pub struct Endpoint<Q: TestComposition> {
+pub struct Endpoint<Q: HandshakeConnection> {
     pub driver: Direct<Q>,
     pub outer: test_common::Outer,
     pub routing: Routing,
     pub link: TestLinkId,
 }
 
-impl<Q: TestComposition> Endpoint<Q> {
+impl<Q: HandshakeConnection> Endpoint<Q> {
     pub fn new(
         started: Started<Q>,
-        engine: EngineOf<Q>,
+        configuration: impl TestHandshake<Q>,
         routing: Routing,
         link: TestLinkId,
     ) -> Self {
         Self {
-            driver: Direct::new(started, engine),
+            driver: Direct::new(started, configuration),
             outer: test_common::Outer::new(),
             routing,
             link,
@@ -630,8 +613,8 @@ pub fn step_pair<CQ, SQ>(
     c2s_log: &mut Vec<Bytes>,
     s2c_log: &mut Vec<Bytes>,
 ) where
-    CQ: TestComposition,
-    SQ: TestComposition,
+    CQ: HandshakeConnection,
+    SQ: HandshakeConnection,
     Direct<CQ>: core::future::Future,
     Direct<SQ>: core::future::Future,
 {
@@ -646,15 +629,15 @@ pub fn step_pair<CQ, SQ>(
     }
 }
 
-pub struct SharedEndpoint<Q: TestComposition>(pub Rc<RefCell<Endpoint<Q>>>);
+pub struct SharedEndpoint<Q: HandshakeConnection>(pub Rc<RefCell<Endpoint<Q>>>);
 
-impl<Q: TestComposition> Clone for SharedEndpoint<Q> {
+impl<Q: HandshakeConnection> Clone for SharedEndpoint<Q> {
     fn clone(&self) -> Self {
         Self(Rc::clone(&self.0))
     }
 }
 
-impl<Q: TestComposition> nitori_sync::SharedState for SharedEndpoint<Q> {
+impl<Q: HandshakeConnection> nitori_sync::SharedState for SharedEndpoint<Q> {
     type State = ConnectionDriver<Q>;
 
     fn with<R>(&self, op: impl FnOnce(&mut Self::State) -> R) -> R {
@@ -668,8 +651,8 @@ pub fn step_rc_pair<CQ, SQ>(
     c2s_log: &mut Vec<Bytes>,
     s2c_log: &mut Vec<Bytes>,
 ) where
-    CQ: TestComposition,
-    SQ: TestComposition,
+    CQ: HandshakeConnection,
+    SQ: HandshakeConnection,
     Direct<CQ>: core::future::Future,
     Direct<SQ>: core::future::Future,
 {
@@ -706,7 +689,7 @@ pub fn assert_transport_close<E, H, A, R>(
 
 pub fn handle_for<Q>(endpoint: &Rc<RefCell<Endpoint<Q>>>) -> ConnectionHandle<SharedEndpoint<Q>>
 where
-    Q: TestComposition,
+    Q: HandshakeConnection,
 {
     ConnectionHandle::new(SharedEndpoint(Rc::clone(endpoint)))
 }

@@ -146,36 +146,33 @@ impl LargeClientHelloStarts {
 
 impl ClientHandshakeConfig for LargeClientHelloStarts {
     type ServerName = ServerTarget;
-    type Start = ClientEngine;
+    type Start = ClientConfiguration;
 
-    fn start(&self, server_name: &ServerTarget) -> ClientEngine {
+    fn start(&self, server_name: &ServerTarget) -> ClientConfiguration {
         let mut protocols = vec![h3()];
         for i in 0..15u8 {
             let mut name = vec![b'x'; 200];
             name[0] = b'a' + i;
             protocols.push(ProtocolName::new(Bytes::from(name)).unwrap());
         }
-        ClientHandshake::new(
-            AwsLcBackend,
-            PreferenceOffering::new(
+        ClientHandshakeConfiguration {
+            backend: AwsLcBackend,
+            offering: PreferenceOffering::new(
                 vec![CipherSuite::TLS_AES_128_GCM_SHA256],
                 vec![NamedGroup::X25519],
                 vec![NamedGroup::X25519],
             )
             .unwrap(),
-            Arc::clone(&self.tickets),
-            pki::verifier(1),
-            NoClientCertificate,
-            SystemClock,
-            Arc::clone(&self.labels),
-            server_name.clone(),
-            Some(ProtocolNameList::new(protocols).unwrap()),
-            ClientHandshakeSettings::default(),
-        )
-    }
-
-    fn limits(&self) -> MessageLimits {
-        ClientHandshakeSettings::default().limits
+            tickets: Arc::clone(&self.tickets),
+            verifier: pki::verifier(1),
+            identity: NoClientCertificate,
+            clock: SystemClock,
+            key_log: Arc::clone(&self.labels),
+            target: server_name.clone(),
+            application_protocols: Some(ProtocolNameList::new(protocols).unwrap()),
+            protocol_configuration: (),
+            settings: ClientHandshakeSettings::default(),
+        }
     }
 }
 

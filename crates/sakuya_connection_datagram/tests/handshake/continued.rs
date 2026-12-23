@@ -7,10 +7,7 @@ use std::{
 };
 
 use bytes::Bytes;
-use kasen_handshake::{
-    client::{ServerTarget, ticket::ClientTicketStore},
-    message::MessageLimits,
-};
+use kasen_handshake::client::{ServerTarget, ticket::ClientTicketStore};
 use sakuya_connection::{
     prelude::*,
     send_strategy::AnyActiveLinkPath,
@@ -28,15 +25,15 @@ use sakuya_connection::{
         streams::{owned::OwnedStreamSetFamily, owner::DeferredStreams},
     },
 };
-use sakuya_connection_handshake::quic::ClientHandshake;
+use sakuya_connection_handshake::connection_io::HandshakeIo;
 use sakuya_stream_v1::send_options::urgency::Urgency;
-use sakuya_test_support::driving;
+use sakuya_test_support::driving::{self, DirectFunction, TestHandshake as _};
 use sakuya_var_int::VarInt;
 use sakuya_wire_datagram::MaxDatagramFrameSize;
 use sakuya_wire_v1::role::Role;
 
 use crate::{
-    AwsLcBackend, ClientEngine, ConnectionChoices, ConnectionComposition, ContinueOnRetry,
+    AwsLcBackend, ClientConfiguration, ConnectionChoices, ConnectionComposition, ContinueOnRetry,
     DatagramConnectionArgs, DatagramEventSink, OwnedDatagramQueuesFamily, Parts, ServerChoices,
     SoleLogicalPath, TestClock, TestLink, TestReceiver,
     common::{self, Outer, advance_to, events, ms},
@@ -50,15 +47,15 @@ use crate::{
     },
     fixtures::{
         CLIENT_CID, CLIENT_DCID, Routing, SERVER_CID, args, arrived, cid, client_capacities,
-        client_engine_with_tickets, client_tickets, first_local, link, poll_now, server_capacities,
-        server_engine_with_tickets, server_tickets, tls_clock,
+        client_configuration_with_tickets, client_tickets, first_local, link, poll_now,
+        server_capacities, server_configuration_with_tickets, server_tickets, tls_clock,
     },
     list, loopback, new_server, v1,
 };
 
 choices!(
     LateChoices,
-    v1::Client<ClientEngine, common::TestTokenSink, ContinueOnRetry>,
+    v1::Client<ClientConfiguration, common::TestTokenSink, ContinueOnRetry>,
     DatagramEventSink,
     sakuya_connection::send_strategy::ranked::RankedSendStrategy<I>,
     DeferredStreams
@@ -110,7 +107,7 @@ macro_rules! poll_client {
         match $client.poll_step(&mut $cx) {
             Poll::Pending => {
                 $client.with_driver(|driver| {
-                    assert!($tls.poll(driver, &mut $cx).is_pending());
+                    assert!($tls(driver, &mut $cx).is_pending());
                 });
                 $client.poll_step(&mut $cx)
             }
@@ -130,8 +127,8 @@ mod early_layer;
 
 struct Resume {
     started: v1::handshake::Started<LateClient>,
-    client_tls: crate::ClientEngine,
-    server_tls: crate::ServerEngine,
+    client_tls: crate::ClientConfiguration,
+    server_tls: crate::ServerConfiguration,
     client_link: common::TestLinkId,
     server_link: common::TestLinkId,
     client_route: Routing,
@@ -144,9 +141,9 @@ fn resume_pair() -> Resume {
     let server_store = server_tickets(&clock);
     let target = ServerTarget::from_host_name("example.com").unwrap();
     let scope = version_resumption_scope(sakuya_wire_v1::header::VERSION);
-    drop(loopback::handshake_with_engines(
-        client_engine_with_tickets(&clock, 1, client_store.clone()),
-        server_engine_with_tickets(&clock, server_store.clone()),
+    drop(loopback::handshake_with_configurations(
+        client_configuration_with_tickets(&clock, 1, client_store.clone()),
+        server_configuration_with_tickets(&clock, server_store.clone()),
         extension,
         |_| {
             let Some(ticket) = client_store.take(&target, &scope) else {
@@ -181,8 +178,8 @@ fn resume_pair() -> Resume {
     );
     Resume {
         started,
-        client_tls: client_engine_with_tickets(&clock, 1, client_store),
-        server_tls: server_engine_with_tickets(&clock, server_store),
+        client_tls: client_configuration_with_tickets(&clock, 1, client_store),
+        server_tls: server_configuration_with_tickets(&clock, server_store),
         client_link,
         server_link,
         client_route,
@@ -240,7 +237,7 @@ type SelectedClient = Running<
 
 struct SelectedPair {
     client: SelectedClient,
-    tls: ClientHandshake<LateClient, crate::ClientEngine>,
+    tls: DirectFunction<LateClient>,
     server: driving::Shared<ServerState>,
     handle: ConnectionHandle<ServerState>,
     layer: ServerLayer,
@@ -263,7 +260,7 @@ fn selected_pair(config: crate::QueueConfig) -> SelectedPair {
         client_route,
         before,
     } = resume_pair();
-    let mut tls = ClientHandshake::new(started.handshake, client_tls, MessageLimits::default());
+    let mut tls = client_tls.run_direct(HandshakeIo::new(started.handshake));
     let mut client = Running::new(started.driver);
     let outer = Outer::new();
     let mut cx = Context::from_waker(outer.waker());
