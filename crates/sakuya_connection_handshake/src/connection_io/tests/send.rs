@@ -26,7 +26,6 @@ use sakuya_connection::{
     send_strategy::{SendStrategyTypes, ranked::RankedSendStrategy},
     v1::{
         self,
-        application_handles::connection::ConnectionHandle,
         common_choices::{CommonHostChoices, ServerHandshakeTypes, V1Choices},
         crypto::send::OffsetMapCryptoSendBuffer,
         retry::ContinueOnRetry,
@@ -40,8 +39,12 @@ use sakuya_link::ReceivedDatagram;
 use sakuya_sync_std::{queue::MutexDatagramDeliveryQueue, route::DashMapStatelessResetTokens};
 
 use super::{
+    super::{
+        DirectHandshake, HandshakeIo, SharedHandshakeIo,
+        operations::{RunClient, RunServer},
+    },
     fixtures::{TlsClock, TlsSynchronization},
-    host::{ClientConfiguration, Functions, GatedKey, TestAccess},
+    host::{ClientConfiguration, Functions, GatedKey},
 };
 use crate::common::{self, TestClock, TestLink};
 
@@ -129,13 +132,13 @@ struct Server;
 sakuya_connection::composition!(impl Send for Client: client ClientChoices, [v1::Part]);
 sakuya_connection::composition!(impl Send for Server: server ServerChoices, [v1::Part]);
 
-/// Reaches the connection as a host on several threads does. A view erases
-/// this handle, and is not `Send`; the function's future holds no view while
-/// it waits.
-type SharedAccess<C> = TestAccess<C, ConnectionHandle<Arc<Mutex<ConnectionDriver<C>>>>>;
+/// The connection of a host on several threads. A view erases the handle, and
+/// is not `Send`; the function's future holds no view while it waits.
+type SharedAccess<C> = SharedHandshakeIo<Arc<Mutex<ConnectionDriver<C>>>>;
 
 const _: () = {
     fn task<T: Future + Send + 'static>(_: &T) {}
+    fn send<T: Send + 'static>(_: &T) {}
 
     fn client(access: SharedAccess<Client>, configuration: ClientConfiguration) {
         task(&kasen_handshake::client::handshake(access, configuration));
@@ -145,6 +148,17 @@ const _: () = {
         task(&kasen_handshake::server::handshake(access, configuration));
     }
 
+    // The host moves what it lends its driver to together with the driver.
+    fn direct_client(io: HandshakeIo<Client>, configuration: ClientConfiguration) {
+        send(&DirectHandshake::new(io, RunClient::new(configuration)));
+    }
+
+    fn direct_server(io: HandshakeIo<Server>, configuration: ServerConfiguration) {
+        send(&DirectHandshake::new(io, RunServer::new(configuration)));
+    }
+
     let _ = client;
     let _ = server;
+    let _ = direct_client;
+    let _ = direct_server;
 };

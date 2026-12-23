@@ -14,7 +14,7 @@ use super::{ConnectionFamily, HandshakeView};
 /// A receive window that is not large enough, or is not provided for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Snafu)]
 #[snafu(module)]
-pub(crate) enum ReceiveWindowError {
+pub enum ReceiveWindowError {
     /// The level is not open, and the host gave no window to open it with.
     #[snafu(display("no receive window for the {level:?} level"))]
     NotProvided {
@@ -34,7 +34,7 @@ pub(crate) enum ReceiveWindowError {
 /// is what may be wrong with the window.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Snafu)]
 #[snafu(module)]
-pub(crate) enum ReceiveWindowOperationError<E: core::error::Error + 'static> {
+pub enum ReceiveWindowOperationError<E: core::error::Error + 'static> {
     /// The window does not do.
     #[snafu(transparent)]
     Window {
@@ -122,7 +122,7 @@ impl<C: HandshakeConnection> HandshakeView<'_, C> {
     ///
     /// [`ReceiveWindowOperationError`], when the connection cannot be reached
     /// or left the level.
-    pub(crate) fn ensure_initial_window(
+    pub fn ensure_initial_window(
         &mut self,
         window: InitialWindow,
     ) -> Result<bool, ReceiveWindowOperationError<CryptoWindowError>> {

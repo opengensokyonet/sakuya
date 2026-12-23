@@ -28,10 +28,14 @@ use super::{
 
 /// A handshake with its connection, for one visit.
 ///
+/// A handshake function uses it through the capabilities of
+/// [`ConnectionFamily`]. [`interact`](Self::interact) is for what those do not
+/// provide, such as completing with an exporter that is not of kasen.
+///
 /// The connection is not borrowed for as long as the view lasts. An operation
 /// borrows it while it runs, so what a function calls with a view of a shared
 /// connection may use a handle of its own.
-pub(crate) struct HandshakeView<'v, C: HandshakeConnection> {
+pub struct HandshakeView<'v, C: HandshakeConnection> {
     io: &'v mut HandshakeIo<C>,
     connection: Connection<'v, C>,
 }
@@ -101,7 +105,7 @@ impl<'v, C: HandshakeConnection> HandshakeView<'v, C> {
     /// # Errors
     ///
     /// As [`Handshake::interact`].
-    pub(crate) fn interact<R>(
+    pub fn interact<R>(
         &mut self,
         op: impl for<'a, 'b> FnOnce(&mut C::Interaction<'a, 'b>) -> R,
     ) -> Result<R, HandshakeAccessError> {
@@ -153,10 +157,7 @@ impl<'v, C: HandshakeConnection> HandshakeView<'v, C> {
     /// the connection that it closed. Whoever ends that wait asks this. When
     /// the handshake [completed](HandshakeIo::is_complete) before, the error
     /// is none of the function's.
-    pub(crate) fn poll_closed(
-        &mut self,
-        cx: &mut Context<'_>,
-    ) -> Poll<HandshakeConnectionErrorOf<C>> {
+    pub fn poll_closed(&mut self, cx: &mut Context<'_>) -> Poll<HandshakeConnectionErrorOf<C>> {
         ready!(self.io.handshake.poll_stopped(cx));
         Poll::Ready(self.access_error(HandshakeAccessError::Closed))
     }

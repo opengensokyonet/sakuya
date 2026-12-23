@@ -33,7 +33,7 @@ use sakuya_stream_v1::connection::CloseReason;
 use super::{
     super::{
         ConnectionFamily, HandshakeConnectionError, HandshakeConnectionErrorOf, HandshakeIo,
-        HandshakeView, ReceiveWindowError, window::ReceiveWindowOperationError,
+        HandshakeView, ReceiveWindowError, ReceiveWindowOperationError,
     },
     fixtures::{Wakes, client_capacities, poll_now, server_capacities},
     host::{

@@ -4,7 +4,6 @@ use std::{
     cell::RefCell,
     future::{Future, poll_fn},
     hash::RandomState,
-    marker::PhantomData,
     pin::Pin,
     rc::Rc,
     sync::{
@@ -31,17 +30,16 @@ use kasen_handshake::{
     schedule::Exporter,
     server::{
         choice::{GroupPreference, PreferenceTable},
-        engine::ServerHandshakeSettings,
-        handshake::{ServerHandshakeConfiguration, SharedServerAlertError},
+        engine::{ServerHandshakeSettings, TicketIssueError},
+        handshake::{
+            ServerHandshakeConfiguration, SharedServerAlertError, TicketIssueFailureObserver,
+        },
         identity::CertifiedKey,
         layers::PassThroughLayers,
         peer::NoCertificateRequest,
         targets::SniTargets,
+        ticket::{Issuing, TicketPolicy, TicketSlot},
     },
-};
-use nitori_call::{
-    AccessPlan, AtHand, Direct, DirectAccess, Lent, ProvideAccess, ViewLoan, ViewProjection,
-    project_access,
 };
 use nitori_crypto::{NamedGroup, Signature, SignatureScheme, SigningKey};
 use nitori_crypto_aws_lc::{AwsLcBackend, Ed25519SigningKey};
@@ -57,7 +55,7 @@ use sakuya_connection::{
         common_choices::{ClientHandshakeTypes, ServerHandshakeTypes},
         crypto::{CryptoReceiveCapacities, HandshakeWindow, OneRttWindow},
         first_flight::{FirstFlight, FirstFlightReadState, read_initial_with_for},
-        handshake::{HandshakeConnection, Started, transport::ServerEarlyLayer},
+        handshake::{Started, transport::ServerEarlyLayer},
         handshake_done::ClientOnlyStart,
         new_token::ServerOnlyStart,
         retry::ContinueOnRetry,
@@ -69,10 +67,7 @@ use sakuya_wire::parts::Lookup;
 use sakuya_wire_v1::{connection_id::ConnectionId, transport_parameters::integer::InitialMaxData};
 
 use super::{
-    super::{
-        ConnectionFamily, HandshakeConnectionErrorOf, HandshakeIo, HandshakeView,
-        view::HandshakeHandle,
-    },
+    super::{HandshakeConnectionErrorOf, HandshakeIo, SharedHandshakeIo},
     fixtures::{
         CLIENT_CID, CLIENT_DCID, ClientTickets, PATH, Routing, SERVER_CID, ServerTickets, TlsClock,
         TlsSynchronization, Verifier, args, arrived, cid, client_capacities, first_local, h3, link,
@@ -146,9 +141,22 @@ pub(crate) type ServerConfiguration = ServerHandshakeConfiguration<
     NoCertificateRequest,
     TlsClock,
     (),
-    (),
+    Arc<TicketFailures>,
     (),
 >;
+
+type SealError =
+    <<<ServerTickets as TicketPolicy<&'static str>>::Issuing as Issuing>::Slot as TicketSlot>::Error;
+
+/// Keeps why tickets could not be issued.
+#[derive(Default)]
+pub(crate) struct TicketFailures(pub(crate) Mutex<Vec<TicketIssueError<SealError>>>);
+
+impl TicketIssueFailureObserver<SealError> for TicketFailures {
+    fn ticket_issue_failed(&self, error: TicketIssueError<SealError>) {
+        self.0.lock().unwrap().push(error);
+    }
+}
 
 /// Holds signatures back until it opens.
 #[derive(Default)]
@@ -263,73 +271,9 @@ pub(crate) fn server_configuration(
         peer: NoCertificateRequest,
         clock: Arc::clone(clock),
         key_log: (),
-        ticket_issue_failures: (),
+        ticket_issue_failures: Arc::default(),
         protocol_configuration: (),
         settings: ServerHandshakeSettings::default(),
-    }
-}
-
-/// A connection with its handshake, which a handshake function takes by value
-/// and reaches through `H` for each operation.
-pub(crate) struct TestAccess<C: HandshakeConnection, H> {
-    // The framework makes every plan of an access. The one of this field
-    // lends nothing, and is projected to the state beside it.
-    anchor: DirectAccess<()>,
-    state: AccessState<C, H>,
-}
-
-pub(crate) struct AccessState<C: HandshakeConnection, H> {
-    io: HandshakeIo<C>,
-    handle: H,
-}
-
-impl<C: HandshakeConnection, H> TestAccess<C, H> {
-    pub(crate) fn new(io: HandshakeIo<C>, handle: H) -> Self {
-        Self {
-            anchor: DirectAccess(()),
-            state: AccessState { io, handle },
-        }
-    }
-
-    pub(crate) fn into_io(self) -> HandshakeIo<C> {
-        self.state.io
-    }
-}
-
-pub(crate) struct LendState<C, H>(PhantomData<fn() -> (C, H)>);
-
-impl<C, H> ViewProjection<Lent<Direct<()>>> for LendState<C, H>
-where
-    C: HandshakeConnection,
-    H: HandshakeHandle<C> + 'static,
-{
-    type State = AccessState<C, H>;
-    type Family = ConnectionFamily<C>;
-
-    fn project<'v>(
-        _: ViewLoan<'v, Direct<()>>,
-        state: &'v mut AccessState<C, H>,
-    ) -> HandshakeView<'v, C>
-    where
-        Lent<Direct<()>>: 'v,
-        ConnectionFamily<C>: 'v,
-    {
-        HandshakeView::on_shared(&mut state.io, &state.handle)
-    }
-}
-
-impl<C, H> ProvideAccess for TestAccess<C, H>
-where
-    C: HandshakeConnection,
-    H: HandshakeHandle<C> + 'static,
-{
-    type AccessFamily = ConnectionFamily<C>;
-    type Lentness = AtHand;
-
-    fn access_plan<'a>(
-        &'a mut self,
-    ) -> impl AccessPlan<'a, Family = ConnectionFamily<C>, Lentness = AtHand> {
-        project_access::<_, LendState<C, H>>(&mut self.anchor, &mut self.state)
     }
 }
 
@@ -577,7 +521,7 @@ pub(crate) fn client_task(
     io: HandshakeIo<HostClient>,
     config: ClientConfiguration,
 ) -> Task<ClientEnd> {
-    let io = TestAccess::new(io, peer.handle.clone());
+    let io = SharedHandshakeIo::new(io, peer.handle.clone());
     Task::new(async move { ran(kasen_handshake::client::handshake(io, config).await) })
 }
 
@@ -586,7 +530,7 @@ pub(crate) fn server_task(
     io: HandshakeIo<HostServer>,
     config: ServerConfiguration,
 ) -> Task<ServerEnd> {
-    let io = TestAccess::new(io, peer.handle.clone());
+    let io = SharedHandshakeIo::new(io, peer.handle.clone());
     Task::new(async move { ran(kasen_handshake::server::handshake(io, config).await) })
 }
 

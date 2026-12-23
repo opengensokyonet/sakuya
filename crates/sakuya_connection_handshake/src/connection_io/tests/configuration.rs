@@ -23,14 +23,14 @@ use sakuya_connection::{
 
 use super::{
     super::{
-        HandshakeConnectionError, HandshakeIo, ReceiveWindowError,
-        window::ReceiveWindowOperationError,
+        HandshakeConnectionError, HandshakeIo, ReceiveWindowError, ReceiveWindowOperationError,
+        SharedHandshakeIo, SharedHandshakeIoParts,
     },
     fixtures::{
         client_capacities, client_tickets, poll_now, server_capacities, server_tickets, tls_clock,
     },
     host::{
-        FirstRead, HostServer, Peer, ServerConfiguration, ServerStart, TestAccess, World,
+        FirstRead, HostServer, Peer, ServerConfiguration, ServerStart, Shared, World,
         client_configuration, client_task, reset, server_configuration, server_task, start_client,
         start_server,
     },
@@ -38,20 +38,21 @@ use super::{
 
 type Mistake = ServerHandshakeConfigurationError<ReceiveWindowOperationError<ReceiveWindowError>>;
 
+type ServerIo = SharedHandshakeIo<Shared<HostServer>>;
+
 /// Starts the server's function, which finds a mistake.
 fn mistaken(
     server: &Peer<HostServer>,
-    io: HandshakeIo<HostServer>,
+    io: ServerIo,
     config: ServerConfiguration,
-) -> (HandshakeIo<HostServer>, ServerConfiguration, Mistake) {
-    let access = TestAccess::new(io, server.handle.clone());
+) -> (ServerIo, ServerConfiguration, Mistake) {
     let Poll::Ready(Err(RunHandshakeError::Configuration { source })) =
-        poll_now(kasen_handshake::server::handshake(access, config))
+        poll_now(kasen_handshake::server::handshake(io, config))
     else {
         panic!("the server has a mistake");
     };
     assert!(poll_now(server.handle.closed()).is_pending());
-    (source.io.into_io(), source.config, source.source)
+    (source.io, source.config, source.source)
 }
 
 #[test]
@@ -79,6 +80,7 @@ fn a_server_completes_once_its_windows_are_corrected() {
         Arc::default(),
     );
 
+    let io = SharedHandshakeIo::new(io, server.handle.clone());
     let (mut io, config, mistake) = mistaken(&server, io, config);
     assert!(matches!(
         mistake,
@@ -86,10 +88,7 @@ fn a_server_completes_once_its_windows_are_corrected() {
     ));
     let needed = MessageLimits::default().server_receive_window(CryptoLevel::Initial);
     let window = InitialWindow::check(needed, needed).unwrap();
-    assert_eq!(
-        io.with_handle(&server.handle).ensure_initial_window(window),
-        Ok(true)
-    );
+    assert_eq!(io.ensure_initial_window(window), Ok(true));
     // The connection goes on beside the host meanwhile.
     client.deliver(server.poll());
 
@@ -104,9 +103,10 @@ fn a_server_completes_once_its_windows_are_corrected() {
             }
         }
     ));
-    io.set_handshake_window(HandshakeWindow::check(4096, 0).unwrap());
+    io.io_mut()
+        .set_handshake_window(HandshakeWindow::check(4096, 0).unwrap());
 
-    let server_task = server_task(&server, io, config);
+    let server_task = server_task(&server, io.into_parts().io, config);
     let mut world = World {
         client,
         client_task,
@@ -135,7 +135,7 @@ fn a_handshake_given_up_before_the_start_does_not_come_back() {
     );
     let mut handshake = io.into_handshake();
     handshake.abandon();
-    let access = TestAccess::new(HandshakeIo::new(handshake), server.handle.clone());
+    let access = SharedHandshakeIo::new(HandshakeIo::new(handshake), server.handle.clone());
     let Poll::Ready(Err(RunHandshakeError::Handshake { source })) =
         poll_now(kasen_handshake::server::handshake(access, config))
     else {
@@ -181,14 +181,16 @@ fn a_first_message_read_elsewhere_comes_back_before_anything_is_read() {
         NamedGroup::X25519,
         Arc::default(),
     );
-    let (mut io, _, mistake) = mistaken(&server, io, config);
+    let io = SharedHandshakeIo::new(io, server.handle.clone());
+    let (io, _, mistake) = mistaken(&server, io, config);
     assert!(matches!(
         mistake,
         ServerHandshakeConfigurationError::FirstMessageReadElsewhere
     ));
 
     // All but the byte read elsewhere is still there.
-    let mut view = io.with_handle(&server.handle);
+    let SharedHandshakeIoParts { mut io, handle } = io.into_parts();
+    let mut view = io.with_handle(&handle);
     let mut rest = Vec::new();
     let mut cx = Context::from_waker(Waker::noop());
     while let Poll::Ready(count) = view

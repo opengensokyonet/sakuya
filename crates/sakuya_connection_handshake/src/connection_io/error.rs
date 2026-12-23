@@ -17,7 +17,7 @@ use super::ReceiveWindowError;
 /// describes: the connection closes for them as for a handshake given up.
 #[derive(Debug, Snafu)]
 #[snafu(module)]
-pub(crate) enum HandshakeConnectionError<C> {
+pub enum HandshakeConnectionError<C> {
     /// The connection has closed, whoever closed it.
     #[snafu(display("connection closed during the handshake"))]
     Closed {

@@ -6,7 +6,7 @@
 //! other connection's reason is never in the error.
 
 use std::{
-    cell::RefCell,
+    cell::Cell,
     rc::Rc,
     task::{Context, Poll, Waker},
 };
@@ -15,20 +15,20 @@ use kasen_handshake::engine::HandshakeError;
 use sakuya_connection::{
     prelude::*,
     v1::{
-        application_handles::connection::ConnectionHandle,
-        close::LocalCloseCause,
-        handshake::{Handshake, HandshakeAccessError, HandshakeConnection},
+        application_handles::connection::ConnectionHandle, close::LocalCloseCause,
+        handshake::HandshakeAccessError,
     },
 };
 use sakuya_stream_v1::connection::{AbortCause, CloseReason};
 
 use super::{
-    super::{HandshakeConnectionError, HandshakeIo, view::HandshakeHandle},
+    super::{HandshakeConnectionError, HandshakeIo, HandshakeView},
+    access::{HostAccess, LendHandshake},
     capabilities::{EVERY_REACH, Reach, read, reason, visit, write},
     fixtures::{client_capacities, client_tickets, poll_now, tls_clock},
     host::{
-        ClientCause, ClientEnd, HostClient, Peer, Shared, Task, TestAccess, client_configuration,
-        ran, reset, start_client,
+        ClientCause, ClientEnd, HostClient, Peer, Shared, Task, client_configuration, ran, reset,
+        start_client,
     },
 };
 use crate::common::AppClose;
@@ -138,18 +138,19 @@ fn a_connection_that_closed_does_not_take_the_reason_of_another() {
     }
 }
 
-/// A handle that the host exchanges while a function uses it.
-struct Exchanged(Rc<RefCell<ConnectionHandle<Shared<HostClient>>>>);
+/// Reaches the connection with one of two handles, which the host exchanges
+/// while a function uses it.
+struct Exchanged {
+    io: HandshakeIo<HostClient>,
+    handles: [ConnectionHandle<Shared<HostClient>>; 2],
+    used: Rc<Cell<usize>>,
+}
 
-impl HandshakeHandle<HostClient> for Exchanged {
-    fn interact(
-        &self,
-        handshake: &mut Handshake<HostClient>,
-        op: &mut dyn for<'a, 'b> FnMut(
-            &mut <HostClient as HandshakeConnection>::Interaction<'a, 'b>,
-        ),
-    ) -> Result<(), HandshakeAccessError> {
-        HandshakeHandle::interact(&*self.0.borrow(), handshake, op)
+impl LendHandshake for Exchanged {
+    type Composition = HostClient;
+
+    fn lend(&mut self) -> HandshakeView<'_, HostClient> {
+        self.io.with_handle(&self.handles[self.used.get()])
     }
 }
 
@@ -162,8 +163,12 @@ fn exchanged_while_waiting(
     let clock = tls_clock();
     let (mut client, io) = start_client(client_capacities());
     let (other, _other_io) = start_client(client_capacities());
-    let handle = Rc::new(RefCell::new(client.handle.clone()));
-    let access = TestAccess::new(io, Exchanged(Rc::clone(&handle)));
+    let used = Rc::new(Cell::new(0));
+    let access = HostAccess::new(Exchanged {
+        io,
+        handles: [client.handle.clone(), other.handle.clone()],
+        used: Rc::clone(&used),
+    });
     let config = client_configuration(&clock, client_tickets(&clock), 1);
     let mut task =
         Task::new(async move { ran(kasen_handshake::client::handshake(access, config).await) });
@@ -172,7 +177,7 @@ fn exchanged_while_waiting(
     assert!(!client.poll().is_empty());
     between(&mut client);
     other.handle.close(AppClose(3));
-    *handle.borrow_mut() = other.handle.clone();
+    used.set(1);
     task.wake();
     let end = task.output.take().expect("the function ends");
     (client, end)
