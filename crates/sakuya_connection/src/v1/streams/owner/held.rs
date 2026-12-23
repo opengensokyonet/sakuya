@@ -1,6 +1,9 @@
 //! Holding the stream halves of a selected set.
 
-use core::task::{Poll, Waker};
+use core::{
+    fmt,
+    task::{Poll, Waker},
+};
 use sakuya_stream_v1::connection::{LayerEnd, LayerEndedError};
 use sakuya_wire_v1::stream_id::{Directionality, StreamId};
 
@@ -44,6 +47,20 @@ pub enum HeldStream<T: Choices, P: ConnectionErrorsOf> {
     Receiving(HeldReader<T, P>),
 }
 
+impl<T: Choices, P: ConnectionErrorsOf> fmt::Debug for HeldStream<T, P> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Bidirectional { writer, reader } => f
+                .debug_struct("Bidirectional")
+                .field("writer", writer)
+                .field("reader", reader)
+                .finish(),
+            Self::Sending(writer) => f.debug_tuple("Sending").field(writer).finish(),
+            Self::Receiving(reader) => f.debug_tuple("Receiving").field(reader).finish(),
+        }
+    }
+}
+
 macro_rules! held_half {
     ($name:ident, $notice:ident, $doc:literal) => {
         #[doc = $doc]
@@ -72,6 +89,14 @@ macro_rules! held_half {
             }
         }
 
+        impl<T: Choices, P: ConnectionErrorsOf> fmt::Debug for $name<T, P> {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.debug_struct(stringify!($name))
+                    .field("stream_id", &self.id)
+                    .finish_non_exhaustive()
+            }
+        }
+
         impl<T: Choices, P: ConnectionErrorsOf> Drop for $name<T, P> {
             fn drop(&mut self) {
                 self.notices.reclaim(Notice::$notice(self.id));
@@ -94,6 +119,9 @@ held_half!(
 /// A short borrow of the active stream set and its publisher. Held halves
 /// follow the layer through a representation change, but cannot be used
 /// through a different connection or a replacement layer.
+///
+/// The set is one of this crate's, as
+/// [`UseStreams`](crate::v1::continuation::UseStreams) says.
 pub struct SelectedStreamAccess<'a, T, P, F>
 where
     T: Choices,

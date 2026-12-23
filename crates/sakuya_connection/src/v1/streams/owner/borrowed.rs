@@ -27,7 +27,8 @@ use crate::{
     v1::{
         Choices, CloseCauseOf, SendParametersOf, ServerSide,
         application_handles::stream::{
-            AbortReading, AllAcknowledgedError, ResetStream, StopStream, StreamWrite,
+            AbortReading, AllAcknowledgedError, ResetStream, StopStream, StreamIdAccess,
+            StreamWrite,
         },
         send::SendTypes,
         send_planning::{
@@ -66,8 +67,10 @@ macro_rules! borrowed_half {
     ($name:ident, $doc:literal) => {
         #[doc = $doc]
         ///
-        /// It borrows the set and the layer's publisher, and does not end
-        /// the hold on the half when it is dropped.
+        /// It borrows the holder, the set and the layer's publisher, and does
+        /// not end the hold on the half when it is dropped. The set is one of
+        /// this crate's, as
+        /// [`UseStreams`](crate::v1::continuation::UseStreams) says.
         pub struct $name<'a, T, P, F>
         where
             T: Choices,
@@ -100,6 +103,19 @@ macro_rules! borrowed_half {
                     publisher,
                     id,
                 }
+            }
+        }
+
+        impl<T, P, F> StreamIdAccess for $name<'_, T, P, F>
+        where
+            T: Choices,
+            P: ConnectionErrorsOf,
+            SendTypes<T, P>: HostSendStrategyTypes,
+            F: StreamSetFamily<SendParameters = SendParametersOf<T>>
+                + ComponentPublishing<SendTypes<T, P>, StreamIntent<SendParametersOf<T>>>,
+        {
+            fn stream_id(&self) -> StreamId {
+                self.id
             }
         }
 

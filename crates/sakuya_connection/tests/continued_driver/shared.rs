@@ -562,7 +562,9 @@ fn the_borrowed_halves_reset_stop_and_abandon_a_stream() {
 /// left, and leaves nothing once it is over.
 #[test]
 fn a_wait_over_several_borrows_is_polled_again_with_its_registration() {
-    use sakuya_connection::v1::application_handles::stream::AllAcknowledgedError;
+    use sakuya_connection::v1::application_handles::stream::{
+        AllAcknowledgedError, StreamIdAccess,
+    };
     use sakuya_stream_v1::send_options::destination::AnyActiveLinkPath;
     use sakuya_var_int::VarInt;
     use sakuya_wire_v1::application_error::ApplicationErrorCode;
@@ -592,11 +594,18 @@ fn a_wait_over_several_borrows_is_polled_again_with_its_registration() {
         })
         .unwrap();
 
+    assert_eq!(
+        format!("{writer:?}"),
+        format!("HeldWriter {{ stream_id: {:?}, .. }}", writer.stream_id())
+    );
+
     let mut registration = None;
     for _ in 0..2 {
         client
             .with_stream_access(|access| {
+                let id = writer.stream_id();
                 let mut writer = access.writer(&writer).unwrap();
+                assert_eq!(StreamIdAccess::stream_id(&writer), id);
                 assert!(
                     writer
                         .poll_all_acknowledged(&mut registration, &mut cx)

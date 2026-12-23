@@ -39,6 +39,9 @@ impl<'a, S: 'a, P: 'a, Lc> LentLayer<'a, S, P, Lc> {
     }
 
     /// The entry to the layer whose set and publisher are lent for `'a`.
+    ///
+    /// It does not look at whether the layer ended: streams are opened and
+    /// accepted through it only before the set is told that.
     pub fn over(set: &'a mut S, publisher: &'a mut P) -> Self {
         let lent = RefCell::new((set, publisher));
         Self::new(move |op| {

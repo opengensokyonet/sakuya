@@ -107,6 +107,9 @@ type SelectionOf<T, P, F> = Selection<
 /// One owner's implementation for one layer. Moving this value transfers
 /// the set and the outstanding notifications together. Synchronize before
 /// releasing it at the end of its layer.
+///
+/// The set is one of this crate's, as
+/// [`UseStreams`](crate::v1::continuation::UseStreams) says.
 pub struct SelectedStreams<T, P, F>
 where
     T: Choices,
