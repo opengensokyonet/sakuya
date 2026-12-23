@@ -6,10 +6,7 @@ use core::{
     task::{Context, Poll, ready},
 };
 
-use kasen_handshake::{
-    engine::HandshakeError,
-    handshake::{ReturnedHandshakeError, RunHandshakeError},
-};
+use kasen_handshake::handshake::{ReturnedHandshakeError, RunHandshakeError};
 use nitori_call::{LentCall, LentSlot, Operation, Start};
 use sakuya_connection::{connection_driver::ConnectionDriver, v1::handshake::HandshakeConnection};
 
@@ -60,9 +57,10 @@ where
     /// Advances the function with its connection's `driver`, which the host
     /// polls as well.
     ///
-    /// It ends with the connection, also while the function waits for
-    /// something else, such as a signature: with `Ok(())` when the handshake
-    /// had completed, and with the reason the connection closed for otherwise.
+    /// The functions of [`operations`](super::operations) end with the
+    /// connection, also while they wait for something else, such as a
+    /// signature: with `Ok(())` when the handshake had completed, and with the
+    /// reason the connection closed for otherwise.
     ///
     /// # Errors
     ///
@@ -107,20 +105,9 @@ where
             .running
             .as_mut()
             .expect("a handshake function is not polled after it ended");
-        // A function that waits for something other than the connection does
-        // not ask whether that closed, and nothing in the capabilities of a
-        // connection lets it wait for both. So this asks on every poll, before
-        // the function runs, and has the task woken when the connection stops.
-        let stopped = io.with_driver(driver).poll_closed(cx);
-        let result = match stopped {
-            Poll::Ready(_) if io.is_complete() => Ok(()),
-            Poll::Ready(source) => Err(RunHandshakeError::Handshake {
-                source: HandshakeError::Transport { source },
-            }),
-            Poll::Pending => {
-                let view = pin!(io.with_driver(driver));
-                ready!(call.as_mut().poll_return_with_views(view, cx))
-            }
+        let result = {
+            let view = pin!(io.with_driver(driver));
+            ready!(call.as_mut().poll_return_with_views(view, cx))
         };
         let ended = self.running.take();
         Poll::Ready(result.map_err(|error| match error {

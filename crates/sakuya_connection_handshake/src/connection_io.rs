@@ -33,10 +33,11 @@
 //! returns `Ok(())` as for any other close from then on. The close reason
 //! tells the error.
 //!
-//! A function that waits for something other than the connection, such as a
-//! signature, does not learn meanwhile that the connection closed. With a
-//! [`SharedHandshakeIo`] it ends when that wait does; a [`DirectHandshake`]
-//! ends it at once.
+//! The functions of kasen end with the connection also while they wait for
+//! something else, such as a signature. A function of the host's own waits for
+//! the close beside it, with `poll_closing` of
+//! [`ServerConnection`](kasen_handshake::server::handshake::ServerConnection)
+//! or [`ClientConnection`](kasen_handshake::client::handshake::ClientConnection).
 
 use core::marker::PhantomData;
 
@@ -55,6 +56,7 @@ use sakuya_connection::{
 };
 
 mod client;
+mod closing;
 mod direct;
 mod error;
 /// The handshake functions of kasen as operations for a [`DirectHandshake`].
@@ -69,6 +71,8 @@ mod shared;
 mod tests;
 mod view;
 mod window;
+
+use closing::ClosingTasks;
 
 pub use direct::DirectHandshake;
 pub use error::HandshakeConnectionError;
@@ -106,6 +110,7 @@ pub struct HandshakeIo<C: ConnectionComposition> {
     /// The failure of a capability that has no error of its own to return.
     /// The next one that has reports it.
     deferred: Option<HandshakeConnectionErrorOf<C>>,
+    closing: ClosingTasks,
 }
 
 impl<C: HandshakeConnection> HandshakeIo<C> {
@@ -118,6 +123,7 @@ impl<C: HandshakeConnection> HandshakeIo<C> {
             one_rtt_window: None,
             early_layer: ServerEarlyLayer::Enable,
             deferred: None,
+            closing: ClosingTasks::default(),
         }
     }
 

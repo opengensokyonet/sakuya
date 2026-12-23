@@ -281,6 +281,12 @@ pub(crate) fn server_configuration(
 #[derive(Default)]
 pub(crate) struct Wakes(AtomicUsize);
 
+impl Wakes {
+    pub(crate) fn count(&self) -> usize {
+        self.0.load(Ordering::SeqCst)
+    }
+}
+
 impl Wake for Wakes {
     fn wake(self: Arc<Self>) {
         self.0.fetch_add(1, Ordering::SeqCst);
@@ -321,7 +327,7 @@ impl<O> Task<O> {
 
     pub(crate) fn turn(&mut self) {
         while self.output.is_none() {
-            let wakes = self.wakes.0.load(Ordering::SeqCst);
+            let wakes = self.wakes.count();
             if self.seen.replace(wakes) == Some(wakes) {
                 return;
             }

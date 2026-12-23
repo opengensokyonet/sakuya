@@ -23,7 +23,9 @@ use sakuya_stream_v1::connection::ConnectionClosedError;
 
 use super::{
     AlertOf, ConnectionFamily, HandshakeConnectionError, HandshakeConnectionErrorOf, HandshakeIo,
-    ProtocolErrorOf, error::OperationFailure,
+    ProtocolErrorOf,
+    closing::{ClosingTasks, ClosingWait},
+    error::OperationFailure,
 };
 
 /// A handshake with its connection, for one visit.
@@ -150,15 +152,20 @@ impl<'v, C: HandshakeConnection> HandshakeView<'v, C> {
             })
     }
 
-    /// The connection's error once it has stopped. Until then the task is
-    /// woken when it does.
-    ///
-    /// A handshake function that waits for something else does not learn from
-    /// the connection that it closed. Whoever ends that wait asks this. When
-    /// the handshake [completed](HandshakeIo::is_complete) before, the error
-    /// is none of the function's.
-    pub fn poll_closed(&mut self, cx: &mut Context<'_>) -> Poll<HandshakeConnectionErrorOf<C>> {
-        ready!(self.io.handshake.poll_stopped(cx));
+    /// The connection's error once it has stopped. Until then the task that
+    /// `wait`s is woken when it does, and that of the other wait as well.
+    pub(super) fn poll_closing(
+        &mut self,
+        wait: ClosingWait,
+        cx: &mut Context<'_>,
+    ) -> Poll<HandshakeConnectionErrorOf<C>> {
+        let waker = self.io.closing.waker(wait, cx.waker());
+        ready!(
+            self.io
+                .handshake
+                .poll_stopped(&mut Context::from_waker(&waker))
+        );
+        self.io.closing = ClosingTasks::default();
         Poll::Ready(self.access_error(HandshakeAccessError::Closed))
     }
 
@@ -257,7 +264,7 @@ impl<C: HandshakeConnection> Read for ConnectionFamily<C> {
     {
         let view = view.get_mut();
         // A wait for CRYPTO bytes ends with the connection.
-        if let Poll::Ready(error) = view.poll_closed(cx) {
+        if let Poll::Ready(error) = view.poll_closing(ClosingWait::Read, cx) {
             return Poll::Ready(Err(error));
         }
         view.apply(|transport| Ok(transport.poll_read(cx, output)))?

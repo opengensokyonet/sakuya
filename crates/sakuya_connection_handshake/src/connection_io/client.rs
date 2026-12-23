@@ -1,6 +1,9 @@
 //! The client's capabilities.
 
-use core::pin::Pin;
+use core::{
+    pin::Pin,
+    task::{Context, Poll},
+};
 
 use bytes::Bytes;
 use kasen_handshake::{
@@ -24,6 +27,7 @@ use sakuya_connection::v1::{
 
 use super::{
     AlertOf, ConnectionFamily, HandshakeConnectionErrorOf, HandshakeView,
+    closing::ClosingWait,
     window::{handshake_window, one_rtt_window},
 };
 
@@ -140,6 +144,16 @@ where
         Self: 'v,
     {
         view.get_mut().closed()
+    }
+
+    fn poll_closing<'v>(
+        view: View<'_, 'v, C>,
+        cx: &mut Context<'_>,
+    ) -> Poll<HandshakeConnectionErrorOf<C>>
+    where
+        Self: 'v,
+    {
+        view.get_mut().poll_closing(ClosingWait::Closing, cx)
     }
 
     fn fail<'v>(view: View<'_, 'v, C>, error: &HandshakeError<F, HandshakeConnectionErrorOf<C>>)

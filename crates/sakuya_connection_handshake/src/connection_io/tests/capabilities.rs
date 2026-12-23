@@ -33,14 +33,14 @@ use sakuya_stream_v1::connection::CloseReason;
 use super::{
     super::{
         ConnectionFamily, HandshakeConnectionError, HandshakeConnectionErrorOf, HandshakeIo,
-        HandshakeView, ReceiveWindowError, ReceiveWindowOperationError,
+        HandshakeView, ReceiveWindowError, ReceiveWindowOperationError, closing::ClosingWait,
     },
     fixtures::{Wakes, client_capacities, poll_now, server_capacities},
     host::{
         ClientAlert, ClientCause, HostClient, Peer, ServerStart, reset, start_client, start_server,
     },
 };
-use crate::common::AppClose;
+use crate::common::{AppClose, Outer};
 
 type Client = ConnectionFamily<HostClient>;
 type ClientError = HandshakeConnectionErrorOf<HostClient>;
@@ -333,6 +333,67 @@ fn a_protocol_violation_closes_the_connection_at_once() {
     }
 }
 
+fn poll_closing(
+    view: Pin<&mut HandshakeView<'_, HostClient>>,
+    cx: &mut Context<'_>,
+) -> Poll<ClientError> {
+    <Client as ClientConnection<AwsLcBackend, ClientAlert>>::poll_closing(view, cx)
+}
+
+/// A read and a wait beside a service of the function's own, in two tasks.
+/// Whichever came last, the close wakes both.
+#[test]
+fn a_close_wakes_the_task_of_a_read_and_that_of_another_wait() {
+    for reach in EVERY_REACH {
+        for read_last in [false, true] {
+            reset();
+            let (mut client, mut io) = start_client(client_capacities());
+            let [reading, former, closing] = [Outer::new(), Outer::new(), Outer::new()];
+            let wait = |io: &mut HandshakeIo<HostClient>, read_now: bool| {
+                if read_now {
+                    let mut cx = Context::from_waker(reading.waker());
+                    assert!(visit(io, &client, reach, |view| read(view, &mut cx)).is_pending());
+                    return;
+                }
+                for task in [&former, &closing] {
+                    let mut cx = Context::from_waker(task.waker());
+                    let polled = visit(io, &client, reach, |view| poll_closing(view, &mut cx));
+                    assert!(polled.is_pending());
+                }
+            };
+            wait(&mut io, !read_last);
+            wait(&mut io, read_last);
+            let before = [reading.wakes(), former.wakes(), closing.wakes()];
+            client.handle.close(AppClose(5));
+            client.poll();
+            assert!(reading.wakes() > before[0], "the read is woken");
+            assert_eq!(former.wakes(), before[1], "a later task took its place");
+            assert!(closing.wakes() > before[2], "the other wait is woken");
+
+            // It stays ready, and every way to ask gives the same reason.
+            let mut cx = Context::from_waker(Waker::noop());
+            for _ in 0..2 {
+                let Poll::Ready(error) =
+                    visit(&mut io, &client, reach, |view| poll_closing(view, &mut cx))
+                else {
+                    panic!("the connection closed");
+                };
+                let Poll::Ready(read) = visit(&mut io, &client, reach, |view| read(view, &mut cx))
+                else {
+                    panic!("a read fails once the connection closed");
+                };
+                let closed = visit(&mut io, &client, reach, |mut view| view.closed());
+                for error in [Some(error), Some(read), closed] {
+                    let CloseReason::Local(cause) = reason(error) else {
+                        panic!("the application closed the connection");
+                    };
+                    assert!(matches!(*cause, LocalCloseCause::Application(AppClose(5))));
+                }
+            }
+        }
+    }
+}
+
 /// What a function that waits for something else is ended by.
 #[test]
 fn a_stopped_connection_wakes_whoever_asked() {
@@ -345,7 +406,7 @@ fn a_stopped_connection_wakes_whoever_asked() {
         assert!(
             visit(&mut io, &client, reach, |view| view
                 .get_mut()
-                .poll_closed(&mut cx))
+                .poll_closing(ClosingWait::Closing, &mut cx))
             .is_pending()
         );
         let held = Arc::strong_count(&wakes);
@@ -353,7 +414,7 @@ fn a_stopped_connection_wakes_whoever_asked() {
         client.poll();
         assert!(Arc::strong_count(&wakes) < held, "the wait was woken");
         let Poll::Ready(error) = visit(&mut io, &client, reach, |view| {
-            view.get_mut().poll_closed(&mut cx)
+            view.get_mut().poll_closing(ClosingWait::Closing, &mut cx)
         }) else {
             panic!("the connection stopped");
         };

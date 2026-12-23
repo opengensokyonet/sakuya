@@ -334,9 +334,9 @@ fn a_function_handed_to_another_task_reads_the_tickets_there() {
     assert!(!tickets.client_has_one());
 
     let former = world.client_task.hand_over();
-    // The connection keeps no waker of the former task.
-    assert_eq!(Arc::strong_count(&former), 1);
+    let wakes = former.count();
     world.until("the client has a ticket", |_| tickets.client_has_one());
+    assert_eq!(former.count(), wakes, "the former task is left alone");
     assert!(world.client_task.output.is_none());
 }
 
@@ -447,10 +447,11 @@ fn a_connection_closed_before_the_handshake_completes_fails_the_functions() {
     };
     assert!(matches!(**cause, LocalCloseCause::Application(AppClose(7))));
 
-    gate.open();
+    // The server waits for a signature, which never comes.
     world.until("the server's function ends", |world| {
         world.server_task.output.is_some()
     });
+    assert!(gate.has_waiter());
     assert!(matches!(
         server_reason(&world.server_task.output),
         CloseReason::Peer(_)
