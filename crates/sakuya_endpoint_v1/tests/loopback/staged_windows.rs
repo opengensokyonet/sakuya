@@ -3,7 +3,7 @@
 
 use kasen_handshake::{
     client as tls_client,
-    engine::CryptoLevel::{self, Handshake, Initial, OneRtt},
+    crypto_stream::CryptoLevel::{self, Handshake, Initial, OneRtt},
     server as tls_server,
 };
 use sakuya_connection::{

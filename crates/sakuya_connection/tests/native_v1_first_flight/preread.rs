@@ -507,7 +507,7 @@ fn an_ordered_reader_keeps_its_prefix_and_buffered_tail_across_cancellation() {
 #[test]
 fn the_default_reader_preserves_the_client_hello_error_source() {
     use kasen_handshake::{
-        engine::HandshakeError, message::MessageLimit, server::engine::ReadFirstClientHelloError,
+        handshake::HandshakeError, message::MessageLimit, server::hello::ReadFirstClientHelloError,
     };
 
     let keys = PacketKeys::new();

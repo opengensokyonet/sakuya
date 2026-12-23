@@ -15,13 +15,7 @@ use sakuya_connection::v1::{
     },
 };
 
-use kasen_handshake::{
-    client::{
-        ServerTarget,
-        ticket::{ClientTicketStore, StoredTicket},
-    },
-    engine::HandshakeError,
-};
+use kasen_handshake::{client::{ServerTarget, ticket::{ClientTicketStore, StoredTicket}}, handshake::HandshakeError};
 use nitori_driver::driver::ViewField;
 use sakuya_connection::{
     kind::Connection,

@@ -3,7 +3,7 @@
 use crate::kind::PathEntryKey;
 use core::marker::PhantomData;
 
-use kasen_handshake::engine::CryptoLevel;
+use kasen_handshake::crypto_stream::CryptoLevel;
 use nitori_driver::{
     need::{
         At, Clock, EachChild, Fire, Members, Mut, OwnKey, Pos, Ref, SequentialNeeds, Under, View,

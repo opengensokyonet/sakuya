@@ -64,7 +64,7 @@ use crate::{
 };
 use kasen_handshake::{
     schedule::{OneRttReceiveTrafficSecret, OneRttSendTrafficSecret, ZeroRttReceiveTrafficSecret},
-    server::{engine::Negotiated, targets::SelectedTarget},
+    server::{handshake::Negotiated, targets::SelectedTarget},
 };
 use nitori_driver::{request::NodeRequest, structure::KeyAddress};
 

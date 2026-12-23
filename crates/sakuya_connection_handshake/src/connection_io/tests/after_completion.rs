@@ -5,9 +5,8 @@ use std::{cell::RefCell, rc::Rc, sync::Arc, task::Poll};
 
 use bytes::Bytes;
 use kasen_handshake::{
-    engine::{CryptoLevel, HandshakeError},
-    message::new_session_ticket::TicketLifetime,
-    server::engine::TicketIssueError,
+    crypto_stream::CryptoLevel, handshake::HandshakeError,
+    message::new_session_ticket::TicketLifetime, server::handshake::TicketIssueError,
 };
 use nitori_crypto::NamedGroup;
 use nitori_crypto_aws_lc::AwsLcBackend;

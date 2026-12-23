@@ -2,7 +2,7 @@
 //! link path that sent them or with the connection.
 
 use bytes::Bytes;
-use kasen_handshake::engine::CryptoLevel;
+use kasen_handshake::crypto_stream::CryptoLevel;
 use nitori_driver::{driver::ViewField, request::NodeRequest};
 use sakuya_connection::{
     kind::{LinkPathRequest, Open, RecoveryStart},

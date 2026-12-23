@@ -2,7 +2,7 @@ use super::*;
 use kasen_handshake::server::handshake::FirstMessage;
 use sakuya_test_support::connection_driver::{ReceiveFirstFlight, ServerChoices, ServerDriver};
 
-use kasen_handshake::engine::CryptoLevel;
+use kasen_handshake::crypto_stream::CryptoLevel;
 use nitori_driver::{driver::ViewField, request::NodeRequest, structure::KeyAddress};
 use sakuya_connection::{
     kind::{

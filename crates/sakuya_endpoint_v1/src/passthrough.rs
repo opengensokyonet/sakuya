@@ -13,7 +13,7 @@
 use alloc::{sync::Arc, vec::Vec};
 use core::{fmt, future::poll_fn, task::Poll};
 
-use kasen_handshake::server::engine::FirstClientHello;
+use kasen_handshake::server::hello::FirstClientHello;
 use nitori_sync::{SharedState as _, Synchronization as _};
 use sakuya_connection::v1::{
     first_flight::FirstFlightLayout, input::LogicalPathDatagramReceiver as _,

@@ -8,7 +8,7 @@ use datagram::{
     DatagramLayerRemains,
     send::{DatagramKey, DatagramSummary},
 };
-use kasen_handshake::engine::CryptoLevel;
+use kasen_handshake::crypto_stream::CryptoLevel;
 use nitori_driver::{need::EmptyPos, nitori_hetero::list_pat};
 use sakuya_connection::{
     feedback::{FeedbackSummaryOf, InjectSummary},

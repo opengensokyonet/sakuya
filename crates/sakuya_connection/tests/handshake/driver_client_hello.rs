@@ -3,7 +3,7 @@
 use nitori_driver::driver::ViewField;
 use sakuya_connection::v1::driver_declarations as decl;
 
-use kasen_handshake::engine::CryptoLevel;
+use kasen_handshake::crypto_stream::CryptoLevel;
 use nitori_driver::{driver::Driver, need::EmptyPos, request::NodeRequest, structure::KeyAddress};
 use sakuya_connection::{
     connection_driver::{ConnectionComposition, ConnectionDriver},

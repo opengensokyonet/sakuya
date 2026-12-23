@@ -73,7 +73,7 @@
 use core::fmt;
 use std::sync::Arc;
 
-use kasen_handshake::server::engine::FirstClientHello;
+use kasen_handshake::server::hello::FirstClientHello;
 use sakuya_connection::{
     dispatch::FrameFieldsErrors,
     error::{ConnectionErrorOf, ConnectionErrorsOf},

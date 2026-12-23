@@ -1,4 +1,4 @@
-use kasen_handshake::engine::CryptoLevel;
+use kasen_handshake::crypto_stream::CryptoLevel;
 use sakuya_connection::v1::{
     CryptoSendBufferOf,
     connection_ids::PeerHandshakeConnectionId,

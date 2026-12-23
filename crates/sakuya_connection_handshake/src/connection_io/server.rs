@@ -7,11 +7,14 @@ use core::{
 
 use kasen_handshake::{
     crypto::TlsCrypto,
-    engine::{HandshakeError, ResumptionScope},
+    handshake::HandshakeError,
+    resumption::ResumptionScope,
     schedule::{Exporter, OneRttSendTrafficSecret},
     server::{
-        engine::{Negotiated, ServerHandshakeCompleted, ServerHelloWritten, ServerTransport},
-        handshake::{FirstMessage, FirstMessageSource, ServerConnection},
+        handshake::{
+            FirstMessage, FirstMessageSource, Negotiated, ServerConnection,
+            ServerHandshakeCompleted, ServerHelloWritten, ServerTransport,
+        },
         targets::SelectedTarget,
         ticket::TicketState,
     },

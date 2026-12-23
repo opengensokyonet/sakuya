@@ -1,7 +1,7 @@
 use std::{task::Poll, time::Duration};
 
 use bytes::Bytes;
-use kasen_handshake::engine::HandshakeError;
+use kasen_handshake::handshake::HandshakeError;
 use nitori_crypto_aws_lc::AwsLcBackend;
 use nitori_driver::structure::KeyAddress;
 use nitori_hetero::{List, list_pat};

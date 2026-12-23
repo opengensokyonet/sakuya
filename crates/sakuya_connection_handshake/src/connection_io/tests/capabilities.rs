@@ -9,10 +9,9 @@ use std::{
 
 use bytes::Bytes;
 use kasen_handshake::{
-    client::engine::ClientTransport,
-    client::handshake::ClientConnection,
-    engine::{CryptoLevel, CryptoOutput, HandshakeError, ProtocolViolationError},
-    handshake::CryptoReceiveWindow,
+    client::handshake::{ClientConnection, ClientTransport},
+    crypto_stream::{CryptoLevel, CryptoOutput},
+    handshake::{CryptoReceiveWindow, HandshakeError, ProtocolViolationError},
     server::handshake::{FirstMessage, FirstMessageSource},
 };
 use nitori_crypto_aws_lc::AwsLcBackend;

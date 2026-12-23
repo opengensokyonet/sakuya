@@ -296,7 +296,7 @@ fn the_second_validation_sees_the_first_migrations_recovery_layer() {
 fn a_failed_active_validation_holds_then_restores_its_fallback() {
     use std::{sync::Arc, task::Waker, time::Duration};
 
-    use kasen_handshake::engine::CryptoLevel;
+    use kasen_handshake::crypto_stream::CryptoLevel;
 
     with_migration_handshake(|server, routing, original, outer, [candidate]| {
         common::set_migration(common::TestAdmission::Accept, SwitchTiming::Now);

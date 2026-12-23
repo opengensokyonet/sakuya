@@ -1,7 +1,7 @@
 //! The connection, not the component chooser, determines which early inputs survive.
 
 use super::*;
-use kasen_handshake::client::engine::EarlyDataOutcome;
+use kasen_handshake::client::checks::encrypted_extensions::EarlyDataOutcome;
 use nitori_io::ReadChunkHostExt as _;
 use sakuya_connection::{
     shared::SharedConnectionDriver,

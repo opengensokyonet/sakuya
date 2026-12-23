@@ -24,7 +24,7 @@ pub mod roles_driver;
 
 use bytes::Bytes;
 use core::{error::Error, fmt};
-use kasen_handshake::{alert::CallsForAlert, engine::HandshakeError};
+use kasen_handshake::{alert::CallsForAlert, handshake::HandshakeError};
 use nitori_driver::component::EndCause;
 use nitori_hetero::sum::{FullSum, for_sum_shapes};
 use sakuya_stream_v1::connection::{

@@ -4,8 +4,8 @@ use std::{future::poll_fn, rc::Rc, sync::Arc, task::Poll};
 
 use kasen_handshake::{
     client::handshake::ClientHandshakeConfigurationError,
-    engine::{CryptoLevel, HandshakeError},
-    handshake::RunHandshakeError,
+    crypto_stream::CryptoLevel,
+    handshake::{HandshakeError, RunHandshakeError},
 };
 use nitori_crypto::NamedGroup;
 use sakuya_connection::{

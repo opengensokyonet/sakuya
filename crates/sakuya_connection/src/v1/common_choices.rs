@@ -15,7 +15,7 @@ use core::{fmt::Debug, marker::PhantomData};
 
 use bytes::Bytes;
 use kasen_handshake::{
-    alert::CallsForAlert, engine::HandshakeError, extension::alpn::ProtocolName,
+    alert::CallsForAlert, extension::alpn::ProtocolName, handshake::HandshakeError,
     server::targets::SelectedTarget,
 };
 use sakuya_link::Link;

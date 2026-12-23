@@ -18,21 +18,22 @@ use kasen_handshake::{
     cipher_suite::CipherSuite,
     client::{
         ServerTarget,
-        engine::ClientHandshakeSettings,
-        handshake::{ClientHandshakeConfiguration, SharedClientAlertError},
+        handshake::{
+            ClientHandshakeConfiguration, ClientHandshakeSettings, SharedClientAlertError,
+        },
         identity::NoClientCertificate,
         offering::PreferenceOffering,
     },
-    engine::{CryptoLevel, HandshakeError},
+    crypto_stream::CryptoLevel,
     extension::alpn::ProtocolNameList,
-    handshake::RunHandshakeError,
+    handshake::{HandshakeError, RunHandshakeError},
     message::MessageLimits,
     schedule::Exporter,
     server::{
         choice::{GroupPreference, PreferenceTable},
-        engine::{ServerHandshakeSettings, TicketIssueError},
         handshake::{
-            ServerHandshakeConfiguration, SharedServerAlertError, TicketIssueFailureObserver,
+            ServerHandshakeConfiguration, ServerHandshakeSettings, SharedServerAlertError,
+            TicketIssueError, TicketIssueFailureObserver,
         },
         identity::CertifiedKey,
         layers::PassThroughLayers,

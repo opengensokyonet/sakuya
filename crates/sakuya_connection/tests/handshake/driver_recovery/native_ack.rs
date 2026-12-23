@@ -6,7 +6,7 @@ use sakuya_connection::v1::driver_declarations as decl;
 use core::{num::NonZeroUsize, ops::RangeInclusive};
 
 use bytes::Bytes;
-use kasen_handshake::engine::CryptoLevel;
+use kasen_handshake::crypto_stream::CryptoLevel;
 use sakuya_connection::{
     dispatch::{DispatchFacts, ReceivedProtection},
     feedback::InjectSummary,

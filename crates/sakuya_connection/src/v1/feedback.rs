@@ -15,7 +15,7 @@ pub use driver::{
 #[nitori_driver::reexport_declarations(Contribute)]
 pub use driver::{ReturnEarlyFrameFeedback, ReturnFrameFeedback};
 
-use kasen_handshake::engine::CryptoLevel;
+use kasen_handshake::crypto_stream::CryptoLevel;
 use sakuya_recovery_v1::ack_obligation::AckDue;
 use sakuya_var_int::VarInt;
 use sakuya_wire_v1::packet_number::PacketNumber;

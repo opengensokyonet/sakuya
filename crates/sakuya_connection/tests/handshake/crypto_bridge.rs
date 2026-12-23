@@ -6,7 +6,7 @@ use sakuya_connection::v1::driver_declarations as decl;
 use std::{cell::RefCell, collections::VecDeque, rc::Rc};
 
 use bytes::Bytes;
-use kasen_handshake::engine::CryptoLevel;
+use kasen_handshake::crypto_stream::CryptoLevel;
 use nitori_driver::{driver::Driver, structure::KeyAddress};
 use sakuya_connection::{
     kind::{Connection, ConnectionPriority},

@@ -2,7 +2,7 @@
 
 use core::pin::Pin;
 
-use kasen_handshake::{engine::CryptoLevel, handshake::CryptoReceiveWindow};
+use kasen_handshake::{crypto_stream::CryptoLevel, handshake::CryptoReceiveWindow};
 use sakuya_connection::v1::{
     crypto::{CryptoWindowError, CryptoWindowState, HandshakeWindow, InitialWindow, OneRttWindow},
     handshake::{HandshakeAccessError, HandshakeConnection, transport::Transport},

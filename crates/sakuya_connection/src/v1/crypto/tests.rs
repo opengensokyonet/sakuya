@@ -1,5 +1,5 @@
 use bytes::{Buf, Bytes};
-use kasen_handshake::{engine::CryptoLevel, message::MessageLimits};
+use kasen_handshake::{crypto_stream::CryptoLevel, message::MessageLimits};
 use sakuya_receive_buffer_paged::PagedReceiveBuffer;
 use sakuya_var_int::VarInt;
 

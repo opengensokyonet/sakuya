@@ -2,7 +2,7 @@
 
 use super::*;
 use datagram::owner::SelectedDatagrams;
-use kasen_handshake::client::engine::EarlyDataOutcome;
+use kasen_handshake::client::checks::encrypted_extensions::EarlyDataOutcome;
 use sakuya_connection::{
     shared::SharedConnectionDriver,
     v1::continuation::{ContinueFrom, Start},

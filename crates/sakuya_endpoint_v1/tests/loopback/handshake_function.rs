@@ -4,7 +4,7 @@
 use futures_util::FutureExt as _;
 use kasen_handshake::{
     client::handshake::ClientHandshakeConfigurationError,
-    engine::CryptoLevel,
+    crypto_stream::CryptoLevel,
     handshake::{ReturnedHandshakeError, RunHandshakeError},
     server::handshake::ServerHandshakeConfigurationError,
 };

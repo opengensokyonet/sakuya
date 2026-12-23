@@ -11,14 +11,13 @@ use kasen_handshake::{
     cipher_suite::CipherSuite,
     client::{
         ServerTarget,
-        engine::ClientHandshakeSettings,
-        handshake::ClientHandshakeConfiguration,
+        handshake::{ClientHandshakeConfiguration, ClientHandshakeSettings},
         identity::NoClientCertificate,
         offering::PreferenceOffering,
         ticket::{ClientTicketStore, StoredTicket, TakeOnceTicketMap},
     },
-    engine::ResumptionScope,
     extension::alpn::{ProtocolName, ProtocolNameList},
+    resumption::ResumptionScope,
 };
 use nitori_crypto::NamedGroup;
 use nitori_crypto_aws_lc::AwsLcBackend;

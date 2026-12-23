@@ -37,8 +37,11 @@ use bytes::Bytes;
 use kasen_handshake::{
     cipher_suite::CipherSuite,
     client::{
-        ServerTarget, engine::ClientHandshakeSettings, handshake::ClientHandshakeConfiguration,
-        identity::NoClientCertificate, offering::PreferenceOffering, ticket::TakeOnceTicketMap,
+        ServerTarget,
+        handshake::{ClientHandshakeConfiguration, ClientHandshakeSettings},
+        identity::NoClientCertificate,
+        offering::PreferenceOffering,
+        ticket::TakeOnceTicketMap,
     },
     clock::SystemClock,
     extension::alpn::{ProtocolName, ProtocolNameList},
@@ -46,8 +49,7 @@ use kasen_handshake::{
     message::{HelloRandom, new_session_ticket::TicketLifetime},
     server::{
         choice::{GroupPreference, PreferenceTable},
-        engine::ServerHandshakeSettings,
-        handshake::ServerHandshakeConfiguration,
+        handshake::{ServerHandshakeConfiguration, ServerHandshakeSettings},
         identity::CertifiedKey,
         layers::PassThroughLayers,
         peer::NoCertificateRequest,

@@ -3,7 +3,7 @@
 use crate::v1::connection_ids::PathLocalConnectionIdsOf;
 use core::marker::PhantomData;
 
-use kasen_handshake::engine::CryptoLevel;
+use kasen_handshake::crypto_stream::CryptoLevel;
 use nitori_driver::{
     call::{Composition, PartsOf},
     capability::{BranchParts, Capability, Contribute, EachByPart, EachRun},

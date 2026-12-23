@@ -11,14 +11,16 @@ use bytes::{Buf, BufMut, Bytes};
 use core::task::{Context, Poll};
 use kasen_handshake::{
     alert::CallsForAlert,
-    client::engine::EarlyDataOffered,
-    engine::{CryptoLevel, HandshakeError, ResumptionScope},
+    client::checks::client_hello::EarlyDataOffered,
+    crypto_stream::CryptoLevel,
     extension::{OpaqueData, alpn::ProtocolName},
+    handshake::HandshakeError,
+    resumption::ResumptionScope,
     schedule::{
         HandshakeTrafficSecrets, OneRttReceiveTrafficSecret, OneRttSendTrafficSecret,
         OneRttTrafficSecrets, ZeroRttReceiveTrafficSecret,
     },
-    server::{engine::Negotiated, targets::SelectedTarget},
+    server::{handshake::Negotiated, targets::SelectedTarget},
 };
 use nitori_crypto::AeadAlgorithm;
 use snafu::Snafu;

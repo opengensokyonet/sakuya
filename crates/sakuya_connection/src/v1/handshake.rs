@@ -22,8 +22,7 @@ use std::sync::Arc;
 use bytes::{Buf, BufMut};
 use futures_util::future::Abortable;
 use kasen_handshake::{
-    engine::{CryptoLevel, HandshakeError},
-    server::handshake::FirstMessage,
+    crypto_stream::CryptoLevel, handshake::HandshakeError, server::handshake::FirstMessage,
 };
 use nitori_driver::{
     call::Composition,

@@ -2,7 +2,7 @@
 //! early data, without waiting for ServerFinished.
 
 use kasen_handshake::{
-    client::engine::EarlyDataOffered,
+    client::checks::client_hello::EarlyDataOffered,
     message::MessageLimits,
     schedule::{HandshakeTrafficSecrets, TrafficSecret, ZeroRttSendTrafficSecret},
 };

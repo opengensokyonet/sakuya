@@ -4,7 +4,7 @@
 
 use std::cell::Cell;
 
-use kasen_handshake::client::engine::EarlyDataOutcome;
+use kasen_handshake::client::checks::encrypted_extensions::EarlyDataOutcome;
 use sakuya_connection::v1::application_handles::established_layer::EstablishedLayerHandle;
 use sakuya_stream_v1::connection::LayerEnd;
 use sakuya_wire_v1::encryption_level::EncryptionLevel;

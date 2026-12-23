@@ -50,7 +50,7 @@ use core::{future::Future, time::Duration};
 use std::process::ExitCode;
 
 #[cfg(not(test))]
-use kasen_handshake::{engine::HandshakeError, handshake::RunHandshakeError};
+use kasen_handshake::handshake::{HandshakeError, RunHandshakeError};
 #[cfg(not(test))]
 use sakuya_connection::v1::close::LocalCloseCause;
 #[cfg(not(test))]

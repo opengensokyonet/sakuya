@@ -12,7 +12,7 @@ use crate::{
         receive::v1_error,
     },
 };
-use kasen_handshake::engine::ResumptionScope;
+use kasen_handshake::resumption::ResumptionScope;
 use sakuya_wire::parts::Alternative;
 use sakuya_wire_v1::header::LongHeaderVersion as _;
 

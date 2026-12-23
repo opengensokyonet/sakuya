@@ -1,7 +1,7 @@
 use std::{fmt::Debug, time::Duration};
 
 use bytes::Bytes;
-use kasen_handshake::engine::CryptoLevel;
+use kasen_handshake::crypto_stream::CryptoLevel;
 use nitori_crypto_aws_lc::AwsLcBackend;
 use nitori_driver::{driver::ViewField, structure::KeyAddress};
 use nitori_hetero::{List, list, list_pat};

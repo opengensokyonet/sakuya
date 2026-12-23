@@ -1,6 +1,6 @@
 //! Advance the native server from a ClientHello parsed with its first flight.
 
-use kasen_handshake::engine::CryptoLevel;
+use kasen_handshake::crypto_stream::CryptoLevel;
 use kasen_handshake::server::handshake::FirstMessage;
 use sakuya_connection::{
     connection_driver::ConnectionDriver,

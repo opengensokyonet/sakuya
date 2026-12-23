@@ -1,7 +1,7 @@
 //! Settle a time-threshold loss through the recovery's registered timer.
 
 use bytes::Bytes;
-use kasen_handshake::engine::CryptoLevel;
+use kasen_handshake::crypto_stream::CryptoLevel;
 use sakuya_connection::{
     dispatch::{DispatchFacts, ReceivedProtection},
     feedback::InjectSummary,

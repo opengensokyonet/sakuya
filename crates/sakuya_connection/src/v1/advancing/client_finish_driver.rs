@@ -2,7 +2,8 @@
 
 use bytes::Bytes;
 use kasen_handshake::{
-    client::engine::EarlyDataOutcome, extension::alpn::ProtocolName, schedule::OneRttTrafficSecrets,
+    client::checks::encrypted_extensions::EarlyDataOutcome, extension::alpn::ProtocolName,
+    schedule::OneRttTrafficSecrets,
 };
 use nitori_crypto::AeadAlgorithm;
 use nitori_driver::{request::NodeRequest, structure::KeyAddress};

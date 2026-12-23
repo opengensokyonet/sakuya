@@ -1,6 +1,6 @@
 //! Fill one live datagram after the link path planner has selected its contents.
 
-use kasen_handshake::engine::CryptoLevel;
+use kasen_handshake::crypto_stream::CryptoLevel;
 use nitori_driver::{
     id::Numbered,
     need::{Deferring, EmptyPos, View},

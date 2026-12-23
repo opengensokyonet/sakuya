@@ -11,19 +11,19 @@ use kasen_handshake::{
         checks::{
             certificate::AuthenticatedServer,
             client_hello::{ClientHelloInput, client_hello},
-            encrypted_extensions::ServerAuthentication,
+            encrypted_extensions::{EarlyDataOutcome, ServerAuthentication},
             new_session_ticket::{TicketOrigin, check_post_handshake_message},
             server_hello::{AcceptedServerHello, ServerReply},
         },
-        engine::{
-            ClientAlertError, ClientHandshakeCapability as _, ClientTransportExt as _,
-            EarlyDataOutcome, ServerIdentity,
+        handshake::{
+            ClientAlertError, ClientHandshakeCapability as _, ClientHandshakeConfiguration,
+            ClientTransportExt as _, ServerIdentity, SharedClientAlertError, check_configuration,
         },
-        handshake::{ClientHandshakeConfiguration, SharedClientAlertError, check_configuration},
         ticket::ClientTicketStore as _,
     },
     clock::Clock as _,
-    engine::{CryptoInputExt as _, CryptoLevel, CryptoOutputExt as _, HandshakeError},
+    crypto_stream::{CryptoInputExt as _, CryptoLevel, CryptoOutputExt as _},
+    handshake::HandshakeError,
     message::{
         HandshakeMessage, MessageLimits, ReceivedMessageType,
         codec::read_expected_handshake_message,

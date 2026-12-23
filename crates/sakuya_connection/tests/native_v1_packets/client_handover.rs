@@ -1,6 +1,6 @@
 //! Link handover preserves Initial packets sealed before the first Handshake send.
 
-use kasen_handshake::engine::CryptoLevel;
+use kasen_handshake::crypto_stream::CryptoLevel;
 use sakuya_connection::v1::{
     advancing::cancel_driver::HandshakeCancellation, handshake_done::ClientOnlyStart,
     keys::OneRttKeys, retry::ContinueOnRetry,

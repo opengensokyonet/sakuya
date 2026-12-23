@@ -5,7 +5,7 @@ mod owner;
 #[path = "handover/refused.rs"]
 mod refused;
 
-use kasen_handshake::engine::CryptoLevel;
+use kasen_handshake::crypto_stream::CryptoLevel;
 use sakuya_connection::{
     kind::LinkEntry,
     v1::{

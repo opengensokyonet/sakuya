@@ -63,9 +63,9 @@ use crate::v1::{
     parameters::AcceptedZeroRttParameters,
 };
 use kasen_handshake::{
-    client::engine::{EarlyDataOffered, EarlyDataOutcome},
-    engine::ResumptionScope,
+    client::checks::{client_hello::EarlyDataOffered, encrypted_extensions::EarlyDataOutcome},
     extension::OpaqueData,
+    resumption::ResumptionScope,
     schedule::OneRttTrafficSecrets,
 };
 use sakuya_wire_v1::transport_parameters::{

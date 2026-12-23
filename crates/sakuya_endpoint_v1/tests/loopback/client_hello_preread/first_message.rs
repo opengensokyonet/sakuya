@@ -3,7 +3,7 @@
 
 use super::*;
 use kasen_handshake::{
-    engine::CryptoLevel,
+    crypto_stream::CryptoLevel,
     message::MessageLimit,
     server::{self, handshake::ServerHandshakeConfigurationError},
 };

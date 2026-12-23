@@ -28,7 +28,7 @@
 //! otherwise ([`ConnectionError::NoEstablishedLayer`]).
 
 use bytes::{Buf, Bytes};
-use kasen_handshake::engine::CryptoLevel;
+use kasen_handshake::crypto_stream::CryptoLevel;
 
 use crate::protocol::StreamResetsOf;
 use nitori_bytes::SplitTo;

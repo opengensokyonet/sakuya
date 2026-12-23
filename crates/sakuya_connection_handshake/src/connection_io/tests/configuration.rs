@@ -7,8 +7,8 @@ use std::{
 };
 
 use kasen_handshake::{
-    engine::{CryptoLevel, HandshakeError},
-    handshake::RunHandshakeError,
+    crypto_stream::CryptoLevel,
+    handshake::{HandshakeError, RunHandshakeError},
     message::MessageLimits,
     server::handshake::ServerHandshakeConfigurationError,
 };

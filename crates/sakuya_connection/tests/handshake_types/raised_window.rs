@@ -6,7 +6,7 @@ use std::{cell::RefCell, pin::pin, rc::Rc, task::Poll};
 use bytes::Bytes;
 use kasen_handshake::{
     client::{self, handshake::ClientHandshakeConfigurationError},
-    engine::CryptoLevel,
+    crypto_stream::CryptoLevel,
     handshake::RunHandshakeError,
     message::MessageLimits,
 };

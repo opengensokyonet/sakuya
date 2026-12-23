@@ -11,7 +11,7 @@ use std::{
     task::{Context, Poll, Waker},
 };
 
-use kasen_handshake::engine::HandshakeError;
+use kasen_handshake::handshake::HandshakeError;
 use sakuya_connection::{
     prelude::*,
     v1::{

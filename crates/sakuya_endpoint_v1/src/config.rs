@@ -8,7 +8,7 @@
 
 use core::fmt;
 
-use kasen_handshake::engine::CryptoLevel;
+use kasen_handshake::crypto_stream::CryptoLevel;
 
 use nitori_hetero::list::Lookup;
 use sakuya_connection::{

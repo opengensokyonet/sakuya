@@ -48,10 +48,10 @@ pub use receiving::{InitialReader, read_initial_with_for};
 use bytes::Bytes;
 use core::{fmt, mem, ops::Range};
 use kasen_handshake::{
-    engine::HandshakeError,
+    handshake::HandshakeError,
     server::{
-        engine::{FirstClientHello, ReadFirstClientHelloError},
         handshake::FirstMessage,
+        hello::{FirstClientHello, ReadFirstClientHelloError},
     },
 };
 use sakuya_datagram_routing_v1::claim::queue::TakenDatagramDeliveries;

@@ -7,10 +7,11 @@ use bytes::Bytes;
 use kasen_handshake::{
     client::{
         ServerTarget,
-        engine::{ClientAlertError, EarlyDataOutcome, ServerIdentity},
+        checks::encrypted_extensions::EarlyDataOutcome,
+        handshake::{ClientAlertError, ServerIdentity},
         ticket::ClientTicketStore as _,
     },
-    engine::HandshakeError,
+    handshake::HandshakeError,
 };
 use nitori_crypto::NamedGroup;
 use nitori_io::{ReadChunkHostExt as _, calls::WriteAllHostExt as _};

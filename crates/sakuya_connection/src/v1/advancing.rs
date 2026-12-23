@@ -52,7 +52,7 @@ use std::sync::Arc;
 
 use bytes::Bytes;
 use kasen_handshake::{
-    engine::ResumptionScope, extension::OpaqueData, schedule::HandshakeTrafficSecrets,
+    extension::OpaqueData, resumption::ResumptionScope, schedule::HandshakeTrafficSecrets,
 };
 
 use nitori_crypto::AeadAlgorithm;

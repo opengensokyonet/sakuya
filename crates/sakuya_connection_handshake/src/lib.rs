@@ -97,8 +97,10 @@
 //! };
 //! # use std::hash::RandomState;
 //! # use kasen_handshake::client::{
-//! #     engine::ClientTransport,
-//! #     handshake::{ClientConnection, ClientHandshakeConfiguration, SharedClientAlertError},
+//! #     handshake::{
+//! #         ClientConnection, ClientHandshakeConfiguration, ClientTransport,
+//! #         SharedClientAlertError,
+//! #     },
 //! #     identity::NoClientCertificate,
 //! #     offering::PreferenceOffering,
 //! # };

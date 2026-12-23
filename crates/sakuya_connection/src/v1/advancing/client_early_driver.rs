@@ -3,7 +3,9 @@
 use core::marker::PhantomData;
 
 use bytes::Bytes;
-use kasen_handshake::{client::engine::EarlyDataOffered, extension::alpn::ProtocolName};
+use kasen_handshake::{
+    client::checks::client_hello::EarlyDataOffered, extension::alpn::ProtocolName,
+};
 use nitori_driver::{request::NodeRequest, structure::KeyAddress};
 use sakuya_wire_v1::{
     encryption_level::EncryptionLevel,

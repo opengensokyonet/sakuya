@@ -25,8 +25,7 @@ use kasen_handshake::{
     message::new_session_ticket::TicketLifetime,
     server::{
         choice::{GroupPreference, PreferenceTable},
-        engine::ServerHandshakeSettings,
-        handshake::ServerHandshakeConfiguration,
+        handshake::{ServerHandshakeConfiguration, ServerHandshakeSettings},
         identity::CertifiedKey,
         layers::PassThroughLayers,
         peer::NoCertificateRequest,

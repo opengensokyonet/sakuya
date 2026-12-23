@@ -14,7 +14,7 @@ use datagram::{
     driver::infer_datagram_writer,
     send::{DatagramKey, DatagramSummary},
 };
-use kasen_handshake::{engine::CryptoLevel, role, schedule::TrafficSecret};
+use kasen_handshake::{crypto_stream::CryptoLevel, role, schedule::TrafficSecret};
 use nitori_crypto::{AeadAlgorithm, HashAlgorithm};
 use nitori_driver::{
     capability::ContributionOf,

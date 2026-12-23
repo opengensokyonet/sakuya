@@ -2,10 +2,9 @@ use kasen_handshake::{
     alert::CallsForAlert,
     client::{
         self,
-        engine::ClientTransport,
         handshake::{
             ClientConnection, ClientHandshakeConfiguration, ClientHandshakeConfigurationError,
-            SharedClientAlertError,
+            ClientTransport, SharedClientAlertError,
         },
         identity::ClientCertificateSelection,
         offering::Offering,
@@ -18,10 +17,9 @@ use kasen_handshake::{
     server::{
         self,
         choice::ParameterChoice,
-        engine::ServerTransport,
         handshake::{
             ServerConnection, ServerHandshakeConfiguration, ServerHandshakeConfigurationError,
-            SharedServerAlertError, TicketIssueFailureObserver,
+            ServerTransport, SharedServerAlertError, TicketIssueFailureObserver,
         },
         identity::CertificateSelection,
         layers::HelloLayers,

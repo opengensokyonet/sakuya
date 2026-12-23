@@ -2,7 +2,7 @@
 
 use core::marker::PhantomData;
 
-use kasen_handshake::engine::CryptoLevel;
+use kasen_handshake::crypto_stream::CryptoLevel;
 use nitori_driver::{
     component::{ArgsOf, Component, PartList},
     id::Numbered,

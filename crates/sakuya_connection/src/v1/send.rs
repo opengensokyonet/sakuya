@@ -12,7 +12,7 @@ use crate::v1::state_choices::StateChoices;
 use core::{cell::Cell, fmt, marker::PhantomData, time::Duration};
 use sakuya_wire_v1::frame::write::{AckOnlyClass, DelimitedFrame, FlightClass, InFlightClass};
 
-use kasen_handshake::engine::CryptoLevel;
+use kasen_handshake::crypto_stream::CryptoLevel;
 use nitori_hetero::{
     list::List,
     sum::{Sum, Sum4, Sum6, Sum7},

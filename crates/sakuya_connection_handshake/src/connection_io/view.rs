@@ -7,8 +7,10 @@ use core::{
 };
 
 use bytes::{Buf, BufMut};
-use kasen_handshake::engine::{
-    CryptoInput, CryptoLevel, CryptoOutput, HandshakeError, ResumptionScope,
+use kasen_handshake::{
+    crypto_stream::{CryptoInput, CryptoLevel, CryptoOutput},
+    handshake::HandshakeError,
+    resumption::ResumptionScope,
 };
 use nitori_io::{Read, ReadSegment, Write, WriteSegment};
 use sakuya_connection::{

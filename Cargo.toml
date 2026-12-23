@@ -60,7 +60,7 @@ dashmap = "6.1.0"
 either = { version = "1.17.0", default-features = false }
 futures-util = { version = "0.3.32", default-features = false, features = ["alloc"] }
 hashbrown = { version = "0.17.1", default-features = false }
-kasen_handshake = { git = "https://github.com/opengensokyonet/kasen", rev = "2381517ce4780e724aed18af4e3bc7f197eff7f3", default-features = false }
+kasen_handshake = { git = "https://github.com/opengensokyonet/kasen", rev = "af1925bdaa42e87a9124c008763ab29fcc6acab0", default-features = false }
 nitori_bytes = { git = "https://github.com/opengensokyonet/nitori", rev = "eb99597c6170c825531f54c0dcca5c64ef17e676" }
 nitori_buffer = { git = "https://github.com/opengensokyonet/nitori", rev = "eb99597c6170c825531f54c0dcca5c64ef17e676" }
 nitori_call = { git = "https://github.com/opengensokyonet/nitori", rev = "eb99597c6170c825531f54c0dcca5c64ef17e676", default-features = false }

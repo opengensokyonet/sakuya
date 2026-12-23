@@ -664,7 +664,7 @@ fn incoming_connection_does_not_clone_endpoint_retry_policy() {
 
 #[test]
 fn later_windows_can_wait_and_are_checked_against_the_quic_minimum() {
-    use kasen_handshake::engine::CryptoLevel::{Handshake, OneRtt};
+    use kasen_handshake::crypto_stream::CryptoLevel::{Handshake, OneRtt};
     use sakuya_connection::v1::crypto::CryptoWindowState::{Pending, Refused};
 
     let mut server = ServerConnectionConfig::<ServerChoices, Parts>::new_initial(

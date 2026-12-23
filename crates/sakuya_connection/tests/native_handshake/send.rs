@@ -13,7 +13,7 @@ use sakuya_test_support::connection_driver::{
 use super::common::{self, Outer, TestClock, TestLink, TestReceiver, advance_to, ms};
 use super::fixtures::*;
 use bytes::{Bytes, BytesMut};
-use kasen_handshake::{engine::CryptoLevel, schedule::TrafficSecret};
+use kasen_handshake::{crypto_stream::CryptoLevel, schedule::TrafficSecret};
 use nitori_crypto::HashAlgorithm;
 use nitori_crypto_aws_lc::AwsLcBackend;
 use nitori_driver::{

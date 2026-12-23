@@ -8,15 +8,15 @@ use core::{
 use bytes::Bytes;
 use kasen_handshake::{
     client::{
-        engine::{
-            ClientTransport, EarlyDataOffered, EncryptedExtensionsRead, ServerFinishedRead,
-            ServerHelloRead,
+        checks::{client_hello::EarlyDataOffered, server_hello::ServerHelloRead},
+        handshake::{
+            ClientConnection, ClientTransport, EncryptedExtensionsRead, ServerFinishedRead,
         },
-        handshake::ClientConnection,
     },
     crypto::TlsCrypto,
-    engine::{HandshakeError, ResumptionScope},
     extension::OpaqueData,
+    handshake::HandshakeError,
+    resumption::ResumptionScope,
     schedule::Exporter,
 };
 use nitori_crypto::AeadAlgorithm;

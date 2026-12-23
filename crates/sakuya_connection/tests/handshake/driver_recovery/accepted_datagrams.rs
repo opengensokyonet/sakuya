@@ -6,7 +6,7 @@ use sakuya_connection::v1::driver_declarations as decl;
 use std::num::NonZeroUsize;
 
 use bytes::Bytes;
-use kasen_handshake::engine::CryptoLevel;
+use kasen_handshake::crypto_stream::CryptoLevel;
 use nitori_call::{LentAccess, call};
 use nitori_driver::{
     call::{CallFamily, CallKind, CallView, Declared},

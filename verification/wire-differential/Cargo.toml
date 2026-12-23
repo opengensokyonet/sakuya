@@ -17,7 +17,7 @@ nitori_bytes = { git = "https://github.com/opengensokyonet/nitori", rev = "eb995
 nitori_crypto = { git = "https://github.com/opengensokyonet/nitori", rev = "eb99597c6170c825531f54c0dcca5c64ef17e676" }
 nitori_crypto_aws_lc = { git = "https://github.com/opengensokyonet/nitori", rev = "eb99597c6170c825531f54c0dcca5c64ef17e676" }
 nitori_io = { git = "https://github.com/opengensokyonet/nitori", rev = "eb99597c6170c825531f54c0dcca5c64ef17e676" }
-kasen_handshake = { git = "https://github.com/opengensokyonet/kasen", rev = "2381517ce4780e724aed18af4e3bc7f197eff7f3" }
+kasen_handshake = { git = "https://github.com/opengensokyonet/kasen", rev = "af1925bdaa42e87a9124c008763ab29fcc6acab0" }
 proptest = "1.12.0"
 quinn-proto = { version = "=0.11.19", default-features = false, features = ["rustls-ring"] }
 rustls = { version = "0.23.46", default-features = false, features = ["ring", "std"] }

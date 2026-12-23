@@ -62,7 +62,7 @@ use core::{fmt, task::Waker};
 
 use bytes::Bytes;
 use kasen_handshake::{
-    client::engine::{EarlyDataOutcome, ServerIdentity},
+    client::{checks::encrypted_extensions::EarlyDataOutcome, handshake::ServerIdentity},
     extension::alpn::ProtocolName,
     server::targets::SelectedTarget,
 };

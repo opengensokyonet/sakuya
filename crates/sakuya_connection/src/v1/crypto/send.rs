@@ -38,7 +38,7 @@ use sakuya_wire_v1::frame::write::InFlightClass;
 use std::collections::BTreeMap;
 
 use bytes::{Buf, Bytes};
-use kasen_handshake::engine::{CryptoLevel, CryptoOutput};
+use kasen_handshake::crypto_stream::{CryptoLevel, CryptoOutput};
 use nitori_call::{BorrowedReceiver, family_receiver};
 use nitori_io::{Write, WriteSegment};
 use sakuya_var_int::{VarInt, VarIntField, VarIntWidth};

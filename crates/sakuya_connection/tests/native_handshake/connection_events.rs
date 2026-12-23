@@ -351,11 +351,13 @@ fn client_discards_zero_rtt_keys_on_hello_retry_request_before_server_finished()
 
     use kasen_handshake::{
         cipher_suite::CipherSuite,
-        client::{ServerTarget, engine::EarlyDataOutcome, ticket::ClientTicketStore as _},
+        client::{
+            ServerTarget, checks::encrypted_extensions::EarlyDataOutcome,
+            ticket::ClientTicketStore as _,
+        },
         server::{
             choice::{GroupPreference, PreferenceTable},
-            engine::ServerHandshakeSettings,
-            handshake::ServerHandshakeConfiguration,
+            handshake::{ServerHandshakeConfiguration, ServerHandshakeSettings},
             identity::CertifiedKey,
             layers::PassThroughLayers,
             peer::NoCertificateRequest,
