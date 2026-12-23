@@ -13,6 +13,8 @@
 //!   rebinding) that follow from a seed, on tokio's paused time.
 //! - `tls`, with the `handshake-state` feature, supplies the handshake
 //!   engines, manual clocks and ticket stores used in connection tests.
+//! - `lent_layer`, with the `handshake-state` feature, opens and accepts
+//!   streams on a stream set a test reaches in its own way.
 //! - `driving`, with the `driving` feature, runs the connection and the
 //!   external handshake in the same test task.
 //! - `common` and `connection_driver`, with the `native-driver`
@@ -46,6 +48,8 @@ pub mod common;
 pub mod connection_driver;
 #[cfg(feature = "driving")]
 pub mod driving;
+#[cfg(feature = "handshake-state")]
+pub mod lent_layer;
 pub mod measure;
 pub mod network;
 pub mod pki;
