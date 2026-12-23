@@ -592,9 +592,9 @@ pub trait StreamSet<Lc, I: HostSendStrategyTypes, X: StreamResets>: Sized {
 /// part it names is gone: the end of a layer whose end is not known.
 pub(crate) fn held_part_gone<Lc>(id: StreamId) -> LayerEndedError<Lc> {
     // invariant: a held part stays in its table, or in the table of the
-    // held parts, until its holder gives it back, and no operation names it
-    // after that, as it borrows the holder; a holder gives it back only when
-    // it is dropped
+    // held parts, until its holder gives it back, which takes effect once
+    // the borrow of the set an operation runs in is over; no operation names
+    // it after that
     debug_assert!(false, "the held part of {id:?} is gone");
     LayerEndedError::new(LayerEnd::ConnectionClosed(CloseReason::Aborted(
         AbortCause::DriverDropped,

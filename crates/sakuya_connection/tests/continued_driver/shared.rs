@@ -305,7 +305,7 @@ fn the_selected_locked_set_accepts_a_stream_and_wakes_on_application_close() {
     {
         use nitori_io::ReadChunkHostExt as _;
         use sakuya_stream_v1::send_options::destination::AnyActiveLinkPath;
-        use std::{num::NonZeroUsize, pin::pin};
+        use std::num::NonZeroUsize;
         const REPLY: &[u8] = b"locked reply";
         client
             .with_stream_access(|access| {
@@ -316,6 +316,7 @@ fn the_selected_locked_set_accepts_a_stream_and_wakes_on_application_close() {
                     Poll::Ready(Ok(n)) if n == REQUEST.len()
                 ));
                 assert_eq!(received, REQUEST);
+                assert!(!reader.received_zero_rtt(), "none reaches a client");
                 assert!(matches!(
                     reader.poll_read_into(&mut cx, &mut received),
                     Poll::Ready(Ok(0))
@@ -344,6 +345,11 @@ fn the_selected_locked_set_accepts_a_stream_and_wakes_on_application_close() {
         let mut reader = reader;
         let mut received = Vec::new();
         let mut finished = false;
+        // asked once, and again only once it was woken
+        let acknowledging = Outer::new();
+        let mut registration = None;
+        let mut asked = None;
+        let mut acknowledged = false;
         for tick in 0..=100 {
             network.tick(&mut client, &mut server.driver);
             while !finished {
@@ -354,13 +360,20 @@ fn the_selected_locked_set_accepts_a_stream_and_wakes_on_application_close() {
                     Poll::Pending => break,
                 }
             }
-            let ack = client
-                .with_stream_access(|access| {
-                    let mut writer = access.writer(&local_writer).unwrap();
-                    pin!(writer.all_acknowledged()).poll(&mut cx)
-                })
-                .unwrap();
-            if finished && matches!(ack, Poll::Ready(Ok(()))) {
+            if asked != Some(acknowledging.wakes()) {
+                asked = Some(acknowledging.wakes());
+                drop(registration.take());
+                let ack = client
+                    .with_stream_access(|access| {
+                        access.writer(&local_writer).unwrap().poll_all_acknowledged(
+                            &mut registration,
+                            &mut Context::from_waker(acknowledging.waker()),
+                        )
+                    })
+                    .unwrap();
+                acknowledged = matches!(ack, Poll::Ready(Ok(())));
+            }
+            if finished && acknowledged {
                 break;
             }
             assert!(tick < 100, "the reply or its acknowledgment did not arrive");

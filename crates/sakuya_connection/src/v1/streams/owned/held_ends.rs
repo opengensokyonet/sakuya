@@ -211,4 +211,8 @@ where
     {
         self.abort_reading_through(&mut placed::<_, P, Ij>(publish), id, code);
     }
+
+    fn received_zero_rtt(&self, id: StreamId) -> bool {
+        self.held_received_zero_rtt(id)
+    }
 }

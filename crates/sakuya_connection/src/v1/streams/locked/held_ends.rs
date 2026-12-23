@@ -230,4 +230,10 @@ where
             self.shared.receiving_access(&part, id).abort_reading(code);
         }
     }
+
+    fn received_zero_rtt(&self, id: StreamId) -> bool {
+        self.shared
+            .held_receiving(id)
+            .is_some_and(|part| self.shared.receiving_access(&part, id).received_zero_rtt())
+    }
 }

@@ -73,6 +73,11 @@ where
 
 /// Select a stream set on first use, preserving a valid earlier selection
 /// of the same type. Only a fresh layer uses the new configuration.
+///
+/// The set is one of this crate's
+/// ([`OwnedStreamSetFamily`](crate::v1::streams::owned::OwnedStreamSetFamily),
+/// [`LockedStreamSetFamily`](crate::v1::streams::locked::LockedStreamSetFamily)):
+/// no other can take the operations of the halves its owner lends.
 pub struct UseStreams<F: StreamSetFamily> {
     config: F::Config,
 }

@@ -264,4 +264,8 @@ pub trait HeldEnds<Lc, I: HostSendStrategyTypes, X: StreamResets>: StreamSet<Lc,
     ) where
         StrategyPublisherOf<I>:
             StrategyPublisherForTicket<StreamIntent<Self::SendParameters>, Ij, Kp>;
+
+    /// Whether a STREAM frame of the receiving part of `id` arrived in a
+    /// 0-RTT packet and was taken (RFC 9001 §9.2).
+    fn received_zero_rtt(&self, id: StreamId) -> bool;
 }

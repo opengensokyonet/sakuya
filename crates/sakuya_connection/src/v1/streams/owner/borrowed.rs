@@ -16,6 +16,7 @@ use sakuya_stream_v1::{
         write::{FlushError, WriteError, WriteReport},
     },
     send_options::destination::AnyActiveLinkPath,
+    waker_registration::WakerRegistration,
 };
 use sakuya_wire_v1::{application_error::ApplicationErrorCode, stream_id::StreamId};
 
@@ -128,8 +129,45 @@ borrowed_half!(
     "The receiving half of a [`HeldReader`](super::HeldReader), borrowed for its operations."
 );
 
-/// A wait of [`all_acknowledged`](StreamWrite::all_acknowledged) lasts no
-/// longer than the borrow, as dropping its future withdraws it.
+impl<T, P, F> SelectedWriter<'_, T, P, F>
+where
+    T: Choices,
+    P: ConnectionErrorsOf + StreamSetPositions,
+    SendTypes<T, P>: HostSendStrategyTypes,
+    F: StreamSetFamily<SendParameters = SendParametersOf<T>>
+        + ComponentPublishing<SendTypes<T, P>, StreamIntent<SendParametersOf<T>>>,
+    PublisherOf<T, P>: StrategyPublisherFor<StreamIntent<SendParametersOf<T>>, P::Intent> + 'static,
+    SelectedSetOf<T, P, F>: HeldEnds<
+            CloseCauseOf<T, P>,
+            SendTypes<T, P>,
+            StreamResetsOfParts<P>,
+            SendParameters = SendParametersOf<T>,
+        >,
+{
+    /// One poll of [`all_acknowledged`](StreamWrite::all_acknowledged), for a
+    /// wait that outlasts this borrow: while it is `Pending`, `registration`
+    /// holds the wait, until it is dropped.
+    ///
+    /// `registration` is empty when this is called: the caller takes out the
+    /// one an earlier poll left.
+    ///
+    /// # Errors
+    ///
+    /// As [`all_acknowledged`](StreamWrite::all_acknowledged).
+    pub fn poll_all_acknowledged(
+        &mut self,
+        registration: &mut Option<WakerRegistration>,
+        cx: &mut Context<'_>,
+    ) -> Poll<Result<(), AllAcknowledgedError<CloseCauseOf<T, P>>>> {
+        self.streams
+            .poll_all_acknowledged(self.id, registration, cx)
+    }
+}
+
+/// The future of [`all_acknowledged`](StreamWrite::all_acknowledged) waits no
+/// longer than the borrow: once it is dropped, nothing wakes its task. A wait
+/// over several borrows is
+/// [`poll_all_acknowledged`](SelectedWriter::poll_all_acknowledged).
 impl<T, P, F> StreamWrite for SelectedWriter<'_, T, P, F>
 where
     T: Choices,
@@ -263,6 +301,13 @@ where
     ) -> Poll<Result<Option<ChunkOf<T, P, F>>, ReadErrorOf<T, P, F>>> {
         self.streams
             .poll_read_chunk::<P::Intent, _>(self.publisher, self.id, cx, maximum)
+    }
+
+    /// Whether a STREAM frame of the stream arrived in a 0-RTT packet and was
+    /// taken: data the client sent in 0-RTT, which an attacker may replay
+    /// (RFC 9001 §9.2). Always `false` at a client, which receives none.
+    pub fn received_zero_rtt(&self) -> bool {
+        self.streams.received_zero_rtt(self.id)
     }
 }
 

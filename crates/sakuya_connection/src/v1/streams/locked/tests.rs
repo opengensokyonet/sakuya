@@ -684,6 +684,18 @@ fn a_stream_frame_in_a_zero_rtt_packet_marks_its_stream() {
     assert!(one.lock().receiver.received_zero_rtt());
     let five = receiver(&set, 5).expect("built");
     assert!(!five.lock().receiver.received_zero_rtt());
+
+    // the holder of a part is told the same
+    for (stream, zero_rtt) in [(1, true), (5, false)] {
+        assert!(matches!(
+            lent(&mut set).poll_accept_held(
+                Directionality::Bidirectional,
+                StreamWaiter::new(&mut None, Waker::noop()),
+            ),
+            Poll::Ready(Ok(accepted)) if accepted == id(stream)
+        ));
+        assert_eq!(lent(&mut set).received_zero_rtt(id(stream)), zero_rtt);
+    }
 }
 
 #[test]

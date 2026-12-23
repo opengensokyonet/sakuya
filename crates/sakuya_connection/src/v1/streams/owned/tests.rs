@@ -322,7 +322,21 @@ fn a_stream_frame_of_the_peer_is_accepted_and_read_through_the_set() {
         read(&mut set, &mut watched, held, &mut into),
         Poll::Ready(0)
     );
-    assert!(!set.held_received_zero_rtt(held));
+    assert!(!lent(&mut set).received_zero_rtt(held));
+
+    lent(&mut set)
+        .on_stream_frame(
+            &mut watched.publisher,
+            EncryptionLevel::ZeroRtt,
+            stream_frame(5, 10, false),
+        )
+        .expect("within the limits");
+    assert!(matches!(
+        accept(&mut set, &mut None, Waker::noop()),
+        Poll::Ready(Ok(accepted)) if accepted == id(5)
+    ));
+    assert!(lent(&mut set).received_zero_rtt(id(5)));
+    assert!(!lent(&mut set).received_zero_rtt(held));
 }
 
 #[test]
