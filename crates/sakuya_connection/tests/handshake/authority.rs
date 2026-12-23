@@ -11,6 +11,7 @@ use bytes::Bytes;
 use kasen_handshake::client::{ServerTarget, ticket::ClientTicketStore as _};
 use sakuya_connection::{
     prelude::*,
+    shared::SharedConnectionDriver,
     v1::{
         application_handles::connection::ConnectionHandle,
         close::LocalCloseCause,
@@ -173,6 +174,59 @@ fn the_reason_of_a_handshake_given_up_is_there_as_its_task_wakes() {
     assert!(outer.poll(&mut driver).is_ready());
     drop(KEPT.take());
     assert_eq!(FOUND.take(), [true]);
+}
+
+/// Keeps `handshake`, whose task looks for the close reason from here on.
+fn keep(mut handshake: Handshake<ClientDriver>) {
+    let waker = Waker::from(Arc::new(LooksForTheReason));
+    assert!(
+        handshake
+            .poll_stopped(&mut Context::from_waker(&waker))
+            .is_pending()
+    );
+    KEPT.set(Some(handshake));
+    FOUND.take();
+}
+
+#[test]
+fn the_reason_of_a_close_by_the_application_is_there_as_the_task_wakes() {
+    reset();
+    let fixture = client();
+    let Started { driver, handshake } = fixture.started;
+    let driver = Rc::new(RefCell::new(driver));
+    let handle = ConnectionHandle::new(driver.clone());
+    let outer = Outer::new();
+    assert!(outer.poll(&mut *driver.borrow_mut()).is_pending());
+    keep(handshake);
+    handle.close(common::AppClose(3));
+    let _ = outer.poll(&mut *driver.borrow_mut());
+    drop(KEPT.take());
+    assert_eq!(FOUND.take(), [true]);
+}
+
+#[test]
+fn the_reason_of_a_dropped_driver_is_there_as_the_task_wakes() {
+    for shared in [false, true] {
+        reset();
+        let fixture = client();
+        let Started {
+            mut driver,
+            handshake,
+        } = fixture.started;
+        let outer = Outer::new();
+        if shared {
+            let mut driver = Box::pin(SharedConnectionDriver::new(Rc::new(RefCell::new(driver))));
+            assert!(outer.poll(&mut driver).is_pending());
+            keep(handshake);
+            drop(driver);
+        } else {
+            assert!(outer.poll(&mut driver).is_pending());
+            keep(handshake);
+            drop(driver);
+        }
+        drop(KEPT.take());
+        assert_eq!(FOUND.take(), [true], "shared: {shared}");
+    }
 }
 
 #[test]
