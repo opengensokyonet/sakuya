@@ -527,6 +527,13 @@ pub struct DatagramLimits {
     pub anti_amplification_credit: Option<u64>,
     /// What the congestion window still allows in flight.
     pub congestion_window_left: usize,
+    /// What the congestion window still allows a PATH_CHALLENGE in flight:
+    /// [`congestion_window_left`](Self::congestion_window_left) without the
+    /// bytes in flight that the recovery layer brought from the link path it
+    /// moved from, which went over another path (RFC 9000 §9.4). It is
+    /// never less than that, and the same for a recovery layer that did not
+    /// move.
+    pub path_challenge_window_left: usize,
     /// Whether the link path has no bytes in flight: no datagram it sent
     /// still counts in the congestion window. A packet that counts may
     /// elicit no acknowledgment of its own and arm no probe timeout, as one
@@ -620,6 +627,29 @@ impl DatagramLimits {
         }
     }
 
+    /// The bytes a datagram with a PATH_CHALLENGE may have now: what
+    /// content of [`FlightClass::InFlight`] may take, with
+    /// [`path_challenge_window_left`](Self::path_challenge_window_left) as
+    /// the window left; 0 when the link path does not carry 1200 bytes. The
+    /// rest of the datagram takes no more than the challenge is expanded to
+    /// (RFC 9000 §8.2.1), unless the window left for all content allows it.
+    pub fn path_challenge_capacity(&self) -> usize {
+        Self {
+            congestion_window_left: self.path_challenge_window_left,
+            ..*self
+        }
+        .capacity_for(FlightClass::InFlight)
+    }
+
+    /// The bytes that content that counts in flight may take in a datagram
+    /// that carries a PATH_CHALLENGE: what it may take in any other, or the
+    /// 1200 bytes the challenge is expanded to, which are sent anyway.
+    pub(crate) fn room_beside_path_challenge(&self) -> usize {
+        self.path_challenge_capacity()
+            .min(Self::MINIMUM)
+            .max(self.capacity_for(FlightClass::InFlight))
+    }
+
     /// The largest datagram a path MTU probe may be now: within the
     /// [`probe_ceiling`](Self::probe_ceiling), the anti-amplification
     /// credit, the congestion window and pacing, without the permits past
@@ -631,6 +661,14 @@ impl DatagramLimits {
             .min(self.credit())
             .min(self.congestion_window_left)
             .min(self.pacing_allowance)
+    }
+
+    /// The same limits without the permits past the window.
+    pub(crate) fn without_probe_permits(self) -> Self {
+        Self {
+            probe_permits: 0,
+            ..self
+        }
     }
 
     /// What the anti-amplification limit allows, as bytes.
@@ -679,13 +717,34 @@ impl PacketOverheads {
     }
 }
 
+/// What limits the bytes of a datagram that carries some content.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DatagramRoomLimit {
+    /// What limits content of the class
+    /// ([`DatagramLimits::capacity_for`]).
+    Class(FlightClass),
+    /// What limits a PATH_CHALLENGE
+    /// ([`DatagramLimits::path_challenge_capacity`]).
+    PathChallenge,
+}
+
+impl DatagramRoomLimit {
+    /// The bytes it leaves on a link path that can send `limits`.
+    pub(crate) fn capacity(self, limits: &DatagramLimits) -> usize {
+        match self {
+            Self::Class(class) => limits.capacity_for(class),
+            Self::PathChallenge => limits.path_challenge_capacity(),
+        }
+    }
+}
+
 /// What an empty datagram must have room for to carry an intent.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct EmptyDatagramNeed {
     /// The least bytes of the datagram.
     pub(crate) bytes: usize,
-    /// Whether those bytes count in flight.
-    pub(crate) class: FlightClass,
+    /// What limits those bytes.
+    pub(crate) limit: DatagramRoomLimit,
 }
 
 impl EmptyDatagramNeed {
@@ -709,25 +768,31 @@ impl EmptyDatagramNeed {
         overheads: &PacketOverheads,
     ) -> Self {
         let bytes = overhead + min.as_last;
-        let expanded = if kind == PlannedPacketKind::Initial
+        let in_flight = DatagramRoomLimit::Class(FlightClass::InFlight);
+        let (expanded, limit) = if kind == PlannedPacketKind::Initial
             && (overheads.expands_every_initial || class == FlightClass::InFlight)
         {
-            DatagramLimits::MINIMUM
-        } else if path_validation.is_some() {
-            DatagramLimits::MINIMUM.min(limits.capacity_for(FlightClass::AckOnly))
+            (DatagramLimits::MINIMUM, in_flight)
+        } else if let Some(frame) = path_validation {
+            let limit = match frame {
+                PathValidationFrame::Challenge => DatagramRoomLimit::PathChallenge,
+                PathValidationFrame::Response => in_flight,
+            };
+            let expanded = DatagramLimits::MINIMUM.min(limits.capacity_for(FlightClass::AckOnly));
+            (expanded, limit)
         } else {
-            return Self { bytes, class };
+            (0, DatagramRoomLimit::Class(class))
         };
         Self {
             bytes: bytes.max(expanded),
-            class: FlightClass::InFlight,
+            limit,
         }
     }
 
     /// Whether an empty datagram of a link path that can send `limits` has
     /// the room.
     pub(crate) fn fits(&self, limits: &DatagramLimits) -> bool {
-        self.bytes <= limits.capacity_for(self.class)
+        self.bytes <= self.limit.capacity(limits)
     }
 }
 
@@ -1324,8 +1389,13 @@ pub trait LinkPathSendPlanner<I: SendStrategyTypes>: Sized {
     /// A datagram with a PATH_CHALLENGE or PATH_RESPONSE frame is expanded to
     /// 1200 bytes as it is written, or to what the anti-amplification limit
     /// allows, whatever room the congestion window and pacing leave. To stay
-    /// within them, plan such a frame only when
-    /// [`capacity_for`](DatagramLimits::capacity_for) in flight covers that.
+    /// within them, plan a PATH_RESPONSE only when
+    /// [`capacity_for`](DatagramLimits::capacity_for) in flight covers that,
+    /// and a PATH_CHALLENGE only when
+    /// [`path_challenge_capacity`](DatagramLimits::path_challenge_capacity)
+    /// does. A planned challenge comes before all other content that is in
+    /// flight, and the datagram ends if it cannot be written: the datagram may
+    /// take the room of the challenge, which the other content does not have.
     fn poll_plan<'a>(
         &'a mut self,
         core: &'a mut Self::Core,
@@ -1498,6 +1568,12 @@ pub trait DatagramFillPlan<I: SendStrategyTypes> {
     /// The content planned first in the packet after the current one,
     /// without moving on.
     fn peek_next_packet(&self) -> Option<LeadingContent<I::FrameSourceId>>;
+
+    /// Whether the plan has a PATH_CHALLENGE, and all it has could be planned
+    /// without a probe permit. Its datagram may then take what
+    /// [`DatagramLimits::path_challenge_capacity`] allows, though the window
+    /// left for all content is less, and uses no permit.
+    fn goes_as_path_challenge(&self) -> bool;
 
     /// The cursor of the next packet; the plan moves on.
     fn next_packet(&mut self) -> Option<PlannedPacket<'_, I, Self>>;

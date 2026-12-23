@@ -36,6 +36,8 @@ mod minimum;
 mod moved_recovery;
 #[path = "native_v1_migration/permits.rs"]
 mod permits;
+#[path = "native_v1_migration/port_change.rs"]
+mod port_change;
 #[path = "native_v1_migration/probe.rs"]
 mod probe;
 #[path = "native_v1_migration/probe_races.rs"]

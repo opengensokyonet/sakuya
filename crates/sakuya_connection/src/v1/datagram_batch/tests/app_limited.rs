@@ -13,6 +13,7 @@ fn room_for_a_datagram() -> DatagramLimits {
         pmtu_conclusion: 1200,
         anti_amplification_credit: None,
         congestion_window_left: 6000,
+        path_challenge_window_left: 6000,
         nothing_in_flight: false,
         pacing_allowance: 2400,
         pacing_release_pending: false,

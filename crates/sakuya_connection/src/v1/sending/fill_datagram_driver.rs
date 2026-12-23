@@ -121,6 +121,7 @@ pub fn prepare_datagram<T: Choices, Id>(
     over: LinkIdOf<T>,
     role: LinkPathRoleKind,
     leading: crate::send_strategy::LeadingContent<Id>,
+    as_path_challenge: bool,
     room: &DatagramRoom<'_, T::Link>,
 ) -> Option<PreparedDatagram<T>> {
     let start = choose_datagram_start::<T, _>(
@@ -130,6 +131,7 @@ pub fn prepare_datagram<T: Choices, Id>(
         room.overheads,
         room.shortest,
         leading,
+        as_path_challenge,
         pending.size(),
     )?;
     Some(PreparedDatagram {

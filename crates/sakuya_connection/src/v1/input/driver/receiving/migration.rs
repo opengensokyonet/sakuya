@@ -53,7 +53,9 @@ use crate::{
             AdditionalPathValidationFailed, PathValidationOf, PathValidationOutcome,
         },
         pto::driver::RecoveryThresholds,
-        recovery::{RttOf, driver::RecoveryRtt, timeout_driver::RecoveryPeerLimits},
+        recovery::{
+            LinkPathCongestionState, RttOf, driver::RecoveryRtt, timeout_driver::RecoveryPeerLimits,
+        },
         send::PendingProbePings,
         sending::LinkPathSendingLimits,
         spaces::driver::PacketNumbers,
@@ -133,6 +135,9 @@ crate::v1::input::driver::__v1_branch_tree! {
             ]>,
             Clock<<T as ConnectionChoices>::Clock>,
         ]];
+        flights => [Under<PacketNumbers, List![
+            Mut<LinkPathCongestionState<InstantOf<T>>>, At<PendingProbePings, OwnKey<LinkIdOf<T>>>,
+        ]>];
         role_notices => [EachChild<PacketNumbers, PendingProbePings,
             SequentialNeeds<List![OwnKey<LinkIdOf<T>>, Fire<ActiveLinkPathChanged>]>,
         >];
@@ -342,6 +347,16 @@ where
         if changed {
             self.local_ids(|mut firing| firing.fire(()));
         }
+    }
+
+    fn recovery_layer_moves(&mut self, link: &LinkIdOf<T>) {
+        self.flights(|mut recoveries| {
+            let (_, list_pat![flight, _]) = recoveries
+                .iter_mut()
+                .find(|(_, fields)| &fields.1 == link)
+                .expect("the recovery layer that moves is on the link path it moves from");
+            flight.on_link_path_changed();
+        });
     }
 
     fn with_requests<R>(&mut self, run: impl FnOnce(MigrationRequests<'_, T, P>) -> R) -> R {

@@ -287,6 +287,7 @@ mod tests {
                 pmtu_conclusion: 1200,
                 anti_amplification_credit: None,
                 congestion_window_left: 12000,
+                path_challenge_window_left: 12000,
                 nothing_in_flight: true,
                 pacing_allowance: 12000,
                 pacing_release_pending: false,

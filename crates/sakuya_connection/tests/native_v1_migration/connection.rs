@@ -95,7 +95,16 @@ impl Peer {
 
     /// Connected over links that take datagrams of at most `ceiling` bytes.
     pub fn connected_over(ceiling: usize) -> Self {
-        Self::connected_with(ceiling, first_local(&CLIENT_CID, 0xc1))
+        Self::connected_with(ceiling, first_local(&CLIENT_CID, 0xc1), link())
+    }
+
+    /// Connected to a client that is reached over `original`.
+    pub fn connected_from(original: TestLinkId) -> Self {
+        Self::connected_with(
+            sakuya_link::MIN_DATAGRAM_SIZE,
+            first_local(&CLIENT_CID, 0xc1),
+            original,
+        )
     }
 
     /// Connected to a client that receives with a zero-length connection ID.
@@ -103,10 +112,15 @@ impl Peer {
         Self::connected_with(
             sakuya_link::MIN_DATAGRAM_SIZE,
             FirstLocalConnectionId::ZeroLength,
+            link(),
         )
     }
 
-    fn connected_with(ceiling: usize, client_first: FirstLocalConnectionId) -> Self {
+    fn connected_with(
+        ceiling: usize,
+        client_first: FirstLocalConnectionId,
+        original: TestLinkId,
+    ) -> Self {
         common::reset_links();
         common::set_link_ceilings(ceiling);
         common::reset_migration();
@@ -143,7 +157,6 @@ impl Peer {
         let client_outer = Outer::new();
         assert!(client_outer.poll(&mut client).is_pending());
 
-        let original = link();
         let (routing, receiver) = Routing::new(&[cid(&CLIENT_DCID), cid(&SERVER_CID)]);
         let datagrams = common::take_sent()
             .into_iter()

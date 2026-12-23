@@ -182,16 +182,19 @@ pub(crate) trait EachCongestionPart<K, Id, P> {
 // ---- the fixed state ----
 
 /// What the protocol defines for a link path's congestion control, beside
-/// the controller: the bytes in flight, the permits to send datagrams past
-/// the window, whether sending is limited by the application, the arrival
-/// of the first RTT sample, the maximum datagram size the controller was
-/// last told of, and the size of the datagram size probe sent that awaits
-/// its result.
+/// the controller: the bytes in flight, and how many of them came along when
+/// the state moved to the link path, the permits to send datagrams past the
+/// window, whether sending is limited by the application, the arrival of the
+/// first RTT sample, the maximum datagram size the controller was last told
+/// of, and the size of the datagram size probe sent that awaits its result.
 ///
 /// The controller is not in it; the methods take what the factory lends.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LinkPathCongestionState<I> {
     bytes_in_flight: usize,
+    /// How many of the bytes in flight came along when the state moved to
+    /// its link path: at most `bytes_in_flight`.
+    moved_in_flight: usize,
     probe_permits: u8,
     app_limited: bool,
     first_rtt_sample_at: Option<I>,
@@ -204,6 +207,7 @@ impl<I> Default for LinkPathCongestionState<I> {
     fn default() -> Self {
         Self {
             bytes_in_flight: 0,
+            moved_in_flight: 0,
             probe_permits: 0,
             app_limited: false,
             first_rtt_sample_at: None,
@@ -272,13 +276,24 @@ impl<I: Copy> LinkPathCongestionState<I> {
     }
 
     /// `bytes` left the bytes in flight: acknowledged, declared lost, or
-    /// removed without a signal.
+    /// removed without a signal. They count first as bytes that came along
+    /// when the state moved, whichever left: at worst, more of the bytes in
+    /// flight are then taken for sent over the link path since than were.
     pub fn remove_in_flight(&mut self, bytes: usize) {
         debug_assert!(
             bytes <= self.bytes_in_flight,
             "only bytes that are in flight leave"
         );
         self.bytes_in_flight = self.bytes_in_flight.saturating_sub(bytes);
+        self.moved_in_flight = self.moved_in_flight.saturating_sub(bytes);
+    }
+
+    /// The state moves to another link path: what is in flight now counts as
+    /// come along. When the state was on that link path before, that includes
+    /// what went over it then, so that a PATH_CHALLENGE may go although those
+    /// bytes fill the window.
+    pub fn on_link_path_changed(&mut self) {
+        self.moved_in_flight = self.bytes_in_flight;
     }
 
     /// How many datagrams may still be sent past the window.
@@ -371,6 +386,16 @@ impl<I: Copy> LinkPathCongestionState<I> {
         controller.window().saturating_sub(self.bytes_in_flight)
     }
 
+    /// What is left of the window for a PATH_CHALLENGE: the bytes in flight
+    /// that came along when the state moved to its link path do not count,
+    /// as they went over another path (RFC 9000 §9.4). They still count for
+    /// all other content ([`window_left`](Self::window_left)).
+    pub fn path_challenge_window_left<C: CongestionController<I>>(&self, controller: &C) -> usize {
+        controller
+            .window()
+            .saturating_sub(self.bytes_in_flight - self.moved_in_flight)
+    }
+
     /// The bytes pacing lets go at `now`, the instant of the poll: the
     /// pacer is refilled to `now` first.
     pub fn pacing_allowance<C: CongestionController<I> + Pacer<I>>(
@@ -447,6 +472,7 @@ pub(super) fn datagram_size_limits(
 ) -> crate::send_strategy::DatagramLimits {
     let nothing_allowed = CongestionAllowance {
         window_left: 0,
+        path_challenge_window_left: 0,
         nothing_in_flight: true,
         pacing_allowance: 0,
         pacing_release_pending: false,
@@ -486,6 +512,7 @@ where
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct CongestionAllowance {
     pub(super) window_left: usize,
+    pub(super) path_challenge_window_left: usize,
     pub(super) nothing_in_flight: bool,
     pub(super) pacing_allowance: usize,
     pub(super) pacing_release_pending: bool,
@@ -495,11 +522,11 @@ pub(super) struct CongestionAllowance {
 
 impl CongestionAllowance {
     /// What a link path's recovery layer allows now: the window `state`
-    /// leaves of the controller's, whether nothing of `state` is in
-    /// flight, what the pacer releases, whether it has a next release, and
-    /// the probe permits of `state`; with `probe_timeout_backoff` the
-    /// backoff of its probe timeout. The pacer is read as it is: refilling
-    /// it is the caller's.
+    /// leaves of the controller's, for all content and for a
+    /// PATH_CHALLENGE, whether nothing of `state` is in flight, what the
+    /// pacer releases, whether it has a next release, and the probe permits
+    /// of `state`; with `probe_timeout_backoff` the backoff of its probe
+    /// timeout. The pacer is read as it is: refilling it is the caller's.
     pub(super) fn measured<I: Copy, C: CongestionController<I> + Pacer<I>>(
         state: &LinkPathCongestionState<I>,
         controller: &C,
@@ -507,6 +534,7 @@ impl CongestionAllowance {
     ) -> Self {
         Self {
             window_left: state.window_left(controller),
+            path_challenge_window_left: state.path_challenge_window_left(controller),
             nothing_in_flight: state.bytes_in_flight() == 0,
             pacing_allowance: controller.allowance(),
             pacing_release_pending: controller.next_release().is_some(),
@@ -521,6 +549,7 @@ impl CongestionAllowance {
     /// times its challenges.
     pub(super) const UNCONTROLLED: Self = Self {
         window_left: usize::MAX,
+        path_challenge_window_left: usize::MAX,
         nothing_in_flight: true,
         pacing_allowance: usize::MAX,
         pacing_release_pending: false,
@@ -554,6 +583,7 @@ pub(super) fn datagram_limits(
         DatagramLimits::MINIMUM,
         CongestionAllowance {
             window_left: 0,
+            path_challenge_window_left: 0,
             nothing_in_flight: true,
             pacing_allowance: 0,
             pacing_release_pending: false,
@@ -567,6 +597,7 @@ pub(super) fn datagram_limits(
         pmtu_conclusion,
         anti_amplification_credit,
         congestion_window_left: congestion.window_left,
+        path_challenge_window_left: congestion.path_challenge_window_left,
         nothing_in_flight: congestion.nothing_in_flight,
         pacing_allowance: congestion.pacing_allowance,
         pacing_release_pending: congestion.pacing_release_pending,

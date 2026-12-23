@@ -56,6 +56,7 @@ thread_local! {
     static ADMISSION: Cell<TestAdmission> = const { Cell::new(TestAdmission::Accept) };
     static SWITCH: Cell<sakuya_connection::v1::migration::SwitchTiming> =
         const { Cell::new(sakuya_connection::v1::migration::SwitchTiming::Now) };
+    static KEEPS_RECOVERY: Cell<bool> = const { Cell::new(false) };
     static RESEND_AFTER: Cell<Option<Duration>> = const { Cell::new(None) };
     static NEW_PATH_ABANDON_AFTER: Cell<Option<Duration>> = const { Cell::new(None) };
     static ACCEPTED_AFTER: Cell<Duration> = const { Cell::new(Duration::ZERO) };
@@ -366,11 +367,32 @@ pub type TestLocal = u8;
 
 /// The peer of a [`TestLink`]: nothing in particular, or a socket address,
 /// the one a preferred address of the server's can be one of.
-pub type TestPeer = sakuya_wire::parts::Sum![(), std::net::SocketAddr];
+pub type TestPeer = sakuya_wire::parts::Sum![NoAddress, std::net::SocketAddr];
+
+/// The peer of a [`TestLink`] that is nothing in particular: it states no
+/// network address.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct NoAddress;
+
+impl sakuya_link::PeerAddress for NoAddress {
+    type NetworkAddress = ();
+
+    fn network_address(&self) -> Option<()> {
+        None
+    }
+}
+
+impl sakuya_link::PeerTransportAddress for NoAddress {
+    type Address = Self;
+
+    fn transport_address(&self) -> Self {
+        *self
+    }
+}
 
 /// The peer of the tests' links that are not a socket address.
 pub fn no_address() -> TestPeer {
-    sakuya_wire::parts::Sum2::V0(())
+    sakuya_wire::parts::Sum2::V0(NoAddress)
 }
 
 /// The peer that is the socket address `address`.
@@ -1105,16 +1127,16 @@ pub fn set_migration(
 
 /// The migration policy of the tests' compositions: it logs each question
 /// it is asked, and answers as [`set_migration`] says, accepting and
-/// switching at once unless told otherwise. The ends of the tests' links are
-/// `()`, which state no network address: it always gets a new recovery
-/// layer. A PATH_CHALLENGE goes again after the link path's probe timeout,
-/// unless [`set_challenge_resend`] says otherwise, and validation gives up
-/// after three probe timeouts of a new path. A `Settling` link path keeps
-/// for three probe timeouts.
+/// switching at once unless told otherwise. A link path the peer moved to
+/// gets a new recovery layer, unless [`set_recovery_kept`] says otherwise.
+/// A PATH_CHALLENGE goes again after the link path's probe timeout, unless
+/// [`set_challenge_resend`] says otherwise, and validation gives up after
+/// three probe timeouts of a new path. A `Settling` link path keeps for
+/// three probe timeouts.
 #[derive(Debug, Default)]
 pub struct TestMigrationPolicy;
 
-impl<Lo: Clone, P: Clone, I: Copy + core::fmt::Debug>
+impl<Lo: Clone + Eq, P: sakuya_link::PeerAddress + Clone + Eq, I: Copy + core::fmt::Debug>
     sakuya_connection::v1::migration::MigrationPolicy<Lo, P, I> for TestMigrationPolicy
 {
     fn admit(
@@ -1160,6 +1182,7 @@ impl<Lo: Clone, P: Clone, I: Copy + core::fmt::Debug>
         &mut self,
         cx: &sakuya_connection::v1::migration::PeerMovedContext<'_, Lo, P, I>,
     ) -> sakuya_connection::v1::migration::MigrationDecision<Lo, P> {
+        use sakuya_connection::v1::migration::{SameNetworkAddressChange, SwitchRecovery};
         let timing = SWITCH.with(Cell::get);
         log(format!(
             "peer moved at {:?}, peer switched {}: {timing:?}",
@@ -1167,7 +1190,11 @@ impl<Lo: Clone, P: Clone, I: Copy + core::fmt::Debug>
         ));
         sakuya_connection::v1::migration::MigrationDecision {
             timing,
-            recovery: sakuya_connection::v1::migration::SwitchRecovery::New,
+            recovery: KEEPS_RECOVERY
+                .with(Cell::get)
+                .then(|| SameNetworkAddressChange::check(cx.from, cx.to))
+                .flatten()
+                .map_or(SwitchRecovery::New, SwitchRecovery::Move),
         }
     }
 
@@ -1207,6 +1234,12 @@ impl<Lo: Clone, P: Clone, I: Copy + core::fmt::Debug>
     }
 }
 
+/// Whether, from now on, a peer whose address changed within its network
+/// address keeps the recovery layer it had: not by default.
+pub fn set_recovery_kept(kept: bool) {
+    KEEPS_RECOVERY.with(|k| k.set(kept));
+}
+
 /// The time to the next PATH_CHALLENGE the tests' migration policy answers
 /// from now on: `after`, or the link path's probe timeout when `None`.
 pub fn set_challenge_resend(after: Option<Duration>) {
@@ -1229,6 +1262,7 @@ pub fn set_accepted_after(after: Duration) {
 
 /// Forget what the tests' migration policy was told to answer.
 pub fn reset_migration() {
+    set_recovery_kept(false);
     set_challenge_resend(None);
     set_new_path_abandon(None);
     set_migration(

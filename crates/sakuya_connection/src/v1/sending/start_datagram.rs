@@ -28,6 +28,14 @@ pub(super) struct DatagramStart<T: StateChoices> {
     pub probe: bool,
 }
 
+/// Choose the destination connection ID of the next datagram, and the room
+/// its plan has: the plan starts with `leading`, and goes in the window of a
+/// PATH_CHALLENGE, without a probe permit, if `as_path_challenge`. `None`
+/// when no offered ID leaves room for it.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "each is a separate fact read elsewhere"
+)]
 pub(super) fn choose_datagram_start<T: StateChoices, Id>(
     destination: &DestinationConnectionIdStrategyOf<T>,
     link: &LinkIdOf<T>,
@@ -35,6 +43,7 @@ pub(super) fn choose_datagram_start<T: StateChoices, Id>(
     overheads: PacketOverheads,
     shortest: Option<usize>,
     leading: LeadingContent<Id>,
+    as_path_challenge: bool,
     pending_probe: Option<usize>,
 ) -> Option<DatagramStart<T>> {
     let leading_overhead = overheads.of(leading.packet)?;
@@ -43,25 +52,35 @@ pub(super) fn choose_datagram_start<T: StateChoices, Id>(
     } else {
         None
     };
-    let (max_len, in_flight_room) = match pmtu_probe {
-        Some(size) => (size, size),
+    let max_len = match pmtu_probe {
+        Some(size) => size,
+        None => limits.capacity_for(FlightClass::AckOnly),
+    };
+    let (in_flight_room, probe) = match pmtu_probe {
+        Some(size) => (size, false),
+        // the permits are left to what cannot go without one
+        None if as_path_challenge => (
+            limits.without_probe_permits().room_beside_path_challenge(),
+            false,
+        ),
         None => (
-            limits.capacity_for(FlightClass::AckOnly),
             limits.capacity_for(FlightClass::InFlight),
+            limits.probe_permits > 0
+                && limits.congestion_window_left.min(limits.pacing_allowance) < max_len,
         ),
     };
     let shortest = shortest.unwrap_or(0);
     let padded = leading.packet == PlannedPacketKind::Initial
         && (overheads.expands_every_initial || leading.class == FlightClass::InFlight);
-    let capacity = pmtu_probe.unwrap_or_else(|| limits.capacity_for(leading.class));
+    let capacity = match leading.class {
+        FlightClass::AckOnly => max_len,
+        FlightClass::InFlight => in_flight_room,
+    };
     let chosen = Chosen::<T>::choose_first(destination, link, |offered| {
         let overhead = leading_overhead + offered.id.len().saturating_sub(shortest);
         (!padded || in_flight_room >= MIN_DATAGRAM_SIZE)
             && capacity >= overhead + leading.min.as_last
     })?;
-    let probe = pmtu_probe.is_none()
-        && limits.probe_permits > 0
-        && limits.congestion_window_left.min(limits.pacing_allowance) < max_len;
     Some(DatagramStart {
         chosen,
         max_len,

@@ -197,6 +197,7 @@ fn limits(window: usize) -> DatagramLimits {
         pmtu_conclusion: 1200,
         anti_amplification_credit: None,
         congestion_window_left: window,
+        path_challenge_window_left: window,
         nothing_in_flight: false,
         pacing_allowance: usize::MAX,
         pacing_release_pending: false,
@@ -759,6 +760,128 @@ fn path_validation_goes_past_the_window_on_a_probe_permit() {
             walk(&mut plan, 10),
             [(PlannedPacketKind::OneRtt, vec![source])]
         );
+    }
+}
+
+// The bytes in flight that went over another path do not hold a challenge
+// back (RFC 9000 §9.4); everything else still waits for the window.
+#[test]
+fn a_path_challenge_goes_in_the_window_its_link_path_has_to_itself() {
+    let moved = |own, window| DatagramLimits {
+        path_challenge_window_left: own,
+        ..limits(window)
+    };
+    let [(challenge, challenged), (response, _)] = path_validation();
+    let (mut core, mut planner) = setup(&ALL, 0);
+    let (_, waker) = waker();
+    let _ = planner.observe(moved(1199, 0));
+    // the response came first, and waits
+    let content = driver([response, challenge, ping(ApplicationData)]);
+    pending(&mut planner, &mut core, &content, &waker);
+    assert_eq!(planner.observe(moved(1200, 0)), PlanChange::Possible);
+    let mut plan = ready(&mut planner, &mut core, &content, &waker);
+    assert!(plan.goes_as_path_challenge());
+    assert_eq!(
+        walk(&mut plan, 10),
+        [(PlannedPacketKind::OneRtt, vec![challenged])]
+    );
+    drop(plan);
+    let others = driver([response, ping(ApplicationData)]);
+    pending(&mut planner, &mut core, &others, &waker);
+
+    // what fits the window left goes along
+    let _ = planner.observe(moved(1200, 500));
+    let content = driver([challenge, ping(ApplicationData)]);
+    let mut plan = ready(&mut planner, &mut core, &content, &waker);
+    assert_eq!(
+        walk(&mut plan, 10),
+        [(
+            PlannedPacketKind::OneRtt,
+            vec![challenged, FrameSourceId::ProbePing(ApplicationData)]
+        )]
+    );
+    drop(plan);
+
+    // pacing holds the challenge back all the same
+    let _ = planner.observe(DatagramLimits {
+        pacing_allowance: 1199,
+        pacing_release_pending: true,
+        ..moved(12_000, 0)
+    });
+    pending(&mut planner, &mut core, &driver([challenge]), &waker);
+}
+
+// A permit is left for later unless something in the plan needs it (RFC 9002
+// §7.5).
+#[test]
+fn a_plan_goes_as_a_path_challenge_unless_something_in_it_needs_a_permit() {
+    let [(challenge, _), (response, _)] = path_validation();
+    let ping = ping(ApplicationData);
+    for (own, window, probe_permits, content, expected) in [
+        (1200, 0, 1, vec![challenge], true),
+        (1200, 0, 1, vec![challenge, ping], false),
+        (1200, 0, 1, vec![challenge, response], false),
+        (1200, 500, 1, vec![challenge, ping], true),
+        (1200, 500, 0, vec![challenge, ping], true),
+        // the challenge needs the permit itself
+        (1199, 0, 1, vec![challenge], false),
+        (1200, 1200, 1, vec![ping], false),
+    ] {
+        let (mut core, mut planner) = setup(&ALL, 0);
+        let (_, waker) = waker();
+        let _ = planner.observe(DatagramLimits {
+            path_challenge_window_left: own,
+            probe_permits,
+            ..limits(window)
+        });
+        let content = driver(content);
+        let plan = ready(&mut planner, &mut core, &content, &waker);
+        assert_eq!(
+            plan.goes_as_path_challenge(),
+            expected,
+            "{own}, {window}, {probe_permits}, {:?}",
+            content.intents
+        );
+    }
+}
+
+// An ACK that only rides along is planned whether or not it fits, so it
+// tells nothing of the permits: here the anti-amplification limit leaves
+// room for the challenge and not for the ACK.
+#[test]
+fn an_ack_that_rides_along_does_not_keep_a_path_challenge_from_its_window() {
+    let [(challenge, _), _] = path_validation();
+    let long_ack =
+        <Intents as InjectSendIntent<_, _>>::inject(AckIntent::piggyback(ApplicationData, 100));
+    for probe_permits in [0, 1] {
+        let (mut core, mut planner) = setup(&ALL, 0);
+        let (_, waker) = waker();
+        let _ = planner.observe(DatagramLimits {
+            path_challenge_window_left: 1200,
+            anti_amplification_credit: Some(60),
+            probe_permits,
+            ..limits(0)
+        });
+        let content = driver([challenge, long_ack]);
+        let plan = ready(&mut planner, &mut core, &content, &waker);
+        assert!(plan.goes_as_path_challenge(), "{probe_permits}");
+    }
+}
+
+#[test]
+fn what_goes_beside_a_path_challenge_takes_no_more_than_its_expansion_or_the_window() {
+    for (own, window, room) in [
+        (12_000, 0, 1200),
+        (12_000, 1300, 1300),
+        (12_000, 12_000, 1400),
+        (1100, 0, 1100),
+    ] {
+        let limits = DatagramLimits {
+            pmtu_conclusion: 1400,
+            path_challenge_window_left: own,
+            ..limits(window)
+        };
+        assert_eq!(limits.room_beside_path_challenge(), room, "{own}, {window}");
     }
 }
 

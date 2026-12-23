@@ -457,6 +457,7 @@ mod recovery {
             pmtu_conclusion: 1400,
             anti_amplification_credit: None,
             congestion_window_left: 0,
+            path_challenge_window_left: 0,
             nothing_in_flight: false,
             pacing_allowance: 0,
             pacing_release_pending: false,
@@ -493,6 +494,37 @@ mod recovery {
     }
 
     #[test]
+    fn a_path_challenge_has_the_window_without_what_came_along_when_the_state_moved() {
+        let controller: PacedCongestionController<NewReno<Duration>, TokenBucketPacer<Duration>> =
+            PacedCongestionController::new(
+                NewReno::new(NewRenoConfig::RECOMMENDED, 1200),
+                TokenBucketPacer::new(TokenBucketPacerConfig::recommended(Duration::from_millis(
+                    1,
+                ))),
+            );
+        let window = controller.window();
+        let mut state = LinkPathCongestionState::<Duration>::new();
+        let left = |state: &LinkPathCongestionState<Duration>| {
+            let allowance = CongestionAllowance::measured(state, &controller, 0);
+            (allowance.window_left, allowance.path_challenge_window_left)
+        };
+        state.add_in_flight(window);
+        assert_eq!(left(&state), (0, 0));
+        state.on_link_path_changed();
+        assert_eq!(left(&state), (0, window));
+        state.add_in_flight(1200);
+        assert_eq!(left(&state), (0, window - 1200));
+        // what leaves counts first as what came along
+        state.remove_in_flight(window - 1000);
+        assert_eq!(left(&state), (window - 2200, window - 1200));
+        state.remove_in_flight(1200);
+        assert_eq!(left(&state), (window - 1000, window - 1000));
+        // all of it came along again when it moves back
+        state.on_link_path_changed();
+        assert_eq!(left(&state), (window - 1000, window));
+    }
+
+    #[test]
     fn the_window_left_is_none_once_probes_went_past_it() {
         let controller: PacedCongestionController<NewReno<Duration>, TokenBucketPacer<Duration>> =
             PacedCongestionController::new(
@@ -524,6 +556,7 @@ mod recovery {
             pmtu_conclusion: 1200,
             anti_amplification_credit: credit,
             congestion_window_left: window_left,
+            path_challenge_window_left: window_left,
             nothing_in_flight: false,
             pacing_allowance,
             pacing_release_pending: false,

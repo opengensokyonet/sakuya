@@ -1360,6 +1360,7 @@ batch_impl! {
                             over.clone(),
                             writer.role,
                             plan.leading_content()?,
+                            plan.goes_as_path_challenge(),
                             &room,
                         )?;
                         let repeating = repeat_crypto::<T>(writer.probe_pings, writer.crypto);

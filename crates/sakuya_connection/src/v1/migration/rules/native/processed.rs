@@ -96,6 +96,9 @@ pub trait ApplyProcessedPacket<T: Choices, P: LogicalPathKeys + PartStarts<T, P>
     fn challenge_changed(&mut self, link: &LinkIdOf<T>);
     /// Apply the ID to the issuer, fire the deadline point, then fire the local ID point if changed.
     fn record_used_id(&mut self, id: &ConnectionId, over: &LinkIdOf<T>);
+    /// The recovery layer of the link path over `link` is about to move to
+    /// another link path.
+    fn recovery_layer_moves(&mut self, link: &LinkIdOf<T>);
     fn with_requests<R>(&mut self, run: impl FnOnce(MigrationRequests<'_, T, P>) -> R) -> R;
 }
 
@@ -394,6 +397,9 @@ where
     }
 
     let has_new_validation = !add_validation.is_empty();
+    if let (SwitchLayer::Move, Some(former)) = (&layer, &from) {
+        phases.recovery_layer_moves(&former.link);
+    }
     let layer_requested = phases.with_requests(
         |MigrationRequests {
              path,

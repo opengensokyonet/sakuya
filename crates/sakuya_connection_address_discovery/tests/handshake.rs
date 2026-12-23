@@ -28,8 +28,8 @@ use sakuya_connection::{
     },
 };
 use sakuya_connection_address_discovery::{
-    self as address_discovery, AddressDiscoveryConnectionArgs, ReadObservedAddresses,
-    WatchObservedAddresses as _,
+    self as address_discovery, AddressDiscoveryConnectionArgs, PeerSocketAddress,
+    ReadObservedAddresses, WatchObservedAddresses as _,
 };
 use sakuya_stream_v1::connection::{CloseReason, ImmediateClose};
 use sakuya_var_int::{VarInt, VarIntField};
@@ -44,6 +44,12 @@ use sakuya_wire_v1::{
 };
 
 use pair::{CLIENT_AT, Pair, SERVER_AT, at};
+
+impl PeerSocketAddress for common::NoAddress {
+    fn socket_address(&self) -> Option<SocketAddr> {
+        None
+    }
+}
 
 choices!(
     pub ClientChoices,

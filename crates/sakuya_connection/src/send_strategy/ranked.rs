@@ -131,15 +131,15 @@ use sakuya_stream_v1::{
 use sakuya_wire_v1::encryption_level::EncryptionLevel;
 
 use super::{
-    AnyActiveLinkPath, CloseResendFacts, DatagramFillPlan, DatagramLimits, DriverContent,
-    EmptyDatagramNeed, FrameSourceCursor, FrameSourceSet, HoldWakes, InjectSendIntent,
-    IntakeSendIntentHandle, IntentState, IntentTicketChanges, IntentTicketRelease,
-    IntentTicketResize, IntentTicketState, IntentTicketWithdraw, IntentWithdrawReport,
-    LeadingContent, LinkPathPreference, LinkPathRoleKind, LinkPathSendPlanner, MinimumLengths,
-    Observe, PacketOverheads, PlanChange, PlannedDatagram, PlannedItem, PlannedPacket,
-    PlannedPacketKind, PublishOutcome, PublishTo, SendIntent, SendIntentIntake,
-    SendIntentPublisher, SendStrategy, SendStrategyTypes, SharedPublishTo, SharedSendStrategy,
-    SupplyFeedback,
+    AnyActiveLinkPath, CloseResendFacts, DatagramFillPlan, DatagramLimits, DatagramRoomLimit,
+    DriverContent, EmptyDatagramNeed, FrameSourceCursor, FrameSourceSet, HoldWakes,
+    InjectSendIntent, IntakeSendIntentHandle, IntentState, IntentTicketChanges,
+    IntentTicketRelease, IntentTicketResize, IntentTicketState, IntentTicketWithdraw,
+    IntentWithdrawReport, LeadingContent, LinkPathPreference, LinkPathRoleKind,
+    LinkPathSendPlanner, MinimumLengths, Observe, PacketOverheads, PathValidationFrame, PlanChange,
+    PlannedDatagram, PlannedItem, PlannedPacket, PlannedPacketKind, PublishOutcome, PublishTo,
+    SendIntent, SendIntentIntake, SendIntentPublisher, SendStrategy, SendStrategyTypes,
+    SharedPublishTo, SharedSendStrategy, SupplyFeedback,
     congestion_window::AnswerCongestionWindow,
     datagram_room::{AnswerDatagramRoom, LinkPathDatagramRoom, WatchDatagramRoom},
 };
@@ -163,7 +163,9 @@ pub enum SendPriority {
     /// PATH_CHALLENGE and PATH_RESPONSE frames. Their datagram is expanded
     /// to 1200 bytes, unless the anti-amplification limit allows less (RFC
     /// 9000 §8.2.1, §8.2.2), so they go once the congestion window and
-    /// pacing have room for that.
+    /// pacing have room for that; for a PATH_CHALLENGE, the window without
+    /// the bytes that came along with the recovery layer
+    /// ([`DatagramLimits::path_challenge_window_left`]).
     PathValidation,
     /// CRYPTO and HANDSHAKE_DONE frames.
     Handshake,
@@ -648,7 +650,7 @@ impl LinkPathWait {
             ContentChange::Needs { class, need } => {
                 let fits = self.room.is_some_and(|room| room.fits(class, need));
                 if !fits {
-                    self.unplanned.add(class, need);
+                    self.unplanned.add(DatagramRoomLimit::Class(class), need);
                 }
                 fits
             }
@@ -1488,16 +1490,18 @@ where
 
 // ---- the planner ----
 
-/// The least room blocked content needs, for each flight class, and the
-/// least size of a blocked path MTU probe; whether a STREAM waits for
-/// pacing, and the least room of [`FlightClass::InFlight`] that would carry
-/// all a STREAM waiting for the window could write in one supply.
+/// The least room blocked content needs, for each flight class and for a
+/// blocked PATH_CHALLENGE, and the least size of a blocked path MTU probe;
+/// whether a STREAM waits for pacing, and the least room of
+/// [`FlightClass::InFlight`] that would carry all a STREAM waiting for the
+/// window could write in one supply.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 struct Thresholds {
     stream_waits_for_pacing: bool,
     stream_waits_for_window: Option<usize>,
     ack_only: Option<usize>,
     in_flight: Option<usize>,
+    path_challenge: Option<usize>,
     pmtu_probe: Option<usize>,
 }
 
@@ -1506,10 +1510,11 @@ fn add_least(slot: &mut Option<usize>, need: usize) {
 }
 
 impl Thresholds {
-    fn add(&mut self, class: FlightClass, need: usize) {
-        let slot = match class {
-            FlightClass::AckOnly => &mut self.ack_only,
-            FlightClass::InFlight => &mut self.in_flight,
+    fn add(&mut self, limit: DatagramRoomLimit, need: usize) {
+        let slot = match limit {
+            DatagramRoomLimit::Class(FlightClass::AckOnly) => &mut self.ack_only,
+            DatagramRoomLimit::Class(FlightClass::InFlight) => &mut self.in_flight,
+            DatagramRoomLimit::PathChallenge => &mut self.path_challenge,
         };
         add_least(slot, need);
     }
@@ -1523,6 +1528,7 @@ impl Thresholds {
             && self.stream_waits_for_window.is_none()
             && self.ack_only.is_none()
             && self.in_flight.is_none()
+            && self.path_challenge.is_none()
             && self.pmtu_probe.is_none()
     }
 
@@ -1537,6 +1543,9 @@ impl Thresholds {
             || self
                 .in_flight
                 .is_some_and(|need| limits.capacity_for(FlightClass::InFlight) >= need)
+            || self
+                .path_challenge
+                .is_some_and(|need| limits.path_challenge_capacity() >= need)
             || self
                 .pmtu_probe
                 .is_some_and(|size| limits.pmtu_probe_capacity() >= size)
@@ -2044,6 +2053,9 @@ where
         candidates.sort_by_key(|candidate| {
             (
                 candidate.rank.priority,
+                // a challenge may go where a response waits for the window,
+                // and what waits holds back all after it
+                I::path_validation(candidate.intent) == Some(PathValidationFrame::Response),
                 candidate.level,
                 candidate.urgency,
                 candidate.had_turn,
@@ -2141,7 +2153,7 @@ where
             // what does not fit an empty datagram is not planned; what does
             // is the writing's to fit
             if !needed.fits(&limits) {
-                thresholds.add(needed.class, need);
+                thresholds.add(needed.limit, need);
                 // larger than any datagram of the link path, not only than
                 // what its windows allow now
                 if application_data
@@ -2453,6 +2465,41 @@ impl<I: SendStrategyTypes> RankedPlan<'_, I> {
     }
 }
 
+impl<I: SendStrategyTypes> RankedPlan<'_, I> {
+    /// Whether anything in the plan would have waited without a permit past
+    /// the window.
+    fn relies_on_probe_permit(&self) -> bool {
+        let Some(limits) = self.planner.limits else {
+            return false; // nothing is planned before the limits are known
+        };
+        if limits.probe_permits == 0 {
+            return false;
+        }
+        let limits = limits.without_probe_permits();
+        let overheads = &self.planner.overheads;
+        self.packets.iter().any(|packet| {
+            overheads.of(packet.kind).is_some_and(|overhead| {
+                self.items[packet.start..packet.end].iter().any(|item| {
+                    let intent = self.intent(item.held);
+                    // what only rides along was planned without a look at
+                    // the limits
+                    !I::only_piggybacks(intent)
+                        && !EmptyDatagramNeed::of(
+                            packet.kind,
+                            overhead,
+                            item.min,
+                            item.class,
+                            I::path_validation(intent),
+                            &limits,
+                            overheads,
+                        )
+                        .fits(&limits)
+                })
+            })
+        })
+    }
+}
+
 /// The intent at `held`, among the core's and the driver's content.
 fn held_intent<'e, I: SendStrategyTypes>(
     core: &'e RankedSendStrategy<I>,
@@ -2524,6 +2571,13 @@ impl<'a, I: SendStrategyTypes> DatagramFillPlan<I> for RankedPlan<'a, I> {
 
     fn peek_next_packet(&self) -> Option<LeadingContent<I::FrameSourceId>> {
         self.leading_of(self.next_packet)
+    }
+
+    fn goes_as_path_challenge(&self) -> bool {
+        let has_challenge = self.items.iter().any(|item| {
+            I::path_validation(self.intent(item.held)) == Some(PathValidationFrame::Challenge)
+        });
+        has_challenge && !self.relies_on_probe_permit()
     }
 
     fn next_packet(&mut self) -> Option<PlannedPacket<'_, I, Self>> {
