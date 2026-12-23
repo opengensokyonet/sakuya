@@ -146,7 +146,9 @@ fn a_client_behind_a_relay_learns_the_address_the_server_sees() {
             .await
             .unwrap();
         let mut observed = Vec::new();
-        watch.read(|address| observed.push(address.address));
+        watch
+            .read(|address| observed.push(address.address))
+            .unwrap();
         assert_eq!(observed, [seen_by_server]);
         assert_ne!(client_address, seen_by_server);
 

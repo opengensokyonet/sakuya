@@ -102,8 +102,20 @@ fn client_learns() -> Pair {
 
 fn read(watch: &mut impl ReadObservedAddresses<TestLink>) -> Vec<SocketAddr> {
     let mut addresses = Vec::new();
-    watch.read(|observed| addresses.push(observed.address));
+    assert!(
+        watch
+            .read(|observed| addresses.push(observed.address))
+            .is_ok(),
+        "the connection is open"
+    );
     addresses
+}
+
+/// Whether a read of `watch` tells that the connection closed, and reads
+/// nothing.
+fn read_tells_the_close(watch: &mut impl ReadObservedAddresses<TestLink>) -> bool {
+    let mut read = 0;
+    watch.read(|_| read += 1).is_err() && read == 0
 }
 
 /// The packet numbers of the packets in which `role` sent an
@@ -253,11 +265,12 @@ fn an_observed_address_is_told_with_the_link_it_was_seen_on() {
     let mut watch = pair.client.watch_observed_addresses();
     pair.run_for(ms(300));
     let mut observed = 0;
-    watch.read(|address| {
+    let read = watch.read(|address| {
         observed += 1;
         assert_eq!(*address.observer, common::address(at(SERVER_AT)));
         assert_eq!(address.address, at(CLIENT_AT));
     });
+    assert!(read.is_ok());
     assert_eq!(observed, 1);
 }
 
@@ -609,11 +622,11 @@ fn a_watch_ends_with_the_connection() {
     assert!(matches!(poll_now(watch.changed()), Poll::Ready(Err(_))));
     assert!(pair.run_until(common::now() + ms(3_000), |pair| pair.client_ended));
     assert!(matches!(poll_now(watch.changed()), Poll::Ready(Err(_))));
-    assert_eq!(read(&mut watch), []);
+    assert!(read_tells_the_close(&mut watch));
 }
 
 /// A wait ends when the connection starts to close, not only once it is
-/// gone, and nothing is left to read from then on.
+/// gone, and so does each read from then on.
 #[test]
 fn a_close_ends_a_watch_at_once() {
     for closing in [Role::Client, Role::Server] {
@@ -635,6 +648,6 @@ fn a_close_ends_a_watch_at_once() {
         assert!(waiting.wakes() > wakes, "{closing:?}");
         assert!(matches!(waiting.poll(&mut wait), Poll::Ready(Err(_))));
         drop(wait);
-        assert_eq!(read(&mut watch), [], "{closing:?}");
+        assert!(read_tells_the_close(&mut watch), "{closing:?}");
     }
 }

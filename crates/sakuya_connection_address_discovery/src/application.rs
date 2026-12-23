@@ -71,8 +71,8 @@ pub trait WatchObservedAddresses<L: Link>: ConnectionCloseCause {
 ///
 /// async fn show<L: Link>(mut watch: impl ReadObservedAddresses<L>) {
 ///     loop {
-///         watch.read(|observed| println!("the peer sees {}", observed.address));
-///         if watch.changed().await.is_err() {
+///         let read = watch.read(|observed| println!("the peer sees {}", observed.address));
+///         if read.is_err() || watch.changed().await.is_err() {
 ///             break; // the connection closed
 ///         }
 ///     }
@@ -85,12 +85,18 @@ pub trait ReadObservedAddresses<L: Link>: ConnectionCloseCause {
         Self: 'a;
 
     /// Read the newest address reported on each link that has one, in no
-    /// particular order. Once the connection is closed or closing, there is
-    /// none left.
+    /// particular order.
     ///
     /// `read` runs while the connection is borrowed, so it must not use the
     /// connection.
-    fn read(&mut self, read: impl FnMut(ObservedAddress<'_, L>));
+    ///
+    /// # Errors
+    ///
+    /// Once the connection is closed or closing, without running `read`.
+    fn read(
+        &mut self,
+        read: impl FnMut(ObservedAddress<'_, L>),
+    ) -> Result<(), ConnectionClosedError<Self::CloseCause>>;
 
     /// Wait for a change after the one read last, or, before the first read,
     /// after the watch was made. The peer reporting on a link is a change,
@@ -216,15 +222,21 @@ where
     where
         Self: 'a;
 
-    fn read(&mut self, mut read: impl FnMut(ObservedAddress<'_, LinkOf<S>>)) {
+    fn read(
+        &mut self,
+        mut read: impl FnMut(ObservedAddress<'_, LinkOf<S>>),
+    ) -> Result<(), ConnectionClosedError<Self::CloseCause>> {
         let seen = &mut self.seen;
         self.connection
             .lend_connection::<WatchNeeds<ChoicesOf<S>, ProtocolOf<S>>, (), _>(|loan| {
-                let ConnectionLoan::Live(list_pat![state, record]) = loan else {
-                    return;
+                let (state, record) = match loan {
+                    ConnectionLoan::Live(list_pat![state, record]) => (state, record),
+                    ConnectionLoan::Ended(ended) => {
+                        return Err(ConnectionClosedError::new(ended.reason));
+                    }
                 };
-                if record.reason().is_some() {
-                    return;
+                if let Some(reason) = record.reason() {
+                    return Err(ConnectionClosedError::new(reason.clone()));
                 }
                 *seen = state.observations.changes();
                 for observation in state.observations.iter() {
@@ -234,7 +246,8 @@ where
                         address: observation.address,
                     });
                 }
-            });
+                Ok(())
+            })
     }
 
     fn changed(&self) -> Self::Changed<'_> {
