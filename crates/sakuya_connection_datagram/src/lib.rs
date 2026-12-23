@@ -476,9 +476,10 @@ pub trait DatagramQueues<Lc, I: HostSendStrategyTypes>: Sized {
     /// The driver panicked, and the layer ended as `end`; it is told instead
     /// of [`layer_ended`](Self::layer_ended), which is never called then.
     ///
-    /// It only marks the end, where every receive and send and every ticket
-    /// of a datagram that waits to be sent looks first, and wakes who waits
-    /// to receive and who waits for those tickets to settle. It neither
+    /// It only marks the end, where every send and every ticket of a
+    /// datagram that waits to be sent looks first, and every receive once
+    /// nothing received is left to read, and wakes who waits to receive and
+    /// who waits for those tickets to settle. It neither
     /// withdraws the datagrams nor touches the strategy's tickets, as it may
     /// run while the panic unwinds, where a second panic aborts the
     /// process; it takes its locks whatever a holder that panicked left of
@@ -593,8 +594,8 @@ pub trait DatagramQueues<Lc, I: HostSendStrategyTypes>: Sized {
     ///
     /// # Errors
     ///
-    /// [`LayerEndedError`] once the layer ended and every datagram it
-    /// received was read, or at once once the driver panicked.
+    /// [`LayerEndedError`] once the layer ended, also by a panic of the
+    /// driver, and every datagram it received was read.
     fn poll_receive(
         &mut self,
         cx: &mut Context<'_>,

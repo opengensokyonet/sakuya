@@ -35,8 +35,9 @@
 //!   end is lent, and those in flight are lost.
 //! - **A panic of the driver.** The end is only marked
 //!   ([`DatagramQueues::driver_panicked`]): who waits to receive and who
-//!   waits for a ticket to settle is woken; every receive and send then
-//!   reports the end at once, a ticket of a datagram that waits reads it as
+//!   waits for a ticket to settle is woken; every send then reports the end
+//!   at once, every receive once what was received is read, a ticket of a
+//!   datagram that waits reads it as
 //!   withdrawn as the layer ended, one in flight as lost. Nothing is
 //!   withdrawn and the strategy's tickets are left alone.
 
@@ -446,15 +447,11 @@ where
         wake_all(&mut self.receivers);
     }
 
-    /// The next datagram received, or the layer's end once none is left;
-    /// at once once the driver panicked.
+    /// The next datagram received, or the layer's end once none is left.
     fn poll_receive_now(
         &mut self,
         cx: &mut Context<'_>,
     ) -> Poll<Result<S::Received, LayerEndedError<Lc>>> {
-        if let Phase::Panicked(end) = &self.phase {
-            return Poll::Ready(Err(LayerEndedError::new(end.clone())));
-        }
         if let Some(datagram) = self.left.pop_received(S::received) {
             if let Some(events) = self.events() {
                 let len = datagram.remaining();

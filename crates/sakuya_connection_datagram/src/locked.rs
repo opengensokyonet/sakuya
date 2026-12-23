@@ -37,8 +37,8 @@
 //!   too large for now.
 //! - **A panic of the driver.** The end is only marked
 //!   ([`DatagramQueues::driver_panicked`]): who waits to receive and the tickets of
-//!   the datagrams in the send queue are woken; every receive and send then
-//!   reports the end at once, also before what was received, and those
+//!   the datagrams in the send queue are woken; every send then reports the
+//!   end at once, every receive once what was received is read, and those
 //!   tickets settle as withdrawn as the layer ended; the tickets of the
 //!   datagrams in flight are woken too and settle as lost. Nothing is withdrawn
 //!   and the strategy's tickets are left alone.
@@ -176,8 +176,9 @@ struct QueuesShare<Lc, K, S: DatagramSide, H, E, D> {
     /// received.
     side: PhantomData<fn() -> S>,
     /// How the layer ended, once the driver panicked: only marked, with
-    /// the queues left as the panic left them. Every receive and send looks
-    /// at it first, under the queues' lock.
+    /// the queues left as the panic left them. Every send looks at it first,
+    /// and every receive once nothing is left to read, under the queues'
+    /// lock.
     panic_end: OnceLock<LayerEnd<Lc>>,
     /// Whether the driver panicked, as the cells of the datagrams sent
     /// read it.
@@ -323,9 +324,6 @@ where
     /// The next datagram received, or the layer's end once none is left.
     fn poll_receive(&self, cx: &mut Context<'_>) -> Poll<Result<S::Received, LayerEndedError<Lc>>> {
         let mut state = lock(&self.state);
-        if let Some(end) = self.panic_end.get() {
-            return Poll::Ready(Err(LayerEndedError::new(end.clone())));
-        }
         if let Some(datagram) = self.left.pop_received(S::received) {
             if let Some(events) = self.events() {
                 let len = datagram.remaining();
@@ -337,7 +335,7 @@ where
             }
             return Poll::Ready(Ok(datagram));
         }
-        match &state.end {
+        match self.panic_end.get().or(state.end.as_ref()) {
             Some(end) => Poll::Ready(Err(LayerEndedError::new(end.clone()))),
             None => {
                 keep_waker(&mut state.receivers, cx.waker());

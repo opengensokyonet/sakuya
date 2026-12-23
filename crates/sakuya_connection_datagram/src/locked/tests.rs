@@ -623,8 +623,8 @@ fn an_unfulfilled_datagram_is_published_again_at_once() {
 }
 
 /// The driver's panic only marks the end: who waits to receive and the
-/// ticket of a datagram waiting are woken, every receive and send reports
-/// the end, also before what was received, and the ticket settles as
+/// ticket of a datagram waiting are woken, every send reports the end, every
+/// receive does once what was received is read, and the ticket settles as
 /// withdrawn as the layer ended; the queues neither withdraw the datagram
 /// nor end, and the strategy still holds its intent.
 #[test]
@@ -655,15 +655,19 @@ fn the_drivers_panic_ends_the_waits_and_withdraws_nothing() {
     handle.queues.shared.driver_panicked(idle());
     assert_eq!(receive_wakes.count(), 1, "the receive is woken");
     assert_eq!(settle_wakes.count(), 1, "the ticket's wait is woken");
-    // a datagram received now is not read
+    // what was received is read before the end
     let step = queues.shared.left.receive(
         &DatagramQueueBounds::default(),
         EncryptionLevel::OneRtt,
-        b"late",
+        b"unread",
     );
     assert_eq!(step, ReceiveStep::Kept, "the queue has room");
     assert!(matches!(
         receive.as_mut().poll(&mut Context::from_waker(&receive_waker)),
+        Poll::Ready(Ok(datagram)) if datagram == "unread"
+    ));
+    assert!(matches!(
+        recv(&handle),
         Poll::Ready(Err(error)) if *error.end() == idle()
     ));
     assert_eq!(

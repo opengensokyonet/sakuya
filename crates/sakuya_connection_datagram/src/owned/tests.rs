@@ -710,8 +710,8 @@ fn the_layers_end_withdraws_what_waits_and_leaves_what_the_tickets_read() {
     );
 }
 
-/// The driver's panic only marks the end: who waits is woken, every
-/// receive and send reports the end, also before what was received, and
+/// The driver's panic only marks the end: who waits is woken, every send
+/// reports the end, every receive does once what was received is read, and
 /// the tickets read what waits as withdrawn as the layer ended, what is in
 /// flight as lost; nothing is withdrawn, and a holder's withdrawal changes
 /// nothing.
@@ -736,6 +736,7 @@ fn the_drivers_panic_ends_the_waits_and_withdraws_nothing() {
     let _ = seen(&mut publisher);
     lent(&mut queues).driver_panicked(idle());
     assert_eq!(wakes.count(), 2, "both waits are woken");
+    assert!(matches!(recv(&mut queues), Poll::Ready(Ok(datagram)) if datagram == "unread"));
     assert!(matches!(recv(&mut queues), Poll::Ready(Err(error)) if *error.end() == idle()));
     assert!(matches!(
         send(&mut queues, &mut publisher, b"late"),
@@ -761,7 +762,7 @@ fn the_drivers_panic_ends_the_waits_and_withdraws_nothing() {
         "the strategy's tickets are left alone"
     );
     let mut remains = lent(&mut queues).remains();
-    assert_eq!(remains.pop_received(), Some(Bytes::from_static(b"unread")));
+    assert_eq!(remains.pop_received(), None, "it was read");
     assert_eq!(remains.ticket_state(sent), Some(DatagramState::Lost));
     assert_eq!(remains.ticket_state(waiting), None, "handed back");
 }
