@@ -164,3 +164,45 @@ where
     })
     .await
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{
+        panic::{AssertUnwindSafe, catch_unwind},
+        sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        },
+        task::Wake,
+    };
+
+    /// Counts its wakes, and panics in each.
+    #[derive(Default)]
+    struct Panics(AtomicUsize);
+
+    impl Wake for Panics {
+        fn wake(self: Arc<Self>) {
+            self.0.fetch_add(1, Ordering::Relaxed);
+            panic!("the waker panics");
+        }
+    }
+
+    /// A waker that panics as it is woken has been woken: the end of the
+    /// waits does not wake it again.
+    #[test]
+    fn a_waker_that_panics_is_woken_once() {
+        let task = Arc::new(Panics::default());
+        let mut waiters = Waiters::default();
+        let (mut slot, mut given_up) = (None, None);
+        waiters.keep(Waiter::new(
+            &mut slot,
+            &Waker::from(Arc::clone(&task)),
+            &mut given_up,
+        ));
+        assert!(catch_unwind(AssertUnwindSafe(|| waiters.wake())).is_err());
+        waiters.wake();
+        assert_eq!(task.0.load(Ordering::Relaxed), 1);
+        assert!(waiters.cancel(slot.expect("kept")).is_none());
+    }
+}
