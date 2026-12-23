@@ -19,11 +19,12 @@ use sakuya_wire_datagram::MaxDatagramFrameSize;
 use sakuya_wire_v1::frame::write::InFlightClass;
 
 use super::{
-    Arc, ByOwner, DatagramQueues, EncryptionLevel, In, Inbox, Notifications, State, Tickets,
+    Arc, ByOwner, DatagramAccess, DatagramQueues, EncryptionLevel, In, Inbox, Notifications, State, Tickets,
     Urgency, lock,
 };
 use crate::{
     DatagramEventSink, DatagramLayerRemains, DatagramQueuesFacts,
+    application::SendDatagramError,
     control::Control,
     locked::tests::{frame, idle},
     owned::{OwnedDatagramQueues, OwnedDatagramQueuesConfig},
@@ -223,3 +224,43 @@ fn a_driver_panic_preserves_the_first_end_and_leaves_the_publisher_alone() {
 }
 
 mod tickets;
+
+/// A datagram sent for no ticket is published as any other, and the queues
+/// leave nothing of it to a holder.
+#[test]
+fn a_datagram_sent_and_released_is_published_without_a_ticket() {
+    let mut recorder = Recorder::new(Inbox::default());
+    let mut owner = active(&recorder);
+    let mut publisher = Publisher::default();
+    let mut tickets = Tickets::default();
+    let payload = Bytes::from_static(b"data");
+    let (urgency, destination) = (Urgency::default(), AnyActiveLinkPath);
+    let mut access = DatagramAccess::<'_, _, (), TestTypes, Index>::new(
+        queues(&mut owner),
+        &mut publisher,
+        &mut tickets,
+    );
+    access
+        .send_and_release(payload.clone(), &urgency, &destination)
+        .expect("taken");
+    assert!(matches!(
+        access.send_and_release(Bytes::from_static(&[0; 100]), &urgency, &destination),
+        Err(SendDatagramError::TooLarge { .. })
+    ));
+    let ticket = access
+        .send_with(payload, &urgency, &destination)
+        .expect("taken");
+    assert_eq!(access.state(&ticket), Some(DatagramState::Waiting));
+    assert_eq!(publisher.take_changes().len(), 2, "both are published");
+    <Recorder as Control<(), TestTypes, ByOwner>>::layer_ended::<Index, _>(
+        &mut recorder,
+        &mut publisher,
+        idle(),
+    );
+    owner.synchronize::<TestTypes, Index>(Some(&mut publisher), &mut tickets);
+    assert_eq!(publisher.take_changes().len(), 2, "both are withdrawn");
+    assert_eq!(
+        ticket.finished_state(),
+        Some(DatagramState::Withdrawn(DatagramWithdrawCause::LayerEnded))
+    );
+}

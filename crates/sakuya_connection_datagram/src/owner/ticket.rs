@@ -269,6 +269,23 @@ where
         Ok(self.tickets.issue(key))
     }
 
+    /// Send a datagram whose outcome no one asks for: as
+    /// [`send_with`](Self::send_with) with the ticket released at once, in
+    /// one operation that makes no ticket.
+    ///
+    /// # Errors
+    ///
+    /// Returns the queue's refusal; nothing is taken then.
+    pub fn send_and_release(
+        &mut self,
+        payload: Bytes,
+        parameters: &Urgency,
+        destination: &StrategyDestinationOf<I>,
+    ) -> Result<(), SendDatagramError<Lc>> {
+        self.queues
+            .send_and_release::<Idx, _, _>(self.publisher, payload, parameters, destination)
+    }
+
     /// Read the live state. A ticket of a different activation returns None.
     pub fn state(&self, ticket: &SelectedDatagramTicket) -> Option<DatagramState> {
         if !self.tickets.owns(ticket) {
