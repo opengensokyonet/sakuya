@@ -97,16 +97,8 @@ fn a_client_and_a_server_complete_and_confirm_the_handshake() {
         assert!(poll_now(run.client_handle.closed()).is_pending());
         let server_handle = run.server_handle().expect("the server started");
         assert!(poll_now(server_handle.closed()).is_pending());
-        assert!(
-            ready(run.client_handle.exporter())
-                .expect("completed")
-                .is_some()
-        );
-        assert!(
-            ready(server_handle.exporter())
-                .expect("completed")
-                .is_some()
-        );
+        assert!(ready(run.client_handle.exporter()).is_ok());
+        assert!(ready(server_handle.exporter()).is_ok());
         true
     });
     let server_handle = run.server_handle().expect("the server started");
@@ -288,9 +280,13 @@ fn a_client_and_a_server_complete_and_confirm_the_handshake() {
         CloseReason::Aborted(AbortCause::DriverDropped)
     ));
     assert!(
-        ready(run.client_handle.exporter())
-            .expect("completed")
-            .is_none(),
+        matches!(
+            ready(run.client_handle.exporter()),
+            Err(error) if matches!(
+                error.reason(),
+                CloseReason::Aborted(AbortCause::DriverDropped)
+            )
+        ),
         "the exporter is let go once the connection closed"
     );
     assert!(matches!(

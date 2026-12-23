@@ -102,10 +102,7 @@ pub trait AwaitHandshake: ConnectionCloseCause {
         Self::HandshakeFacts: Clone;
     /// The future of [`exporter`](Self::exporter).
     type Exporter<'a>: Future<
-            Output = Result<
-                Option<Arc<Self::HandshakeExporter>>,
-                ConnectionClosedError<Self::CloseCause>,
-            >,
+            Output = Result<Arc<Self::HandshakeExporter>, ConnectionClosedError<Self::CloseCause>>,
         > + 'a
     where
         Self: 'a;
@@ -122,13 +119,12 @@ pub trait AwaitHandshake: ConnectionCloseCause {
         Self::HandshakeFacts: Clone;
 
     /// The exporter of the handshake, once it completed: the connection's
-    /// own, shared, until the connection closes, and `None` afterwards. A
-    /// clone kept may be used after the connection closed.
+    /// own, shared. A clone kept may be used after the connection closed.
     ///
     /// # Errors
     ///
-    /// [`ConnectionClosedError`] when the connection closed before the
-    /// handshake completed.
+    /// [`ConnectionClosedError`] once the connection closed, before the
+    /// handshake completed or after: it lets its exporter go then.
     fn exporter(&self) -> Self::Exporter<'_>;
 }
 

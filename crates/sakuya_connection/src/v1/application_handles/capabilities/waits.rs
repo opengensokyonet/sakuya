@@ -158,12 +158,12 @@ impl<'a, S: SharedConnection<Composition: ConnectionAccess>> ExporterFuture<'a, 
 }
 
 impl<S: SharedConnection<Composition: ConnectionAccess>> Future for ExporterFuture<'_, S> {
-    type Output = Result<Option<Arc<ExporterOf<ChoicesOf<S>>>>, ConnectionClosedError<CauseOf<S>>>;
+    type Output = Result<Arc<ExporterOf<ChoicesOf<S>>>, ConnectionClosedError<CauseOf<S>>>;
 
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         self.get_mut()
             .0
-            .poll(cx, |state| state.exporter(), |kept| kept.exporter(&None))
+            .poll(cx, |state| state.exporter(), |kept| kept.closed_error())
     }
 }
 

@@ -520,9 +520,7 @@ fn a_hosts_own_function_exchanges_authenticated_crypto_and_receives_a_ticket() {
     let facts = ready(handle.handshake_completed()).unwrap();
     assert!(matches!(facts.identity, ServerIdentity::Verified(_)));
     assert_eq!(facts.early_data, EarlyDataOutcome::NotOffered);
-    let held = ready(handle.exporter())
-        .unwrap()
-        .expect("the connection is open");
+    let held = ready(handle.exporter()).expect("the connection is open");
     assert!(Arc::ptr_eq(&held.0, &exporter));
     assert!(matches!(
         poll_now(peer.handshake_completed()),

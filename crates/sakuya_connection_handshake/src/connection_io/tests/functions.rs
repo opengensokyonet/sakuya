@@ -123,11 +123,11 @@ impl Tickets {
         // The exporter named by the host's types reached both connections.
         assert!(matches!(
             poll_now(world.client.handle.exporter()),
-            Poll::Ready(Ok(Some(_)))
+            Poll::Ready(Ok(_))
         ));
         assert!(matches!(
             poll_now(world.server.handle.exporter()),
-            Poll::Ready(Ok(Some(_)))
+            Poll::Ready(Ok(_))
         ));
         if early == Early::Stream {
             assert!(sent_zero_rtt(), "the client sent the stream in 0-RTT");

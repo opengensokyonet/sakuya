@@ -87,10 +87,10 @@ fn a_close_before_the_handshake_completed_ends_its_waits_with_the_reason() {
     );
     assert!(matches!(state.kept(|kept| kept.established()), Some(Err(error)) if error == closed));
     assert!(matches!(state.kept(|kept| kept.early()), Some(Err(error)) if error == closed));
-    assert_eq!(state.exporter(), Some(Err(closed)));
+    assert_eq!(state.exporter(), Some(Err(closed.clone())));
     // completing afterwards keeps no exporter
     state.handshake_completed(7, Some(Arc::new("secret")));
-    assert_eq!(state.exporter(), Some(Ok(None)));
+    assert_eq!(state.exporter(), Some(Err(closed)));
 }
 
 #[test]
@@ -112,7 +112,7 @@ fn a_handshake_that_completed_stays_completed_once_the_connection_closed() {
         panic!("the layer is given");
     };
     assert!(state.is_current(layer));
-    assert_eq!(state.exporter(), Some(Ok(Some(Arc::new("secret")))));
+    assert_eq!(state.exporter(), Some(Ok(Arc::new("secret"))));
     assert_eq!(state.kept(|kept| kept.layer_end(layer)), None);
     state.layer_ended(LayerEnd::ConnectionClosed(idle()));
     state.connection_closed(idle());
@@ -122,7 +122,7 @@ fn a_handshake_that_completed_stays_completed_once_the_connection_closed() {
     assert!(matches!(state.kept(|kept| kept.early()), Some(Ok(None))));
     assert_eq!(
         state.exporter(),
-        Some(Ok(None)),
+        Some(Err(ConnectionClosedError::new(idle()))),
         "the connection let its exporter go"
     );
     assert_eq!(

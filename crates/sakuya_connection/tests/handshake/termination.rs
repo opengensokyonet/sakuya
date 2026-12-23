@@ -220,8 +220,8 @@ fn a_client_that_fails_to_verify_the_server_closes_with_the_alert() {
     // a Frame Type of 0
     assert_eq!(close.frame_type, None);
     assert!(
-        ready(run.client_handle.exporter()).is_err(),
-        "the handshake never supplied an exporter"
+        ready(run.client_handle.handshake_completed()).is_err(),
+        "the handshake never completed"
     );
     let first_handshake = closing
         .server

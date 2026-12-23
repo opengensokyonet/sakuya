@@ -176,7 +176,7 @@ fn exporter_available<S>(handle: &ConnectionHandle<S>) -> bool
 where
     S: SharedConnection<Composition: ConnectionAccess>,
 {
-    matches!(poll_now(handle.exporter()), Poll::Ready(Ok(Some(_))))
+    matches!(poll_now(handle.exporter()), Poll::Ready(Ok(_)))
 }
 
 #[test]

@@ -230,7 +230,7 @@ impl<C, F, A> ConnectionHandleRemains<C, F, A> {
     }
 
     /// The connection closed: `Err` with the reason.
-    fn closed_error<R>(&self) -> Waited<R, C> {
+    pub(super) fn closed_error<R>(&self) -> Waited<R, C> {
         self.closed
             .as_ref()
             .map(|reason| Err(ConnectionClosedError::new(reason.clone())))
@@ -264,14 +264,6 @@ impl<C, F, A> ConnectionHandleRemains<C, F, A> {
             // a handshake that completed without its layer, or did not
             // complete, before the connection closed
             _ => self.closed_error(),
-        }
-    }
-
-    /// The exporter `exporter` once the handshake completed.
-    pub(super) fn exporter<X>(&self, exporter: &Option<Arc<X>>) -> Waited<Option<Arc<X>>, C> {
-        match &self.facts {
-            Some(_) => Some(Ok(exporter.clone())),
-            None => self.closed_error(),
         }
     }
 
@@ -370,10 +362,14 @@ impl<C, F, X, A> ConnectionHandleState<C, F, X, A> {
         early
     }
 
-    /// The exporter once the handshake completed, while the connection has
-    /// it.
-    pub(super) fn exporter(&self) -> Waited<Option<Arc<X>>, C> {
-        self.kept(|kept| kept.exporter(&self.exporter))
+    /// The exporter once the handshake completed, until the connection
+    /// closes.
+    pub(super) fn exporter(&self) -> Waited<Arc<X>, C> {
+        match &self.exporter {
+            Some(exporter) => Some(Ok(Arc::clone(exporter))),
+            // not there yet, or let go because the connection closed
+            None => self.kept(ConnectionHandleRemains::closed_error),
+        }
     }
 
     /// Change the state with `change`, and wake every waiter.
