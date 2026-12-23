@@ -6,7 +6,7 @@ use core::{
     marker::PhantomData,
     num::NonZeroUsize,
     pin::Pin,
-    task::{Context, Poll},
+    task::{Context, Poll, Waker},
 };
 
 use bytes::BufMut;
@@ -18,17 +18,18 @@ use sakuya_stream_v1::{
     connection::LayerEndedError,
     receive::stop::StopError,
     send_options::{destination::AnyActiveLinkPath, urgency::SendUrgency},
+    waker_registration::WakerRegistration,
 };
 use sakuya_wire_v1::{application_error::ApplicationErrorCode, stream_id::StreamId};
 
 use super::super::{
     ChunkOf, IntentPublisher, OwnedStreamSet, PlacedPublisher, ReadErrorOf, SharedEvents,
-    StrategyPublisherForTicket, StreamIntent, placed, wake_part_waiters,
+    StrategyPublisherForTicket, StreamIntent, placed,
 };
 use crate::v1::application_handles::{
     layer_call::LayerLender,
     stream::{
-        AbortReading, StopStream, StreamIdAccess,
+        AbortReading, AwaitReset, IsReadingEnded, StopStream, StreamIdAccess,
         holder::{ArcCounted, Exclusive, RcCounted, StreamHolder},
     },
 };
@@ -64,8 +65,35 @@ where
             end.take_readers()
         });
         if let Ok(readers) = readers {
-            wake_part_waiters(readers);
+            readers.wake();
         }
+    }
+
+    /// The wait of [`AwaitReset`] on the stream `id`, with `registration`
+    /// empty.
+    fn poll_held_reset_received(
+        &mut self,
+        id: StreamId,
+        registration: &mut Option<WakerRegistration>,
+        waker: &Waker,
+    ) -> Poll<ReadErrorOf<Lc, Rs>> {
+        match self.held_receiving(id) {
+            Ok(end) => end.poll_reset_received(registration, waker),
+            Err(ended) => Poll::Ready(ended.into()),
+        }
+    }
+
+    /// Whether the reading of the stream `id`, whose receiving part is held,
+    /// ended ([`IsReadingEnded`]); once the driver panicked, no read gives
+    /// data any more either.
+    fn held_is_reading_ended(&self, id: StreamId) -> bool {
+        self.panic_end.is_some()
+            || self
+                .set
+                .receivers
+                .get(&id)
+                .or_else(|| self.set.held_receivers.get(&id))
+                .is_none_or(|part| !part.held || part.end.receiver.is_reading_ended())
     }
 
     /// Whether the stream `id`, whose receiving part is held, had data in a
@@ -118,6 +146,8 @@ pub struct LentStreamReceive<A, Ij, Ro, H: StreamHolder = Exclusive> {
     stream_id: StreamId,
     /// `None` only once it was let go or moved on.
     holder: Option<H>,
+    /// Registration of this handle's last pending [`AwaitReset`] poll.
+    reset_wait: Option<WakerRegistration>,
     give_back: fn(&A, StreamId),
     places: PhantomData<fn() -> (Ij, Ro)>,
 }
@@ -137,6 +167,7 @@ impl<A, Ij, Ro> LentStreamReceive<A, Ij, Ro> {
             lender,
             stream_id,
             holder: Some(Exclusive::default()),
+            reset_wait: None,
             // once the layer ended there is nothing to give back to
             give_back: |lender, id| {
                 let _ = lender.with(|set, publish| {
@@ -239,6 +270,7 @@ impl<A, Ij, Ro> LentStreamReceive<A, Ij, Ro> {
             lender: self.lender.clone(),
             stream_id: self.stream_id,
             holder: self.holder.take().map(H::from),
+            reset_wait: self.reset_wait.take(),
             give_back: self.give_back,
             places: PhantomData,
         }
@@ -278,6 +310,7 @@ impl<A: Clone, Ij, Ro, H: StreamHolder + Clone> Clone for LentStreamReceive<A, I
             lender: self.lender.clone(),
             stream_id: self.stream_id,
             holder: self.holder.clone(),
+            reset_wait: None,
             give_back: self.give_back,
             places: PhantomData,
         }
@@ -294,6 +327,7 @@ impl<A, Ij, Ro, H: StreamHolder> IsExclusive for LentStreamReceive<A, Ij, Ro, H>
 /// receiving part.
 impl<A, Ij, Ro, H: StreamHolder> Drop for LentStreamReceive<A, Ij, Ro, H> {
     fn drop(&mut self) {
+        drop(self.reset_wait.take());
         if self.holder.take().is_some_and(H::let_go) {
             (self.give_back)(&self.lender, self.stream_id);
         }
@@ -405,5 +439,56 @@ where
     fn abort_reading(&mut self, code: ApplicationErrorCode) {
         // once the layer ended there is nothing left to abandon
         let _ = self.with_set(|set, publish, id| set.abort_reading_through(publish, id, code));
+    }
+}
+
+impl<A, Lc, K, Rs, P, E, Ij, Ro, H: StreamHolder> IsReadingEnded for LentStreamReceive<A, Ij, Ro, H>
+where
+    A: LayerLender<Set = OwnedStreamSet<Lc, K, Rs, P, E>, CloseCause = Lc>,
+    A::Publisher: StrategyPublisherForTicket<StreamIntent<P>, Ij, K>,
+    Rs: StreamResets,
+    P: Clone + PartialEq + Default + SendUrgency,
+    E: SharedEvents,
+{
+    fn is_reading_ended(&self) -> bool {
+        // once the layer ended nothing is read any more
+        self.with_set(|set, _, id| set.held_is_reading_ended(id))
+            .unwrap_or(true)
+    }
+}
+
+impl<A, Lc, K, Rs, P, E, Ij, Ro, H: StreamHolder> AwaitReset for LentStreamReceive<A, Ij, Ro, H>
+where
+    A: LayerLender<Set = OwnedStreamSet<Lc, K, Rs, P, E>, CloseCause = Lc>,
+    A::Publisher: StrategyPublisherForTicket<StreamIntent<P>, Ij, K>,
+    Rs: StreamResets,
+    P: Clone + PartialEq + Default + SendUrgency,
+    E: SharedEvents,
+{
+    type Error = ReadErrorOf<Lc, Rs>;
+
+    fn poll_reset_received(&mut self, cx: &mut Context<'_>) -> Poll<Self::Error> {
+        // dropped under no lock of the set
+        let earlier = self.reset_wait.take();
+        let Self {
+            lender,
+            stream_id,
+            holder,
+            reset_wait,
+            ..
+        } = self;
+        let polled = lender
+            .with(|set, _| {
+                if let Some(holder) = holder
+                    && !holder.zero_rtt()
+                    && set.held_received_zero_rtt(*stream_id)
+                {
+                    holder.note_zero_rtt();
+                }
+                set.poll_held_reset_received(*stream_id, reset_wait, cx.waker())
+            })
+            .unwrap_or_else(|ended| Poll::Ready(ended.into()));
+        drop(earlier);
+        polled
     }
 }

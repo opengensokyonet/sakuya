@@ -2,6 +2,8 @@
 //! frames the set takes, the operations of a stream's writer, the frames
 //! the set writes into a packet, and the acknowledgment of those frames.
 
+#[path = "locked_set/await_reset.rs"]
+mod await_reset;
 #[path = "locked_set/reliable_acknowledged.rs"]
 mod reliable_acknowledged;
 

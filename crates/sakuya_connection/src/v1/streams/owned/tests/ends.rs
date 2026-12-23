@@ -16,7 +16,10 @@ use super::{
 };
 use crate::v1::application_handles::{
     layer_call::{LayerCall, LayerLender, LayerOperation},
-    stream::{AbortReading, ResetStream, StopStream, StreamIdAccess, StreamWrite, StreamWriter},
+    stream::{
+        AbortReading, AwaitReset, IsReadingEnded, ResetStream, StopStream, StreamIdAccess,
+        StreamWrite, StreamWriter,
+    },
     stream_layer::ApplicationStreams,
 };
 
@@ -127,6 +130,21 @@ impl Layer {
                 &mut lent.watched.publisher,
                 level,
                 stream_frame(stream, len, fin),
+            )
+            .expect("within the limits");
+    }
+
+    /// The peer resets `stream`, of `final_size` bytes.
+    fn reset(&self, stream: u32, final_size: u32) {
+        let lent = &mut *self.0.borrow_mut();
+        super::lent(&mut lent.set)
+            .on_reset_stream(
+                &mut lent.watched.publisher,
+                ResetStreamFrame::new(
+                    VarIntField::shortest(id(stream)),
+                    VarIntField::shortest(code(2)),
+                    VarIntField::shortest(v(final_size)),
+                ),
             )
             .expect("within the limits");
     }
@@ -445,4 +463,280 @@ fn a_copy_abandons_the_read_another_waits_for() {
         read.poll(cx),
         Poll::Ready(Err(ReadError::Abandoned { .. }))
     ));
+}
+
+/// It is told before the data, which is still read; the normal end is no
+/// reset, and the end of the layer ends the wait.
+#[test]
+fn a_reader_waits_for_a_reset_without_reading() {
+    let layer = Layer::new();
+    layer.data(1, 4, false);
+    layer.data(5, 4, true);
+    let (_writer, mut reader) = layer.accepted_bi::<role::Client>();
+    let (_second_writer, mut ended) = layer.accepted_bi::<role::Client>();
+    let (wakes, waker) = counting();
+    let cx = &mut Context::from_waker(&waker);
+    assert!(reader.poll_reset_received(cx).is_pending());
+    assert!(ended.poll_reset_received(cx).is_pending());
+    layer.reset(1, 10);
+    assert_eq!(wakes.0.load(Ordering::Relaxed), 1);
+    assert!(matches!(
+        reader.poll_reset_received(cx),
+        Poll::Ready(ReadError::Reset { reset, .. }) if reset.code == code(2)
+    ));
+    assert!(!reader.is_reading_ended());
+    let maximum = NonZeroUsize::new(64).unwrap();
+    let read = core::pin::pin!(reader.read_chunk_unpin(maximum)).poll(cx);
+    assert!(matches!(read, Poll::Ready(Ok(Some(segment))) if segment.chunk.len() == 4));
+    let read = core::pin::pin!(reader.read_chunk_unpin(maximum)).poll(cx);
+    assert!(matches!(read, Poll::Ready(Err(ReadError::Reset { .. }))));
+    assert!(reader.is_reading_ended());
+
+    assert!(!ended.is_reading_ended());
+    layer.end(LayerEnd::ZeroRttRejected);
+    assert_eq!(wakes.0.load(Ordering::Relaxed), 2);
+    assert!(matches!(
+        ended.poll_reset_received(cx),
+        Poll::Ready(ReadError::LayerEnded { .. })
+    ));
+    assert!(ended.is_reading_ended());
+}
+
+#[test]
+fn a_copy_that_abandons_ends_the_wait_for_a_reset() {
+    let layer = Layer::new();
+    layer.data(1, 4, false);
+    let (_writer, reader) = layer.accepted_bi::<role::Client>();
+    let mut kept = IntoShared::<LocalShare>::into_shared(reader);
+    let mut waiting = kept.clone();
+    let (wakes, waker) = counting();
+    let cx = &mut Context::from_waker(&waker);
+    assert!(waiting.poll_reset_received(cx).is_pending());
+    assert!(!kept.is_reading_ended());
+    kept.abort_reading(code(4));
+    assert_eq!(wakes.0.load(Ordering::Relaxed), 1);
+    assert!(matches!(
+        waiting.poll_reset_received(cx),
+        Poll::Ready(ReadError::Abandoned { code: given }) if given == code(4)
+    ));
+    assert!(waiting.is_reading_ended());
+}
+
+#[test]
+fn the_drivers_panic_ends_the_wait_for_a_reset() {
+    let layer = Layer::new();
+    layer.data(1, 4, false);
+    let (_writer, mut reader) = layer.accepted_bi::<role::Client>();
+    let (wakes, waker) = counting();
+    let cx = &mut Context::from_waker(&waker);
+    assert!(reader.poll_reset_received(cx).is_pending());
+    super::lent(&mut layer.0.borrow_mut().set).driver_panicked(LayerEnd::ZeroRttRejected);
+    assert_eq!(wakes.0.load(Ordering::Relaxed), 1);
+    assert!(matches!(
+        reader.poll_reset_received(cx),
+        Poll::Ready(ReadError::LayerEnded { .. })
+    ));
+    assert!(reader.is_reading_ended());
+}
+
+/// The end of the layer wakes and ends a reset wait on a stream that was
+/// already reclaimed after a normal end, and drops its waker.
+#[test]
+fn the_layers_end_ends_the_wait_on_a_reclaimed_stream() {
+    let layer = Layer::new();
+    layer.data(3, 4, true);
+    let mut accept = layer.accept_uni();
+    let Poll::Ready(Ok(reader)) = poll(&mut accept, Waker::noop()) else {
+        panic!("the peer opened stream 3");
+    };
+    let mut reading = IntoShared::<LocalShare>::into_shared(reader);
+    let mut kept = reading.clone();
+    let max = NonZeroUsize::new(64).unwrap();
+    let cx_noop = &mut Context::from_waker(Waker::noop());
+    assert!(matches!(
+        core::pin::pin!(reading.read_chunk_unpin(max)).poll(cx_noop),
+        Poll::Ready(Ok(Some(_)))
+    ));
+    assert!(matches!(
+        core::pin::pin!(reading.read_chunk_unpin(max)).poll(cx_noop),
+        Poll::Ready(Ok(None))
+    ));
+    assert!(layer.0.borrow().set.set.held_receivers.contains_key(&id(3)));
+    assert!(kept.is_reading_ended());
+
+    let (wakes, waker) = counting();
+    assert!(
+        kept.poll_reset_received(&mut Context::from_waker(&waker))
+            .is_pending()
+    );
+    drop(waker);
+    assert_eq!(Arc::strong_count(&wakes), 2);
+
+    layer.end(LayerEnd::ZeroRttRejected);
+    assert_eq!(wakes.0.load(Ordering::Relaxed), 1);
+    assert_eq!(Arc::strong_count(&wakes), 1);
+    assert!(matches!(
+        kept.poll_reset_received(&mut Context::from_waker(Waker::noop())),
+        Poll::Ready(ReadError::LayerEnded { source })
+            if source == LayerEndedError::new(LayerEnd::ZeroRttRejected)
+    ));
+}
+
+/// The driver's panic also wakes and ends a reset wait on a reclaimed stream,
+/// and drops its waker.
+#[test]
+fn the_drivers_panic_ends_the_wait_on_a_reclaimed_stream() {
+    let layer = Layer::new();
+    layer.data(3, 4, true);
+    let mut accept = layer.accept_uni();
+    let Poll::Ready(Ok(reader)) = poll(&mut accept, Waker::noop()) else {
+        panic!("the peer opened stream 3");
+    };
+    let mut reading = IntoShared::<LocalShare>::into_shared(reader);
+    let mut kept = reading.clone();
+    let max = NonZeroUsize::new(64).unwrap();
+    let cx_noop = &mut Context::from_waker(Waker::noop());
+    assert!(matches!(
+        core::pin::pin!(reading.read_chunk_unpin(max)).poll(cx_noop),
+        Poll::Ready(Ok(Some(_)))
+    ));
+    assert!(matches!(
+        core::pin::pin!(reading.read_chunk_unpin(max)).poll(cx_noop),
+        Poll::Ready(Ok(None))
+    ));
+    assert!(layer.0.borrow().set.set.held_receivers.contains_key(&id(3)));
+
+    let (wakes, waker) = counting();
+    assert!(
+        kept.poll_reset_received(&mut Context::from_waker(&waker))
+            .is_pending()
+    );
+    drop(waker);
+    assert_eq!(Arc::strong_count(&wakes), 2);
+
+    super::lent(&mut layer.0.borrow_mut().set).driver_panicked(LayerEnd::ZeroRttRejected);
+    assert_eq!(wakes.0.load(Ordering::Relaxed), 1);
+    assert_eq!(Arc::strong_count(&wakes), 1);
+    assert!(matches!(
+        kept.poll_reset_received(&mut Context::from_waker(Waker::noop())),
+        Poll::Ready(ReadError::LayerEnded { source })
+            if source == LayerEndedError::new(LayerEnd::ZeroRttRejected)
+    ));
+}
+
+/// Polling the same handle with a new waker drops the earlier waker and wakes
+/// only the last one when the stream resets.
+#[test]
+fn polling_with_a_new_waker_replaces_and_drops_the_earlier_one() {
+    let layer = Layer::new();
+    layer.data(1, 4, false);
+    let (_writer, mut reader) = layer.accepted_bi::<role::Client>();
+    let (first, first_waker) = counting();
+    let (second, second_waker) = counting();
+    assert!(
+        reader
+            .poll_reset_received(&mut Context::from_waker(&first_waker))
+            .is_pending()
+    );
+    drop(first_waker);
+    assert_eq!(Arc::strong_count(&first), 2);
+
+    assert!(
+        reader
+            .poll_reset_received(&mut Context::from_waker(&second_waker))
+            .is_pending()
+    );
+    drop(second_waker);
+    assert_eq!(Arc::strong_count(&first), 1);
+    assert_eq!(Arc::strong_count(&second), 2);
+
+    layer.reset(1, 10);
+    assert_eq!(first.0.load(Ordering::Relaxed), 0);
+    assert_eq!(second.0.load(Ordering::Relaxed), 1);
+    assert_eq!(Arc::strong_count(&second), 1);
+    assert!(matches!(
+        reader.poll_reset_received(&mut Context::from_waker(Waker::noop())),
+        Poll::Ready(ReadError::Reset { .. })
+    ));
+}
+
+/// Dropping a handle that waited withdraws its waker immediately, even while
+/// another share keeps the stream alive.
+#[test]
+fn dropping_a_waiting_share_withdraws_its_waker() {
+    let layer = Layer::new();
+    layer.data(1, 4, false);
+    let (_writer, reader) = layer.accepted_bi::<role::Client>();
+    let _reading = IntoShared::<LocalShare>::into_shared(reader);
+    let mut kept = _reading.clone();
+
+    let (wakes, waker) = counting();
+    assert!(
+        kept.poll_reset_received(&mut Context::from_waker(&waker))
+            .is_pending()
+    );
+    drop(waker);
+    assert_eq!(Arc::strong_count(&wakes), 2);
+
+    drop(kept);
+    assert_eq!(Arc::strong_count(&wakes), 1);
+
+    layer.reset(1, 10);
+    assert_eq!(wakes.0.load(Ordering::Relaxed), 0);
+}
+
+/// Normal stream data leaves the last reset waker intact; the layer's end
+/// wakes that last waker once and releases it. Reader handles retain their
+/// `Clone`, `Send`, `Sync`, and `Unpin` properties.
+#[test]
+fn last_waker_wakes_once_on_layer_end_and_reader_traits_hold() {
+    fn assert_exclusive<T: Send + Sync + Unpin>() {}
+    fn assert_shared<T: Clone + Send + Sync + Unpin>() {}
+    fn assert_local<T: Clone + Unpin>() {}
+
+    assert_exclusive::<LentStreamReceive<Arc<()>, Place, role::Client>>();
+    assert_shared::<
+        LentStreamReceive<
+            Arc<()>,
+            Place,
+            role::Client,
+            crate::v1::application_handles::stream::holder::ArcCounted,
+        >,
+    >();
+    assert_local::<
+        LentStreamReceive<
+            Layer,
+            Place,
+            role::Client,
+            crate::v1::application_handles::stream::holder::RcCounted,
+        >,
+    >();
+
+    let layer = Layer::new();
+    layer.data(1, 4, false);
+    let (_writer, mut reader) = layer.accepted_bi::<role::Client>();
+    let (first, first_waker) = counting();
+    let (second, second_waker) = counting();
+    assert!(
+        reader
+            .poll_reset_received(&mut Context::from_waker(&first_waker))
+            .is_pending()
+    );
+    drop(first_waker);
+    assert!(
+        reader
+            .poll_reset_received(&mut Context::from_waker(&second_waker))
+            .is_pending()
+    );
+    drop(second_waker);
+
+    layer.data(1, 4, false);
+    assert_eq!(first.0.load(Ordering::Relaxed), 0);
+    assert_eq!(second.0.load(Ordering::Relaxed), 0);
+    assert_eq!(Arc::strong_count(&second), 2);
+
+    layer.end(LayerEnd::ZeroRttRejected);
+    assert_eq!(first.0.load(Ordering::Relaxed), 0);
+    assert_eq!(second.0.load(Ordering::Relaxed), 1);
+    assert_eq!(Arc::strong_count(&second), 1);
 }

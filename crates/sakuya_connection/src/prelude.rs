@@ -11,5 +11,8 @@ pub use crate::v1::application_handles::{
         AwaitHandshake, AwaitLayerEnd, CloseConnection, ConnectionCloseCause, TakeEstablishedLayers,
     },
     established_layer::{AcceptStreams, CloseLayerConnection, OpenStreams},
-    stream::{AbortReading, ResetStream, StopStream, StreamIdAccess, StreamWrite},
+    stream::{
+        AbortReading, AwaitReset, IsReadingEnded, ResetStream, StopStream, StreamIdAccess,
+        StreamWrite,
+    },
 };

@@ -148,7 +148,6 @@ use super::feedback::{self, StreamFeedbackHost};
 use super::set_state::{
     self, ConnectionIntents, ConnectionReceive, DataIntentSync, MarkerOf, PartDone, PartState,
     ReceivingEnd, SendingEnd, SetState, WriterWakes, new_receiving_end, new_sending_end, recorded,
-    wake_part_waiters,
 };
 use super::{
     FlowControlParameters, ReceivingPartFrameSnafu, ResetStreamSnafu, SendBufferLimit,
@@ -293,7 +292,11 @@ impl<Lc, K, H, Rs: StreamResets, P, E> StreamSetShare<Lc, K, H, Rs, P, E> {
             (
                 set.take_waiting(),
                 set.senders.values().cloned().collect::<Vec<_>>(),
-                set.receivers.values().cloned().collect::<Vec<_>>(),
+                set.receivers
+                    .values()
+                    .chain(set.held_receivers.values())
+                    .cloned()
+                    .collect::<Vec<_>>(),
             )
         };
         wake_all(&mut waiting);
@@ -304,7 +307,7 @@ impl<Lc, K, H, Rs: StreamResets, P, E> StreamSetShare<Lc, K, H, Rs, P, E> {
         }
         for receiver in receivers {
             let readers = receiver.lock().take_readers();
-            wake_part_waiters(readers);
+            readers.wake();
         }
         shared.send_buffer_budget.wake_all();
     }
@@ -809,10 +812,10 @@ where
             end.sync_intents(id, publish);
             part.note_done(&end);
             self.state_after(id, before, &*end, EventInitiator::Remote);
-            end.take_readers()
+            end.take_frame_readers()
         };
         self.reclaim_if_done(part, id, publish);
-        wake_part_waiters(readers);
+        readers.wake();
         Ok(())
     }
 
@@ -849,6 +852,42 @@ where
             set.sync_intents(publish);
             reclaimed
         };
+        if let Some((sending, receiving)) = reclaimed {
+            if let Some(part) = sending {
+                self.part_reclaimed(id, &part);
+            }
+            if let Some(part) = receiving {
+                self.part_reclaimed(id, &part);
+            }
+        }
+    }
+
+    /// The last reader of `id` gave it up: forget any reclaimed entry in
+    /// `held_receivers` and reclaim the stream if it is still in the tables
+    /// and done. Any removed part is dropped after the set's lock is let go.
+    fn release_receiver(&self, part: &ReceivingPart<Lc, K, Rs, P>, id: StreamId, publish: &mut H) {
+        part.let_go();
+        if self.panic_end().is_some() {
+            return;
+        }
+        let (forgotten, reclaimed) = {
+            let _hold = publish.hold_wakes();
+            let mut set = lock(&self.set);
+            // looked at again under the lock: the driver marks its panic
+            // without it, and then nothing of the set is published
+            if self.panic_end().is_some() {
+                return;
+            }
+            let forgotten = set.held_receivers.remove(&id);
+            let reclaimed = if part.is_done() {
+                set.reclaim_if_done(id)
+            } else {
+                None
+            };
+            set.sync_intents(publish);
+            (forgotten, reclaimed)
+        };
+        drop(forgotten);
         if let Some((sending, receiving)) = reclaimed {
             if let Some(part) = sending {
                 self.part_reclaimed(id, &part);
@@ -1256,7 +1295,11 @@ where
             (
                 waiting,
                 set.senders.values().cloned().collect::<Vec<_>>(),
-                set.receivers.values().cloned().collect::<Vec<_>>(),
+                set.receivers
+                    .values()
+                    .chain(set.held_receivers.values())
+                    .cloned()
+                    .collect::<Vec<_>>(),
             )
         };
         wake_all(&mut waiting);
@@ -1271,7 +1314,7 @@ where
         }
         for receiver in receivers {
             let readers = receiver.lock().layer_ended(end.clone(), publish);
-            wake_part_waiters(readers);
+            readers.wake();
         }
         self.shared.send_buffer_budget.wake_all();
     }

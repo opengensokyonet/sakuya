@@ -54,6 +54,7 @@ use sakuya_stream_v1::{
         AtomicConnectionCreditReservation, AtomicConnectionSendFlowController,
         ConnectionSendFlowController,
     },
+    receive::read::ReadOutcome,
     send::{
         flow_control::SharedSendBufferBudget,
         write::{WriteError, WriteOutcome, WriteReport, WriteWait},
@@ -94,9 +95,9 @@ use super::{
     },
     set_state::{
         ChunkOf, ConnectionIntents, ConnectionReceive, DataIntentSync, MarkerOf, PartDone,
-        PartWaiters, ReadErrorOf, ReceivingEnd, SendingEnd, SetState, WriteLimitReasonOf,
+        ReadErrorOf, ReaderWakes, ReceivingEnd, SendingEnd, SetState, WriteLimitReasonOf,
         WriterWakes, max_data_frame, new_receiving_end, new_sending_end, part_made, part_reclaimed,
-        read_block, read_count, state_after, state_before, wake_part_waiters,
+        read_block, read_count, state_after, state_before,
     },
 };
 use crate::{
@@ -655,9 +656,9 @@ where
         connection_receive.sync_intents(publish);
         end.sync_intents(id, publish);
         state_after(events, id, before, end, EventInitiator::Remote);
-        let readers = end.take_readers();
+        let readers = end.take_frame_readers();
         self.reclaim_if_done(id, publish);
-        wake_part_waiters(readers);
+        readers.wake();
         Ok(())
     }
 
@@ -844,12 +845,17 @@ where
         for part in self.set.senders.values_mut() {
             part.end.layer_ended(end.clone(), publish, &mut wakes);
         }
-        let mut readers = PartWaiters::new();
-        for part in self.set.receivers.values_mut() {
-            readers.append(&mut part.end.layer_ended(end.clone(), publish));
+        let mut readers = ReaderWakes::default();
+        for part in self
+            .set
+            .receivers
+            .values_mut()
+            .chain(self.set.held_receivers.values_mut())
+        {
+            readers.extend(part.end.layer_ended(end.clone(), publish));
         }
         wakes.settle(&self.send_buffer_budget, &self.connection_send);
-        wake_part_waiters(readers);
+        readers.wake();
         self.send_buffer_budget.wake_all();
         wake_all(&mut waiting);
     }
@@ -864,13 +870,18 @@ where
         for part in self.set.senders.values_mut() {
             part.end.wake_writers(&mut wakes);
         }
-        let mut readers = PartWaiters::new();
-        for part in self.set.receivers.values_mut() {
-            readers.append(&mut part.end.take_readers());
+        let mut readers = ReaderWakes::default();
+        for part in self
+            .set
+            .receivers
+            .values_mut()
+            .chain(self.set.held_receivers.values_mut())
+        {
+            readers.extend(part.end.take_readers());
         }
         wake_all(&mut waiting);
         wakes.settle(&self.send_buffer_budget, &self.connection_send);
-        wake_part_waiters(readers);
+        readers.wake();
         self.send_buffer_budget.wake_all();
     }
 
@@ -997,7 +1008,7 @@ where
             return;
         }
         if let Some(mut part) = self.set.held_receivers.remove(&id) {
-            drop(part.end.give_up());
+            part.end.give_up().drop_without_waking();
             return;
         }
         // its part may be reclaimed by giving up, and is then not kept
@@ -1013,7 +1024,9 @@ where
             |end, _, _| end.give_up(),
         );
         // nobody reads any more: dropped, not woken
-        drop(readers);
+        if let Some(readers) = readers {
+            readers.drop_without_waking();
+        }
     }
 
     // ---- the application's operations ----
@@ -1103,6 +1116,38 @@ where
         }
     }
 
+    /// Read the held part of `id` with `read`, which gives what the receiving
+    /// part gives; keep the waker of `cx` when it has to wait
+    /// ([`ReceivingEnd::poll_read_with`]).
+    fn poll_held_read<H, R>(
+        &mut self,
+        publish: &mut H,
+        id: StreamId,
+        cx: &mut Context<'_>,
+        read: impl FnOnce(
+            &mut ReceivingEnd<Lc, K, Rs, P>,
+        ) -> Result<ReadOutcome<R>, ReadErrorOf<Lc, Rs>>,
+    ) -> Poll<Result<ReadOutcome<R>, ReadErrorOf<Lc, Rs>>>
+    where
+        H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K>,
+    {
+        let result = self.change_held_receiving(id, publish, |end, events, _| {
+            let read = end.poll_read_with(id, events, cx.waker(), read);
+            let readers = match &read {
+                Poll::Ready(Ok(_)) => end.readers_woken_by_read(),
+                _ => ReaderWakes::default(),
+            };
+            (read, readers)
+        });
+        match result {
+            Ok((read, readers)) => {
+                readers.wake();
+                read
+            }
+            Err(ended) => Poll::Ready(Err(ended.into())),
+        }
+    }
+
     fn poll_read_into_through<H, O: BufMut + ?Sized>(
         &mut self,
         publish: &mut H,
@@ -1113,12 +1158,8 @@ where
     where
         H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K>,
     {
-        let read = self.change_held_receiving(id, publish, |end, events, _| {
-            end.poll_read_with(id, events, cx.waker(), |end| {
-                end.receiver.read_into(destination)
-            })
-        });
-        read_count(read.unwrap_or_else(|ended| Poll::Ready(Err(ended.into()))))
+        let read = self.poll_held_read(publish, id, cx, |end| end.receiver.read_into(destination));
+        read_count(read)
     }
 
     fn poll_read_chunk_through<H>(
@@ -1131,12 +1172,8 @@ where
     where
         H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K>,
     {
-        let read = self.change_held_receiving(id, publish, |end, events, _| {
-            end.poll_read_with(id, events, cx.waker(), |end| {
-                end.receiver.read_chunk(maximum)
-            })
-        });
-        read_block(read.unwrap_or_else(|ended| Poll::Ready(Err(ended.into()))))
+        let read = self.poll_held_read(publish, id, cx, |end| end.receiver.read_chunk(maximum));
+        read_block(read)
     }
 
     /// The sending part of `id` for an operation of its holder that changes
@@ -1150,6 +1187,23 @@ where
         found(
             &mut self.set.senders,
             &mut self.set.held_senders,
+            id,
+            Find::Held,
+        )
+        .ok_or_else(|| held_part_gone(id))
+    }
+
+    /// The receiving part of `id` for an operation of its holder that changes
+    /// nothing but the wakers kept: once the driver panicked, the end it
+    /// marked; once the part was given back, an end it does not know.
+    fn held_receiving(
+        &mut self,
+        id: StreamId,
+    ) -> Result<&mut ReceivingEnd<Lc, K, Rs, P>, LayerEndedError<Lc>> {
+        self.panicked()?;
+        found(
+            &mut self.set.receivers,
+            &mut self.set.held_receivers,
             id,
             Find::Held,
         )

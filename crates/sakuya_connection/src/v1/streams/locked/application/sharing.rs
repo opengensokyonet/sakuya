@@ -131,6 +131,7 @@ where
             stream_id: self.stream_id,
             shared: Arc::clone(&self.shared),
             holder: self.holder.take().map(C::from),
+            reset_wait: self.reset_wait.take(),
             role: PhantomData,
         }
     }

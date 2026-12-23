@@ -1,8 +1,9 @@
 //! What a stream's parts can be asked besides reading and writing bytes, one
 //! trait for each kind of request ([`StreamWrite`], [`ResetStream`],
-//! [`StopStream`], [`AbortReading`]), and the stream writer
-//! ([`StreamWriter`]), which holds what its writes send their data with. A
-//! handle of either part knows the stream's ID ([`StreamIdAccess`]).
+//! [`StopStream`], [`AbortReading`], [`IsReadingEnded`], [`AwaitReset`]), and
+//! the stream writer ([`StreamWriter`]), which holds what its writes send
+//! their data with. A handle of either part knows the stream's ID
+//! ([`StreamIdAccess`]).
 //!
 //! The bytes go through nitori_io only: a writer is a `Write` host, the
 //! reader of a stream set a `Read` and `ReadChunk` host, and operations such
@@ -190,6 +191,48 @@ pub trait AbortReading {
     fn abort_reading(&mut self, code: ApplicationErrorCode);
 }
 
+/// What knows whether the reading of a stream ended (`IsReadingEnded`), for an
+/// upper protocol that keeps a share of a stream whose bytes the application
+/// reads through another.
+pub trait IsReadingEnded {
+    /// Whether reading ended: a read through any share of the stream returned
+    /// its end or a terminal error, such as the peer's reset, reading was
+    /// abandoned ([`AbortReading`]), or the layer ended. No read gives data
+    /// any more.
+    ///
+    /// An end or a reset that arrived and that no read returned yet does not
+    /// count: the application has not seen it. Once `true`, it stays so.
+    fn is_reading_ended(&self) -> bool;
+}
+
+/// What can wait for the peer to reset a stream without reading it
+/// (`AwaitReset`), for an upper protocol that has to stop reading until
+/// something else arrives.
+pub trait AwaitReset {
+    /// The error of a read of the stream.
+    type Error;
+
+    /// Waits for the peer to reset the stream, or for its reading to fail, and
+    /// gives the error. It takes no data and commits no result: the data that
+    /// arrived is still read, and a reset is returned by a read again.
+    ///
+    /// - The reset counts once the bytes the peer still owes after it
+    ///   (RESET_STREAM_AT's reliable size) were read, whether or not more
+    ///   bytes could be read; a RESET_STREAM frame leaves none owed.
+    /// - The normal end of the stream does not count: the wait goes on, also
+    ///   once a read returned the end, until the layer ends or reading is
+    ///   abandoned.
+    /// - The layer's end, reading that was abandoned ([`AbortReading`]) and
+    ///   any other failure of a read end the wait with the error a read
+    ///   returns.
+    ///
+    /// Each handle keeps only the waker from its last poll: polling again with
+    /// a new waker replaces and drops the earlier one, and dropping the handle
+    /// withdraws it. If the caller stops waiting while keeping the handle,
+    /// that last waker may still be woken once when the wait ends.
+    fn poll_reset_received(&mut self, cx: &mut Context<'_>) -> Poll<Self::Error>;
+}
+
 /// What knows the ID of its stream (`StreamIdAccess`): the handles of a
 /// stream's parts, which keep it.
 pub trait StreamIdAccess {
@@ -274,6 +317,22 @@ impl<E: StopStream + ?Sized> StopStream for &mut E {
 impl<E: AbortReading + ?Sized> AbortReading for &mut E {
     fn abort_reading(&mut self, code: ApplicationErrorCode) {
         (**self).abort_reading(code);
+    }
+}
+
+/// A borrowed share tells it as the share does.
+impl<E: IsReadingEnded + ?Sized> IsReadingEnded for &mut E {
+    fn is_reading_ended(&self) -> bool {
+        (**self).is_reading_ended()
+    }
+}
+
+/// A borrowed share waits as the share does.
+impl<E: AwaitReset + ?Sized> AwaitReset for &mut E {
+    type Error = E::Error;
+
+    fn poll_reset_received(&mut self, cx: &mut Context<'_>) -> Poll<E::Error> {
+        (**self).poll_reset_received(cx)
     }
 }
 

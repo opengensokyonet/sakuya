@@ -1,6 +1,6 @@
 //! The wakers a stream's part keeps for those who wait on it, and what a
-//! change of a sending part leaves to be woken and dropped once the part's
-//! lock is let go ([`WriterWakes`]).
+//! change of a part leaves to be woken and dropped once the part's lock is let
+//! go ([`WriterWakes`], [`ReaderWakes`]).
 //!
 //! Waking a task and dropping its waker run code of the task's executor,
 //! which may use the same stream at once, or drop a capability of it. So a
@@ -33,9 +33,52 @@ pub(super) fn keep_part_waiter(waiters: &mut PartWaiters, waker: &Waker) {
 }
 
 /// Wake each of `waiters`, under no lock of the set.
-pub(in crate::v1::streams) fn wake_part_waiters(waiters: PartWaiters) {
+fn wake_part_waiters(waiters: PartWaiters) {
     for waker in waiters {
         waker.wake();
+    }
+}
+
+/// What the changes of a receiving part, made under its lock, leave to be done
+/// once the lock is let go: the readers waiting for data or an end, and those
+/// waiting for a reset without reading.
+#[derive(Default)]
+#[must_use = "whoever waited is woken only once it is settled"]
+pub(in crate::v1::streams) struct ReaderWakes {
+    readers: PartWaiters,
+    registered: SmallVec<[WakerRegistry; 1]>,
+}
+
+impl ReaderWakes {
+    /// Collect `readers` and any reset-wait registry `registered`.
+    pub(super) fn from_parts(readers: PartWaiters, registered: Option<WakerRegistry>) -> Self {
+        let mut out = Self {
+            readers,
+            registered: SmallVec::new(),
+        };
+        out.registered.extend(registered);
+        out
+    }
+
+    /// Append `other`'s wakers and registries to `self`.
+    pub(in crate::v1::streams) fn extend(&mut self, mut other: Self) {
+        self.readers.append(&mut other.readers);
+        self.registered.append(&mut other.registered);
+    }
+
+    /// Wake each reader and each reset waiter, under no lock of the set.
+    pub(in crate::v1::streams) fn wake(self) {
+        wake_part_waiters(self.readers);
+        for waits in self.registered {
+            waits.wake_all();
+        }
+    }
+
+    /// Drop the wakers and registries without waking anyone, under no lock of
+    /// the set.
+    pub(in crate::v1::streams) fn drop_without_waking(self) {
+        drop(self.readers);
+        drop(self.registered);
     }
 }
 

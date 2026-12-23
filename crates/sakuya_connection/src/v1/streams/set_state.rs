@@ -95,8 +95,8 @@ use crate::{
 };
 
 mod part_waiters;
-pub(super) use part_waiters::{PartWaiters, WriterWakes, wake_part_waiters};
-use part_waiters::{SharedWait, keep_part_waiter};
+use part_waiters::{PartWaiters, SharedWait, keep_part_waiter};
+pub(super) use part_waiters::{ReaderWakes, WriterWakes};
 
 /// The marker of the data of the default set: the send parameters `P` to
 /// any active link path, the one destination of this set.
@@ -351,12 +351,24 @@ impl<Lc, K, Rs: StreamResets, P> SendingEnd<Lc, K, Rs, P> {
 }
 
 impl<Lc, K, Rs: StreamResets, P> ReceivingEnd<Lc, K, Rs, P> {
-    /// The wakers of the readers that wait, to be woken by the caller once it
-    /// let the part's lock go: data or an end may have come. They wait for
-    /// nothing any more.
-    #[must_use]
-    pub(super) fn take_readers(&mut self) -> PartWaiters {
-        core::mem::take(&mut self.reader)
+    /// The wakers of all readers and reset waiters, to be woken or dropped by
+    /// the caller once it let the part's lock go. They wait for nothing any
+    /// more.
+    pub(super) fn take_readers(&mut self) -> ReaderWakes {
+        ReaderWakes::from_parts(core::mem::take(&mut self.reader), self.reset_waits.take())
+    }
+
+    /// The wakers to wake after a peer frame for this part: always any reader
+    /// waiting for data or an end, and those waiting for a reset only once
+    /// [`StreamReceiver::reset_received`] has a result.
+    pub(super) fn take_frame_readers(&mut self) -> ReaderWakes {
+        let reset_waits = self
+            .receiver
+            .reset_received()
+            .is_some()
+            .then(|| self.reset_waits.take())
+            .flatten();
+        ReaderWakes::from_parts(core::mem::take(&mut self.reader), reset_waits)
     }
 }
 
@@ -968,14 +980,17 @@ where
 
 /// The receiving part of a stream with the tickets of the intents of its
 /// frames, STOP_SENDING and MAX_STREAM_DATA, whether a lost
-/// MAX_STREAM_DATA waits to be sent again, and the waker of the reader,
-/// woken when data or an end may have come.
+/// MAX_STREAM_DATA waits to be sent again, the wakers of readers waiting for
+/// data or an end, and the registered waits for a peer reset without reading.
 pub(super) struct ReceivingEnd<Lc, K, Rs: StreamResets, P> {
     pub(super) receiver: ReceiverOf<Lc, Rs>,
     pub(super) stop: Option<Ticketed<K, P>>,
     pub(super) max_stream_data: Option<Ticketed<K, P>>,
     pub(super) max_stream_data_lost: bool,
     pub(super) reader: PartWaiters,
+    /// Who waits for the peer's reset or a read failure without reading, each
+    /// until its registration is dropped; made with the first of them.
+    reset_waits: Option<WakerRegistry>,
 }
 
 impl<Lc, K, Rs: StreamResets, P> ReceivingEnd<Lc, K, Rs, P>
@@ -989,6 +1004,7 @@ where
             max_stream_data: None,
             max_stream_data_lost: false,
             reader: PartWaiters::new(),
+            reset_waits: None,
         }
     }
 
@@ -1741,11 +1757,43 @@ where
         }
     }
 
+    /// The peer's reset, or the failure that ended reading
+    /// ([`StreamReceiver::reset_received`]); while neither came, `waker` is
+    /// registered in `registration`, which must be empty.
+    pub(super) fn poll_reset_received(
+        &mut self,
+        registration: &mut Option<WakerRegistration>,
+        waker: &Waker,
+    ) -> Poll<ReadErrorOf<Lc, Rs>> {
+        debug_assert!(registration.is_none(), "dropped under the part's lock");
+        match self.receiver.reset_received() {
+            Some(error) => Poll::Ready(error),
+            None => {
+                let waits = self.reset_waits.get_or_insert_default();
+                *registration = Some(waits.register(waker));
+                Poll::Pending
+            }
+        }
+    }
+
+    /// The wakers to wake after a read that delivered data, by the caller once
+    /// it let the part's lock go: those of everyone who waits, if the read
+    /// took the last byte the peer owed before its reset, or the last before
+    /// a local limit. No frame wakes who waits for that.
+    pub(super) fn readers_woken_by_read(&mut self) -> ReaderWakes {
+        if (!self.reader.is_empty() || self.reset_waits.is_some())
+            && self.receiver.reset_received().is_some()
+        {
+            self.take_readers()
+        } else {
+            ReaderWakes::default()
+        }
+    }
+
     /// The reader gives the reading up: the receiving part hears that its
     /// reader was dropped, and nobody waits to read any more. The wakers of
     /// those who did, for the caller to drop once it let the part's lock go.
-    #[must_use]
-    pub(super) fn give_up(&mut self) -> PartWaiters {
+    pub(super) fn give_up(&mut self) -> ReaderWakes {
         self.receiver.reader_dropped();
         self.take_readers()
     }
@@ -1924,8 +1972,7 @@ impl<Lc, K, Rs: StreamResets, P> ReceivingEnd<Lc, K, Rs, P> {
     /// intents of its tickets are withdrawn through `publish`, and the
     /// wakers of the readers that wait are given for the caller to wake once
     /// it let the part's lock go.
-    #[must_use]
-    pub(super) fn layer_ended<H>(&mut self, end: LayerEnd<Lc>, publish: &mut H) -> PartWaiters
+    pub(super) fn layer_ended<H>(&mut self, end: LayerEnd<Lc>, publish: &mut H) -> ReaderWakes
     where
         H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K>,
     {

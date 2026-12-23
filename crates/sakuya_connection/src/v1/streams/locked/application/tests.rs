@@ -1361,6 +1361,7 @@ fn a_set_without_events_reclaims_as_one_with_them() {
 mod abort_reading;
 mod accepting;
 mod acknowledged;
+mod await_reset;
 mod data_blocked;
 mod driver_wakes;
 mod local_end;

@@ -87,14 +87,15 @@ use super::{
     LockedStreamEnd, MutexGuard, ReceivingPart, SendingPart, SetStateOf, StreamSetShare, lock,
 };
 use crate::v1::streams::set_state::{
-    ChunkOf, ConnectionReceive, ReadErrorOf, ReceivingEnd, SendingEnd, WriteLimitReasonOf,
-    WriterWakes, new_receiving_end, new_sending_end, read_block, read_count,
+    ChunkOf, ConnectionReceive, ReadErrorOf, ReaderWakes, ReceivingEnd, SendingEnd,
+    WriteLimitReasonOf, WriterWakes, new_receiving_end, new_sending_end, read_block, read_count,
 };
 use crate::{
     send_strategy::{HoldWakes, IntentPublisher},
     v1::{
         application_handles::stream::{
-            AbortReading, AllAcknowledgedError, ResetStream, StopStream, StreamWrite, StreamWriter,
+            AbortReading, AllAcknowledgedError, AwaitReset, IsReadingEnded, ResetStream,
+            StopStream, StreamWrite, StreamWriter,
             holder::{Exclusive, StreamHolder},
         },
         events::{EventInitiator, NoEvents, SharedEvents},
@@ -440,18 +441,18 @@ where
     }
 
     /// The reader gives the reading up: the receiving part hears that its
-    /// reader was dropped, the part is no longer held, and the stream is
-    /// reclaimed if it is done. Once the driver panicked, nothing changes.
+    /// reader was dropped, the part is no longer held, any reclaimed entry
+    /// is forgotten, and the stream is reclaimed if it is done. Once the
+    /// driver panicked, nothing changes.
     pub(super) fn give_up(&mut self) {
         let _hold = self.publish.hold_wakes();
         let Ok(readers) = self.change_part(ReceivingEnd::give_up) else {
             return;
         };
-        self.part.let_go();
         self.shared
-            .reclaim_if_done(self.part, self.stream_id, &mut self.publish);
+            .release_receiver(self.part, self.stream_id, &mut self.publish);
         // dropped under no lock, as a waker may use the stream
-        drop(readers);
+        readers.drop_without_waking();
     }
 
     /// Read with `read`, which gives what the receiving part gives; keep
@@ -465,8 +466,34 @@ where
         ) -> Result<ReadOutcome<R>, ReadErrorOf<Lc, Rs>>,
     ) -> Poll<Result<ReadOutcome<R>, ReadErrorOf<Lc, Rs>>> {
         let (shared, stream_id) = (self.shared, self.stream_id);
-        self.with_part(|end| end.poll_read_with(stream_id, &shared.events, cx.waker(), read))
-            .unwrap_or_else(|ended| Poll::Ready(Err(ended.into())))
+        let result = self.with_part(|end| {
+            let read = end.poll_read_with(stream_id, &shared.events, cx.waker(), read);
+            let readers = match &read {
+                Poll::Ready(Ok(_)) => end.readers_woken_by_read(),
+                _ => ReaderWakes::default(),
+            };
+            (read, readers)
+        });
+        match result {
+            Ok((read, readers)) => {
+                readers.wake();
+                read
+            }
+            Err(ended) => Poll::Ready(Err(ended.into())),
+        }
+    }
+
+    /// See [`AwaitReset::poll_reset_received`], with `registration` empty.
+    pub(super) fn poll_reset_received(
+        &mut self,
+        registration: &mut Option<WakerRegistration>,
+        cx: &mut Context<'_>,
+    ) -> Poll<ReadErrorOf<Lc, Rs>> {
+        let mut end = self.part.lock();
+        if let Some(marked) = self.shared.panic_end() {
+            return Poll::Ready(LayerEndedError::new(marked.clone()).into());
+        }
+        end.poll_reset_received(registration, cx.waker())
     }
 
     /// Read into `destination` and return the number of bytes read: 0 at the
@@ -502,8 +529,14 @@ where
             end.take_readers()
         });
         if let Ok(readers) = readers {
-            crate::v1::streams::set_state::wake_part_waiters(readers);
+            readers.wake();
         }
+    }
+
+    /// See [`IsReadingEnded::is_reading_ended`]; once the driver panicked, no
+    /// read gives data any more either.
+    pub(super) fn is_reading_ended(&self) -> bool {
+        self.shared.panic_end().is_some() || self.part.lock().receiver.is_reading_ended()
     }
 
     /// Whether a STREAM frame of the stream arrived in a 0-RTT packet and
@@ -603,6 +636,8 @@ pub struct LockedStreamReceiveShare<
     stream_id: StreamId,
     shared: Arc<StreamSetShare<Lc, K, H, Rs, P, E>>,
     holder: Option<C>,
+    /// Registration of this handle's last pending [`AwaitReset`] poll.
+    reset_wait: Option<WakerRegistration>,
     role: PhantomData<fn() -> Ro>,
 }
 
@@ -660,6 +695,7 @@ where
             stream_id: self.stream_id,
             shared: Arc::clone(&self.shared),
             holder: self.holder.clone(),
+            reset_wait: None,
             role: PhantomData,
         }
     }
@@ -860,6 +896,7 @@ where
     /// Once the driver panicked, nothing is given up: the part is not
     /// changed any more.
     fn drop(&mut self) {
+        drop(self.reset_wait.take());
         if self.holder.take().is_some_and(C::let_go) {
             self.access().give_up();
         }
@@ -892,6 +929,41 @@ where
 {
     fn abort_reading(&mut self, code: ApplicationErrorCode) {
         self.access().abort_reading(code);
+    }
+}
+
+impl<Lc, K, Rs: StreamResets, P, H, Ro, E, C> IsReadingEnded
+    for LockedStreamReceiveShare<Lc, K, Rs, P, H, Ro, E, C>
+where
+    P: Clone + PartialEq + Default + SendUrgency,
+    H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K> + HoldWakes + Clone,
+    E: SharedEvents,
+    C: StreamHolder,
+{
+    fn is_reading_ended(&self) -> bool {
+        self.access().is_reading_ended()
+    }
+}
+
+impl<Lc, K, Rs: StreamResets, P, H, Ro, E, C> AwaitReset
+    for LockedStreamReceiveShare<Lc, K, Rs, P, H, Ro, E, C>
+where
+    P: Clone + PartialEq + Default + SendUrgency,
+    H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K> + HoldWakes + Clone,
+    E: SharedEvents,
+    C: StreamHolder,
+{
+    type Error = ReadErrorOf<Lc, Rs>;
+
+    fn poll_reset_received(&mut self, cx: &mut Context<'_>) -> Poll<Self::Error> {
+        // dropped under no lock of the set
+        let earlier = self.reset_wait.take();
+        let polled = self
+            .shared
+            .receiving_access(&self.part, self.stream_id)
+            .poll_reset_received(&mut self.reset_wait, cx);
+        drop(earlier);
+        polled
     }
 }
 
@@ -1075,9 +1147,7 @@ where
             let receiving = new_receiving_end(&self.facts, id, self.config.receive_abandon_code);
             self.part_made(id, &receiving, EventInitiator::Local);
             let receiving = Arc::new(LockedStreamEnd::new(receiving));
-            if held {
-                receiving.hold();
-            }
+            receiving.hold();
             set.receivers.insert(id, Arc::clone(&receiving));
             receiving
         });
@@ -1165,15 +1235,13 @@ where
                 set.senders.get(&id).cloned(),
                 set.receivers.get(&id).cloned(),
             );
-            if held {
-                // under the set's lock, before anyone reclaims it: its
-                // receiving part is not done before it is read
-                if let Some(part) = &parts.0 {
-                    part.hold();
-                }
-                if let Some(part) = &parts.1 {
-                    part.hold();
-                }
+            // under the set's lock, before anyone reclaims it: its
+            // receiving part is not done before it is read
+            if held && let Some(part) = &parts.0 {
+                part.hold();
+            }
+            if let Some(part) = &parts.1 {
+                part.hold();
             }
             (id, parts)
         });
@@ -1225,6 +1293,7 @@ where
         stream_id: id,
         shared: Arc::clone(shared),
         holder: Some(Exclusive::default()),
+        reset_wait: None,
         role: PhantomData,
     });
     (writer, reader)
