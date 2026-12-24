@@ -25,6 +25,7 @@ use crate::{
     },
 };
 
+use super::super::super::LeftLinkPath;
 use super::super::{MigrationStep, Switch, SwitchEffects, SwitchLayer, hold_fallback};
 use super::{
     Choices, ConnectionId, ConnectionMigrationOf, Gathered, InstantOf, LinkIdOf,
@@ -206,7 +207,14 @@ where
     let switched_id = !zero && active.is_none_or(|index| paths[index].used != paths[arrival].used);
     let here = paths[arrival].state();
     let there = active.map(|index| paths[index].state());
+    let to_unvalidated = !here.validated() || validates_itself(phases, link);
+    let left = there.as_ref().map(|active| LeftLinkPath {
+        link: active.link.clone(),
+        address_validated: active.validated(),
+        validated: active.validated() && !validates_itself(phases, active.link),
+    });
     let Some((step, mut effects)) = phases.with_migration(|migration, clock| {
+        let before = migration.fallback_before();
         let step = migration.on_processed(
             &here,
             paths[arrival].is_awaiting(migration),
@@ -220,6 +228,9 @@ where
             migration.switch_awaits();
         } else if matches!(step, MigrationStep::Switch(_)) {
             migration.advance_auto_activate_epoch();
+            if to_unvalidated {
+                migration.keep_reverting(before, link, left);
+            }
         }
         let effects = SwitchEffects {
             challenge: !here.validated(),
@@ -278,30 +289,19 @@ where
             return requested || ended_validation;
         }
         MigrationStep::Switch(switch) => {
-            // The address is known valid, but the link path is still being
-            // validated: whether 1200 bytes reach it, or for the first time,
-            // its address being valid from another logical path. The former
-            // active link path is there to revert to.
-            let (address_pending, minimum_pending) = phases
-                .with_member(&switch.to, |path| {
-                    let Some(validation) = path.validation else {
-                        return (false, false);
-                    };
-                    if validation.is_validating_address() {
-                        (!path.migration.revalidates(), false)
-                    } else {
-                        (false, validation.is_validating())
-                    }
-                })
-                .unwrap_or_default();
+            // The address may be known valid while the link path is still
+            // validated for the first time, being valid from another logical
+            // path.
+            let address_pending = phases.with_member(&switch.to, |path| {
+                !path.migration.revalidates()
+                    && path
+                        .validation
+                        .is_some_and(|validation| validation.is_validating_address())
+            }) == Some(true);
             let _ = phases.with_migration(|migration, _| {
                 migration.set_active_validated(!effects.challenge && !address_pending);
-                if !effects.challenge
-                    && (address_pending || minimum_pending)
-                    && let Some(former) = &switch.from
-                    && there.as_ref().is_some_and(|former| former.validated())
-                {
-                    migration.keep_fallback(former.link.clone());
+                if migration.is_active_path_validated() {
+                    migration.drop_failed_fallback();
                     effects.fallback = migration.fallback().cloned();
                 }
             });
@@ -310,6 +310,24 @@ where
     };
     let requested = switch_path::<T, P>(phases, switch, effects, now);
     end_unusable_fallback::<T, P>(phases) || requested
+}
+
+/// Whether the link path is validated for what it needs itself, its address
+/// or its ability to carry 1200 bytes, and not only for a switch away from it.
+pub(super) fn validates_itself<T, P>(
+    phases: &mut impl ApplyProcessedPacket<T, P>,
+    link: &LinkIdOf<T>,
+) -> bool
+where
+    T: Choices,
+    P: LogicalPathKeys + PartStarts<T, P> + 'static,
+{
+    phases.with_member(link, |path| {
+        path.validation.is_some_and(|validation| {
+            validation.is_validating()
+                && !(validation.is_validating_address() && path.migration.revalidates())
+        })
+    }) == Some(true)
 }
 
 fn is_validating<I>(validation: &Option<&mut PathValidation<I>>) -> bool

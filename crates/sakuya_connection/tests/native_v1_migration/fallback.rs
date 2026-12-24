@@ -238,13 +238,14 @@ fn a_link_path_left_for_one_not_known_to_carry_1200_bytes_is_reverted_to() {
     run_to(&mut peer, given_up + ms(5_000));
 }
 
-// The address is known valid from elsewhere, as when another logical path uses
-// the same link; the link path itself is validated for the first time.
-#[test]
-fn the_first_validation_of_a_link_path_goes_on_after_a_switch_to_a_valid_address() {
+/// The peer moved to a link path whose address is known valid from elsewhere,
+/// as when another logical path uses the same link; the link path itself is
+/// being validated for the first time. What it is challenged with.
+fn moved_to_a_known_address() -> (Peer, TestLinkId, TestLinkId, [u8; 8]) {
     let first = link();
     let mut peer = Peer::connected_from(first.clone());
     common::set_migration(TestAdmission::Accept, SwitchTiming::Now);
+    peer.sent();
     let second = link();
     peer.receive(&second, &expanded(path_challenge()));
     let entry = KeyAddress::<ServerRoot, ServerRoot>::child::<LinkEntry<ServerChoices, Parts>, _>(
@@ -258,11 +259,174 @@ fn the_first_validation_of_a_link_path_goes_on_after_a_switch_to_a_valid_address
         .unwrap();
     moves_to(&mut peer, &second);
     assert!(has_validation(&mut peer, &second));
+    let (size, data) = challenge(&peer.sent(), &second);
+    assert_eq!(size, MIN_DATAGRAM_SIZE);
+    (peer, first, second, data)
+}
 
+#[test]
+fn the_first_validation_of_a_link_path_goes_on_after_a_switch_to_a_valid_address() {
+    let (peer, first, second, _) = moved_to_a_known_address();
+    reverts_after_the_active_one_fails(peer, &first, &second);
+}
+
+#[test]
+fn a_link_path_left_before_its_validation_completed_does_not_replace_the_fallback() {
+    let (mut peer, first, second, _) = moved_to_a_known_address();
+    run_to(&mut peer, common::now() + ms(500));
+    let third = link();
+    moves_to(&mut peer, &third);
+    assert!(peer.abandon_at(&second) < peer.abandon_at(&third));
+    reverts_after_the_active_one_fails(peer, &first, &third);
+}
+
+#[test]
+fn a_link_path_returned_to_before_its_validation_completed_has_the_fallback_left() {
+    let (mut peer, first, second, _) = moved_to_a_known_address();
+    run_to(&mut peer, common::now() + ms(200));
+    moves_to(&mut peer, &link());
+    run_to(&mut peer, common::now() + ms(200));
+    moves_to(&mut peer, &second);
+    reverts_after_the_active_one_fails(peer, &first, &second);
+}
+
+#[test]
+fn a_link_path_left_before_1200_bytes_were_known_to_reach_it_does_not_replace_the_fallback() {
+    let (mut peer, second) = moved_and_validated_short(true);
+    let first = peer.original.clone();
+    run_to(&mut peer, common::now() + ms(500));
+    let third = link();
+    moves_to(&mut peer, &third);
+    assert!(peer.abandon_at(&second) < peer.abandon_at(&third));
+    reverts_after_the_active_one_fails(peer, &first, &third);
+}
+
+/// The peer left the link path `second` and then answers its challenge: that
+/// is the one validated last.
+fn answered_after_it_was_left(mut peer: Peer, second: &TestLinkId, data: [u8; 8]) {
+    run_to(&mut peer, common::now() + ms(100));
+    let third = link();
+    moves_to(&mut peer, &third);
+    respond(&mut peer, second, data);
+    assert!(!has_validation(&mut peer, second));
+    reverts_after_the_active_one_fails(peer, second, &third);
+}
+
+#[test]
+fn a_link_path_validated_after_the_peer_left_it_is_reverted_to() {
+    let (peer, _, second, data) = moved_to_a_known_address();
+    answered_after_it_was_left(peer, &second, data);
+}
+
+#[test]
+fn a_link_path_whose_address_is_validated_after_the_peer_left_it_is_reverted_to() {
+    let mut peer = Peer::connected_from(link());
+    common::set_migration(TestAdmission::Accept, SwitchTiming::Now);
+    peer.sent();
+    let second = link();
+    moves_to(&mut peer, &second);
+    let (size, data) = challenge(&peer.sent(), &second);
+    assert_eq!(size, MIN_DATAGRAM_SIZE);
+    answered_after_it_was_left(peer, &second, data);
+}
+
+/// The peer's packets come from `link`, too small a one for a challenge that
+/// shows 1200 bytes to reach it: what it is challenged with.
+fn moves_to_short(peer: &mut Peer, link: &TestLinkId) -> [u8; 8] {
+    peer.sent();
+    peer.receive(link, &ping());
+    assert_eq!(peer.role(link), Some(ObservedLinkPathRole::Active));
+    let (size, data) = challenge(&peer.sent(), link);
+    assert!(size < MIN_DATAGRAM_SIZE);
+    data
+}
+
+// The fallback is dropped for not having answered; the link path left
+// meanwhile is not forgotten with it.
+#[test]
+fn a_link_path_left_is_reverted_to_after_the_fallback_before_it_did_not_answer() {
+    let (mut peer, second) = moved_and_validated_short(false);
+    let first = peer.original.clone();
+    run_to(&mut peer, common::now() + ms(500));
+    let third = link();
+    let short = moves_to_short(&mut peer, &third);
+    let given_up = peer.abandon_at(&first);
+    assert!(given_up < peer.abandon_at(&second));
+    assert!(given_up < peer.abandon_at(&third));
+    run_to(&mut peer, given_up);
+    let (size, data) = challenge(&peer.sent(), &second);
+    assert_eq!(size, MIN_DATAGRAM_SIZE);
+    respond(&mut peer, &third, short);
+    assert_eq!(peer.role(&first), None);
+    respond(&mut peer, &second, data);
+    assert!(!has_validation(&mut peer, &second));
+    reverts_after_the_active_one_fails(peer, &second, &third);
+}
+
+#[test]
+fn a_link_path_answered_from_is_reverted_to_before_a_fallback_that_did_not_answer() {
+    let mut peer = Peer::with_live_initial_keys();
+    peer.pending();
+    let first = peer.original.clone();
+    common::set_migration(TestAdmission::Accept, SwitchTiming::Now);
+    let second = link();
+    let data = moves_to_short(&mut peer, &second);
+    let given_up = peer.abandon_at(&first);
+    run_to(&mut peer, common::now() + ms(500));
+    let third = link();
+    moves_to(&mut peer, &third);
+    let failed = peer.abandon_at(&third);
+    assert!(given_up < failed);
+    run_to(&mut peer, given_up - ms(100));
+    respond(&mut peer, &second, data);
+    assert!(
+        has_validation(&mut peer, &second),
+        "1200 bytes are not known to reach it"
+    );
+    assert!(failed < peer.abandon_at(&second));
+
+    run_to(&mut peer, failed);
+    assert_eq!(peer.role(&first), None);
+    assert_eq!(peer.role(&third), None);
+    assert_eq!(peer.role(&second), Some(ObservedLinkPathRole::Active));
+}
+
+#[test]
+fn a_fallback_whose_first_validation_failed_ends() {
+    let (mut peer, first, second, _) = moved_to_a_known_address();
+    common::end_link(&first);
+    peer.pending();
+    run_to(&mut peer, common::now() + ms(500));
+    let third = link();
+    moves_to(&mut peer, &third);
     let failed = peer.abandon_at(&second);
+    assert!(failed < peer.abandon_at(&third));
     run_to(&mut peer, failed);
     assert_eq!(peer.role(&second), None);
-    assert_eq!(peer.role(&first), Some(ObservedLinkPathRole::Active));
+    assert_eq!(peer.role(&third), Some(ObservedLinkPathRole::Active));
+}
+
+// The link path was never validated itself: the peer coming back to it does
+// not make up for its failure.
+#[test]
+fn a_link_path_whose_first_validation_failed_is_not_kept_for_the_peer_coming_back() {
+    let (mut peer, first, second, _) = moved_to_a_known_address();
+    common::end_link(&first);
+    peer.pending();
+    assert_eq!(peer.role(&first), None);
+    common::set_migration(TestAdmission::Accept, SwitchTiming::AfterValidation);
+    run_to(&mut peer, common::now() + ms(500));
+    let third = link();
+    peer.receive(&third, &expanded(ping()));
+    let failed = peer.abandon_at(&second);
+    let given_up = peer.abandon_at(&third);
+    assert!(failed < given_up);
+    run_to(&mut peer, failed);
+    assert_eq!(peer.role(&second), Some(ObservedLinkPathRole::Active));
+    peer.receive(&second, &ping());
+
+    advance_to(given_up);
+    assert!(peer.poll().is_ready(), "the connection closes silently");
 }
 
 /// A NEW_CONNECTION_ID frame of the peer's connection ID numbered `sequence`.

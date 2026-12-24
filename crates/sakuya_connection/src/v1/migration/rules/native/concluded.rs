@@ -16,11 +16,11 @@ use crate::{
     },
 };
 
-use super::super::super::{AwaitingValidation, SwitchRecovery};
+use super::super::super::{AwaitingValidation, LeftLinkPath, SwitchRecovery};
 use super::super::{FailedValidation, Gathered, MigrationStep, PathValidationClose, SwitchEffects};
 use super::processed::{
     ApplyProcessedPacket, MigrationMember, MigrationRequests, end_path, end_path_validation,
-    end_unusable_fallback, gather, switch_path,
+    end_unusable_fallback, gather, switch_path, validates_itself,
 };
 use super::{Choices, InstantOf, LinkIdOf, LocalOf, MigrationPolicy, MigrationPolicyOf, PeerOf};
 
@@ -185,6 +185,11 @@ where
                 .filter(|path| &path.link != over)
                 .map(Gathered::state);
             let auto_activate = matches!(awaiting, Some(AwaitingValidation::AutoActivate { .. }));
+            let left = active.as_ref().map(|active| LeftLinkPath {
+                link: active.link.clone(),
+                address_validated: active.validated(),
+                validated: active.validated() && !validates_itself(phases, active.link),
+            });
             // An abandoned path has no migration state, and switches no more.
             let Some(Some((switch, effects))) = phases.with_migration(|migration, clock| {
                 let awaiting = match awaiting {
@@ -194,6 +199,10 @@ where
                         .then_some(SwitchRecovery::New),
                     None => None,
                 };
+                if !was_active {
+                    migration.left_link_path_validated(over, supports_minimum);
+                }
+                let before = migration.fallback_before();
                 let MigrationStep::Switch(switch) = migration.on_validated(
                     &here.state(),
                     awaiting,
@@ -208,12 +217,10 @@ where
                 migration.set_active_validated(true);
                 let failed = migration.failed_active().cloned();
                 migration.set_failed_active(None);
-                if !supports_minimum
-                    && let Some(former) = &switch.from
-                    && active.as_ref().is_some_and(|active| active.validated())
-                    && failed.as_ref() != Some(&former.link)
-                {
-                    migration.keep_fallback(former.link.clone());
+                if !supports_minimum {
+                    let left = left.filter(|left| failed.as_ref() != Some(&left.link));
+                    migration.keep_reverting(before, over, left);
+                    migration.drop_failed_fallback();
                 }
                 let effects = SwitchEffects {
                     challenge: false,
@@ -237,12 +244,14 @@ where
             Ok(switch_path::<T, P>(phases, switch, effects, now))
         }
         PathValidationConclusion::MinimumSupported => {
-            if was_active {
-                let _ = phases.with_migration(|migration, _| {
+            let _ = phases.with_migration(|migration, _| {
+                if was_active {
                     migration.drop_fallback();
                     migration.set_active_validated(true);
-                });
-            }
+                } else {
+                    migration.left_link_path_validated(over, true);
+                }
+            });
             Ok(false)
         }
         PathValidationConclusion::Failed | PathValidationConclusion::MinimumUnsupported => {
@@ -252,6 +261,8 @@ where
             // connection, which the connection's path policy and the
             // path's abandonment settle (RFC 10069 §3.1).
             let additional = on_additional_path::<T, P>(phases);
+            // Whether it was validated before the validation that failed.
+            let revalidated = phases.with_member(over, |path| path.migration.revalidates());
             let Some(Some((failed, nothing_left))) = phases.with_migration(|migration, clock| {
                 let others_await = paths
                     .iter()
@@ -262,6 +273,7 @@ where
                     .map(Gathered::state);
                 if address
                     && !was_active
+                    && revalidated == Some(true)
                     && active.is_some()
                     && !migration.is_active_path_validated()
                     && fallback

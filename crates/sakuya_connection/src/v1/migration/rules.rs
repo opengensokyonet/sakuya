@@ -27,6 +27,13 @@
 //! once the active one's address is validated, whether or not 1200 bytes are
 //! known to reach that one.
 //!
+//! A link path left before its own validation completed, for its address or
+//! for 1200 bytes, does not take the place of the fallback: it does once that
+//! completes, if the active one is still not validated then. With no
+//! fallback, or one whose own challenge gave up, it does as soon as its
+//! address is validated. A fallback that was never validated itself does not
+//! stay: it ends when its first validation gives up.
+//!
 //! A switch to a link path whose address is not validated makes a
 //! PATH_CHALLENGE due on it and on the link path it took over from (RFC
 //! 9000 §9.3, §9.3.3), and so does a switch that waits for the validation of

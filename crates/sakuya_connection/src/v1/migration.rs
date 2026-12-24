@@ -54,7 +54,10 @@
 //!   the policy says; while it is the fallback, the path validation of the
 //!   new active link path holds it until that validation gives up. When its
 //!   own challenge gives up first, it ends once the new address is
-//!   validated.
+//!   validated. A link path left before its own validation completed is
+//!   reverted to once that completes, or once its address is validated when
+//!   there is no other or the other did not answer its own challenge. One
+//!   that was never validated itself ends when its first validation fails.
 //! - A switch back to a validated address drops the challenge its link path
 //!   got for the switch away, still under way, whose failure would close the
 //!   connection. The first validation of a link path goes on although its
@@ -500,6 +503,11 @@ pub struct ConnectionMigration<M, Lo, P> {
     /// A link path whose own validation failed while it was the fallback,
     /// and which is that no more: it is to end.
     unusable_fallback: Option<LinkId<Lo, P>>,
+    /// The link path the active one last changed from before its own
+    /// validation completed. It becomes the fallback when that does, being
+    /// the one validated last then, and before when its address is validated
+    /// and there is no other that answers.
+    left_unvalidated: Option<LeftUnvalidated<Lo, P>>,
     /// The active link path whose validation failed while a switch waited
     /// for another's, with no fallback: the connection goes on until that
     /// one concludes.
@@ -538,7 +546,31 @@ pub struct ConnectionMigration<M, Lo, P> {
     min_auto_activate_epoch: u64,
 }
 
+/// The link path a switch made the active one leave.
+pub(crate) struct LeftLinkPath<Lo, P> {
+    pub(crate) link: LinkId<Lo, P>,
+    /// Whether its address is known valid.
+    pub(crate) address_validated: bool,
+    /// Whether no validation it needs itself is under way.
+    pub(crate) validated: bool,
+}
+
+/// A link path left before its own validation completed.
+#[derive(Clone)]
+struct LeftUnvalidated<Lo, P> {
+    link: LinkId<Lo, P>,
+    /// Whether its address is known valid.
+    address_validated: bool,
+}
+
+/// What there was to revert to before a switch.
+pub(crate) struct FallbackBefore<Lo, P> {
+    fallback: Option<Fallback<Lo, P>>,
+    left_unvalidated: Option<LeftUnvalidated<Lo, P>>,
+}
+
 /// The link path an active one whose validation fails reverts to.
+#[derive(Clone)]
 struct Fallback<Lo, P> {
     link: LinkId<Lo, P>,
     /// Its own address was challenged again and did not answer. It is still
@@ -553,6 +585,7 @@ impl<M: Default, Lo, P> Default for ConnectionMigration<M, Lo, P> {
             opening: false,
             fallback: None,
             unusable_fallback: None,
+            left_unvalidated: None,
             failed_active: None,
             moved: None,
             left_local: None,
@@ -597,12 +630,95 @@ impl<M, Lo, P> ConnectionMigration<M, Lo, P> {
     /// ability to carry 1200 bytes.
     pub(crate) fn keep_fallback(&mut self, link: LinkId<Lo, P>) {
         self.replace_fallback(Some(link));
+        self.left_unvalidated = None;
     }
 
     /// The active link path carries 1200 bytes, its address validated:
     /// there is nothing to revert to.
     pub(crate) fn drop_fallback(&mut self) {
         self.replace_fallback(None);
+        self.left_unvalidated = None;
+    }
+
+    /// What there is to revert to, for [`Self::keep_reverting`] after a
+    /// switch.
+    pub(crate) fn fallback_before(&self) -> FallbackBefore<Lo, P>
+    where
+        Lo: Clone,
+        P: Clone,
+    {
+        FallbackBefore {
+            fallback: self.fallback.clone(),
+            left_unvalidated: self.left_unvalidated.clone(),
+        }
+    }
+
+    /// The active link path is now `to`, whose own validation is not
+    /// complete. What there was to revert to stays, unless the link path
+    /// `left` is validated, and so was so last.
+    pub(crate) fn keep_reverting(
+        &mut self,
+        before: FallbackBefore<Lo, P>,
+        to: &LinkId<Lo, P>,
+        left: Option<LeftLinkPath<Lo, P>>,
+    ) where
+        Lo: PartialEq,
+        P: PartialEq,
+    {
+        self.fallback = before.fallback.filter(|kept| kept.link != *to);
+        self.left_unvalidated = before.left_unvalidated.filter(|left| left.link != *to);
+        let kept = self.fallback.as_ref().map(|kept| &kept.link);
+        self.unusable_fallback
+            .take_if(|link| kept == Some(&*link) || *link == *to);
+        let Some(left) = left else {
+            return;
+        };
+        if left.validated {
+            self.keep_fallback(left.link);
+        } else {
+            self.left_unvalidated = Some(LeftUnvalidated {
+                link: left.link,
+                address_validated: left.address_validated,
+            });
+            self.revert_to_left();
+        }
+    }
+
+    /// The link path left before its validation completed is the fallback
+    /// already when its address is validated and there is no other, or only
+    /// one that did not answer its own challenge.
+    fn revert_to_left(&mut self) {
+        if self
+            .fallback
+            .as_ref()
+            .is_none_or(|fallback| fallback.challenge_failed)
+            && let Some(left) = self.left_unvalidated.take_if(|left| left.address_validated)
+        {
+            self.keep_fallback(left.link);
+        }
+    }
+
+    /// The address of `link`, not active, is validated, and its validation
+    /// `complete`: if the active link path was switched from it before that,
+    /// it is the one to revert to.
+    pub(crate) fn left_link_path_validated(&mut self, link: &LinkId<Lo, P>, complete: bool)
+    where
+        Lo: Clone + PartialEq,
+        P: Clone + PartialEq,
+    {
+        let Some(left) = self
+            .left_unvalidated
+            .as_mut()
+            .filter(|left| left.link == *link)
+        else {
+            return;
+        };
+        left.address_validated = true;
+        if complete {
+            self.keep_fallback(link.clone());
+        } else {
+            self.revert_to_left();
+        }
     }
 
     fn replace_fallback(&mut self, link: Option<LinkId<Lo, P>>) {
@@ -624,6 +740,7 @@ impl<M, Lo, P> ConnectionMigration<M, Lo, P> {
         if let Some(fallback) = &mut self.fallback {
             fallback.challenge_failed = true;
         }
+        self.revert_to_left();
     }
 
     /// The active link path's address is validated, the last one that was:
@@ -634,7 +751,8 @@ impl<M, Lo, P> ConnectionMigration<M, Lo, P> {
             .as_ref()
             .is_some_and(|fallback| fallback.challenge_failed)
         {
-            self.drop_fallback();
+            self.replace_fallback(None);
+            self.revert_to_left();
         }
     }
 
@@ -763,6 +881,8 @@ impl<M, Lo, P> ConnectionMigration<M, Lo, P> {
         if self.unusable_fallback.as_ref() == Some(link) {
             self.unusable_fallback = None;
         }
+        self.left_unvalidated.take_if(|left| left.link == *link);
+        self.revert_to_left();
         if self.holds_back.as_ref() == Some(link) {
             self.holds_back = None;
         }
