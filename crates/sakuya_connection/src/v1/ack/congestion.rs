@@ -4,6 +4,7 @@ use core::{
     ops::{Add, RangeInclusive, Sub},
     time::Duration,
 };
+use std::collections::BTreeSet;
 
 use sakuya_link::{EcnMarking, Link};
 use sakuya_recovery_v1::{
@@ -29,6 +30,9 @@ use super::{acked_in_flight, in_flight_packet};
 pub(super) struct RecoveryAck<'a, I, S, Ls> {
     acked: Vec<Outstanding<I, S>>,
     spurious: Vec<(Ls, Vec<SpuriouslyLostPacket<I>>)>,
+    /// The numbers of the packets of `spurious`, collected only when the ACK
+    /// takes marked packets declared lost out of the send journals.
+    lost_here: BTreeSet<PacketNumber>,
     /// The marking of each packet the ACK takes out of the send journals
     /// that was sent marked, in the order of the packet numbers.
     marked: &'a [(PacketNumber, EcnMarking)],
@@ -61,14 +65,25 @@ where
         at: I,
         ranges: &[RangeInclusive<PacketNumber>],
         marked: &'a [(PacketNumber, EcnMarking)],
+        late_marked: bool,
     ) -> Self {
         detection.discard_expired(at);
         let mut acked = Vec::new();
         for range in ranges {
             acked.extend(detection.take_acknowledged(range));
         }
+        let lost_here = if late_marked {
+            detection
+                .declared_lost()
+                .map(|packet| packet.number)
+                .filter(|number| ranges.iter().any(|range| range.contains(number)))
+                .collect()
+        } else {
+            BTreeSet::new()
+        };
         Self {
             acked,
+            lost_here,
             spurious: detection.take_spuriously_lost_batches(ranges),
             marked,
         }
@@ -100,6 +115,12 @@ where
     /// The packets that were outstanding at this recovery until the ACK.
     pub(super) fn acked_numbers(&self) -> impl Iterator<Item = PacketNumber> {
         self.acked.iter().map(|packet| packet.number)
+    }
+
+    /// Whether `number` was declared lost at this recovery, whichever link
+    /// path sent it, and is acknowledged now.
+    pub(super) fn lost_here(&self, number: PacketNumber) -> bool {
+        self.lost_here.contains(&number)
     }
 
     pub(super) fn newly_acked(&self) -> bool {
@@ -151,6 +172,7 @@ where
                 newly_ect0,
                 newly_ect1,
                 newly_marked,
+                late_elsewhere: ecn.late_elsewhere(ack.space),
             };
             let context = context(state.bytes_in_flight());
             ecn.on_ack(&ecn_ack, access, ack.largest_sent_at, &context);

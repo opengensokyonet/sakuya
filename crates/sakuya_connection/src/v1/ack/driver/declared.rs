@@ -443,27 +443,23 @@ where
         &mut self,
         packets: &[DeliveredPacket<T, P>],
         at: InstantOf<T>,
-    ) {
+    ) -> Option<LinkPathIdentifierOf<T, P>> {
         if packets.is_empty() {
-            return;
+            return None;
         }
         self.roles(|list_pat![path, sides, mut links]| {
-            let Some((_, active)) = sides.iter().next() else {
-                return;
-            };
-            for (_, list_pat![key, migration]) in links.iter_mut() {
-                if !active.is_active(key) {
-                    continue;
-                }
-                // Recovery can move to another link after the packet was sent.
-                let identifier = P::link_path_identifier(&path, key);
-                if packets.iter().any(|record| {
-                    matches!(record.state, SentPacketState::Sent(_))
-                        && record.link_path == identifier
-                }) {
-                    migration.record_new_ack(at);
-                }
+            let (_, active) = sides.iter().next()?;
+            let (_, list_pat![key, migration]) = links
+                .iter_mut()
+                .find(|(_, list_pat![key, _])| active.is_active(key))?;
+            // Recovery can move to another link after the packet was sent.
+            let identifier = P::link_path_identifier(&path, key);
+            if packets.iter().any(|record| {
+                matches!(record.state, SentPacketState::Sent(_)) && record.link_path == identifier
+            }) {
+                migration.record_new_ack(at);
             }
+            Some(identifier)
         })
     }
 

@@ -288,6 +288,18 @@ impl Peer {
         size
     }
 
+    /// Receive a packet of each of `payloads` over `link` before the server
+    /// can send anything.
+    pub fn receive_together(&mut self, link: &TestLinkId, payloads: &[&[u8]]) {
+        for payload in payloads {
+            let number = self.next;
+            self.next += 1;
+            let datagram = self.packet(number, payload);
+            self.deliver(datagram, link);
+        }
+        self.pending();
+    }
+
     pub fn poll(
         &mut self,
     ) -> Poll<sakuya_stream_v1::connection::CloseReason<v1::CloseCauseOf<ServerChoices, Parts>>>

@@ -20,8 +20,29 @@ pub(super) struct AcknowledgedPackets<I, S, P> {
     pub(super) largest_sent: Option<(P, I)>,
     pub(super) largest_sent_at: I,
     pub(super) newly_marked: Vec<(PacketNumber, EcnMarking)>,
+    /// Whether any marked packet was acknowledged after it had been declared
+    /// lost.
+    pub(super) late_marked: bool,
     pub(super) ecn_counts: Option<EcnAckCounts>,
     pub(super) numbers: Option<PacketNumberSpaceState>,
+}
+
+impl<I, S, P: PartialEq> AcknowledgedPackets<I, S, P> {
+    /// The marked packets acknowledged after they had been declared lost that
+    /// were sent over another link path than `link_path`.
+    pub(super) fn late_marked_elsewhere(
+        &self,
+        link_path: &P,
+    ) -> impl Iterator<Item = PacketNumber> {
+        self.acknowledged
+            .iter()
+            .filter(|record| {
+                matches!(record.state, SentPacketState::Lost { .. })
+                    && record.ecn != EcnMarking::NotEct
+                    && record.link_path != *link_path
+            })
+            .map(|record| record.number)
+    }
 }
 
 impl<I: Copy, S, P: Clone> AcknowledgedPackets<I, S, P> {
@@ -69,6 +90,9 @@ impl<I: Copy, S, P: Clone> AcknowledgedPackets<I, S, P> {
             .map(|record| (record.number, record.ecn))
             .collect();
         newly_marked.sort_unstable_by_key(|(number, _)| *number);
+        let late_marked = acknowledged.iter().any(|record| {
+            matches!(record.state, SentPacketState::Lost { .. }) && record.ecn != EcnMarking::NotEct
+        });
         let smallest = ranges.last().map_or(largest, |range| *range.start());
         let mut ecn_counts = None;
         let numbers = numbers.map(|numbers| {
@@ -86,6 +110,7 @@ impl<I: Copy, S, P: Clone> AcknowledgedPackets<I, S, P> {
             largest_sent,
             largest_sent_at,
             newly_marked,
+            late_marked,
             ecn_counts,
             numbers,
         }

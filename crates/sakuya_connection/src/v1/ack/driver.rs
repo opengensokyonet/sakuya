@@ -58,7 +58,9 @@ use super::{
     error::AckWithOldKeysSnafu,
     packets::AcknowledgedPackets,
     peer_ack_delay_exponent,
-    recovery_driver::{AckRecoveryPhases, RecoveryFacts, SettledRecovery, settle_recovery},
+    recovery_driver::{
+        AckRecoveryPhases, EcnCountsTaken, RecoveryFacts, SettledRecovery, settle_recovery,
+    },
     reported_counts,
 };
 
@@ -177,12 +179,12 @@ where
     ) -> Option<R>;
     fn recoveries(&mut self, visit: impl for<'a> FnMut(Self::Recovery<'a>));
     /// Record new acknowledgments on the active sending link paths of this
-    /// logical path.
+    /// logical path, and return the active one.
     fn record_new_acks_on_active_link(
         &mut self,
         packets: &[DeliveredPacket<T, P>],
         at: InstantOf<T>,
-    );
+    ) -> Option<LinkPathIdentifierOf<T, P>>;
     fn report_delivered(
         &mut self,
         packets: Vec<DeliveredPacket<T, P>>,
@@ -300,8 +302,10 @@ where
             (packets, backoff_resets)
         },
     );
+    let active = needs.record_new_acks_on_active_link(&packets.acknowledged, at);
     let facts = RecoveryFacts {
         packet,
+        active,
         ack: AckCongestionFacts {
             space,
             largest: frame.largest_acknowledged().get(),
@@ -317,21 +321,27 @@ where
         backoff_resets,
     };
     let mut deferred = Vec::new();
-    let mut ecn_attributed = false;
-    needs.record_new_acks_on_active_link(&packets.acknowledged, at);
+    let mut ecn_taken = EcnCountsTaken::default();
     needs.recoveries(|mut recovery| {
         if let Some(SettledRecovery { deferred: loss }) =
-            settle_recovery::<T, P, _, S, Ls>(&mut recovery, &facts, &mut ecn_attributed)
+            settle_recovery::<T, P, _, S, Ls>(&mut recovery, &facts, &mut ecn_taken)
         {
             deferred.extend(loss);
         }
     });
-    if ecn_attributed && let Some(counts) = frame.ecn_counts() {
+    if (ecn_taken.validated || ecn_taken.before_active)
+        && let Some(counts) = frame.ecn_counts()
+    {
         needs.with_records(|::nitori_driver::nitori_hetero::list_pat![_, numbers]| {
             if let Some(numbers) = numbers.0.get_mut(space) {
                 let _increase = numbers.on_ecn_counts(reported_counts(counts));
             }
         });
+        if ecn_taken.late_elsewhere {
+            needs.recoveries(|mut recovery| {
+                recovery.with_settle(|settle| settle.ecn.on_counts_taken(space));
+            });
+        }
     }
     if let Some(window) = needs.stream_congestion_window() {
         needs.update_congestion_window(window);

@@ -127,8 +127,23 @@ pub fn settle_lost_pmtu<T: Choices, P: LogicalPathKeys>(
         .on_packets(acked.into_iter(), lost.into_iter(), at)
 }
 
+/// Which link path the ECN counts of an ACK frame are for.
+#[derive(Debug, Clone, Copy, Default)]
+pub(super) struct EcnCountsTaken {
+    /// A link path with marked packets outstanding validated them.
+    pub(super) validated: bool,
+    /// The active link path has not started to mark: what they increased by
+    /// is of link paths before it, and is not to count against it later.
+    pub(super) before_active: bool,
+    /// A link path keeps count of late marked packets of others, which ends
+    /// once the counts are the base of later ones.
+    pub(super) late_elsewhere: bool,
+}
+
 pub(super) struct RecoveryFacts<'a, I, P, S> {
     pub(super) packet: &'a DispatchFacts<I, P>,
+    /// The active link path, if its logical path sends application data.
+    pub(super) active: Option<P>,
     pub(super) ack: AckCongestionFacts<I>,
     pub(super) packets: &'a AcknowledgedPackets<I, S, P>,
     pub(super) ranges: &'a [RangeInclusive<PacketNumber>],
@@ -155,7 +170,7 @@ type SettledOf<T, P> = SettledRecovery<InstantOf<T>, LinkPathIdentifierOf<T, P>>
 pub(super) fn settle_recovery<T, P, C, S, Ls>(
     needs: &mut impl AckRecoveryPhases<T, P>,
     facts: &FactsOf<'_, T, P, C>,
-    ecn_attributed: &mut bool,
+    ecn_taken: &mut EcnCountsTaken,
 ) -> Option<SettledOf<T, P>>
 where
     T: Choices,
@@ -180,6 +195,7 @@ where
             at,
             facts.ranges,
             &facts.packets.newly_marked,
+            facts.packets.late_marked,
         ))
     })?;
     let (identifier, loss_facts) = needs.with_sample(
@@ -251,11 +267,23 @@ where
                 .0
                 .get_mut(space)
                 .expect("the ACK's recovery space is still live");
+            if facts.packets.late_marked {
+                // not those this recovery sent before it moved here
+                let elsewhere = facts
+                    .packets
+                    .late_marked_elsewhere(&identifier)
+                    .filter(|number| !settled.lost_here(*number));
+                ecn.on_late_elsewhere(space, elsewhere.count() as u64);
+            }
             let ecn_counts = facts
                 .packets
                 .ecn_counts
-                .filter(|_| !*ecn_attributed && ecn.marks_for(space));
-            *ecn_attributed |= ecn_counts.is_some();
+                .filter(|_| !ecn_taken.validated && ecn.marks_for(space));
+            ecn_taken.validated |= ecn_counts.is_some();
+            ecn_taken.before_active |= facts.packets.ecn_counts.is_some()
+                && !ecn.started_marking()
+                && facts.active.as_ref() == Some(&identifier);
+            ecn_taken.late_elsewhere |= ecn.late_elsewhere(space) > 0;
             let newly_marked = settled.newly_marked();
             // The permits left are those given before this ACK: what it shows
             // below can give one again.

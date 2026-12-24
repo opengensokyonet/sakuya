@@ -20,11 +20,11 @@ use sakuya_wire_v1::{
 
 use super::{
     admission::{path_challenge, ping},
-    connection::{ObservedLinkPathRole, Peer, ServerPath, recovery_at},
+    connection::{ObservedLinkPathRole, Peer, Sent, ServerPath, recovery_at},
 };
 use crate::{
     common::{self, SendOutcome, TestLinkId, advance_to, ms},
-    fixtures::link,
+    fixtures::{link, link_to},
 };
 
 fn response_marking(peer: &mut Peer, link: &TestLinkId) -> EcnMarking {
@@ -110,6 +110,10 @@ fn acknowledge_range(
     ect0: u8,
     ce: u8,
 ) {
+    peer.receive(link, &ack_payload(range, ect0, ce));
+}
+
+fn ack_payload(range: RangeInclusive<PacketNumber>, ect0: u8, ce: u8) -> Vec<u8> {
     let ack = AckFrame::from_packet_ranges(
         [range],
         VarIntField::shortest(VarInt::ZERO),
@@ -122,13 +126,16 @@ fn acknowledge_range(
     .unwrap();
     let mut payload = Vec::new();
     write_ack_frame(&mut payload, ack);
-    peer.receive(link, &payload);
+    payload
 }
 
 /// What the server sent over the link it is connected by: the largest packet
 /// number, and how many packets were marked.
 fn sent_marked(peer: &mut Peer) -> (PacketNumber, u8) {
-    let sent = peer.sent();
+    marked_among(&peer.sent())
+}
+
+fn marked_among(sent: &[Sent]) -> (PacketNumber, u8) {
     let largest = sent.iter().map(|packet| packet.number).max();
     let marked = sent
         .iter()
@@ -324,6 +331,157 @@ fn once_the_marked_packets_of_the_old_link_path_are_acknowledged_the_new_active_
     // Give the active link enough received bytes for another response.
     advance_to(common::now() + ms(2));
     assert_eq!(response_marking(&mut peer, &new), EcnMarking::Ect0);
+}
+
+/// When the ACK frame arrives that acknowledges a marked packet declared lost,
+/// of the link path before a switch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LateAck {
+    /// Before the new link path marked its first, with others newly
+    /// acknowledged.
+    BeforeMarking,
+    /// Then, with nothing newly acknowledged.
+    Alone,
+    /// With the first marked packets of the new link path.
+    WithNewMarks,
+}
+
+/// The congestion window of the link path switched to, after a marked packet of
+/// the one before it was declared lost, then acknowledged by the frame `late`
+/// says with `ce` packets reported CE.
+fn window_after_a_late_mark_of_the_link_path_before(late: LateAck, ce: u8) -> usize {
+    window_after_marks(late, ce, 0)
+}
+
+/// The same, with `own` packets of the new link path reported CE too.
+fn window_after_marks(late: LateAck, ce: u8, own: u8) -> usize {
+    let mut peer = Peer::connected();
+    let original = peer.original.clone();
+    let new = link();
+    let marked = switch_while_marked(&mut peer, &original, &new);
+    let mut largest = marked;
+    for _ in 0..5 {
+        advance_to(common::now() + ms(2));
+        peer.receive(&new, &path_challenge());
+        let sent = peer.sent();
+        assert!(
+            sent.iter()
+                .all(|packet| packet.marking == EcnMarking::NotEct)
+        );
+        largest = sent
+            .iter()
+            .map(|packet| packet.number)
+            .max()
+            .unwrap_or(largest);
+    }
+    let before = PacketNumber::new(largest.get() - 1).unwrap();
+    advance_to(common::now() + ms(2));
+    // the first declares it lost, which lets the new link path mark
+    let after = PacketNumber::new(marked.get() + 1).unwrap();
+    let late_ack = ack_payload(marked..=largest, 1 - ce, ce);
+    match late {
+        LateAck::BeforeMarking => {
+            peer.receive_together(&new, &[&ack_payload(before..=before, 0, 0), &late_ack])
+        }
+        LateAck::Alone => {
+            peer.receive_together(&new, &[&ack_payload(after..=largest, 0, 0), &late_ack])
+        }
+        LateAck::WithNewMarks => {
+            peer.receive(&new, &ack_payload(after..=largest, 0, 0));
+        }
+    };
+    assert_eq!(state(&mut peer, &original).1, 0, "it was declared lost");
+    let mut sent = peer.sent();
+
+    advance_to(common::now() + ms(2));
+    peer.receive(&new, &path_challenge());
+    sent.extend(peer.sent());
+    let (last, count) = marked_among(&sent);
+    assert!(count > 0, "the new link path marks");
+    advance_to(common::now() + ms(2));
+    acknowledge_range(
+        &mut peer,
+        &new,
+        marked..=last,
+        1 - ce + count - own,
+        ce + own,
+    );
+    assert_eq!(state(&mut peer, &new), (EcnValidationOutcome::Capable, 0));
+    common::events::last_recovery_metrics(Role::Server)
+        .expect("the server recorded its recovery metrics")
+        .congestion_window
+}
+
+#[test]
+fn a_late_ce_mark_of_the_link_path_before_is_no_congestion_event_of_the_new_one() {
+    for late in [
+        LateAck::BeforeMarking,
+        LateAck::Alone,
+        LateAck::WithNewMarks,
+    ] {
+        assert_eq!(
+            window_after_a_late_mark_of_the_link_path_before(late, 1),
+            window_after_a_late_mark_of_the_link_path_before(late, 0),
+            "{late:?}"
+        );
+    }
+}
+
+/// The congestion window after a marked packet sent before the recovery layer
+/// moved to another port was declared lost there, then acknowledged with `ce`
+/// packets reported CE.
+fn window_after_a_late_mark_from_the_port_before(ce: u8) -> usize {
+    let [original, new] = [4433, 4434].map(|port| link_to(([192, 0, 2, 1], port).into()));
+    let mut peer = Peer::connected_from(original.clone());
+    peer.sent();
+    common::set_recovery_kept(true);
+    let marked = send_marked_response(&mut peer, &original);
+    advance_to(common::now() + ms(2));
+    peer.receive(&new, &ping());
+    assert_eq!(peer.role(&new), Some(ObservedLinkPathRole::Active));
+    assert!(peer.recovery(&new), "the layer moved");
+    let respond = |peer: &mut Peer, times| {
+        let mut sent = peer.sent();
+        for _ in 0..times {
+            advance_to(common::now() + ms(2));
+            peer.receive(&new, &path_challenge());
+            sent.extend(peer.sent());
+        }
+        marked_among(&sent)
+    };
+    let (largest, moved) = respond(&mut peer, 5);
+    assert!(moved > 0, "the layer goes on marking");
+    let after = PacketNumber::new(marked.get() + 1).unwrap();
+    advance_to(common::now() + ms(2));
+    acknowledge_range(&mut peer, &new, after..=largest, moved, 0);
+    assert_eq!(state(&mut peer, &new).0, EcnValidationOutcome::Capable);
+
+    let (last, later) = respond(&mut peer, 1);
+    assert!(later > 0);
+    advance_to(common::now() + ms(2));
+    let total = 1 + moved + later;
+    acknowledge_range(&mut peer, &new, marked..=last, total - ce, ce);
+    assert_eq!(state(&mut peer, &new), (EcnValidationOutcome::Capable, 0));
+    common::events::last_recovery_metrics(Role::Server)
+        .expect("the server recorded its recovery metrics")
+        .congestion_window
+}
+
+#[test]
+fn a_late_ce_mark_from_before_the_recovery_layer_moved_is_a_congestion_event_of_it() {
+    assert!(
+        window_after_a_late_mark_from_the_port_before(1)
+            < window_after_a_late_mark_from_the_port_before(0)
+    );
+}
+
+// One mark is that of the late packet; the other can only be of its own.
+#[test]
+fn a_ce_mark_beyond_those_of_the_link_path_before_is_a_congestion_event_of_the_new_one() {
+    assert!(
+        window_after_marks(LateAck::WithNewMarks, 1, 1)
+            < window_after_marks(LateAck::WithNewMarks, 1, 0)
+    );
 }
 
 fn ecn_acknowledged(ect0: u8, ce: u8) -> (EcnValidationOutcome, usize) {

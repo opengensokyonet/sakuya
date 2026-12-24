@@ -41,8 +41,12 @@
 //!   the one marking for it. The counts of any other frame are not looked at
 //!   (RFC 9002 Appendix A.7; RFC 9000 §13.4.2.1, MUST NOT fail), and neither
 //!   are those of a frame that no link path has marked packets outstanding
-//!   for; they do not become the base later counts are compared with, so a
-//!   later frame shows what they had. The validation fails when the frame
+//!   for. Counts not looked at do not become the base later counts are
+//!   compared with, so a later frame shows what they had. After a switch to
+//!   a link path with a layer of its own that has not started to mark, those
+//!   of a frame that no link path has marked packets outstanding for do:
+//!   the link paths before it sent what they count (RFC 9000 §9.4). The
+//!   validation fails when the frame
 //!   newly acknowledges a marked packet of the link path and has no ECN counts,
 //!   when the increase of the ECT(0) or ECT(1) count with the CE count is
 //!   less than the newly acknowledged packets sent with that codepoint, or
@@ -66,7 +70,16 @@
 //!   acknowledged packet (RFC 9002 §7.1, Appendix B.7), unless its
 //!   validation failed. When that time is not known, as the link has
 //!   not reported the send or its result is unknown, the time the frame
-//!   arrived stands for it.
+//!   arrived stands for it. Marked packets of other link paths that are
+//!   acknowledged after they were declared lost can be what the count
+//!   increased by, and what is sent on one path is not to affect the
+//!   congestion control of another (RFC 9000 §9.4): the increase counts only
+//!   as far as it exceeds them. Those the layer itself declared lost before
+//!   it moved to another port are its own, if congestion control heard of
+//!   their loss. Packets of a link path that has
+//!   ended, and those the link has not reported sent yet, are not known here
+//!   any more or yet: a CE mark they met still counts for the link path that
+//!   marks.
 
 use core::time::Duration;
 
@@ -102,8 +115,9 @@ pub struct LinkPathEcnState<I> {
     outcome: EcnValidationOutcome,
     hold: bool,
     test: EcnTest<I>,
-    outstanding: MarkedOutstanding,
+    outstanding: MarkedPackets,
     accepted_after_ack: AcceptedAfterAck,
+    late_elsewhere: MarkedPackets,
 }
 
 /// The test of the current validation.
@@ -124,15 +138,15 @@ enum EcnTest<I> {
     },
 }
 
-/// The marked packets outstanding in each packet number space.
+/// How many marked packets there are in each packet number space.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-struct MarkedOutstanding {
+struct MarkedPackets {
     initial: u64,
     handshake: u64,
     application_data: u64,
 }
 
-impl MarkedOutstanding {
+impl MarkedPackets {
     fn of(&mut self, space: PacketNumberSpaceKind) -> &mut u64 {
         match space {
             PacketNumberSpaceKind::Initial => &mut self.initial,
@@ -189,8 +203,9 @@ impl<I> Default for LinkPathEcnState<I> {
             outcome: EcnValidationOutcome::Unvalidated,
             hold: false,
             test: EcnTest::NotStarted,
-            outstanding: MarkedOutstanding::default(),
+            outstanding: MarkedPackets::default(),
             accepted_after_ack: AcceptedAfterAck::default(),
+            late_elsewhere: MarkedPackets::default(),
         }
     }
 }
@@ -265,6 +280,9 @@ pub(crate) struct EcnAck {
     pub(crate) newly_ect1: u64,
     /// All the marked packets of the link path the frame newly acknowledges.
     pub(crate) newly_marked: u64,
+    /// The [marked packets of other link paths](LinkPathEcnState::late_elsewhere)
+    /// the increase of the CE count can be of.
+    pub(crate) late_elsewhere: u64,
 }
 
 impl<I: Copy> LinkPathEcnState<I> {
@@ -296,6 +314,12 @@ impl<I: Copy> LinkPathEcnState<I> {
     /// space are its.
     pub fn marks_for(&self, space: PacketNumberSpaceKind) -> bool {
         self.outstanding.get(space) > 0
+    }
+
+    /// Whether the test of the current validation started: before, the link
+    /// path sent no marked packet.
+    pub(crate) fn started_marking(&self) -> bool {
+        matches!(self.test, EcnTest::Started { .. })
     }
 
     /// The marking of a datagram that starts at `now`, on a link path whose
@@ -395,6 +419,26 @@ impl<I: Copy> LinkPathEcnState<I> {
         self.accepted_after_ack.get(space)
     }
 
+    /// An ACK frame of `space` acknowledged `packets` marked packets of other
+    /// link paths that had been declared lost.
+    pub(crate) fn on_late_elsewhere(&mut self, space: PacketNumberSpaceKind, packets: u64) {
+        let late = self.late_elsewhere.of(space);
+        *late = late.saturating_add(packets);
+    }
+
+    /// The marked packets of `space` of other link paths that were
+    /// acknowledged after they had been declared lost, since the base of the
+    /// counts last changed.
+    pub(crate) fn late_elsewhere(&self, space: PacketNumberSpaceKind) -> u64 {
+        self.late_elsewhere.get(space)
+    }
+
+    /// The counts of an ACK frame of `space` are the base of later ones: what
+    /// other link paths added is in it.
+    pub(crate) fn on_counts_taken(&mut self, space: PacketNumberSpaceKind) {
+        *self.late_elsewhere.of(space) = 0;
+    }
+
     /// Validate `ack`, an ACK frame of a space this link path marks for, as
     /// the [module documentation](self) says; an increase of the CE count
     /// is then a congestion event of `controller`, with the time that stands
@@ -433,8 +477,9 @@ impl<I: Copy> LinkPathEcnState<I> {
         if newly > 0 {
             self.outcome = EcnValidationOutcome::Capable;
         }
-        if increase.ce > 0 {
-            controller.on_ce(increase.ce, largest_sent_at, context);
+        let ce = increase.ce.saturating_sub(ack.late_elsewhere);
+        if ce > 0 {
+            controller.on_ce(ce, largest_sent_at, context);
         }
     }
 

@@ -184,8 +184,8 @@ impl<X> PacketNumberSpaces<X> {
 /// packet sent before it (RFC 9002 §6.1). The smallest acknowledged packet
 /// number bounds the losses that may be ignored for congestion because the
 /// peer may not have had the keys yet (RFC 9002 §7.4). The ECN counts of
-/// packets sent are compared with those the peer reports, and the counts of
-/// the last ACK frame processed are the base its next one is compared with
+/// packets sent are compared with those the peer reports, and the counts last
+/// taken from an ACK frame are the base the next ones are compared with
 /// (RFC 9000 §13.4.2.1).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct PacketNumberSpaceState {
@@ -257,16 +257,17 @@ impl PacketNumberSpaceState {
         self.ect1_sent
     }
 
-    /// The ECN counts the peer reported in the last ACK frame processed
+    /// The largest ECN counts taken from the peer's ACK frames
     /// ([`on_ecn_counts`](Self::on_ecn_counts)); zero before the first.
     pub const fn ecn_counts_reported(&self) -> ReceivedEcnCounts {
         self.ecn_reported
     }
 
-    /// An ACK frame that increases the largest acknowledged packet number
-    /// reports the ECN counts `counts`: the increase over the counts of
-    /// the last such frame is returned, and `counts` are the base the next
-    /// one is compared with (RFC 9000 §13.4.2.1).
+    /// Take the ECN counts `counts` of an ACK frame that increases the
+    /// largest acknowledged packet number: the increase over those taken
+    /// before is returned, and `counts` are the base the next ones are
+    /// compared with (RFC 9000 §13.4.2.1). A frame whose counts are not
+    /// taken leaves its increase to the next one.
     ///
     /// Counts only grow, so a count below its base increases by zero and
     /// leaves the base as it was: the next frame's increase does not count

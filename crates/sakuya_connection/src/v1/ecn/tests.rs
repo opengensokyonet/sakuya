@@ -145,6 +145,7 @@ fn ack(increase: Option<ReceivedEcnCounts>, ect0: u64) -> EcnAck {
         newly_ect0: ect0,
         newly_ect1: 0,
         newly_marked: ect0,
+        late_elsewhere: 0,
     }
 }
 
@@ -292,6 +293,7 @@ fn an_increase_short_of_the_newly_acknowledged_marked_packets_fails_it() {
         newly_ect0: 0,
         newly_ect1: 3,
         newly_marked: 3,
+        late_elsewhere: 0,
     };
     let _ = receive(&mut state, &frame);
     assert_eq!(state.outcome(), EcnValidationOutcome::Failed);
@@ -318,6 +320,7 @@ fn a_count_beyond_the_packets_sent_fails_it() {
         newly_ect0: 2,
         newly_ect1: 0,
         newly_marked: 2,
+        late_elsewhere: 0,
     };
     let _ = receive(&mut state, &frame);
     assert_eq!(state.outcome(), EcnValidationOutcome::Failed);
@@ -419,6 +422,7 @@ fn a_ce_count_beyond_the_marked_packets_sent_fails_it() {
         newly_ect0: 1,
         newly_ect1: 0,
         newly_marked: 1,
+        late_elsewhere: 0,
     };
     assert!(receive(&mut state, &ack).is_empty(), "no congestion event");
     assert_eq!(state.outcome(), EcnValidationOutcome::Failed);
@@ -449,6 +453,7 @@ fn a_decreased_ecn_count_fails_validation_when_largest_acknowledged_increases() 
                 newly_ect0: 2,
                 newly_ect1: 1,
                 newly_marked: 3,
+                late_elsewhere: 0,
             },
         );
         assert_eq!(events, [(1, ms(12))]);
@@ -467,6 +472,7 @@ fn a_decreased_ecn_count_fails_validation_when_largest_acknowledged_increases() 
                 newly_ect0: 0,
                 newly_ect1: 0,
                 newly_marked: 0,
+                late_elsewhere: 0,
             },
         );
         assert!(events.is_empty());
@@ -500,6 +506,7 @@ fn a_decreased_ecn_count_fails_validation_when_largest_acknowledged_increases() 
                 newly_ect0: 0,
                 newly_ect1: 0,
                 newly_marked: 0,
+                late_elsewhere: 0,
             },
         );
         assert!(events.is_empty(), "{label}: no congestion event on failure");
