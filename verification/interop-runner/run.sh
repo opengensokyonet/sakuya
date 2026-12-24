@@ -16,7 +16,8 @@
 #   RUNNER_REPO   where to clone it from (default the runner on GitHub)
 #   SAKUYA_IMAGE  the tag of sakuya's endpoint image, built from Dockerfile
 #                 in this directory (default sakuya-interop:runner)
-#   TESTS         comma-separated test cases (default the ones below)
+#   TESTS         comma-separated test cases (default the ones below; for
+#                 nginx, without those it is known to fail)
 #   OUT           output directory (default ./runner-out). Each run of a
 #                 server and a client writes
 #                 results/<server>_<client>_results.json, the runner's
@@ -49,7 +50,6 @@ fi
 runner_dir=${RUNNER_DIR:-./quic-interop-runner}
 runner_repo=${RUNNER_REPO:-https://github.com/quic-interop/quic-interop-runner.git}
 sakuya_image=${SAKUYA_IMAGE:-sakuya-interop:runner}
-tests=${TESTS:-$DEFAULT_TESTS}
 python=${PYTHON:-python3}
 
 checkout() {
@@ -70,6 +70,16 @@ if [ "$1" = checkout ]; then
   exit 0
 fi
 peer=$1
+tests=${TESTS:-}
+if [ -z "$tests" ]; then
+  tests=$DEFAULT_TESTS
+  # nginx fails these for what it does; README.md tells why.
+  if [ "$peer" = nginx ]; then
+    for test in handshakeloss handshakecorruption rebind-port rebind-addr; do
+      tests=${tests/,$test/}
+    done
+  fi
+fi
 
 checkout
 runner_dir=$(cd "$runner_dir" && pwd)

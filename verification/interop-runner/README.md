@@ -43,19 +43,18 @@ The workflow's default peers are the implementations of the runner's
 `implementations_quic.json` that ran `handshake` and `transfer` against
 sakuya in both roles on a developer machine (2026-11-18): quic-go, quinn,
 quiche, ngtcp2, picoquic, lsquic, mvfst, neqo, msquic, s2n-quic, aioquic,
-kwik, xquic, go-x-net, rama, and haproxy, which is only a server. sakuya
-also runs against itself. Their images are the tags the file names, which
-are not pinned; the summary lists the digests each run used.
+kwik, xquic, go-x-net, rama, and haproxy, which is only a server. nginx,
+also only a server, joined them on 2026-12-24. sakuya also runs against
+itself. Their images are the tags the file names, which are not pinned; the
+summary lists the digests each run used.
 
-Left out of the defaults:
+nginx's image, from 2025-11, closes the connection with INTERNAL_ERROR on an
+ACK frame with ECN counts (type 0x03; nginx logs "quic missing frame
+handler"). sakuya writes no counts until a packet arrives marked, and nginx
+marks none.
 
-- nginx (only a server): its image, from 2025-11, closes the connection
-  with INTERNAL_ERROR on an ACK frame with ECN counts (type 0x03; nginx
-  logs "quic missing frame handler"). sakuya writes no counts until a packet
-  arrives marked, and nginx marks none, so both test cases pass
-  (2026-12-24); the workflow does not run it yet.
-- chrome (only a client): it speaks HTTP/3 only and ends `handshake` and
-  `transfer` as unsupported.
+chrome (only a client) is left out of the defaults: it speaks HTTP/3 only and
+ends `handshake` and `transfer` as unsupported.
 
 In that check, with mvfst as the server and sakuya as the client,
 `transfer` failed in all four runs, with mvfst resetting the stream of the
@@ -69,10 +68,24 @@ The test cases are those `run.sh` names: `handshake`, `transfer`,
 `keyupdate`, `amplificationlimit`, `blackhole`, `handshakeloss`, `transferloss`,
 `handshakecorruption`, `transfercorruption`, `ecn`, `ipv6`, `rebind-port`,
 `rebind-addr` and `connectionmigration`. A manual run can choose other
-peers and test cases.
+peers and test cases. Against nginx `run.sh` leaves out
+`handshakeloss`, `handshakecorruption`, `rebind-port` and `rebind-addr`
+unless `TESTS` names them, and their cells in the matrix are empty. They fail
+for what nginx does (runs on a developer machine, 2026-12-24):
 
-Some of them fail for what the peer does, as the packet captures of the
-workflow's runs of 2026-12-20 and 2026-12-21 show:
+- `handshakeloss` failed in two of seven runs and `handshakecorruption` in
+  three of four, for one handshake each time. The network took the ServerHello
+  each of the three or four times nginx sent it; by then nginx's congestion
+  window was down to two packets and it had more than that in flight, so it
+  sent only PING frames on its probe timeouts and never the ServerHello again.
+  quic-go, ngtcp2 and quinn passed `handshakecorruption` in nine runs.
+- `rebind-port` and `rebind-addr` fail with quic-go, ngtcp2 and quinn as the
+  client too. In `rebind-port` with sakuya, nginx has no connection ID of the
+  client left for the second new path: it takes two and does not retire the
+  one of the path before.
+
+With the other peers, some test cases fail for what the peer does, as the
+packet captures of the workflow's runs of 2026-12-20 and 2026-12-21 show:
 
 - `connectionmigration` with sakuya as the server fails against clients that
   do not move to the server's preferred address: go-x-net, kwik, msquic,
@@ -181,7 +194,7 @@ The jobs run on `ubuntu-24.04`, as the runner's own workflow does:
 - The peers run in parallel jobs, at most eight at once (`max-parallel`),
   so that the other workflows keep some of the 20 jobs a public repository
   on the Free plan can run at once; with sakuya against itself there are
-  17 jobs, in three rounds. On a developer machine the twelve test cases
+  18 jobs, in three rounds. On a developer machine the twelve test cases
   took about 5 minutes for one server and client (sakuya and quic-go, either
   way round), and `handshake` and `transfer` in both roles about 80 seconds
   for each peer. Hosted runners are slower and each job first installs

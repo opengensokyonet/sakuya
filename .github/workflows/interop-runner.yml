@@ -8,7 +8,7 @@ on:
       peers:
         description: Comma-separated implementations of the runner to run sakuya against
         type: string
-        default: quic-go,quinn,quiche,ngtcp2,picoquic,lsquic,mvfst,neqo,msquic,s2n-quic,aioquic,kwik,xquic,go-x-net,rama,haproxy
+        default: quic-go,quinn,quiche,ngtcp2,picoquic,lsquic,mvfst,neqo,msquic,s2n-quic,aioquic,kwik,xquic,go-x-net,rama,haproxy,nginx
       tests:
         description: Comma-separated test cases (empty for the ones run.sh names)
         type: string
@@ -24,7 +24,7 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  PEERS: ${{ inputs.peers || 'quic-go,quinn,quiche,ngtcp2,picoquic,lsquic,mvfst,neqo,msquic,s2n-quic,aioquic,kwik,xquic,go-x-net,rama,haproxy' }}
+  PEERS: ${{ inputs.peers || 'quic-go,quinn,quiche,ngtcp2,picoquic,lsquic,mvfst,neqo,msquic,s2n-quic,aioquic,kwik,xquic,go-x-net,rama,haproxy,nginx' }}
   TESTS: ${{ inputs.tests }}
   SAKUYA_IMAGE: sakuya-interop:runner
 
