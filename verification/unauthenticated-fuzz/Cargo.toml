@@ -18,24 +18,69 @@ cargo-fuzz = true
 bytes = "1.12.1"
 libfuzzer-sys = "0.4.13"
 kasen_handshake = { git = "https://github.com/opengensokyonet/kasen", rev = "05a4694c1cc1357a02c617923d06b37fa157e9f7", features = ["std"] }
+nitori_bytes = { git = "https://github.com/opengensokyonet/nitori", rev = "6b0a75240b2ce57d556c470d67d117de4a33fd9b" }
 nitori_call = { git = "https://github.com/opengensokyonet/nitori", rev = "6b0a75240b2ce57d556c470d67d117de4a33fd9b", features = ["std"] }
-nitori_crypto_aws_lc = { git = "https://github.com/opengensokyonet/nitori", rev = "6b0a75240b2ce57d556c470d67d117de4a33fd9b" }
+nitori_crypto = { git = "https://github.com/opengensokyonet/nitori", rev = "6b0a75240b2ce57d556c470d67d117de4a33fd9b" }
+nitori_crypto_aws_lc = { git = "https://github.com/opengensokyonet/nitori", rev = "6b0a75240b2ce57d556c470d67d117de4a33fd9b", features = ["fixed-x25519"] }
 nitori_driver = { git = "https://github.com/opengensokyonet/nitori", rev = "6b0a75240b2ce57d556c470d67d117de4a33fd9b" }
+nitori_driver_timer = { git = "https://github.com/opengensokyonet/nitori", rev = "6b0a75240b2ce57d556c470d67d117de4a33fd9b" }
 nitori_hetero = { git = "https://github.com/opengensokyonet/nitori", rev = "6b0a75240b2ce57d556c470d67d117de4a33fd9b" }
-sakuya_connection = { path = "../../crates/sakuya_connection" }
+nitori_io = { git = "https://github.com/opengensokyonet/nitori", rev = "6b0a75240b2ce57d556c470d67d117de4a33fd9b" }
+nitori_sync = { git = "https://github.com/opengensokyonet/nitori", rev = "6b0a75240b2ce57d556c470d67d117de4a33fd9b" }
+sakuya_connection = { path = "../../crates/sakuya_connection", features = ["test-util"] }
+sakuya_connection_datagram = { path = "../../crates/sakuya_connection_datagram" }
+sakuya_connection_defaults = { path = "../../crates/sakuya_connection_defaults", features = ["multipath", "datagram", "reset_stream_at"] }
 sakuya_connection_handshake = { path = "../../crates/sakuya_connection_handshake" }
+sakuya_connection_multipath = { path = "../../crates/sakuya_connection_multipath" }
+sakuya_connection_reset_stream_at = { path = "../../crates/sakuya_connection_reset_stream_at" }
 sakuya_datagram_routing_v1 = { path = "../../crates/sakuya_datagram_routing_v1" }
 sakuya_endpoint_v1 = { path = "../../crates/sakuya_endpoint_v1" }
 sakuya_link = { path = "../../crates/sakuya_link" }
+sakuya_packet_protection_multipath = { path = "../../crates/sakuya_packet_protection_multipath" }
 sakuya_packet_protection_v1 = { path = "../../crates/sakuya_packet_protection_v1" }
 sakuya_packet_protection_v2 = { path = "../../crates/sakuya_packet_protection_v2" }
 sakuya_recovery_v1 = { path = "../../crates/sakuya_recovery_v1" }
+sakuya_stream_reset_stream_at = { path = "../../crates/sakuya_stream_reset_stream_at" }
+sakuya_stream_sets = { path = "../../crates/sakuya_stream_sets" }
 sakuya_stream_v1 = { path = "../../crates/sakuya_stream_v1" }
 sakuya_test_support = { path = "../../crates/sakuya_test_support", features = ["native-driver"] }
 sakuya_var_int = { path = "../../crates/sakuya_var_int" }
 sakuya_wire = { path = "../../crates/sakuya_wire" }
+sakuya_wire_datagram = { path = "../../crates/sakuya_wire_datagram" }
+sakuya_wire_multipath = { path = "../../crates/sakuya_wire_multipath" }
+sakuya_wire_reset_stream_at = { path = "../../crates/sakuya_wire_reset_stream_at" }
 sakuya_wire_v1 = { path = "../../crates/sakuya_wire_v1" }
 time = { version = "0.3.55", default-features = false }
+
+[profile.dev.package.sakuya_connection]
+debug = "line-tables-only"
+
+[profile.dev.package.sakuya_connection_multipath]
+debug = "line-tables-only"
+
+[profile.dev.package.sakuya_connection_datagram]
+debug = "line-tables-only"
+
+[profile.dev.package.sakuya_connection_reset_stream_at]
+debug = "line-tables-only"
+
+[profile.dev.package.sakuya_test_support]
+debug = "line-tables-only"
+
+[profile.release.package.sakuya_connection]
+debug = "line-tables-only"
+
+[profile.release.package.sakuya_connection_multipath]
+debug = "line-tables-only"
+
+[profile.release.package.sakuya_connection_datagram]
+debug = "line-tables-only"
+
+[profile.release.package.sakuya_connection_reset_stream_at]
+debug = "line-tables-only"
+
+[profile.release.package.sakuya_test_support]
+debug = "line-tables-only"
 
 [[bin]]
 name = "first_flight"
@@ -47,6 +92,13 @@ bench = false
 [[bin]]
 name = "stateless_check"
 path = "fuzz_targets/stateless_check.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "hostile_peer"
+path = "fuzz_targets/hostile_peer.rs"
 test = false
 doc = false
 bench = false
