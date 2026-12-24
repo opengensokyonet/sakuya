@@ -237,3 +237,4 @@ fn constructs_both_drivers_before_polling() {
 
 mod datagram_handles;
 mod link;
+mod resumption;
