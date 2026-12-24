@@ -24,7 +24,7 @@ use sakuya_wire_v1::frame::write::{DelimitedFrame, InFlightClass};
 use bytes::{Buf, Bytes};
 use sakuya_receive_buffer_paged::PagedReceiveBuffer;
 use sakuya_stream_sets::receive::StreamReceiver;
-use sakuya_stream_sets::send::StreamSender;
+use sakuya_stream_sets::send::{StreamSender, lending::LendOutcome};
 use sakuya_stream_v1::{
     connection::{LayerEnd, LayerEndedError},
     connection_receive_flow::ConnectionReceiveFlowController,
@@ -47,7 +47,7 @@ use sakuya_stream_v1::{
         flow_control::{BudgetedSendAdmission, SharedSendBufferBudget},
         local_reset::LocalResetTarget,
         termination::SendTerminationPolicy,
-        write::{FlushError, WriteError, WriteOutcome, WriteWait},
+        write::{FlushError, WriteError, WriteOutcome, WriteReport, WriteWait},
     },
     send_buffer::offset_map::OffsetMapStreamSendBuffer,
     send_options::{
@@ -94,6 +94,8 @@ use crate::{
     },
     write::{OpenPacket, PacketPosition, PacketWriting, SummaryOf, Supplied},
 };
+
+use super::lending::{LoanEnd, LoanOf};
 
 mod part_waiters;
 use part_waiters::{PartWaiters, SharedWait, keep_part_waiter};
@@ -437,6 +439,17 @@ pub(super) struct SendingEnd<Lc, K, Rs: StreamResets, P> {
     /// Whether the writers were woken for the end of the stream's sending.
     end_told: bool,
     pub(super) budget_wake_pending: bool,
+    /// What the storage lent holds of the send buffer budget, as
+    /// [`loan_budget`] counts it.
+    lent_budget: usize,
+}
+
+/// What `loan` holds of the send buffer budget until it is given back: the
+/// bytes it may bring and the overhead of their piece.
+fn loan_budget(loan: &LoanOf) -> usize {
+    loan.granted()
+        .get()
+        .saturating_add(SharedSendBufferBudget::PIECE_OVERHEAD)
 }
 
 impl<Lc, K, Rs: StreamResets, P> SendingEnd<Lc, K, Rs, P>
@@ -457,18 +470,22 @@ where
             shared_waits: Vec::new(),
             end_told: false,
             budget_wake_pending: false,
+            lent_budget: 0,
         }
     }
 
     /// Reconciles the flow-control policy's charged bytes with what the send
-    /// buffer keeps, its pieces' overhead included, recording whether any
-    /// budget was released.
+    /// buffer keeps, its pieces' overhead included, and what it lent,
+    /// recording whether any budget was released.
     pub(super) fn sync_budget(&mut self) -> bool {
         let buffer = &self.sender.composition().buffer;
         let overhead = buffer
             .retained_pieces()
             .saturating_mul(SharedSendBufferBudget::PIECE_OVERHEAD);
-        let retained = buffer.retained_bytes().saturating_add(overhead);
+        let retained = buffer
+            .retained_bytes()
+            .saturating_add(overhead)
+            .saturating_add(self.lent_budget);
         let flow_control = &mut self.sender.composition_mut().flow_control;
         let released = flow_control.sync_retained_bytes_without_wake(retained) > 0;
         let pending_wake = flow_control.take_pending_wake();
@@ -1519,10 +1536,35 @@ where
         waker: &Waker,
         wakes: &mut WriterWakes,
     ) -> Result<WriteOutcome, WriteError<WriteLimitReasonOf<Rs, P>, Lc>> {
+        let outcome = self.appending(events, |sender| {
+            let outcome = sender.write(input, marker);
+            let report = match &outcome {
+                Ok(WriteOutcome::Written(report)) => Some(*report),
+                _ => None,
+            };
+            (outcome, report)
+        });
+        match &outcome {
+            Ok(WriteOutcome::Wait(_)) => keep_part_waiter(&mut self.writer, waker),
+            // took nothing, and says nothing of a write that waits
+            Ok(WriteOutcome::Written(report)) if report.new_bytes == VarInt::ZERO => {}
+            Ok(WriteOutcome::Written(_)) | Err(_) => self.write_had_result(waker, wakes),
+        }
+        outcome
+    }
+
+    /// Append to the stream with `append`, which gives its result and what it
+    /// appended: the data moves from the application to the transport, given
+    /// through `events`.
+    fn appending<R, E: SharedEvents>(
+        &mut self,
+        events: &E,
+        append: impl FnOnce(&mut SenderOf<Lc, Rs, P>) -> (R, Option<WriteReport>),
+    ) -> R {
         let offset = recorded(events).map(|_| self.sender.written_end());
-        let outcome = self.sender.write(input, marker);
+        let (result, report) = append(&mut self.sender);
         if let Some(offset) = offset
-            && let Ok(WriteOutcome::Written(report)) = &outcome
+            && let Some(report) = report
             && report.new_bytes > VarInt::ZERO
         {
             data_moved(
@@ -1537,16 +1579,67 @@ where
                 },
             );
         }
+        result
+    }
+
+    /// One of the writes that wait with `waker` has a result: the
+    /// registrations made with it end, through `wakes`.
+    fn write_had_result(&mut self, waker: &Waker, wakes: &mut WriterWakes) {
+        wakes.end_shared(self.shared_waits.extract_if(.., |kept| kept.is_of(waker)));
+    }
+
+    /// One try to lend storage for a write of `wanted` bytes, which waits as
+    /// [`write_from`](Self::write_from) does.
+    #[allow(clippy::type_complexity)] // the write's result
+    pub(super) fn lend_from(
+        &mut self,
+        wanted: NonZeroUsize,
+        waker: &Waker,
+        wakes: &mut WriterWakes,
+    ) -> Result<LendOutcome<LoanOf>, WriteError<WriteLimitReasonOf<Rs, P>, Lc>> {
+        let outcome = self.sender.lend(wanted);
         match &outcome {
-            Ok(WriteOutcome::Wait(_)) => keep_part_waiter(&mut self.writer, waker),
-            // took nothing, and says nothing of a write that waits
-            Ok(WriteOutcome::Written(report)) if report.new_bytes == VarInt::ZERO => {}
-            Ok(WriteOutcome::Written(_)) | Err(_) => wakes.end_shared(
-                // one of the writes that wait with it has a result
-                self.shared_waits.extract_if(.., |kept| kept.is_of(waker)),
-            ),
+            Ok(LendOutcome::Wait(_)) => keep_part_waiter(&mut self.writer, waker),
+            Ok(LendOutcome::Lent(loan)) => {
+                self.lent_budget = self.lent_budget.saturating_add(loan_budget(loan));
+                self.write_had_result(waker, wakes);
+            }
+            Err(_) => self.write_had_result(waker, wakes),
         }
         outcome
+    }
+
+    /// Give `loan` back as `end` says; what was appended of it, with
+    /// `marker`, moves from the application to the transport, given through
+    /// `events`. The writers that wait are woken, through `wakes`: some of
+    /// what it held may be free again, and if not, the peer's limit is what
+    /// holds them back from now on.
+    pub(super) fn give_loan_back<E: SharedEvents>(
+        &mut self,
+        events: &E,
+        loan: LoanOf,
+        end: LoanEnd,
+        marker: &MarkerOf<P>,
+        wakes: &mut WriterWakes,
+    ) -> Option<WriteReport> {
+        let held = loan_budget(&loan);
+        self.lent_budget = self.lent_budget.saturating_sub(held);
+        let flow_control = &mut self.sender.composition_mut().flow_control;
+        flow_control.resume_admission(held);
+        let report = self.appending(events, |sender| {
+            let report = match end {
+                LoanEnd::Append => sender.append_loan(loan, marker),
+                LoanEnd::TakeBack => {
+                    sender.take_back_loan(loan);
+                    None
+                }
+            };
+            (report, report)
+        });
+        if !self.writer.is_empty() {
+            self.wake_writers(wakes);
+        }
+        report
     }
 
     /// The write that keeps `waker` waits for `wait`, which the streams of

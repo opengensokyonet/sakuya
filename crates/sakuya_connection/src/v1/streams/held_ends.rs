@@ -12,7 +12,8 @@ use core::{
     task::{Context, Poll, Waker},
 };
 
-use bytes::{Buf, BufMut};
+use bytes::{Buf, BufMut, BytesMut};
+use nitori_io::{LentBuffer, LentOutcome};
 use sakuya_stream_sets::resets::StreamResets;
 use sakuya_stream_v1::{
     connection::LayerEndedError,
@@ -141,6 +142,32 @@ pub trait HeldEnds<Lc, I: HostSendStrategyTypes, X: StreamResets>: StreamSet<Lc,
         parameters: &Self::SendParameters,
         destination: &AnyActiveLinkPath,
     ) -> Poll<Result<WriteReport, WriteError<Self::WriteLimitReason, Lc>>>
+    where
+        StrategyPublisherOf<I>:
+            StrategyPublisherForTicket<StreamIntent<Self::SendParameters>, Ij, Kp>;
+
+    /// Lends storage of the sending part of `id` for at most `wanted` bytes,
+    /// has `fill` put bytes there, and writes them, as
+    /// [`StreamWriteLent::poll_write_lent_with`] does. The set stays borrowed
+    /// while `fill` runs.
+    ///
+    /// # Errors
+    ///
+    /// As [`StreamWriteLent::poll_write_lent_with`].
+    ///
+    /// [`StreamWriteLent::poll_write_lent_with`]: crate::v1::application_handles::stream::lending::StreamWriteLent::poll_write_lent_with
+    #[allow(clippy::too_many_arguments)] // the write's own, and the publisher
+    #[allow(clippy::type_complexity)] // the write's result
+    fn poll_write_lent<Ij, Kp, T, A>(
+        &mut self,
+        publish: &mut StrategyPublisherOf<I>,
+        id: StreamId,
+        cx: &mut Context<'_>,
+        wanted: NonZeroUsize,
+        parameters: &Self::SendParameters,
+        destination: &AnyActiveLinkPath,
+        fill: impl for<'l> FnOnce(&mut LentBuffer<&'l mut BytesMut>) -> Result<T, A>,
+    ) -> Poll<Result<LentOutcome<(), T, A>, WriteError<Self::WriteLimitReason, Lc>>>
     where
         StrategyPublisherOf<I>:
             StrategyPublisherForTicket<StreamIntent<Self::SendParameters>, Ij, Kp>;

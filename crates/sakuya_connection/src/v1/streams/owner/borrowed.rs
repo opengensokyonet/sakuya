@@ -7,7 +7,8 @@ use core::{
     task::{Context, Poll},
 };
 
-use bytes::{Buf, BufMut};
+use bytes::{Buf, BufMut, BytesMut};
+use nitori_io::{LentBuffer, LentOutcome};
 use sakuya_stream_sets::resets::StreamResets;
 use sakuya_stream_v1::{
     receive::{read::ReadError, stop::StopError},
@@ -30,7 +31,7 @@ use crate::{
             capabilities::ConnectionCloseCause,
             stream::{
                 AbortReading, AllAcknowledgedError, ResetStream, StopStream, StreamIdAccess,
-                StreamWrite,
+                StreamWrite, lending::StreamWriteLent,
             },
         },
         send::SendTypes,
@@ -264,6 +265,50 @@ where
             self.streams
                 .poll_all_acknowledged(self.id, &mut registration, cx)
         })
+    }
+}
+
+/// The connection stays borrowed while `fill` runs, as it is by this half:
+/// `fill` cannot use it.
+impl<T, P, F> StreamWriteLent for SelectedWriter<'_, T, P, F>
+where
+    T: Choices,
+    P: ConnectionErrorsOf + StreamSetPositions,
+    SendTypes<T, P>: HostSendStrategyTypes,
+    F: StreamSetFamily<SendParameters = SendParametersOf<T>>
+        + ComponentPublishing<SendTypes<T, P>, StreamIntent<SendParametersOf<T>>>,
+    PublisherOf<T, P>: StrategyPublisherFor<StreamIntent<SendParametersOf<T>>, P::Intent> + 'static,
+    SelectedSetOf<T, P, F>: HeldEnds<
+            CloseCauseOf<T, P>,
+            SendTypes<T, P>,
+            StreamResetsOfParts<P>,
+            SendParameters = SendParametersOf<T>,
+        >,
+{
+    type Buffer<'l> = &'l mut BytesMut;
+
+    fn poll_write_lent_with<R, A, Fill>(
+        &mut self,
+        cx: &mut Context<'_>,
+        wanted: NonZeroUsize,
+        parameters: &SendParametersOf<T>,
+        destination: &AnyActiveLinkPath,
+        fill: Fill,
+    ) -> Poll<
+        Result<LentOutcome<(), R, A>, WriteError<WriteLimitReasonOf<T, P, F>, CloseCauseOf<T, P>>>,
+    >
+    where
+        Fill: for<'l> FnOnce(&mut LentBuffer<&'l mut BytesMut>) -> Result<R, A>,
+    {
+        self.streams.poll_write_lent::<P::Intent, _, _, _>(
+            self.publisher,
+            self.id,
+            cx,
+            wanted,
+            parameters,
+            destination,
+            fill,
+        )
     }
 }
 

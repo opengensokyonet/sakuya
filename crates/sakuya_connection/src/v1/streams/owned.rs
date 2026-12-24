@@ -43,7 +43,7 @@ use core::{
     num::NonZeroUsize,
     task::{Context, Poll, Waker},
 };
-use sakuya_stream_sets::resets::StreamResets;
+use sakuya_stream_sets::{resets::StreamResets, send::lending::LendOutcome};
 use sakuya_wire_v1::frame::write::InFlightClass;
 
 use bytes::{Buf, BufMut, Bytes};
@@ -87,6 +87,7 @@ use super::{
     StreamWaiter, StreamWaiterToken,
     feedback::{self, StreamFeedbackHost},
     held_part_gone,
+    lending::{LoanEnd, LoanOf},
     native_set::peer_reset_support::PeerResetSupport,
     send::{
         DataBlockedSummary, MaxDataSummary, MaxStreamDataSummary, MaxStreamsSummary,
@@ -1065,18 +1066,92 @@ where
         H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K>,
     {
         let marker = SendOptions::new(parameters.clone(), *destination);
+        self.poll_admitted(publish, id, cx, |end, events, waker, wakes| {
+            Ok(
+                match end.write_from(events, input, &marker, waker, wakes)? {
+                    WriteOutcome::Written(report) => Ok(report),
+                    WriteOutcome::Wait(wait) => Err(wait),
+                },
+            )
+        })
+    }
+
+    /// Lends storage for a write of `wanted` bytes into the held part of
+    /// `id`, waiting as a write does.
+    #[allow(clippy::type_complexity)] // the write's result
+    fn poll_lend_through<H>(
+        &mut self,
+        publish: &mut H,
+        id: StreamId,
+        cx: &mut Context<'_>,
+        wanted: NonZeroUsize,
+    ) -> Poll<Result<LoanOf, WriteError<WriteLimitReasonOf<Rs, P>, Lc>>>
+    where
+        H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K>,
+    {
+        self.poll_admitted(publish, id, cx, |end, _, waker, wakes| {
+            Ok(match end.lend_from(wanted, waker, wakes)? {
+                LendOutcome::Lent(loan) => Ok(loan),
+                LendOutcome::Wait(wait) => Err(wait),
+            })
+        })
+    }
+
+    /// Gives `loan` back to the held part of `id`
+    /// ([`SendingEnd::give_loan_back`]); nothing is appended once the layer
+    /// ended.
+    fn give_loan_back_through<H>(
+        &mut self,
+        publish: &mut H,
+        id: StreamId,
+        loan: LoanOf,
+        end: LoanEnd,
+        marker: &MarkerOf<P>,
+    ) -> Option<WriteReport>
+    where
+        H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K>,
+    {
+        self.change_held_sending(id, publish, |part, events, wakes| {
+            part.give_loan_back(events, loan, end, marker, wakes)
+        })
+        .ok()
+        .flatten()
+    }
+
+    /// Has `attempt` make a write into the held part of `id`, with the waker
+    /// to keep if it waits, until it is admitted, fails, or has to wait for
+    /// what is not there.
+    #[allow(clippy::type_complexity)] // the write's result
+    fn poll_admitted<H, R>(
+        &mut self,
+        publish: &mut H,
+        id: StreamId,
+        cx: &mut Context<'_>,
+        mut attempt: impl FnMut(
+            &mut SendingEnd<Lc, K, Rs, P>,
+            &E,
+            &Waker,
+            &mut WriterWakes,
+        ) -> Result<
+            Result<R, WriteWait>,
+            WriteError<WriteLimitReasonOf<Rs, P>, Lc>,
+        >,
+    ) -> Poll<Result<R, WriteError<WriteLimitReasonOf<Rs, P>, Lc>>>
+    where
+        H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K>,
+    {
         loop {
             let outcome = match self.change_held_sending(id, publish, |end, events, wakes| {
-                end.write_from(events, input, &marker, cx.waker(), wakes)
+                attempt(end, events, cx.waker(), wakes)
             }) {
                 Ok(outcome) => outcome,
                 Err(ended) => return Poll::Ready(Err(ended.into())),
             };
             match outcome {
-                Ok(WriteOutcome::Written(report)) => return Poll::Ready(Ok(report)),
+                Ok(Ok(admitted)) => return Poll::Ready(Ok(admitted)),
                 Err(error) => return Poll::Ready(Err(error)),
-                Ok(WriteOutcome::Wait(WriteWait::ConnectionCredit)) => {}
-                Ok(WriteOutcome::Wait(WriteWait::Admission)) => {
+                Ok(Err(WriteWait::ConnectionCredit)) => {}
+                Ok(Err(WriteWait::Admission)) => {
                     // registered before looking again, so that room made in
                     // between wakes it
                     match self.wait_for_shared(id, WriteWait::Admission, cx.waker()) {
@@ -1092,7 +1167,7 @@ where
                     }
                     continue;
                 }
-                Ok(WriteOutcome::Wait(_)) => return Poll::Pending,
+                Ok(Err(_)) => return Poll::Pending,
             }
             // registered before looking again, so that credit given back
             // in between wakes it

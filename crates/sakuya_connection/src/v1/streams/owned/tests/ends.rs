@@ -23,14 +23,14 @@ use crate::v1::application_handles::{
     stream_layer::ApplicationStreams,
 };
 
-struct Lent {
+pub(super) struct Lent {
     set: TestSet,
     watched: Watched,
     end: Option<LayerEnd<()>>,
 }
 
 #[derive(Clone)]
-struct Layer(Rc<RefCell<Lent>>);
+pub(super) struct Layer(Rc<RefCell<Lent>>);
 
 impl LayerLender for Layer {
     type Set = TestSet;
@@ -50,12 +50,12 @@ impl LayerLender for Layer {
 }
 
 /// The stream intents are the first of the first part of the intents.
-type Place = (In<0>, In<0>);
-type Writer = StreamWriter<LentStreamSend<Layer, Place>>;
-type Reader<Ro = role::Client> = LentStreamReceive<Layer, Place, Ro>;
+pub(super) type Place = (In<0>, In<0>);
+pub(super) type Writer = StreamWriter<LentStreamSend<Layer, Place>>;
+pub(super) type Reader<Ro = role::Client> = LentStreamReceive<Layer, Place, Ro>;
 
 impl Layer {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         Self::granting(1000)
     }
 
@@ -81,7 +81,7 @@ impl Layer {
     }
 
     /// The next bidirectional stream the peer opened, on the side `Ro`.
-    fn accepted_bi<Ro: 'static>(&self) -> (Writer, Reader<Ro>) {
+    pub(super) fn accepted_bi<Ro: 'static>(&self) -> (Writer, Reader<Ro>) {
         let mut accept = self.call(<TestSet as ApplicationStreams<Self, Place, Ro>>::accept_bi());
         let Poll::Ready(Ok(ends)) = poll(&mut accept, Waker::noop()) else {
             panic!("the peer opened a stream");
@@ -90,7 +90,7 @@ impl Layer {
     }
 
     /// A bidirectional stream of this side, if the peer's limit allows one.
-    fn try_open_bi(&self) -> Result<(Writer, Reader), TryOpenStreamError<()>> {
+    pub(super) fn try_open_bi(&self) -> Result<(Writer, Reader), TryOpenStreamError<()>> {
         self.with(|set, publish| {
             <TestSet as ApplicationStreams<Self, Place, role::Client>>::try_open_bi(
                 set, publish, self,
@@ -118,7 +118,7 @@ impl Layer {
     }
 
     /// `len` bytes of the peer on `stream`.
-    fn data(&self, stream: u32, len: usize, fin: bool) {
+    pub(super) fn data(&self, stream: u32, len: usize, fin: bool) {
         self.data_at(EncryptionLevel::OneRtt, stream, len, fin);
     }
 
@@ -149,10 +149,15 @@ impl Layer {
             .expect("within the limits");
     }
 
-    fn end(&self, end: LayerEnd<()>) {
+    pub(super) fn end(&self, end: LayerEnd<()>) {
         let lent = &mut *self.0.borrow_mut();
         super::lent(&mut lent.set).layer_ended(&mut lent.watched.publisher, end.clone());
         lent.end = Some(end);
+    }
+
+    /// The connection's credit the streams hold.
+    pub(super) fn reserved(&self) -> VarInt {
+        self.0.borrow().set.connection_send.reserved()
     }
 
     fn is_reclaimed(&self, stream: u32) -> bool {

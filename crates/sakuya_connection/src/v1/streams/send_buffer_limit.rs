@@ -8,7 +8,8 @@ use snafu::{Snafu, ensure};
 
 /// The bytes a stream set may hold on the sending side, written and not yet
 /// acknowledged, across all its streams, for a write to be taken. Each piece
-/// of data kept, one for each write until sending splits it, counts
+/// of data kept, one for each write until sending splits it, or one for the
+/// small writes into lent storage that wait together, counts
 /// [`SharedSendBufferBudget::PIECE_OVERHEAD`] bytes beside its data, for the
 /// memory it takes. A writer that would go past the limit waits until
 /// acknowledged bytes come back; while the set keeps nothing at all, a write

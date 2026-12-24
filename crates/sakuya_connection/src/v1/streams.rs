@@ -42,6 +42,7 @@ mod feedback;
 #[cfg(test)]
 mod frame_release_tests;
 pub(in crate::v1) mod held_ends;
+mod lending;
 pub mod locked;
 #[doc(hidden)]
 pub mod native_set;

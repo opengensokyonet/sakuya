@@ -5,10 +5,12 @@ use core::{
     fmt,
     future::{Future, poll_fn},
     marker::PhantomData,
-    task::{Context, Poll, Waker},
+    num::NonZeroUsize,
+    task::{Context, Poll, Waker, ready},
 };
 
-use bytes::Buf;
+use bytes::{Buf, BytesMut};
+use nitori_io::{LentBuffer, LentOutcome};
 use nitori_sync::{IntoShared, IsExclusive, LocalShare, SendShare, SyncShare};
 use sakuya_stream_sets::resets::StreamResets;
 use sakuya_stream_v1::{
@@ -17,7 +19,7 @@ use sakuya_stream_v1::{
         finish::{CloseError, ResetError},
         write::{FlushError, WriteError, WriteReport},
     },
-    send_options::{destination::AnyActiveLinkPath, urgency::SendUrgency},
+    send_options::{SendOptions, destination::AnyActiveLinkPath, urgency::SendUrgency},
     waker_registration::WakerRegistration,
 };
 use sakuya_var_int::VarInt;
@@ -33,8 +35,10 @@ use crate::v1::application_handles::{
     stream::{
         AllAcknowledgedError, ResetStream, StreamIdAccess, StreamWrite,
         holder::{ArcCounted, Exclusive, RcCounted, StreamHolder},
+        lending::StreamWriteLent,
     },
 };
+use crate::v1::streams::lending::fill_loan;
 use crate::v1::streams::send::SendingEndedError;
 
 /// What the holder of a sending part has the set do, besides writing.
@@ -446,6 +450,51 @@ where
             drop(earlier);
             polled
         })
+    }
+}
+
+/// The connection is borrowed to lend and again to take the loan back, not
+/// while `fill` runs: it may use the connection.
+impl<L, Lc, K, Rs, P, E, Ij, H: StreamHolder> StreamWriteLent for LentStreamSend<L, Ij, H>
+where
+    L: LayerLender<Set = OwnedStreamSet<Lc, K, Rs, P, E>, CloseCause = Lc>,
+    L::Publisher: StrategyPublisherForTicket<StreamIntent<P>, Ij, K>,
+    Rs: StreamResets,
+    P: Clone + PartialEq + Default + SendUrgency,
+    E: SharedEvents,
+{
+    type Buffer<'l> = &'l mut BytesMut;
+
+    fn poll_write_lent_with<T, A, Fill>(
+        &mut self,
+        cx: &mut Context<'_>,
+        wanted: NonZeroUsize,
+        parameters: &P,
+        destination: &AnyActiveLinkPath,
+        fill: Fill,
+    ) -> Poll<Result<LentOutcome<(), T, A>, WriteError<WriteLimitReasonOf<Rs, P>, Lc>>>
+    where
+        Fill: for<'l> FnOnce(&mut LentBuffer<&'l mut BytesMut>) -> Result<T, A>,
+    {
+        let id = self.stream_id;
+        let marker = SendOptions::new(parameters.clone(), *destination);
+        let loan = ready!(
+            self.lender
+                .with(|set, publish| {
+                    set.poll_lend_through(&mut placed::<_, P, Ij>(publish), id, cx, wanted)
+                })
+                .unwrap_or_else(|ended| Poll::Ready(Err(ended.into())))
+        )?;
+        Poll::Ready(Ok(fill_loan(loan, fill, |loan, end| {
+            // once the layer ended, nothing takes it back
+            self.lender
+                .with(|set, publish| {
+                    let publish = &mut placed::<_, P, Ij>(publish);
+                    set.give_loan_back_through(publish, id, loan, end, &marker)
+                })
+                .ok()
+                .flatten()
+        })))
     }
 }
 

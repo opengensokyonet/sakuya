@@ -1364,6 +1364,7 @@ mod acknowledged;
 mod await_reset;
 mod data_blocked;
 mod driver_wakes;
+mod lending;
 mod local_end;
 mod read_write;
 mod send_buffer_limit;

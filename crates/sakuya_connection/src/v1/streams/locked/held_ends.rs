@@ -6,7 +6,8 @@ use core::{
     task::{Context, Poll, Waker},
 };
 
-use bytes::{Buf, BufMut, Bytes};
+use bytes::{Buf, BufMut, Bytes, BytesMut};
+use nitori_io::{LentBuffer, LentOutcome};
 use sakuya_stream_sets::resets::StreamResets;
 use sakuya_stream_v1::{
     connection::LayerEndedError,
@@ -126,6 +127,28 @@ where
                 input,
                 parameters,
                 destination,
+            ),
+            None => Poll::Ready(Err(held_part_gone(id).into())),
+        }
+    }
+
+    fn poll_write_lent<Ij, Kp, T, A>(
+        &mut self,
+        _: &mut StrategyPublisherOf<I>,
+        id: StreamId,
+        cx: &mut Context<'_>,
+        wanted: NonZeroUsize,
+        parameters: &P,
+        destination: &AnyActiveLinkPath,
+        fill: impl for<'l> FnOnce(&mut LentBuffer<&'l mut BytesMut>) -> Result<T, A>,
+    ) -> Poll<Result<LentOutcome<(), T, A>, WriteError<WriteLimitReasonOf<Rs, P>, Lc>>> {
+        match self.shared.held_sending(id) {
+            Some(part) => self.shared.sending_access(&part).poll_write_lent_with(
+                cx,
+                wanted,
+                parameters,
+                destination,
+                fill,
             ),
             None => Poll::Ready(Err(held_part_gone(id).into())),
         }

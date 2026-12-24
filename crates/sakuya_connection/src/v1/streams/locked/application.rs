@@ -56,18 +56,18 @@
 
 use alloc::sync::Arc;
 use core::{
-    future::{Future, poll_fn, ready},
+    future::{self, Future, poll_fn},
     marker::PhantomData,
     num::NonZeroUsize,
     pin::Pin,
-    task::{Context, Poll, Waker},
+    task::{Context, Poll, Waker, ready},
 };
-use sakuya_stream_sets::resets::StreamResets;
+use sakuya_stream_sets::{resets::StreamResets, send::lending::LendOutcome};
 use sakuya_stream_v1::waker_registration::WakerRegistration;
 
-use bytes::{Buf, BufMut};
+use bytes::{Buf, BufMut, BytesMut};
 use kasen_handshake::role;
-use nitori_io::{ChunkSegment, Read, ReadChunk, ReadSegment};
+use nitori_io::{ChunkSegment, LentBuffer, LentOutcome, Read, ReadChunk, ReadSegment};
 use sakuya_stream_v1::{
     connection::{LayerEnd, LayerEndedError},
     receive::{read::ReadOutcome, stop::StopError},
@@ -86,6 +86,7 @@ use sakuya_wire_v1::{
 use super::{
     LockedStreamEnd, MutexGuard, ReceivingPart, SendingPart, SetStateOf, StreamSetShare, lock,
 };
+use crate::v1::streams::lending::fill_loan;
 use crate::v1::streams::send::SendingEndedError;
 use crate::v1::streams::set_state::{
     ChunkOf, ConnectionReceive, ReadErrorOf, ReaderWakes, ReceivingEnd, SendingEnd,
@@ -100,6 +101,7 @@ use crate::{
                 AbortReading, AllAcknowledgedError, AwaitReset, IsReadingEnded, ResetStream,
                 StopStream, StreamWrite, StreamWriter,
                 holder::{Exclusive, StreamHolder},
+                lending::StreamWriteLent,
             },
         },
         events::{EventInitiator, NoEvents, SharedEvents},
@@ -255,20 +257,71 @@ where
         destination: &AnyActiveLinkPath,
     ) -> Poll<Result<WriteReport, WriteError<WriteLimitReasonOf<Rs, P>, Lc>>> {
         let marker = SendOptions::new(parameters.clone(), *destination);
-        let shared = self.shared;
+        let events = &self.shared.events;
+        self.poll_admitted(cx, |end, waker, wakes| {
+            Ok(
+                match end.write_from(events, input, &marker, waker, wakes)? {
+                    WriteOutcome::Written(report) => Ok(report),
+                    WriteOutcome::Wait(wait) => Err(wait),
+                },
+            )
+        })
+    }
+
+    /// See [`StreamWriteLent::poll_write_lent_with`]: no lock is held while
+    /// `fill` runs.
+    #[allow(clippy::type_complexity)] // the write's result
+    pub(super) fn poll_write_lent_with<T, A>(
+        &mut self,
+        cx: &mut Context<'_>,
+        wanted: NonZeroUsize,
+        parameters: &P,
+        destination: &AnyActiveLinkPath,
+        fill: impl for<'l> FnOnce(&mut LentBuffer<&'l mut BytesMut>) -> Result<T, A>,
+    ) -> Poll<Result<LentOutcome<(), T, A>, WriteError<WriteLimitReasonOf<Rs, P>, Lc>>> {
+        let marker = SendOptions::new(parameters.clone(), *destination);
+        let loan = ready!(self.poll_admitted(cx, |end, waker, wakes| {
+            Ok(match end.lend_from(wanted, waker, wakes)? {
+                LendOutcome::Lent(loan) => Ok(loan),
+                LendOutcome::Wait(wait) => Err(wait),
+            })
+        }))?;
+        let events = &self.shared.events;
+        Poll::Ready(Ok(fill_loan(loan, fill, |loan, end| {
+            // once the driver panicked, the part is not changed any more
+            self.with_part(|part, wakes| part.give_loan_back(events, loan, end, &marker, wakes))
+                .ok()
+                .flatten()
+        })))
+    }
+
+    /// Has `attempt` make a write under the part's lock, with the waker to
+    /// keep if it waits, until it is admitted, fails, or has to wait for what
+    /// is not there.
+    #[allow(clippy::type_complexity)] // the write's result
+    fn poll_admitted<R>(
+        &mut self,
+        cx: &mut Context<'_>,
+        mut attempt: impl FnMut(
+            &mut SendingEnd<Lc, K, Rs, P>,
+            &Waker,
+            &mut WriterWakes,
+        ) -> Result<
+            Result<R, WriteWait>,
+            WriteError<WriteLimitReasonOf<Rs, P>, Lc>,
+        >,
+    ) -> Poll<Result<R, WriteError<WriteLimitReasonOf<Rs, P>, Lc>>> {
         loop {
-            let outcome = self.with_part(|end, wakes| {
-                end.write_from(&shared.events, input, &marker, cx.waker(), wakes)
-            });
+            let outcome = self.with_part(|end, wakes| attempt(end, cx.waker(), wakes));
             let outcome = match outcome {
                 Ok(outcome) => outcome,
                 Err(ended) => return Poll::Ready(Err(ended.into())),
             };
             match outcome {
-                Ok(WriteOutcome::Written(report)) => return Poll::Ready(Ok(report)),
+                Ok(Ok(admitted)) => return Poll::Ready(Ok(admitted)),
                 Err(error) => return Poll::Ready(Err(error)),
-                Ok(WriteOutcome::Wait(WriteWait::ConnectionCredit)) => {}
-                Ok(WriteOutcome::Wait(WriteWait::Admission)) => {
+                Ok(Err(WriteWait::ConnectionCredit)) => {}
+                Ok(Err(WriteWait::Admission)) => {
                     let budget = &self.shared.send_buffer_budget;
                     // registered before looking again, so that room made in
                     // between wakes it
@@ -286,7 +339,7 @@ where
                     }
                     continue;
                 }
-                Ok(WriteOutcome::Wait(_)) => return Poll::Pending,
+                Ok(Err(_)) => return Poll::Pending,
             }
             // registered before looking again, so that credit given back
             // in between wakes it; the part's lock is let go before the
@@ -888,7 +941,7 @@ where
     /// Writes go into the send buffer at once: nothing is held back, and it
     /// is done at once.
     fn flush(&mut self) -> Self::Flush<'_> {
-        ready(self.access().flush())
+        future::ready(self.access().flush())
     }
 
     fn all_acknowledged(&mut self) -> Self::AllAcknowledged<'_> {
@@ -900,6 +953,34 @@ where
             drop(earlier);
             polled
         })
+    }
+}
+
+/// The sending part lends without its lock: `fill` may use the stream and its
+/// connection.
+impl<Lc, K, Rs: StreamResets, P, H, E, C> StreamWriteLent
+    for LockedStreamSendShare<Lc, K, Rs, P, H, E, C>
+where
+    P: Clone + PartialEq + Default + SendUrgency,
+    H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K> + HoldWakes + Clone,
+    E: SharedEvents,
+    C: StreamHolder,
+{
+    type Buffer<'l> = &'l mut BytesMut;
+
+    fn poll_write_lent_with<T, A, Fill>(
+        &mut self,
+        cx: &mut Context<'_>,
+        wanted: NonZeroUsize,
+        parameters: &P,
+        destination: &AnyActiveLinkPath,
+        fill: Fill,
+    ) -> Poll<Result<LentOutcome<(), T, A>, WriteError<WriteLimitReasonOf<Rs, P>, Lc>>>
+    where
+        Fill: for<'l> FnOnce(&mut LentBuffer<&'l mut BytesMut>) -> Result<T, A>,
+    {
+        self.access()
+            .poll_write_lent_with(cx, wanted, parameters, destination, fill)
     }
 }
 

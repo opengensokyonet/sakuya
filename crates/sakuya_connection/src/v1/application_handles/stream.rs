@@ -3,7 +3,8 @@
 //! [`StopStream`], [`AbortReading`], [`IsReadingEnded`], [`AwaitReset`]), and
 //! the stream writer ([`StreamWriter`]), which holds what its writes send
 //! their data with. A handle of either part knows the stream's ID
-//! ([`StreamIdAccess`]).
+//! ([`StreamIdAccess`]). A sending part may lend storage to write into
+//! ([`lending`]).
 //!
 //! The bytes go through nitori_io only: a writer is a `Write` host, the
 //! reader of a stream set a `Read` and `ReadChunk` host, and operations such
@@ -18,6 +19,7 @@
 //! around it.
 
 pub mod holder;
+pub mod lending;
 
 use core::{
     fmt,

@@ -73,7 +73,7 @@ fn is_free<X>(taken: &std::sync::TryLockResult<X>) -> bool {
     !matches!(taken, Err(std::sync::TryLockError::WouldBlock))
 }
 
-fn every_lock_is_free<K, H>(set: &SharedOf<K, H>) -> bool {
+pub(super) fn every_lock_is_free<K, H>(set: &SharedOf<K, H>) -> bool {
     let Ok(state) = set.set.try_lock() else {
         return false;
     };
