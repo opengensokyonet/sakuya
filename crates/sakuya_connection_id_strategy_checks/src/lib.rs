@@ -237,10 +237,13 @@ fn sequences<I, Id, S>(strategy: &S, link_path: &Id) -> Vec<u64>
 where
     S: DestinationConnectionIdStrategy<Id, I, RecordingResetTokenRegistrar>,
 {
-    strategy
-        .offer(link_path)
-        .map(|offered| offered.sequence)
-        .collect()
+    let offered: Vec<OfferedConnectionId> = strategy.offer(link_path).collect();
+    assert_eq!(
+        strategy.shortest_offered_len(link_path),
+        offered.iter().map(|offered| offered.id.len()).min(),
+        "the shortest length offered is that of the offer"
+    );
+    offered.iter().map(|offered| offered.sequence).collect()
 }
 
 /// Chooses the first offered connection ID for `link_path` and seals a

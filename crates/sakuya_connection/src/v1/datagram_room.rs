@@ -234,13 +234,12 @@ where
                         true,
                         true,
                     );
-                    reading.dcid_len = DestinationConnectionIdStrategy::<
-                        LinkIdOf<T>,
-                        InstantOf<T>,
-                        ResetTokenRegistrarOf<T>,
-                    >::offer(ids.destination(), link)
-                    .map(|offered| offered.id.len())
-                    .min();
+                    reading.dcid_len =
+                        DestinationConnectionIdStrategy::<
+                            LinkIdOf<T>,
+                            InstantOf<T>,
+                            ResetTokenRegistrarOf<T>,
+                        >::shortest_offered_len(ids.destination(), link);
                 }
             }
         });

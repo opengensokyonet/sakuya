@@ -190,6 +190,44 @@ fn offers_bound_connection_ids_then_unused_ones() {
     assert_eq!(offer(&strategy, 2), [0, 2]);
 }
 
+/// The shortest length for `link_path`, checked against the offer.
+fn shortest(strategy: &Strategy, link_path: u8) -> Option<usize> {
+    let shortest =
+        <Strategy as DestinationConnectionIdStrategy<u8, Instant, Registrar>>::shortest_offered_len(
+            strategy, &link_path,
+        );
+    let offered = <Strategy as DestinationConnectionIdStrategy<u8, Instant, Registrar>>::offer(
+        strategy, &link_path,
+    );
+    assert_eq!(shortest, offered.map(|offered| offered.id.len()).min());
+    shortest
+}
+
+/// The shortest length counts what is offered for the link path and nothing
+/// else, wherever it lies in the offer.
+#[test]
+fn the_shortest_offered_length_is_that_of_the_offer() {
+    let of_len = |sequence: u8, len: usize| {
+        let id = ConnectionId::new(&vec![sequence; len]).unwrap();
+        frame_with(sequence, 0, id, token(sequence))
+    };
+    let mut registrar = Registrar::default();
+    let mut strategy = strategy(4, 4);
+    let handshake = cid(0).len();
+    assert_eq!(shortest(&strategy, 1), Some(handshake));
+    receive(&mut strategy, of_len(1, handshake + 2)).unwrap();
+    assert_eq!(shortest(&strategy, 1), Some(handshake));
+    receive(&mut strategy, of_len(2, handshake - 3)).unwrap();
+    assert_eq!(shortest(&strategy, 1), Some(handshake - 3));
+    used(&mut strategy, &mut registrar, 2, 1);
+    assert_eq!(shortest(&strategy, 1), Some(handshake - 3), "bound to it");
+    assert_eq!(shortest(&strategy, 2), Some(handshake), "bound to another");
+    used(&mut strategy, &mut registrar, 0, 1);
+    assert_eq!(shortest(&strategy, 2), Some(handshake + 2));
+    used(&mut strategy, &mut registrar, 1, 1);
+    assert_eq!(shortest(&strategy, 2), None);
+}
+
 #[test]
 fn a_connection_id_used_on_another_link_path_is_never_offered() {
     let mut registrar = Registrar::default();
@@ -474,6 +512,7 @@ fn a_zero_length_connection_id_serves_every_link_path_and_is_never_retired() {
     let mut strategy = started(ConnectionId::EMPTY, Some(token(0)), limit(2), 4);
     used(&mut strategy, &mut registrar, 0, 1);
     assert_eq!(offer(&strategy, 2), [0]);
+    assert_eq!(shortest(&strategy, 2), Some(0));
     assert_eq!(registrar.live(), [token(0)]);
 
     ended(&mut strategy, 1);

@@ -486,6 +486,19 @@ where
         }
     }
 
+    /// One pass over the active connection IDs, whose order does not matter
+    /// here.
+    fn shortest_offered_len(&self, link_path: &Id) -> Option<usize> {
+        let every_link_path = matches!(self.issuance, Issuance::ZeroLength);
+        self.active
+            .values()
+            .filter(|entry| {
+                every_link_path || entry.bindings.is_empty() || entry.is_bound_to(link_path)
+            })
+            .map(|entry| entry.id.len())
+            .min()
+    }
+
     /// Only a new binding changes the offer; the registration of a binding
     /// made before the token was known does not.
     fn on_used(

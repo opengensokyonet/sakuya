@@ -256,6 +256,17 @@ pub trait DestinationConnectionIdStrategy<Id, I, R: ResetTokenRegistrar>:
     /// only; asking does not change the strategy.
     fn offer(&self, link_path: &Id) -> Self::Offer<'_>;
 
+    /// The length of the shortest connection ID that [`offer`](Self::offer)
+    /// gives for `link_path` at this moment; `None` when it gives none.
+    ///
+    /// It is asked often, also for each datagram before what goes into it is
+    /// known, to tell how much room a packet leaves. By default the whole
+    /// offer is listed; an implementation that finds the length with less
+    /// work gives the same answer.
+    fn shortest_offered_len(&self, link_path: &Id) -> Option<usize> {
+        self.offer(link_path).map(|offered| offered.id.len()).min()
+    }
+
     /// A datagram of `datagram_len` bytes with content was sealed on
     /// `link_path` with the connection ID numbered `sequence`.
     ///

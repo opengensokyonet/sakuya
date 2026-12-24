@@ -850,23 +850,28 @@ where
     T: Choices,
     L: crate::share::LogicalPathKeys + FeedbackSummariesOf,
 {
-    let shortest = side
-        .into_iter()
-        .flat_map(|(ids, active)| {
-            let kept = kept_for_active::<_, ResetTokenRegistrarOf<T>, _, InstantOf<T>>(
-                ids.destination(),
-                link,
-                active,
-            );
-            DestinationConnectionIdStrategy::<
+    let shortest = side.and_then(|(ids, active)| {
+        let kept = kept_for_active::<_, ResetTokenRegistrarOf<T>, _, InstantOf<T>>(
+            ids.destination(),
+            link,
+            active,
+        );
+        match kept {
+            None => DestinationConnectionIdStrategy::<
+                LinkIdOf<T>,
+                InstantOf<T>,
+                ResetTokenRegistrarOf<T>,
+            >::shortest_offered_len(ids.destination(), link),
+            Some(kept) => DestinationConnectionIdStrategy::<
                 LinkIdOf<T>,
                 InstantOf<T>,
                 ResetTokenRegistrarOf<T>,
             >::offer(ids.destination(), link)
-            .filter(move |offered| kept != Some(offered.sequence))
-        })
-        .map(|offered| offered.id.len())
-        .min();
+            .filter(|offered| offered.sequence != kept)
+            .map(|offered| offered.id.len())
+            .min(),
+        }
+    });
     let next = |space, keys: bool| {
         let journals = journals.get(space).filter(|_| keys)?;
         Some(NextPacketNumber {

@@ -465,9 +465,7 @@ fn path_probe_state<T: Choices>(
             LinkIdOf<T>,
             InstantOf<T>,
             ResetTokenRegistrarOf<T>,
-        >::offer(ids.destination(), link)
-        .map(|offered| offered.id.len())
-        .min()
+        >::shortest_offered_len(ids.destination(), link)
         .unwrap_or(0),
     }
 }
