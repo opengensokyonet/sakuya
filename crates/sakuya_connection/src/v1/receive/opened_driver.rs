@@ -120,10 +120,15 @@ where
                 }
                 return Ok(());
             }
-            let Some((promotion, peer_delay)) = phases.promote_receive_key(|keys, peer_delay| {
-                keys.promote_next_for::<PathKey<P>>()
-                    .map(|(promotion, _)| (promotion, peer_delay))
-            }) else {
+            let Some((promotion, replaced, peer_delay)) =
+                phases.promote_receive_key(|keys, peer_delay| {
+                    // the generation the promotion takes the place of, when
+                    // the time to drop it has not come yet
+                    let replaced = keys.previous_generation();
+                    keys.promote_next_for::<PathKey<P>>()
+                        .map(|(promotion, _)| (promotion, replaced, peer_delay))
+                })
+            else {
                 return Ok(());
             };
             phases.receive_key_changed(peer_delay);
@@ -146,6 +151,9 @@ where
                     events.key_updated(at, KeyChange::updated(own.peer(), generation, initiator));
                     if promotion.send_updated {
                         events.key_updated(at, KeyChange::updated(own, generation, initiator));
+                    }
+                    if let Some(replaced) = replaced {
+                        events.key_discarded(at, KeyChange::generation(own.peer(), replaced));
                     }
                 }
             });

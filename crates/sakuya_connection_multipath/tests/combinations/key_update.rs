@@ -2,7 +2,7 @@
 //! both at once, that of path one from an address the server has no link path
 //! for yet, and one that is answered on a path that was idle.
 
-use core::num::NonZeroU64;
+use core::{num::NonZeroU64, time::Duration};
 
 use bytes::Bytes;
 use sakuya_connection::v1::aead_usage::KeyUpdateThreshold;
@@ -168,10 +168,19 @@ fn one_update_of_the_server_answered_on_both_paths_promotes_once() {
 
 /// Whether the server discarded the keys of generation 0 it received with.
 fn first_receiving_keys_discarded() -> bool {
-    common::events::recorded(Role::Server).iter().any(|event| {
-        matches!(event, Recorded::KeyDiscarded(change)
-            if change.sender == Role::Client && change.key_phase == Some(0))
-    })
+    receiving_keys_discarded(0) > 0
+}
+
+/// How many times the server told that it discarded the keys of
+/// `generation` it received with.
+fn receiving_keys_discarded(generation: u64) -> usize {
+    common::events::recorded(Role::Server)
+        .iter()
+        .filter(|event| {
+            matches!(event, Recorded::KeyDiscarded(change)
+                if change.sender == Role::Client && change.key_phase == Some(generation))
+        })
+        .count()
 }
 
 /// How many 1-RTT packets no key of the server opened.
@@ -348,11 +357,16 @@ fn a_second_update_on_an_idle_path_costs_its_first_packet_only() {
     poll_server(&wire);
     assert_eq!(not_opened() - before, 1);
     assert_eq!(generation(Role::Server, Role::Client), 1);
+    assert!(!first_receiving_keys_discarded(), "they are still kept");
     deliver_to_server(&wire, [second]);
     poll_server(&wire);
     assert_eq!(not_opened() - before, 1);
     assert_eq!(generation(Role::Server, Role::Client), 2);
-    assert!(!first_receiving_keys_discarded(), "they are still kept");
+    // Generation 1 takes the place of generation 0, and goes with its time.
+    assert_eq!([0, 1].map(receiving_keys_discarded), [1, 0]);
+    advance_to(common::now() + Duration::from_secs(5));
+    poll_server(&wire);
+    assert_eq!([0, 1].map(receiving_keys_discarded), [1, 1]);
 }
 
 // Each forged packet fails authentication. The second would bring the
