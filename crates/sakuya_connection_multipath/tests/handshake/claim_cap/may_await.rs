@@ -525,13 +525,11 @@ fn consecutive_probe_and_switch_on_open_following_path_supersedes_earlier_probe(
     let challenge2 = take_challenge_on_link(&pair, &link2, &mut c_largest)
         .expect("client sent PATH_CHALLENGE on link2");
 
-    // Answer link1 first: its epoch was superseded by link2, so it must NOT activate.
+    // Answer link1 first: its epoch was superseded by link2, so it must NOT
+    // activate. It was probed only to switch to it, so it ends instead.
     deliver_path_response(&mut pair, client_path1_cid, 1000, &link1, challenge1);
-    assert_eq!(
-        link_validation(&pair, &link1),
-        Some(AddressValidation::Validated)
-    );
-    assert_eq!(awaits_validation(&pair, &link1), Some(false));
+    assert_eq!(link_validation(&pair, &link1), None);
+    assert_eq!(awaits_validation(&pair, &link1), None);
     assert_eq!(
         active_link_of_additional_path(&pair),
         Some(initial_client_link),
