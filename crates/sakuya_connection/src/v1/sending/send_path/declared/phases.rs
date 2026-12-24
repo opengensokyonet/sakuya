@@ -1236,6 +1236,10 @@ batch_impl! {
             };
             let mut overheads = room.overheads;
             let mut shortest = room.shortest;
+            // The link's largest datagram, read once for the later datagrams of
+            // this loan. A change meanwhile is met as one after a read is: the
+            // link refuses what is too large, and the next loan reads anew.
+            let mut ceiling = None;
             // A writer can end the path's sending with the frame it writes
             // (RFC 10069 §3.4): no later datagram of this loan follows, and
             // the caller fills none after the loan.
@@ -1458,7 +1462,11 @@ batch_impl! {
                 let Some(list_pat![link, facts, credit]) = entries.get(&over) else {
                     return done();
                 };
-                let needs = EvaluateDatagramNeeds::new(&link.0, facts, credit, peer, role, confirmed);
+                let ceiling =
+                    *ceiling.get_or_insert_with(|| link.max_datagram_size().ok());
+                let needs = EvaluateDatagramNeeds::with_ceiling(
+                    &link.0, ceiling, facts, credit, peer, role, confirmed,
+                );
                 let Some(current) = recovery.as_mut() else {
                     return done();
                 };

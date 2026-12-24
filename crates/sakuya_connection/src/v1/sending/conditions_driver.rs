@@ -49,9 +49,24 @@ impl<L: Link> EvaluateDatagramNeeds<L> {
         role: LinkPathRoleKind,
         confirmed: HandshakeConfirmation,
     ) -> Self {
+        let ceiling = link.max_datagram_size().ok();
+        Self::with_ceiling(link, ceiling, facts, amplification, peer, role, confirmed)
+    }
+
+    /// As [`new`](Self::new), with the link's largest datagram already read:
+    /// `ceiling`, `None` if the link cannot tell it.
+    pub(super) fn with_ceiling(
+        link: &L,
+        ceiling: Option<usize>,
+        facts: &LinkFacts,
+        amplification: &AntiAmplification,
+        peer: RecoveryPeerLimits,
+        role: LinkPathRoleKind,
+        confirmed: HandshakeConfirmation,
+    ) -> Self {
         Self {
             link: link.clone(),
-            ceiling: link.max_datagram_size().ok(),
+            ceiling,
             peer: peer.max_udp_payload,
             credit: amplification.credit(facts.validation),
             role,

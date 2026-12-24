@@ -37,6 +37,7 @@ thread_local! {
     static SLEEPERS: RefCell<Vec<(Duration, Waker)>> = const { RefCell::new(Vec::new()) };
     static LOG: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
     static LINK_CEILING: Cell<usize> = const { Cell::new(MIN_DATAGRAM_SIZE) };
+    static CEILING_READS: Cell<usize> = const { Cell::new(0) };
     static REFUSED: Cell<Option<usize>> = const { Cell::new(None) };
     static ENDS_ON_REFUSAL: Cell<bool> = const { Cell::new(false) };
     static SEND_OUTCOMES: RefCell<VecDeque<SendOutcome>> = const { RefCell::new(VecDeque::new()) };
@@ -190,6 +191,12 @@ pub fn set_links_mark_ecn(marks: bool) {
 /// call held, in order.
 pub fn take_batch_sizes() -> Vec<usize> {
     BATCHES.with(|b| std::mem::take(&mut *b.borrow_mut()))
+}
+
+/// How often the test links were asked for their largest datagram since the
+/// last call.
+pub fn take_ceiling_reads() -> usize {
+    CEILING_READS.take()
 }
 
 /// The datagrams the test links gave up since the last call, in order.
@@ -429,6 +436,7 @@ impl Link for TestLink {
         MARKS_ECN.with(Cell::get)
     }
     fn max_datagram_size(&self) -> Result<usize, ()> {
+        CEILING_READS.set(CEILING_READS.get() + 1);
         let set = with_ceiling(&self.0, |ceiling| ceiling.size);
         Ok(set.unwrap_or_else(|| LINK_CEILING.with(Cell::get)))
     }

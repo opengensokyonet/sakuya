@@ -31,6 +31,26 @@ fn a_pmtu_change_measured_for_the_next_datagram_keeps_the_batch_and_tells_the_pl
     assert_eq!(limits(0).pmtu_conclusion, MIN_DATAGRAM_SIZE);
 }
 
+/// The link's largest datagram is read once for the datagrams that follow the
+/// first of a batch, not again for each.
+#[test]
+fn a_longer_batch_does_not_ask_the_link_for_its_largest_datagram_more_often() {
+    let reads_for = |datagrams: usize| {
+        let mut server = Server::new(
+            AddressValidation::Validated,
+            MIN_DATAGRAM_SIZE,
+            Some(initial(0, PING)),
+        );
+        server.write_crypto(vec![0x42; (datagrams - 1) * MIN_DATAGRAM_SIZE].into());
+        common::take_batch_sizes();
+        common::take_ceiling_reads();
+        assert!(server.poll(ms(5)).is_pending());
+        assert_eq!(common::take_batch_sizes(), [datagrams], "one batch");
+        common::take_ceiling_reads()
+    };
+    assert_eq!(reads_for(3), reads_for(8));
+}
+
 #[test]
 fn room_below_the_minimum_found_under_the_loan_ends_the_batch_with_no_viable_path() {
     let mut server = server_with_two_datagrams(AddressValidation::Validated);
