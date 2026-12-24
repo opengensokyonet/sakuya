@@ -1123,6 +1123,28 @@ fn the_layers_end_loses_what_is_in_flight_and_leaves_the_held_tickets() {
     apart.release();
 }
 
+/// A writer outlives the layer's queues, but keeps no datagram of a ticket
+/// that names it by its key.
+#[test]
+fn a_writer_keeps_no_held_datagram_once_the_queues_are_gone() {
+    let (mut queues, _core, _handle, writer) = sending(1200, DatagramQueueBounds::default());
+    let mut publisher = Publisher::default();
+    let payload = Bytes::from(vec![1; 10]);
+    lent(&mut queues)
+        .send_held::<_, _, _>(
+            &mut publisher,
+            payload.clone(),
+            &Urgency::default(),
+            &AnyActiveLinkPath,
+        )
+        .expect("taken");
+    lent(&mut queues).layer_ended(&mut publisher, idle());
+    assert!(!payload.is_unique(), "its ticket may still ask the queues");
+    drop(queues);
+    assert!(payload.is_unique());
+    drop(writer);
+}
+
 /// A planner of an active link path `id` whose datagrams carry 1200 bytes,
 /// of which a 1-RTT packet takes 30 beyond its frames.
 pub(crate) fn active(core: &mut Core, id: u8) -> Planner {

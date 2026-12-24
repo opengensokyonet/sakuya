@@ -156,6 +156,18 @@ pub struct LockedDatagramQueues<Lc, K, S: DatagramSide, H, E = NoEvents, D = Any
     shared: Arc<QueuesShare<Lc, K, S, H, E, D>>,
 }
 
+/// With the queues goes the way to a datagram by its key: its ticket reads
+/// from then on what the queues left ([`LockedDatagramQueuesRemains`]). A
+/// writer or a reader still held keeps the shared state, but not the
+/// datagrams of such tickets.
+impl<Lc, K, S: DatagramSide, H, E, D> Drop for LockedDatagramQueues<Lc, K, S, H, E, D> {
+    fn drop(&mut self) {
+        // dropped once the lock is let go
+        let tickets = core::mem::take(&mut lock(&self.shared.state).tickets);
+        drop(tickets);
+    }
+}
+
 /// A datagram to send, as the send queue holds it.
 type SendCell<K, D> = DatagramCell<K, D, Urgency>;
 
