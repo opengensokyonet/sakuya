@@ -240,6 +240,11 @@ crate::v1::input::driver::__v1_branch_tree! {
             Ref<OneRttKeys<<T as StateMakerChoices>::Crypto, InstantOf<T>, VersionOf<P>, OneRttKeyOf<<T as StateMakerChoices>::Crypto, P>>>,
             Ref<Early>, Mut<ConnectionEventSink<EventsOf<T, P>>>,
         ]];
+        claim_fields => [List![
+            Mut<LogicalPathInput<<T as ConnectionChoices>::Link, <T as MakerChoices>::Receiver, VersionOf<P>>>,
+            Ref<PeerHandshakeConnectionId>,
+            Ref<OneRttKeys<<T as StateMakerChoices>::Crypto, InstantOf<T>, VersionOf<P>, OneRttKeyOf<<T as StateMakerChoices>::Crypto, P>>>,
+        ]];
         judge_fields => [List![
             Mut<LogicalPathInput<<T as ConnectionChoices>::Link, <T as MakerChoices>::Receiver, VersionOf<P>>>,
             Ref<PeerHandshakeConnectionId>,

@@ -209,6 +209,20 @@ where
     }
 }
 
+/// Whether the 1-RTT receive keys are there, so that [`take_delivery`]
+/// judges a datagram without asking whether its link path is closing.
+pub(super) fn has_one_rtt_receive_keys<T: Choices, P: ProtocolList>(
+    keys: &OneRttKeysOf<T, P>,
+) -> bool
+where
+    VersionOf<P>: VersionProtection<T::Crypto>,
+{
+    matches!(
+        select_one_rtt_receive_keys(keys),
+        LevelReceiveKeys::Ready(_)
+    )
+}
+
 /// Judges the oldest record `input` took out of its receive area, in
 /// place: a datagram claimed is the next input, received in its record,
 /// which stays until it is received; one to hold is moved out with its

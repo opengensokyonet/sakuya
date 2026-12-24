@@ -24,9 +24,9 @@ use crate::{
         events::PacketEvents,
         input::driver::{
             NextInput, ReceiveBoxedDelivery, ReceiveOutcomePhases, ReceiveOwnedInput,
-            ReceivePacket, ReceiveQueuePhases, ResetSignal, check_queued_validation, hold_packet,
-            poll_path_input, report_receive_drop, stop_receive_input, take_delivery,
-            take_held_candidate,
+            ReceivePacket, ReceiveQueuePhases, ResetSignal, check_queued_validation,
+            has_one_rtt_receive_keys, hold_packet, poll_path_input, report_receive_drop,
+            stop_receive_input, take_delivery, take_held_candidate,
         },
         keys::{OneRttProtection, RetireEarlyKeys},
         receive::DropReason,
@@ -115,6 +115,15 @@ where
     }
 
     fn take_delivery(&mut self) -> Option<ReceiveOwnedInput<T, P>> {
+        // With the 1-RTT receive keys there, whether the link path is closing
+        // is not asked, so the link paths need no walk for each datagram.
+        let judged = self.claim_fields(|list_pat![input, peer, keys]| {
+            has_one_rtt_receive_keys::<T, P>(keys)
+                .then(|| take_delivery::<T, P>(input, peer, keys, |_| false))
+        });
+        if let Some(taken) = judged {
+            return taken;
+        }
         let closing = self.read_reason(|record| record.is_written());
         self.judge_fields(|list_pat![input, peer, keys, open, links]| {
             let open_ended = open.is_empty();
