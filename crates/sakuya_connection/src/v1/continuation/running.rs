@@ -88,7 +88,7 @@ where
 {
     fn new(streams: S, datagrams: D) -> Self {
         Self {
-            attached: Some(Attached(Application { streams, datagrams })),
+            attached: Some(Attached(Application::new(streams, datagrams))),
             composition: PhantomData,
         }
     }
@@ -367,7 +367,7 @@ where
         Application<J::Next, K::Next>: Layer<C>,
         Attached<Application<J::Next, K::Next>>: Respond<C::Driver>,
     {
-        let mut inputs = Some(Application { streams, datagrams });
+        let mut inputs = Some(Application::new(streams, datagrams));
         self.with_layer(|_, _| ());
         let result = self.owner.with_driver(|driver| {
             let Attachment::Choosing(change) = driver.attachment else {
@@ -427,8 +427,9 @@ where
                 keeping: false,
             }),
             Err(source) => {
-                let Application { streams, datagrams } =
-                    inputs.expect("no construction loan was made on failure");
+                let Application {
+                    streams, datagrams, ..
+                } = inputs.expect("no construction loan was made on failure");
                 Err(ContinueError {
                     running: self,
                     streams,

@@ -132,7 +132,15 @@ where
         applied
     }
     fn ended(&mut self) {
-        self.streams.synchronize(None);
-        self.datagrams.synchronize(None);
+        // Mark each component before telling it the end: if one panics while
+        // finishing, `Current::drop` during unwind does not tell it a second
+        // time (which would abort), while still telling any component that has
+        // not had its turn yet.
+        if !core::mem::replace(&mut self.streams_ended, true) {
+            self.streams.synchronize(None);
+        }
+        if !core::mem::replace(&mut self.datagrams_ended, true) {
+            self.datagrams.synchronize(None);
+        }
     }
 }

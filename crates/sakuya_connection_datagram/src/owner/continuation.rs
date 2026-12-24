@@ -156,7 +156,9 @@ where
 
     /// Drain received datagrams after the layer has ended, including
     /// after the shared driver has finished or been cancelled. All clones
-    /// consume the same records. A live or unused queue returns `None`.
+    /// consume the same records. A live or unused queue returns `None`; so
+    /// does a shared driver whose teardown panicked before storing the
+    /// records, indistinguishable from having none.
     fn with_datagram_remains<O>(
         &mut self,
         op: impl FnOnce(&mut F::Remains<T::Side>) -> O,

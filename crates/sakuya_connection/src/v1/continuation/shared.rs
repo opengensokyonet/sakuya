@@ -69,14 +69,24 @@ impl<D: ApplicationOwner> ApplicationSlot<D> {
         }
     }
 
-    fn end(&mut self) -> Option<D> {
-        let records = self.running()?.finish(Finish(()));
+    fn end(&mut self, ended: &mut D::Ended, finished: &mut Option<D>) {
+        if !matches!(self.state, State::Live(_)) {
+            return;
+        }
+        // Leave the slot ended before running `finish`: if finishing or taking
+        // the extension's records unwinds, the slot stays `State::Ended(None)`
+        // (so `with_extension_records` returns `None`, indistinguishable from
+        // having no records), the finished owner and ended nodes drop once the
+        // slot is let go, and a later drop of the driver does not run `finish`
+        // again.
+        let State::Live(driver) = core::mem::replace(&mut self.state, State::Ended(None)) else {
+            unreachable!("the slot was just checked live");
+        };
+        let driver = finished.insert(driver);
+        let records = driver.keeping_ended(ended, |driver| driver.finish(Finish(())));
         // Publish the records before releasing the lock. A woken reader
         // must see either the live driver or the final records.
-        match core::mem::replace(&mut self.state, State::Ended(records)) {
-            State::Live(driver) => Some(driver),
-            State::Ended(_) => unreachable!("the slot was just borrowed live"),
-        }
+        self.state = State::Ended(records);
     }
 }
 
@@ -196,6 +206,8 @@ where
 {
     /// The same extension proof grants access to records after the live
     /// driver has ended. Cloning the handle never duplicates these records.
+    /// If finishing the driver panicked before storing them, this returns
+    /// `None`, indistinguishable from having no records.
     #[doc(hidden)]
     pub fn with_extension_records<O>(
         &self,
@@ -267,14 +279,21 @@ where
     /// complete it unwound as the tree was dropped. The connection's handles
     /// still give its close reason.
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        // Declared in reverse drop order: `ended` drops before `finished`,
+        // both after the slot is let go, also when `poll_step` or `end`
+        // unwinds.
+        let mut finished = None;
         let mut ended = EndedNodesOf::<R::Composition>::new();
-        let (result, finished) = self.get_mut().state.with_mut(|slot| {
+        let result = self.get_mut().state.with_mut(|slot| {
             let running = slot
                 .running()
                 .expect("a completed application driver cannot be polled");
             match running.keeping_ended(&mut ended, |running| running.poll_step(cx)) {
-                Poll::Ready(Err(reason)) => (Poll::Ready(reason), slot.end()),
-                Poll::Pending => (Poll::Pending, None),
+                Poll::Ready(Err(reason)) => {
+                    slot.end(&mut ended, &mut finished);
+                    Poll::Ready(reason)
+                }
+                Poll::Pending => Poll::Pending,
                 // The transport only requests choices while advancing its
                 // unique handshake, which completed before this handoff.
                 Poll::Ready(Ok(_)) => unreachable!("the final layer was already selected"),
@@ -291,6 +310,13 @@ where
     H: SharedState<State = ApplicationSlot<D>>,
 {
     fn drop(&mut self) {
-        drop(self.state.with_mut(ApplicationSlot::end));
+        // Declared in reverse drop order: `ended` drops before `finished`,
+        // both after the slot is let go, also when `end` unwinds.
+        let mut finished = None;
+        let mut ended = D::Ended::default();
+        self.state
+            .with_mut(|slot| slot.end(&mut ended, &mut finished));
+        drop(ended);
+        drop(finished);
     }
 }

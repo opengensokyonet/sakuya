@@ -487,6 +487,8 @@ struct Interrupted;
 struct Extension {
     panics_at_polls: bool,
     panics_at_its_end: bool,
+    keep_retained: bool,
+    take_retained_calls: Rc<std::cell::Cell<usize>>,
 }
 
 impl ExternalAuthority for Extension {
@@ -501,10 +503,12 @@ impl Participant<ClientChoices, Parts> for Extension {
         }
     }
     fn take_retained(&mut self) -> Option<()> {
-        if std::mem::take(&mut self.panics_at_its_end) {
+        self.take_retained_calls
+            .set(self.take_retained_calls.get() + 1);
+        if self.panics_at_its_end {
             std::panic::panic_any(Interrupted);
         }
-        None
+        self.keep_retained.then_some(())
     }
     fn synchronize(&mut self, _: Option<&mut PublisherOf<ClientChoices, Parts>>) {}
 }
@@ -616,9 +620,11 @@ fn a_panic_of_an_extension_as_it_takes_the_driving_waker_ends_the_shared_applica
 /// The connection ends in the poll that asks the extension for its records.
 #[test]
 fn a_panic_of_an_extension_as_it_ends_drops_the_tree_once_the_storage_is_let_go() {
+    let take_calls = Rc::new(std::cell::Cell::new(0));
     let (client, observer, network, _server) = at_selection();
     let extension = Extension {
         panics_at_its_end: true,
+        take_retained_calls: Rc::clone(&take_calls),
         ..Extension::default()
     };
     let client = client
@@ -645,5 +651,86 @@ fn a_panic_of_an_extension_as_it_ends_drops_the_tree_once_the_storage_is_let_go(
         }))
     });
     assert!(unwound.is_err_and(|payload| payload.is::<Interrupted>()));
-    drop((driver, handle));
+    assert_eq!(take_calls.get(), 1);
+    // The slot is already ended: dropping the driver does not ask the
+    // extension for its records again.
+    drop(driver);
+    assert_eq!(take_calls.get(), 1);
+    assert!(handle.with_stream_access(|_| ()).is_none());
+    assert!(handle.with_extension_records((), |_| ()).is_none());
+    drop(handle);
 }
+
+/// The connection ends as its driver is dropped and the extension panics when
+/// asked for its records: the ended tree still drops once the storage is let
+/// go, without waiting for remaining handles to be dropped.
+#[test]
+fn a_panic_of_an_extension_as_a_dropped_driver_ends_drops_the_tree_once_the_storage_is_let_go() {
+    let take_calls = Rc::new(std::cell::Cell::new(0));
+    let (client, _observer, network, _server) = at_selection();
+    let extension = Extension {
+        panics_at_its_end: true,
+        take_retained_calls: Rc::clone(&take_calls),
+        ..Extension::default()
+    };
+    let client = client
+        .select(
+            UseStreams::<LockedStreamSetFamily>::new(Default::default()),
+            extension,
+        )
+        .expect("the handshake completed");
+    let mut storage = None;
+    let SharedApplication { handle, mut driver } = client
+        .share_established(|slot| {
+            let slot = Rc::new(RefCell::new(slot));
+            storage = Some(Rc::clone(&slot));
+            slot
+        })
+        .unwrap();
+    let storage = storage.expect("the slot was wrapped");
+    assert!(network.client_outer.poll(&mut driver).is_pending());
+
+    let unwound = check_storage_is_free_as_the_tree_drops(storage, || {
+        catch_unwind(AssertUnwindSafe(|| drop(driver)))
+    });
+    assert!(unwound.is_err_and(|payload| payload.is::<Interrupted>()));
+    assert_eq!(take_calls.get(), 1);
+    assert!(handle.with_stream_access(|_| ()).is_none());
+    assert!(handle.with_extension_records((), |_| ()).is_none());
+    drop(handle);
+}
+
+/// Dropping an application driver that already completed keeps the records its
+/// extension left in the ended slot.
+#[test]
+fn a_finished_driver_drop_keeps_the_extensions_retained_records() {
+    let take_calls = Rc::new(std::cell::Cell::new(0));
+    let (client, observer, network, _server) = at_selection();
+    let extension = Extension {
+        keep_retained: true,
+        take_retained_calls: Rc::clone(&take_calls),
+        ..Extension::default()
+    };
+    let client = client
+        .select(
+            UseStreams::<LockedStreamSetFamily>::new(Default::default()),
+            extension,
+        )
+        .expect("the handshake completed");
+    let SharedApplication { handle, mut driver } = client
+        .share_established(|slot| Rc::new(RefCell::new(slot)))
+        .unwrap();
+    assert!(network.client_outer.poll(&mut driver).is_pending());
+
+    observer.close(common::AppClose(89));
+    let _ = drive_to_the_end(&network.client_outer, &mut driver);
+    assert_eq!(take_calls.get(), 1);
+    assert!(handle.with_extension_records((), |_| ()).is_some());
+
+    drop(driver);
+    assert_eq!(take_calls.get(), 1);
+    assert!(handle.with_extension_records((), |_| ()).is_some());
+    drop(handle);
+}
+
+mod end_notification;

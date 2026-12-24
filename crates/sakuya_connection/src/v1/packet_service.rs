@@ -145,9 +145,19 @@ where
 pub struct Application<S, D> {
     pub(super) streams: S,
     pub(super) datagrams: D,
+    pub(super) streams_ended: bool,
+    pub(super) datagrams_ended: bool,
 }
 
 impl<S, D> Application<S, D> {
+    pub(super) fn new(streams: S, datagrams: D) -> Self {
+        Self {
+            streams,
+            datagrams,
+            streams_ended: false,
+            datagrams_ended: false,
+        }
+    }
     pub fn streams_mut(&mut self) -> &mut S {
         &mut self.streams
     }
