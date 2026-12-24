@@ -22,6 +22,8 @@ pub mod application_close;
 pub mod ceilings;
 /// How a connection ended, read through the connection's entry.
 pub mod ended;
+/// Entries of the shared drivers with every type given, to compile them once.
+pub mod instances;
 /// Observations used by the routed receive tests.
 pub mod receive;
 
