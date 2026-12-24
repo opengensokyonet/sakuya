@@ -1,0 +1,53 @@
+name: UDP on one system
+
+# The checks of the packages with system calls of their own, for ci.yml and
+# macos.yml.
+on:
+  workflow_call:
+    inputs:
+      os:
+        description: The runner
+        type: string
+        required: true
+      packages:
+        description: The packages, as arguments for cargo
+        type: string
+        required: true
+      interface-tests:
+        description: The command that runs the tests that change interfaces
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  udp:
+    name: ${{ inputs.os }}
+    runs-on: ${{ inputs.os }}
+    timeout-minutes: 60
+    env:
+      CARGO_TERM_COLOR: always
+      CARGO_INCREMENTAL: 0
+      CARGO_PROFILE_DEV_DEBUG: 0
+    # A check that fails does not keep the others from running.
+    steps:
+      - uses: actions/checkout@v7
+      - name: Show the pinned toolchain
+        run: |
+          rustup show
+          rustc --version --verbose
+      - name: Clippy
+        run: cargo clippy --locked ${{ inputs.packages }} --all-targets -- -D warnings
+      - name: Tests
+        if: ${{ !cancelled() }}
+        run: cargo test --locked ${{ inputs.packages }} --no-fail-fast
+      - name: Documentation
+        if: ${{ !cancelled() }}
+        env:
+          RUSTDOCFLAGS: -D warnings
+        run: cargo doc --locked --no-deps ${{ inputs.packages }}
+      # It exits with 77 where it cannot run them, which fails here too.
+      - name: Tests that change interfaces
+        if: ${{ !cancelled() }}
+        run: ${{ inputs.interface-tests }}

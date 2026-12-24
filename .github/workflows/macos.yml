@@ -1,0 +1,22 @@
+name: macOS
+
+# Apart from ci.yml, so that a run there has its result without a macOS machine.
+# GitHub cancels the job when it finds none in 15 minutes. That says nothing
+# about the code; run the job again.
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  macos:
+    name: udp
+    uses: ./.github/workflows/udp-platform.yml
+    with:
+      os: macos-15
+      packages: -p sakuya_udp_macos -p sakuya_udp_tokio
+      interface-tests: scripts/test_macos_interfaces.sh
