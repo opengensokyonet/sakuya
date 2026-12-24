@@ -182,6 +182,29 @@ fn a_second_open_finds_the_path_taken_and_says_why() {
 }
 
 #[test]
+fn a_prepared_path_the_host_abandons_does_not_open() {
+    use sakuya_wire_multipath::error::APPLICATION_ABANDON_PATH;
+
+    let links = TwoLinks::prepared();
+    let handle = ConnectionHandle::new(Rc::clone(&links.client));
+    // The abandonment is not sent before the open is asked for.
+    handle.abandon_path(ADDITIONAL_PATH, APPLICATION_ABANDON_PATH);
+    let opened = handle.try_open_path(TestLink(links.extra.clone()));
+    assert!(
+        matches!(
+            opened,
+            Err(TryOpenPathError::Blocked {
+                source: OpenPathBlockedError {
+                    reason: OpenPathBlocked::PeerPathLimit
+                }
+            })
+        ),
+        "{:?}",
+        opened.map(|path| path.id())
+    );
+}
+
+#[test]
 fn an_unconfirmed_handshake_blocks_an_open() {
     common::events::reset();
     common::reset_links();

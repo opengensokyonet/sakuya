@@ -500,7 +500,7 @@ where
             if is_active {
                 table.note_active(path);
             } else if let Some(paths) = table.paths_mut() {
-                paths.link_path_started(path);
+                paths.withdraw_from_opening(path);
             }
         });
     }
@@ -711,7 +711,7 @@ mod tests {
             VarIntField::shortest(TransportErrorCode::NO_ERROR),
         );
         paths.receive_abandon(&mut admissions, &frame).unwrap();
-        paths.link_path_started(key);
+        paths.withdraw_from_opening(key);
         assert_eq!(paths.state(key), None);
         assert!(!table.note_active(key));
         let paths = table.paths_mut().unwrap();

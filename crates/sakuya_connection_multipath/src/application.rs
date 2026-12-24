@@ -187,9 +187,9 @@ pub trait AbandonPaths: ConnectionCloseCause {
     /// for the peer's answer nor for the path's receive state to be freed.
     /// This endpoint stops sending on the path once it sent the
     /// PATH_ABANDON frame; [`path_sending_stopped`](Self::path_sending_stopped)
-    /// waits for that. A path already abandoned, by either side, one the
-    /// connection does not have, and a connection closed or closing, take
-    /// nothing. Without negotiated multipath the request is ignored:
+    /// waits for that. No later call opens the path. A path already
+    /// abandoned, by either side, one the connection does not have, and a
+    /// connection closed or closing, take nothing. Without negotiated multipath the request is ignored:
     /// the initial path still sends until the connection closes.
     fn abandon_path(&self, path: PathId, error: TransportErrorCode);
 
@@ -209,14 +209,15 @@ pub type PathWaitNeeds<T, L> = List![
 ];
 
 /// What the path capabilities borrow of the connection node to abandon a
-/// path: the negotiation, close reason and the atomic abandon-path
-/// capability.
+/// path: the negotiation, close reason, the atomic abandon-path capability,
+/// and the path table, where the path is no longer one to open.
 #[doc(hidden)]
 pub type AbandonPathNeeds<T, L> = SequentialNeeds<
     List![
         Under<DatagramAcceptance, Ref<PathTableOf<T>>>,
         Ref<CloseReasonRecord<CloseCauseOf<T, L>>>,
         Cap<AbandonPathCap<T, L>>,
+        Under<DatagramAcceptance, Mut<PathTableOf<T>>>,
     ],
 >;
 
@@ -463,7 +464,7 @@ where
 
     fn abandon_path(&self, path: PathId, error: TransportErrorCode) {
         self.lend_connection_with::<AbandonPathNeeds<ChoicesOf<S>, ProtocolOf<S>>, (), _>(
-            list![(), (), ()],
+            list![(), (), (), MULTIPATH_AUTH],
             (),
             |loan| {
                 if let ConnectionLoan::Live(steps) = loan {
@@ -480,8 +481,17 @@ where
                     if !open {
                         return;
                     }
-                    next.next(|abandon| {
-                        let _ = DriverOf::<S>::abandon_path_now(abandon, path, error);
+                    let (taken, next) =
+                        next.next(|abandon| DriverOf::<S>::abandon_path_now(abandon, path, error));
+                    if taken.is_err() {
+                        return;
+                    }
+                    next.next(|mut tables| {
+                        if let Some((_, table)) = tables.iter_mut().next()
+                            && let Some(paths) = table.paths_mut()
+                        {
+                            paths.withdraw_from_opening(path);
+                        }
                     });
                 }
             },

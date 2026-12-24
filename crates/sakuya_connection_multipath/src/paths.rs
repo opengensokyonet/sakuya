@@ -107,9 +107,10 @@ pub enum State {
     /// The node can receive traffic. Its first link path has neither
     /// been claimed nor started.
     Prepared,
-    /// A component or the host claimed the path ([`claim`]), or a peer's
-    /// packet started its first candidate before that claim. No link path
-    /// has become active yet. Nothing else can claim it.
+    /// A component or the host claimed the path ([`claim`]), or, before that
+    /// claim, a peer's packet started its first candidate or the host asked
+    /// to abandon it. No link path has become active yet. Nothing else can
+    /// claim it.
     ///
     /// [`claim`]: crate::preparation::PathTable::claim
     Claimed,
@@ -483,9 +484,11 @@ impl<P: PathLimitPolicy> Paths<P> {
         Ok(None)
     }
 
-    /// A packet from the peer can start a link path before a local claim.
-    /// Its ID stays taken even if that candidate fails validation.
-    pub(crate) fn link_path_started(&mut self, path: PathId) {
+    /// Take a prepared path from what a local open can claim. A packet from
+    /// the peer can start a link path before a local claim, and the ID stays
+    /// taken even if that candidate fails validation; or the host asked to
+    /// abandon the path, and its PATH_ABANDON is not written yet.
+    pub(crate) fn withdraw_from_opening(&mut self, path: PathId) {
         if let Some(state @ State::Prepared) = self.nodes.get_mut(&path) {
             *state = State::Claimed;
             self.no_local_ids.remove(&path);
