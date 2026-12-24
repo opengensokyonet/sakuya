@@ -111,7 +111,8 @@ impl<T> Pieces<T> {
     }
 
     /// The first position whose offset is at least `offset`, or the end. Found
-    /// at once if it is the one behind `near`.
+    /// at once if it is the one behind `near`, the last before the gap, at
+    /// exactly `offset`, or the first behind the gap.
     pub(super) fn position_from(&self, offset: VarInt, near: usize) -> usize {
         let is_from = |position| self.slot(position).is_none_or(|slot| slot.offset >= offset);
         if near < self.end() && !is_from(near) && is_from(near + 1) {
@@ -123,9 +124,10 @@ impl<T> Pieces<T> {
             }
             _ => 0,
         };
-        match self.after.front() {
-            Some(first) if first.offset <= offset => self.before.len() + first_from(&self.after),
-            _ => first_from(&self.before),
+        match self.before.back() {
+            Some(last) if last.offset == offset => self.before.len() - 1,
+            Some(last) if last.offset > offset => first_from(&self.before),
+            _ => self.before.len() + first_from(&self.after),
         }
     }
 
