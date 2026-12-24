@@ -4,7 +4,7 @@ use core::num::NonZeroU64;
 
 use nitori_crypto::AeadAlgorithm;
 use nitori_driver::id::Numbered;
-use sakuya_wire_v1::transport_error::TransportErrorCode;
+use sakuya_wire_v1::{packet_number::PacketNumber, transport_error::TransportErrorCode};
 use snafu::Snafu;
 
 /// When this side initiates a 1-RTT key update (RFC 9001 §6.1), as far as
@@ -28,7 +28,8 @@ pub struct KeyUpdateThreshold {
 /// The two counts the limits on AEAD usage are checked against: the packets
 /// sealed with the current sending generation of the 1-RTT keys, and the
 /// packets of the connection, at every level and with every key, that
-/// failed authentication.
+/// failed authentication. The keys for the other levels are never updated, so
+/// the packet numbers of their spaces count what they sealed.
 ///
 /// Both change with almost every packet, so they are a component of their
 /// own: no event is published for them.
@@ -140,12 +141,42 @@ impl AeadUsage {
     }
 
     /// Whether, of the packets the confidentiality limit of `aead` lets the
-    /// current sending generation seal, only one is left: the one kept for
-    /// the packet that closes the connection when no key update may be
-    /// initiated, which is sealed once and sent again as it is (RFC 9001
-    /// §6.6). Never for ChaCha20-Poly1305.
+    /// current sending generation seal, only those are left that are kept for
+    /// closing the connection when no key update may be initiated: each link
+    /// path seals a close packet of its own, once, and sends it again as it
+    /// is (RFC 9001 §6.6). Never for ChaCha20-Poly1305.
     pub fn only_closing_packet_left(&self, aead: AeadAlgorithm) -> bool {
-        confidentiality_limit(aead).is_some_and(|limit| self.sealed_with_current >= limit - 1)
+        confidentiality_limit(aead)
+            .is_some_and(|limit| self.sealed_with_current >= limit - KEPT_FOR_CLOSING)
+    }
+}
+
+/// How many of the packets the confidentiality limit allows are kept for the
+/// close packets, one for each link path that closes. A connection has far
+/// fewer link paths.
+const KEPT_FOR_CLOSING: u64 = 1 << 10;
+
+/// The confidentiality limit of AES-GCM (RFC 9001 §6.6), the lowest of the
+/// AEADs a connection uses.
+const AES_GCM_CONFIDENTIALITY_LIMIT: u64 = 1 << 23;
+
+/// Check the use of sending keys that are never updated, those for Initial,
+/// 0-RTT or Handshake packets, where `next` is the next packet number of their
+/// space.
+///
+/// Each packet takes a number, so `next` is no less than the packets sealed
+/// with the keys, and needs no count of its own. It is more after a Retry or
+/// a version negotiation changed the Initial keys, and for ChaCha20-Poly1305
+/// the limit does not apply: the connection then closes earlier than it must.
+///
+/// # Errors
+///
+/// Only the packets kept for closing are left.
+pub(crate) fn check_keys_without_update(next: PacketNumber) -> Result<(), AeadLimitReachedError> {
+    if next.get() >= AES_GCM_CONFIDENTIALITY_LIMIT - KEPT_FOR_CLOSING {
+        ConfidentialityLimitReachedSnafu.fail()
+    } else {
+        Ok(())
     }
 }
 
@@ -154,7 +185,7 @@ impl AeadUsage {
 /// packets (RFC 9001 §6.6).
 fn confidentiality_limit(aead: AeadAlgorithm) -> Option<u64> {
     match aead {
-        AeadAlgorithm::Aes128Gcm | AeadAlgorithm::Aes256Gcm => Some(1 << 23),
+        AeadAlgorithm::Aes128Gcm | AeadAlgorithm::Aes256Gcm => Some(AES_GCM_CONFIDENTIALITY_LIMIT),
         AeadAlgorithm::ChaCha20Poly1305 => None,
     }
 }
@@ -179,14 +210,14 @@ pub enum AeadLimitReachedError {
         /// The AEAD of the keys of the packet that crossed the limit.
         aead: AeadAlgorithm,
     },
-    /// Of the packets the confidentiality limit of their AEAD lets the
-    /// current sending generation of the 1-RTT keys seal, only the one that
-    /// closes the connection is left, and no key update may be initiated
-    /// yet: the handshake is not confirmed, or the peer has not
-    /// acknowledged a packet sealed with the current generation (RFC 9001
-    /// §6.1).
+    /// Of the packets the confidentiality limit of their AEAD lets sending
+    /// keys seal, only those that close the connection are left, and no key
+    /// update may be initiated: the keys are for Initial, 0-RTT or Handshake
+    /// packets, or they are the current generation of the 1-RTT keys and the
+    /// handshake is not confirmed, or the peer has not acknowledged a packet
+    /// sealed with it (RFC 9001 §6.1).
     #[snafu(display(
-        "the current keys may seal only the closing packet within their AEAD's limit, \
+        "the sending keys may seal only closing packets within their AEAD's limit, \
          and no key update may be initiated"
     ))]
     ConfidentialityLimitReached,
@@ -280,12 +311,24 @@ mod tests {
         assert!(!usage.update_due(AeadAlgorithm::ChaCha20Poly1305));
         usage.sealed_with_current = (3 << 21) - 1;
         assert!(!usage.update_due(AeadAlgorithm::Aes256Gcm));
-        usage.sealed_with_current = (1 << 23) - 2;
+        usage.sealed_with_current = (1 << 23) - (1 << 10) - 1;
         assert!(!usage.only_closing_packet_left(AeadAlgorithm::Aes256Gcm));
         usage.sealed();
         assert!(usage.only_closing_packet_left(AeadAlgorithm::Aes256Gcm));
         assert!(!usage.only_closing_packet_left(AeadAlgorithm::ChaCha20Poly1305));
         usage.send_keys_updated();
         assert_eq!(usage.sealed_with_current(), 0);
+    }
+
+    #[test]
+    fn keys_that_are_not_updated_keep_as_many_packets_for_closing() {
+        let last = (1 << 23) - (1 << 10) - 1;
+        let check = |next| check_keys_without_update(PacketNumber::new(next).unwrap());
+        assert!(check(0).is_ok());
+        assert!(check(last).is_ok());
+        assert!(matches!(
+            check(last + 1),
+            Err(AeadLimitReachedError::ConfidentialityLimitReached)
+        ));
     }
 }

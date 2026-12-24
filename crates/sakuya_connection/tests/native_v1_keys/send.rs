@@ -2,18 +2,28 @@ use std::{num::NonZeroU64, time::Duration};
 
 use nitori_crypto_aws_lc::AwsLcBackend;
 use nitori_driver::{driver::ViewField, structure::KeyAddress};
-use sakuya_connection::v1::{
-    ack::AckError,
-    aead_usage::{AeadLimitReachedError, AeadUsage, KeyUpdateThreshold},
-    close::LocalCloseCause,
-    error::ConnectionError,
-    events::EventInitiator,
-    key_phase::KeyPhaseNumbers,
-    keys::OneRttKeys,
-    zero_rtt_rejection::ZeroRttRejection,
+use sakuya_connection::{
+    feedback::InjectSummary,
+    v1::{
+        ack::AckError,
+        aead_usage::{AeadLimitReachedError, AeadUsage, KeyUpdateThreshold},
+        close::LocalCloseCause,
+        driver_declarations::PathSendJournalsOf,
+        error::ConnectionError,
+        events::EventInitiator,
+        feedback::ProbePingSummary,
+        key_phase::KeyPhaseNumbers,
+        keys::OneRttKeys,
+        zero_rtt_rejection::ZeroRttRejection,
+    },
 };
-use sakuya_link::MIN_DATAGRAM_SIZE;
+use sakuya_link::{EcnMarking, MIN_DATAGRAM_SIZE};
+use sakuya_recovery_v1::{
+    packet_number_space::PacketNumberSpaceKind,
+    send_journals::{PacketSendAttempt as _, SendJournals as _},
+};
 use sakuya_stream_v1::connection::CloseReason;
+use sakuya_test_support::connection_driver::ServerChoices;
 use sakuya_var_int::{VarInt, VarIntField};
 use sakuya_wire::parts::{In, get};
 use sakuya_wire_v1::{
@@ -32,7 +42,8 @@ use super::{
 };
 use crate::{
     common::{self, advance_to, ms},
-    fixtures::{Server, ServerRoot},
+    fixtures::{Parts, Server, ServerRoot},
+    handshake::link,
 };
 
 type Keys = OneRttKeys<AwsLcBackend, Duration>;
@@ -277,7 +288,8 @@ fn the_sending_call_initiates_no_key_update_below_the_threshold_of_packets() {
 fn the_sending_call_closes_with_aead_limit_reached_when_only_the_closing_packet_is_left() {
     let mut server = peer::server();
     peer::install_one_rtt(&server);
-    usage(&server, None, (1 << 23) - 1, false);
+    // Each closing link path seals a close packet of its own: 1024 are kept.
+    usage(&server, None, (1 << 23) - (1 << 10), false);
     assert_eq!(send_state(&server).0, 0);
     advance_to(ms(10));
     peer::receive(&mut server, 0, 0, PING);
@@ -299,4 +311,105 @@ fn the_sending_call_closes_with_aead_limit_reached_when_only_the_closing_packet_
     );
     assert!(updates().is_empty());
     common::take_sent_markings();
+}
+
+/// Each link path seals a close packet of its own, so more than one packet is
+/// kept for closing.
+#[test]
+fn the_close_packets_of_all_link_paths_stay_within_the_confidentiality_limit() {
+    let mut server = peer::server();
+    peer::install_one_rtt(&server);
+    // NEW_CONNECTION_ID, sequence 1, retire none: the second link path needs a
+    // connection ID of its own for its close packet.
+    let mut new_id = vec![0x18, 1, 0, 8];
+    new_id.extend_from_slice(&[0xd4; 8]);
+    new_id.extend_from_slice(&[0x11; 16]);
+    advance_to(ms(7));
+    peer::receive(&mut server, 0, 0, &new_id);
+    advance_to(ms(8));
+    server.add_settling_link(&link(), ms(1000));
+    let before = (1 << 23) - (1 << 10);
+    usage(&server, None, before, false);
+    advance_to(ms(10));
+    peer::receive(&mut server, 0, 1, PING);
+    advance_to(ms(35));
+    assert!(server.poll().is_pending());
+    check_error(&server, |error| {
+        matches!(error, ConnectionError::AeadLimitReached { .. })
+    });
+    let sealed = server
+        .connection
+        .borrow_mut()
+        .operate(&KeyAddress::<ServerRoot, ServerRoot>::here(), |view| {
+            ViewField::<AeadUsage>::field(&view).sealed_with_current()
+        })
+        .unwrap()
+        .unwrap();
+    assert_eq!(sealed, before + 2, "one close packet for each link path");
+    common::take_sent();
+    common::take_sent_markings();
+}
+
+/// Use the packet numbers of `space` below `next`, as if the peer had
+/// acknowledged all those packets.
+fn use_packet_numbers(server: &Server, space: PacketNumberSpaceKind, next: u64) {
+    server
+        .connection
+        .borrow_mut()
+        .operate(&peer::path(), |view| {
+            let journal = ViewField::<PathSendJournalsOf<ServerChoices, Parts>>::into_field(view)
+                .journals_mut()
+                .get_mut(space)
+                .expect("the space is live");
+            while journal.next_packet_number().get() < next {
+                let mut attempt = journal.start_attempt(server.link.clone());
+                let number = attempt.packet_number();
+                attempt.record_frame(InjectSummary::inject_summary(ProbePingSummary), true, true);
+                let sealed = attempt
+                    .seal(MIN_DATAGRAM_SIZE, false, EcnMarking::NotEct)
+                    .unwrap();
+                journal.sent(sealed, ms(4));
+                drop(journal.take_acknowledged(&(number..=number)));
+            }
+        })
+        .unwrap()
+        .unwrap();
+}
+
+/// The keys for Initial and Handshake packets are never updated: a peer that
+/// does not go on with the handshake, and has this side acknowledge packets,
+/// brings them to their limit.
+#[test]
+fn the_sending_call_closes_before_initial_or_handshake_keys_reach_their_limit() {
+    for space in [
+        PacketNumberSpaceKind::Initial,
+        PacketNumberSpaceKind::Handshake,
+    ] {
+        let mut server = peer::server();
+        peer::install_handshake(&server);
+        use_packet_numbers(&server, space, (1 << 23) - (1 << 10) - 2);
+        advance_to(ms(10));
+        server
+            .routing
+            .deliver(peer::client_initial(1, PING), &server.link);
+        assert!(server.poll().is_pending());
+        // the ACK leaves the next number below those kept for closing
+        assert!(peer::live(&server), "{space:?}");
+        use_packet_numbers(&server, space, (1 << 23) - (1 << 10));
+        advance_to(ms(20));
+        server
+            .routing
+            .deliver(peer::client_initial(2, PING), &server.link);
+        assert!(server.poll().is_pending());
+        check_error(&server, |error| {
+            matches!(
+                error,
+                ConnectionError::AeadLimitReached {
+                    source: AeadLimitReachedError::ConfidentialityLimitReached
+                }
+            )
+        });
+        common::take_sent();
+        common::take_sent_markings();
+    }
 }

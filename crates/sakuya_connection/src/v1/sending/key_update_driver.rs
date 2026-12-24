@@ -20,7 +20,7 @@ use crate::{
     share::{LogicalPathKeys, PathKey},
     v1::{
         Choices, EventsOf,
-        aead_usage::{AeadLimitReachedError, AeadUsage},
+        aead_usage::{AeadLimitReachedError, AeadUsage, check_keys_without_update},
         close::roles_driver::close_rtt_estimate,
         close_request::DatagramAcceptance,
         common_choices::CommonSide,
@@ -71,6 +71,8 @@ where
     FeedbackSummaryOf<T, P>: 'static,
 {
     /// Prepare the sending key, querying the recovery estimates only if needed.
+    /// First check the keys that are never updated: those of the spaces that
+    /// are left, and the 0-RTT keys while there are no 1-RTT keys to send with.
     pub fn prepare(
         self,
         now: InstantOf<T>,
@@ -86,7 +88,15 @@ where
             thresholds,
             peer,
         } = self;
-        let next = journals.spaces.application_data.next_packet_number();
+        let spaces = &journals.spaces;
+        let zero_rtt = keys.send().is_none().then_some(&spaces.application_data);
+        for space in [spaces.initial.as_ref(), spaces.handshake.as_ref(), zero_rtt]
+            .into_iter()
+            .flatten()
+        {
+            check_keys_without_update(space.next_packet_number())?;
+        }
+        let next = spaces.application_data.next_packet_number();
         let changed = prepare_send_generation_for::<_, _, _, PathKey<P>, _, _>(
             keys,
             usage,

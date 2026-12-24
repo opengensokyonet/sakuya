@@ -25,6 +25,10 @@ const DUE: u64 = 3 << 21;
 /// The confidentiality limit of AES-GCM.
 const LIMIT: u64 = 1 << 23;
 
+/// The packets sealed with one generation when only those kept for closing
+/// are left.
+const CLOSING_LEFT: u64 = LIMIT - (1 << 10);
+
 /// The probe timeout the tests measure the wait in.
 const PTO: Duration = Duration::from_millis(100);
 
@@ -228,8 +232,8 @@ fn no_update_before_the_handshake_is_confirmed() {
     let (result, _) = sending.prepare(0, ms(10));
     assert!(result.is_ok());
     assert_eq!(sending.send_generation(), 0);
-    // one below the limit the keys may seal only the closing packet
-    sending.usage = AeadUsage::having_sealed(LIMIT - 1);
+    // from here to the limit the keys may seal only closing packets
+    sending.usage = AeadUsage::having_sealed(CLOSING_LEFT);
     let (result, _) = sending.prepare(1, ms(11));
     assert!(matches!(
         result,
@@ -285,7 +289,7 @@ fn with_only_the_closing_packet_left_an_unacknowledged_update_closes_and_an_ackn
  {
     let mut sending = Sending::new(AEAD, DUE, HandshakeConfirmation::Confirmed);
     sending.prepare(10, ms(10)).0.unwrap();
-    sending.usage = AeadUsage::having_sealed(LIMIT - 2);
+    sending.usage = AeadUsage::having_sealed(CLOSING_LEFT - 1);
     assert!(sending.prepare(11, ms(20)).0.is_ok());
     sending.usage.sealed();
     let (result, _) = sending.prepare(12, ms(21));

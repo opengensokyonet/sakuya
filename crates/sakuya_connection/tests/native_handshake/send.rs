@@ -608,8 +608,8 @@ fn the_sender_records_aead_limit_reached_when_it_cannot_update_its_key() {
             let send = TrafficSecret::new(HashAlgorithm::Sha256, &[0xc1; 32]).unwrap();
             let receive = TrafficSecret::new(HashAlgorithm::Sha256, &[0x5e; 32]).unwrap();
             let _ = keys.install(AwsLcBackend, INITIAL_AEAD, send, receive);
-            // The AES-GCM limit leaves a single packet for closing.
-            for _ in 0..((1 << 23) - 1) {
+            // The AES-GCM limit leaves only the packets kept for closing.
+            for _ in 0..((1 << 23) - (1 << 10)) {
                 usage.sealed();
             }
         })
