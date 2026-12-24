@@ -2,9 +2,23 @@
 //! shared driver. Either way the borrow ends before the application waits.
 
 use crate::{
-    connection_driver::{ConnectionComposition, ConnectionDriver, EndedNodesOf},
+    connection_driver::{ConnectionComposition, ConnectionDriver, Discarded, EndedNodesOf},
     shared::{SharedConnection, SharedConnectionDriver, borrow},
 };
+
+/// Hands ended nodes from `discarded` to `ended` when the driver borrow ends,
+/// also when the operation unwinds, so they do not drop while the caller's
+/// application slot is still borrowed.
+struct TakeEnded<'a, C: ConnectionComposition> {
+    discarded: Discarded<C>,
+    ended: &'a mut EndedNodesOf<C>,
+}
+
+impl<C: ConnectionComposition> Drop for TakeEnded<'_, C> {
+    fn drop(&mut self) {
+        self.discarded.take_ended(self.ended);
+    }
+}
 
 mod sealed {
     pub trait Owner {}
@@ -44,9 +58,11 @@ impl<C: ConnectionComposition> DriverOwner for ConnectionDriver<C> {
         ended: &mut EndedNodesOf<C>,
         op: impl FnOnce(&mut ConnectionDriver<C>) -> O,
     ) -> O {
-        let (out, mut discarded) = self.deferring(op);
-        discarded.take_ended(ended);
-        out
+        let mut take = TakeEnded {
+            discarded: Discarded::default(),
+            ended,
+        };
+        self.deferring(&mut take.discarded, op)
     }
 }
 
@@ -61,8 +77,11 @@ impl<S: SharedConnection> DriverOwner for SharedConnectionDriver<S> {
         ended: &mut EndedNodesOf<S::Composition>,
         op: impl FnOnce(&mut ConnectionDriver<S::Composition>) -> O,
     ) -> O {
-        let (out, mut discarded) = self.connection().with(|driver| driver.deferring(op));
-        discarded.take_ended(ended);
-        out
+        let mut take = TakeEnded {
+            discarded: Discarded::default(),
+            ended,
+        };
+        self.connection()
+            .with(|driver| driver.deferring(&mut take.discarded, op))
     }
 }

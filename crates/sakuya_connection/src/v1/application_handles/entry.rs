@@ -40,8 +40,8 @@ use super::{
 use crate::{
     SAKUYA_AUTH, SakuyaAuth,
     connection_driver::{
-        BasePartRetained, ConnectionComposition, ConnectionDriver, FindPartRetained, PartKeeps,
-        Retained,
+        BasePartRetained, ConnectionComposition, ConnectionDriver, Discarded, FindPartRetained,
+        PartKeeps, Retained,
     },
     error::ConnectionErrorsOf,
     kind,
@@ -630,17 +630,17 @@ impl<S: SharedConnection<Composition: ConnectionAccess>> SharedEstablishedLayer<
     {
         let _ = kept_proof;
         N::authorize(proof);
-        let (lent, discarded) = self.connection.with(|driver| {
+        let mut discarded = Discarded::default();
+        let lent = self.connection.with(|driver| {
             let lent = catch_unwind(AssertUnwindSafe(|| {
-                driver.deferring(|driver| Self::lend_layer_of::<N, K, R>(driver, self.id, op))
+                driver.deferring(&mut discarded, |driver| {
+                    Self::lend_layer_of::<N, K, R>(driver, self.id, op)
+                })
             }));
-            match lent {
-                Ok((out, discarded)) => (Ok(out), discarded),
-                Err(panic) => {
-                    let ((), discarded) = driver.deferring(ConnectionDriver::give_up_after_panic);
-                    (Err(panic), discarded)
-                }
+            if lent.is_err() {
+                driver.deferring(&mut discarded, ConnectionDriver::give_up_after_panic);
             }
+            lent
         });
         drop(discarded);
         lent

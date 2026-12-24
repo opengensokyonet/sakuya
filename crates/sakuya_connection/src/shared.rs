@@ -20,7 +20,7 @@ use nitori_sync::SharedState;
 use sakuya_stream_v1::connection::CloseReason;
 
 use crate::{
-    connection_driver::{ConnectionComposition, ConnectionDriver},
+    connection_driver::{ConnectionComposition, ConnectionDriver, Discarded},
     v1::CloseCauseOf,
 };
 
@@ -51,12 +51,14 @@ where
 }
 
 /// Borrow `connection` once for `op`, and drop what its driver gave up
-/// meanwhile, such as the nodes of its tree that ended, once it is let go.
+/// meanwhile, such as the nodes of its tree that ended, once it is let go,
+/// also when `op` unwinds.
 pub(crate) fn borrow<S: SharedConnection, R>(
     connection: &S,
     op: impl FnOnce(&mut ConnectionDriver<S::Composition>) -> R,
 ) -> R {
-    let (out, discarded) = connection.with(|driver| driver.deferring(op));
+    let mut discarded = Discarded::default();
+    let out = connection.with(|driver| driver.deferring(&mut discarded, op));
     drop(discarded);
     out
 }

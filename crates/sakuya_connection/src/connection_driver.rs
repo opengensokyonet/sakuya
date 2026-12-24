@@ -264,22 +264,31 @@ impl<C: ConnectionComposition> ConnectionDriver<C> {
     }
 
     /// Run `op` with this driver borrowed from its wrapper. What the driver
-    /// gives up meanwhile is returned, for the caller to drop once the
-    /// connection is let go.
-    pub(crate) fn deferring<R>(&mut self, op: impl FnOnce(&mut Self) -> R) -> (R, Discarded<C>) {
-        struct Deferring<'a, C: ConnectionComposition>(&'a mut ConnectionDriver<C>);
+    /// gives up meanwhile is moved into `discarded`, also when `op` unwinds,
+    /// for the caller to drop once the connection is let go.
+    pub(crate) fn deferring<R>(
+        &mut self,
+        discarded: &mut Discarded<C>,
+        op: impl FnOnce(&mut Self) -> R,
+    ) -> R {
+        struct Deferring<'a, C: ConnectionComposition> {
+            driver: &'a mut ConnectionDriver<C>,
+            discarded: &'a mut Discarded<C>,
+        }
 
         impl<C: ConnectionComposition> Drop for Deferring<'_, C> {
             fn drop(&mut self) {
-                self.0.deferring = false;
+                self.driver.deferring = false;
+                self.discarded.append(&mut self.driver.discarded);
             }
         }
 
         self.deferring = true;
-        let borrowed = Deferring(self);
-        let out = op(&mut *borrowed.0);
-        let discarded = core::mem::take(&mut borrowed.0.discarded);
-        (out, discarded)
+        let borrowed = Deferring {
+            driver: self,
+            discarded,
+        };
+        op(&mut *borrowed.driver)
     }
 
     /// Settle how the connection ended and give the tree up, if it is still
@@ -614,6 +623,24 @@ pub(crate) struct Discarded<C: ConnectionComposition> {
 }
 
 impl<C: ConnectionComposition> Discarded<C> {
+    /// Move everything `other` holds into `self`, dropping nothing.
+    pub(crate) fn append(&mut self, other: &mut Self) {
+        if other.handshake_watch.is_some() {
+            debug_assert!(
+                self.handshake_watch.is_none(),
+                "a connection has at most one handshake watch"
+            );
+            self.handshake_watch = other.handshake_watch.take();
+        }
+        self.outer.append(&mut other.outer);
+        self.ended.append(&mut other.ended);
+        if other.tree.0.is_some() {
+            debug_assert!(self.tree.0.is_none(), "a connection has at most one tree");
+            self.tree.0 = other.tree.0.take();
+        }
+        self.selection_wait.append(&mut other.selection_wait);
+    }
+
     /// Move the nodes that ended to `ended`, for a caller that borrows other
     /// state as well and drops them once that is let go too. A tree given up
     /// before its root ended is ended here, as its end is told before that;

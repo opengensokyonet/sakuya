@@ -457,6 +457,61 @@ fn a_transport_operation_that_ends_the_connection_drops_its_tree_once_the_slot_i
     });
 }
 
+/// A driver operation that ends the tree and then panics still hands the ended
+/// nodes out of the connection and drops them once the storage is let go,
+/// rather than leaving them stranded in the driver.
+#[test]
+fn a_panic_in_a_driver_operation_after_the_tree_ends_drops_the_tree_once_the_storage_is_let_go() {
+    check_tree_drops_with_the_slot_let_go(|_, _, mut driver| {
+        let unwound = catch_unwind(AssertUnwindSafe(|| {
+            let _ = driver.with_driver(|transport| {
+                end_tree(transport);
+                std::panic::panic_any(Interrupted);
+            });
+        }));
+        assert!(unwound.is_err_and(|payload| payload.is::<Interrupted>()));
+        Some(driver)
+    });
+}
+
+/// A direct borrow of a shared connection that ends the tree and then panics
+/// still drops the ended nodes once the connection is let go.
+#[test]
+fn a_panic_in_a_shared_connection_borrow_after_the_tree_ends_drops_the_tree_once_let_go() {
+    use sakuya_connection::v1::continuation::DriverOwner as _;
+
+    common::reset_links();
+    events::reset();
+    advance_to(ms(0));
+    let (started, _routing, _link) = start_client();
+    let shared = Rc::new(RefCell::new(started.driver));
+    let mut owner = SharedConnectionDriver::new(Rc::clone(&shared));
+    assert!(Outer::new().poll(&mut owner).is_pending());
+
+    let found = Rc::new(RefCell::new(Vec::new()));
+    common::on_link_wait_drop(Some(Rc::new({
+        let found = Rc::clone(&found);
+        let shared = Rc::clone(&shared);
+        move || found.borrow_mut().push(shared.try_borrow_mut().is_ok())
+    })));
+    let unwound = catch_unwind(AssertUnwindSafe(|| {
+        owner.with_driver(|transport| {
+            end_tree(transport);
+            std::panic::panic_any(Interrupted);
+        });
+    }));
+    common::on_link_wait_drop(None);
+
+    assert!(unwound.is_err_and(|payload| payload.is::<Interrupted>()));
+    let found = found.take();
+    assert!(
+        !found.is_empty(),
+        "the ended tree is dropped as the panicking borrow leaves the connection"
+    );
+    assert!(found.iter().all(|&free| free), "{found:?}");
+    drop((owner, shared, started.handshake));
+}
+
 /// The waker is dropped with the storage still borrowed. The nodes that ended
 /// in the same operation are dropped as its panic leaves the storage.
 #[test]
