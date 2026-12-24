@@ -97,18 +97,21 @@ where
     }
 
     /// Records that the frame carrying the STOP request was declared lost:
-    /// the request waits to be sent again while the final size is not known
-    /// and the connection has not closed; otherwise nothing changes.
+    /// the request waits to be sent again while the protocol needs it and the
+    /// connection has not closed; otherwise nothing changes.
     ///
-    /// With the final size known the peer has nothing new to send, and the
-    /// stream can end without the request. [RFC 9000 §13.3] would have it sent
-    /// until all data or a reset arrived.
+    /// Once reading ended, a known final size is enough for it not to be sent
+    /// again: the peer has nothing new to send, and the stream can end without
+    /// the request. [RFC 9000 §13.3] would have it sent until all data or a
+    /// reset arrived. One that already waits to be sent again when reading
+    /// ends is still sent, once.
     ///
     /// [RFC 9000 §13.3]: https://www.rfc-editor.org/rfc/rfc9000.html#section-13.3
     pub fn on_stop_lost(&mut self) {
         if let StopRequest::Sent(code) = self.stop
             && self.closed().is_none()
-            && self.parts.final_size().is_none()
+            && (self.parts.final_size().is_none()
+                || !self.is_reading_ended() && self.stop_not_needed().is_none())
         {
             self.stop = StopRequest::Pending(code);
         }

@@ -627,6 +627,19 @@ mod stop {
     use super::*;
 
     #[test]
+    fn a_lost_stop_of_a_live_reader_waits_again_while_the_reliable_prefix_is_missing() {
+        let (mut receiver, mut connection) = new_receiver(keep_all());
+        receiver
+            .on_reset_stream_at(reset_at(7, 100, 50), &mut connection)
+            .unwrap();
+        receiver.stop(c(9)).unwrap();
+        receiver.on_stop_sent().unwrap();
+        receiver.on_stop_lost();
+        assert!(!receiver.is_reading_ended());
+        assert_eq!(receiver.pending_stop(), Some(c(9)));
+    }
+
+    #[test]
     fn received_reliable_prefix_needs_no_request() {
         let (mut receiver, mut connection) = new_receiver(keep_all());
         receiver

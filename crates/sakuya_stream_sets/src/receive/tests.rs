@@ -229,6 +229,19 @@ mod following {
     use super::*;
 
     #[test]
+    fn a_lost_stop_of_a_live_reader_waits_again_after_a_fin_with_a_gap() {
+        let (mut receiver, mut connection) = new_receiver(FollowingTermination::new(c(9)));
+        receiver
+            .on_stream_frame(stream(50, 50, true).lent(), &mut connection)
+            .unwrap();
+        receiver.stop(c(3)).unwrap();
+        receiver.on_stop_sent().unwrap();
+        receiver.on_stop_lost();
+        assert!(!receiver.is_reading_ended());
+        assert_eq!(receiver.pending_stop(), Some(c(3)));
+    }
+
+    #[test]
     fn reader_drop_requests_stop_with_the_abandon_code() {
         let (mut receiver, mut connection) = new_receiver(FollowingTermination::new(c(9)));
         receiver
