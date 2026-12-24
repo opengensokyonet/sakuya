@@ -40,6 +40,15 @@
 //! or [`ClientConnection`](kasen_handshake::client::handshake::ClientConnection),
 //! or of [`HandshakeView`] where those are not implemented.
 
+//!
+//! # Application protocols and QUIC versions
+//!
+//! An application protocol may allow only some QUIC versions, and a server
+//! selects one that the version of the connection allows (RFC 9001 §8.1). The
+//! host sees to that: it offers and accepts only application protocols that
+//! run over every version it enables. Nothing here checks it. A protocol that
+//! runs over version 1 also runs over version 2 (RFC 9369 §7).
+
 use core::marker::PhantomData;
 
 use nitori_call::ReceiverFamily;
