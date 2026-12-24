@@ -47,6 +47,8 @@ mod retransmitted_flights;
 mod stream_ends;
 #[path = "handshake/stream_io.rs"]
 mod stream_io;
+#[path = "handshake/stream_results.rs"]
+mod stream_results;
 #[path = "handshake/streams.rs"]
 mod streams;
 #[path = "handshake/teardown.rs"]

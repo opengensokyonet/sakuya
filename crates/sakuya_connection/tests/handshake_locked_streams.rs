@@ -38,6 +38,10 @@ mod reaction_panic;
 mod stream_ends;
 #[path = "handshake/stream_io.rs"]
 mod stream_io;
+#[path = "handshake/stream_results.rs"]
+mod stream_results;
+#[path = "handshake/streams.rs"]
+mod streams;
 
 #[global_allocator]
 static ALLOCATOR: sakuya_test_support::measure::CountingAllocator =

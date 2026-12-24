@@ -319,7 +319,7 @@ fn resume(expected: EarlyDataOutcome, write_early: bool) {
             );
         }};
     }
-    let datagrams = UseDatagrams::<OwnedDatagramQueuesFamily>::new(Default::default());
+    let datagrams = UseDatagrams::<QueueFamily>::new(Default::default());
     match facts.early_data {
         EarlyDataOutcome::Accepted => {
             let mut client = client

@@ -9,7 +9,7 @@ use sakuya_connection::{
 };
 use sakuya_wire_v1::encryption_level::EncryptionLevel;
 
-type Selected = SelectedDatagrams<LateChoices, Parts, OwnedDatagramQueuesFamily>;
+type Selected = SelectedDatagrams<LateChoices, Parts, QueueFamily>;
 
 struct ContinueQueues(EarlyDataOutcome);
 
@@ -24,15 +24,14 @@ impl ContinueFrom<LateChoices, Parts, Selected> for ContinueQueues {
         match self.0 {
             EarlyDataOutcome::Accepted => previous
                 .expect("the client keeps the active queues on acceptance")
-                .map::<OwnedDatagramQueuesFamily>(
+                .map::<QueueFamily>(
                     |_| panic!("the client already sent a DATAGRAM"),
                     |queues| queues,
                     |_| panic!("an accepted layer is still open"),
                 ),
             EarlyDataOutcome::Rejected => {
                 assert!(previous.is_none());
-                UseDatagrams::<OwnedDatagramQueuesFamily>::new(Default::default())
-                    .continue_from(previous, start)
+                UseDatagrams::<QueueFamily>::new(Default::default()).continue_from(previous, start)
             }
             EarlyDataOutcome::NotOffered => panic!("the client offered early data"),
         }
@@ -72,7 +71,7 @@ fn follow_ticket(expected: EarlyDataOutcome) {
     let mut client = client
         .select(
             streams(),
-            UseDatagrams::<OwnedDatagramQueuesFamily>::new(Default::default()),
+            UseDatagrams::<QueueFamily>::new(Default::default()),
         )
         .unwrap();
     let first = until("the Initial flight", || {

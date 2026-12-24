@@ -24,29 +24,25 @@ use sakuya_connection_datagram::{
     ServerReceivedDatagram,
     application::SendDatagramError,
     driver::test_queue_constructions,
-    owned::OwnedDatagramQueuesConfig,
     send::{DatagramSettlement, DatagramState},
 };
 use sakuya_wire_datagram::MaxDatagramFrameSize;
 
 use crate::{
-    common,
+    QueueConfig, common,
     fixtures::{Waiting, panicked, poll_now, ready},
     loopback::{Run, handshake},
     panic_planner::panic_before_plan,
 };
 
-fn datagram_args(
-    size: u32,
-    receive: DatagramQueueBounds,
-) -> DatagramConnectionArgs<OwnedDatagramQueuesConfig> {
+fn datagram_args(size: u32, receive: DatagramQueueBounds) -> DatagramConnectionArgs<QueueConfig> {
     DatagramConnectionArgs {
         transport_parameters: sakuya_wire::parts::list![
             (size > 0).then(|| MaxDatagramFrameSize::new(VarInt::from_u32(size)))
         ],
-        queues: OwnedDatagramQueuesConfig {
+        queues: QueueConfig {
             receive,
-            ..OwnedDatagramQueuesConfig::default()
+            ..QueueConfig::default()
         },
         resumed_parameters_policy: Default::default(),
     }

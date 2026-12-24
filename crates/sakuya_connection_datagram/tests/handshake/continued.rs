@@ -34,8 +34,8 @@ use sakuya_wire_v1::role::Role;
 
 use crate::{
     AwsLcBackend, ClientConfiguration, ConnectionChoices, ConnectionComposition, ContinueOnRetry,
-    DatagramConnectionArgs, DatagramEventSink, OwnedDatagramQueuesFamily, Parts, ServerChoices,
-    SoleLogicalPath, TestClock, TestLink, TestReceiver,
+    DatagramConnectionArgs, DatagramEventSink, Parts, QueueFamily, ServerChoices, SoleLogicalPath,
+    TestClock, TestLink, TestReceiver,
     common::{self, Outer, advance_to, events, ms},
     datagram::{
         self, DatagramQueues,
@@ -69,7 +69,7 @@ sakuya_connection_defaults::extension_choices!(impl for LateChoices {
 struct LateClient;
 sakuya_connection::composition!(impl for LateClient: client LateChoices, [v1::Part, datagram::Part]);
 
-type Queues = SelectedQueuesOf<LateChoices, Parts, OwnedDatagramQueuesFamily>;
+type Queues = SelectedQueuesOf<LateChoices, Parts, QueueFamily>;
 type Cause = CloseCauseOf<LateChoices, Parts>;
 type Strategy = SendTypes<LateChoices, Parts>;
 
@@ -232,7 +232,7 @@ type ServerLayer = v1::application_handles::established_layer::EstablishedLayerH
 type SelectedClient = Running<
     sakuya_connection::connection_driver::ConnectionDriver<LateClient>,
     v1::streams::owner::SelectedStreams<LateChoices, Parts, OwnedStreamSetFamily>,
-    datagram::owner::SelectedDatagrams<LateChoices, Parts, OwnedDatagramQueuesFamily>,
+    datagram::owner::SelectedDatagrams<LateChoices, Parts, QueueFamily>,
 >;
 
 struct SelectedPair {
@@ -307,10 +307,7 @@ fn selected_pair(config: crate::QueueConfig) -> SelectedPair {
     assert!(matches!(source, SelectionError::MissingExtension));
     assert_eq!(test_queue_constructions(), before);
     let mut client = running
-        .select(
-            streams,
-            UseDatagrams::<OwnedDatagramQueuesFamily>::new(config),
-        )
+        .select(streams, UseDatagrams::<QueueFamily>::new(config))
         .unwrap();
     let mut exchange = || {
         poll_server();
