@@ -12,6 +12,8 @@ type ClientStrategy<I> = panic_planner::PanicStrategy<I>;
 
 pair!([v1::Part, datagram::Part]; |v1, datagram| list![v1, datagram]; ordinary);
 
+#[path = "handshake/after_end.rs"]
+mod after_end;
 #[path = "handshake/datagram.rs"]
 mod cases;
 #[path = "handshake/continued.rs"]

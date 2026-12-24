@@ -643,7 +643,7 @@ pub trait DatagramQueues<Lc, I: HostSendStrategyTypes>: Sized {
     ) -> Poll<Result<Self::Received, LayerEndedError<Lc>>>;
 
     /// What a datagram may hold: what fits any link path in use, and the
-    /// peer's limit.
+    /// peer's limit; both 0 once the layer ended.
     fn limits(&self) -> DatagramFrameLimits;
 
     /// How many datagrams received were dropped because the receive queue

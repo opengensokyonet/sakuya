@@ -506,15 +506,15 @@ where
         D: SendDestination<Current = D>,
         H: IntentPublisher<DatagramIntent<Urgency>, D, Ticket = K>,
     {
+        if let Phase::Ended(end) | Phase::Panicked(end) = &self.phase {
+            return Err(LayerEndedError::new(end.clone()).into());
+        }
         let Some(limit) = self.peer_limit else {
             return Err(SendDatagramError::NotSupportedByPeer);
         };
         let len = payload.len();
         if frame_len_with_length(len) > self.peer_frame_limit {
             return Err(SendDatagramError::TooLarge { limit });
-        }
-        if let Phase::Ended(end) | Phase::Panicked(end) = &self.phase {
-            return Err(LayerEndedError::new(end.clone()).into());
         }
         let bounds = self.config.send;
         if len > bounds.bytes {
@@ -783,7 +783,10 @@ where
     }
 
     fn limits_now(&self) -> DatagramFrameLimits {
-        let peer = self.peer_limit.unwrap_or(0);
+        let peer = match self.phase {
+            Phase::Running => self.peer_limit.unwrap_or(0),
+            Phase::Ended(_) | Phase::Panicked(_) => 0,
+        };
         DatagramFrameLimits {
             guaranteed: peer.min(super::GUARANTEED_PAYLOAD),
             peer,

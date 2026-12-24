@@ -1120,17 +1120,24 @@ fn a_ticket_given_back_leaves_no_waker() {
 }
 
 /// Once the driver panicked, the queues take no datagram and no limit of the
-/// peer any more.
+/// peer any more, and nothing fits.
 #[test]
 fn the_drivers_panic_leaves_what_was_received_and_the_peers_limit() {
     let (mut queues, _core, handle) = queues(1200, LockedDatagramQueuesConfig::default());
+    let limit = lock(&queues.shared.state).peer_limit;
     lent(&mut queues).driver_panicked(idle());
-    let limits = lent(&mut queues).limits();
     lent(&mut queues).on_datagram_frame(EncryptionLevel::OneRtt, frame(b"late"));
     lent(&mut queues)
         .peer_transport_parameters_known(MaxDatagramFrameSize::new(VarInt::from_u32(100)));
     assert_eq!(received(&handle), Vec::<Bytes>::new());
-    assert_eq!(lent(&mut queues).limits(), limits);
+    assert_eq!(lock(&queues.shared.state).peer_limit, limit);
+    assert_eq!(
+        lent(&mut queues).limits(),
+        DatagramFrameLimits {
+            guaranteed: 0,
+            peer: 0
+        }
+    );
 }
 
 /// Once the layer ended, what was in flight is lost, and what the held

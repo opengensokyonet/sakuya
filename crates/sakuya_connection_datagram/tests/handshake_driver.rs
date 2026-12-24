@@ -15,6 +15,8 @@ pair!([v1::Part, datagram::Part]; |v1, datagram| list![v1, datagram]; role_chang
 #[path = "handshake/locked_cases.rs"]
 mod cases;
 
+#[path = "handshake/after_end.rs"]
+mod after_end;
 #[path = "handshake/client_role.rs"]
 mod client_role;
 #[path = "handshake/readers.rs"]

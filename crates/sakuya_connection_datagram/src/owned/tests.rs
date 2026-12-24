@@ -768,6 +768,18 @@ fn the_drivers_panic_ends_the_waits_and_withdraws_nothing() {
         send(&mut queues, &mut publisher, b"late"),
         Err(SendDatagramError::LayerEnded { .. })
     ));
+    // more than the peer takes: the end comes first
+    assert!(matches!(
+        send(&mut queues, &mut publisher, &[0; 1300]),
+        Err(SendDatagramError::LayerEnded { .. })
+    ));
+    assert_eq!(
+        lent(&mut queues).limits(),
+        DatagramFrameLimits {
+            guaranteed: 0,
+            peer: 0
+        }
+    );
     assert_eq!(
         settled(&mut queues, waiting),
         Poll::Ready(DatagramSettlement::Withdrawn(

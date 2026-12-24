@@ -474,6 +474,9 @@ where
         let mut let_go = WakesIfMoved(Vec::new());
         let mut guard = lock(&self.state);
         let state = &mut *guard;
+        if let Some(end) = self.panic_end.get().or(state.end.as_ref()) {
+            return Err(LayerEndedError::new(end.clone()).into());
+        }
         let Some(limit) = state.peer_limit else {
             return Err(SendDatagramError::NotSupportedByPeer);
         };
@@ -482,9 +485,6 @@ where
             return Err(SendDatagramError::TooLarge { limit });
         }
         let bounds = self.config.send;
-        if let Some(end) = self.panic_end.get().or(state.end.as_ref()) {
-            return Err(LayerEndedError::new(end.clone()).into());
-        }
         if len > bounds.bytes {
             // larger than the whole queue: no room can be made for it
             return Err(SendDatagramError::QueueFull);
@@ -683,7 +683,9 @@ where
     }
 
     fn limits(&self) -> DatagramFrameLimits {
-        let peer = lock(&self.state).peer_limit.unwrap_or(0);
+        let state = lock(&self.state);
+        let ended = self.panic_end.get().is_some() || state.end.is_some();
+        let peer = state.peer_limit.filter(|_| !ended).unwrap_or(0);
         DatagramFrameLimits {
             guaranteed: peer.min(super::GUARANTEED_PAYLOAD),
             peer,
