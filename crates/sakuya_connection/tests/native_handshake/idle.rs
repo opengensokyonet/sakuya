@@ -309,7 +309,7 @@ fn a_later_deadline_leaves_the_timer_early_and_the_connection_ends_at_the_new_de
 }
 
 #[test]
-fn an_ack_eliciting_send_before_the_restart_rearms_the_timer_at_once() {
+fn an_ack_eliciting_send_before_the_restart_leaves_the_deadline_in_place() {
     use sakuya_connection::v1::migration::SwitchTiming;
 
     migration::with_migration_handshake_with_idle_timeouts(
@@ -356,8 +356,8 @@ fn an_ack_eliciting_send_before_the_restart_rearms_the_timer_at_once() {
 
             // A packet from a new path, processed while the restart is still
             // ahead of the clock, leaves the restart as it is; the PATH_CHALLENGE
-            // the server answers it with is its first ack-eliciting send since,
-            // at a time before the restart. That moves the deadline earlier.
+            // the server answers it with is stamped before the restart and does
+            // not move the deadline back.
             let sent_at = old_deadline + ms(10);
             assert!(sent_at < restart);
             advance_to(sent_at);
@@ -373,18 +373,54 @@ fn an_ack_eliciting_send_before_the_restart_rearms_the_timer_at_once() {
             assert_eq!(
                 idle_timer(server),
                 IdleTimer {
-                    armed: Some(earlier_deadline),
-                    deadline: Some(earlier_deadline),
+                    armed: Some(far_deadline),
+                    deadline: Some(far_deadline),
                     period: before.period,
                 },
-                "the timer was rearmed at the earlier deadline"
+                "the earlier send leaves the armed deadline in place"
             );
 
-            // The connection ends there.
-            advance_to(earlier_deadline - Duration::from_nanos(1));
+            // Because the earlier send was ignored, it also did not mark a send
+            // since `restart`: when the candidate resends its PATH_CHALLENGE
+            // after `restart`, that first send after `restart` moves the
+            // deadline forward without ending the connection at `far_deadline`.
+            advance_to(earlier_deadline);
+            common::take_sent();
             assert!(outer.poll(server).is_pending());
             assert!(retained.closed().is_none());
-            advance_to(earlier_deadline);
+            assert!(
+                !common::take_sent().is_empty(),
+                "the candidate resent PATH_CHALLENGE after the restart"
+            );
+            let resumed_deadline = earlier_deadline + before.period;
+            assert_eq!(
+                idle_timer(server),
+                IdleTimer {
+                    armed: Some(far_deadline),
+                    deadline: Some(resumed_deadline),
+                    period: before.period,
+                },
+                "the first send after the restart moves the deadline forward"
+            );
+
+            // At `far_deadline` the timer fires and rearms at `resumed_deadline`.
+            advance_to(far_deadline);
+            assert!(outer.poll(server).is_pending());
+            assert!(retained.closed().is_none());
+            assert_eq!(
+                idle_timer(server),
+                IdleTimer {
+                    armed: Some(resumed_deadline),
+                    deadline: Some(resumed_deadline),
+                    period: before.period,
+                },
+            );
+
+            // The connection ends silently at `resumed_deadline`.
+            advance_to(resumed_deadline - Duration::from_nanos(1));
+            assert!(outer.poll(server).is_pending());
+            assert!(retained.closed().is_none());
+            advance_to(resumed_deadline);
             assert!(outer.poll(server).is_ready());
             assert!(matches!(retained.closed(), Some(CloseReason::IdleTimeout)));
         },

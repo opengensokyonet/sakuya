@@ -380,6 +380,25 @@ fn idle_timer_does_not_move_back_for_a_packet_that_arrived_earlier() {
 }
 
 #[test]
+fn idle_timer_does_not_move_back_for_an_earlier_send() {
+    let mut idle = IdleTimeout::new(Some(ms(1000)));
+    assert!(idle.packet_processed(ms(40)));
+    assert_eq!(idle.deadline(Duration::checked_add), Some(ms(1040)));
+    assert!(
+        !idle.ack_eliciting_sent(ms(30)),
+        "an earlier send does not move the restart back"
+    );
+    assert_eq!(idle.deadline(Duration::checked_add), Some(ms(1040)));
+    assert!(
+        idle.ack_eliciting_sent(ms(50)),
+        "the earlier send did not mark a send since the restart at 40"
+    );
+    assert_eq!(idle.deadline(Duration::checked_add), Some(ms(1050)));
+    assert!(!idle.ack_eliciting_sent(ms(60)));
+    assert_eq!(idle.deadline(Duration::checked_add), Some(ms(1050)));
+}
+
+#[test]
 fn peer_parameters_are_remembered_then_known() {
     let mut peer = PeerTransportParameters::NotYet;
     assert_eq!(peer.slots(), None);
