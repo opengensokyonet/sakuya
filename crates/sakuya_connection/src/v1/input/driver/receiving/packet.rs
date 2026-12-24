@@ -1,3 +1,5 @@
+use core::any::TypeId;
+
 use crate::protocol::{OneRttKeyOf, ProtocolList, StreamResetsOf, VersionOf};
 use nitori_driver::{
     need::{EmptyPos, Members as _, Pos},
@@ -24,7 +26,7 @@ use crate::{
         driver_declarations::{DispatchFeedbackCapability, DispatchFrameCapability},
         events::{ConnectionEventSink, PacketEvents},
         key_phase::KeyPhaseNumbers,
-        keys::{OneRttProtection, RetireEarlyKeys, discard_initial_fields},
+        keys::{OneRttProtection, RetireEarlyKeys, ZeroRttSending, discard_initial_fields},
         migration::{
             MigrationPolicy,
             rules::native::{check_current_address, check_old_address, note_address_arrival},
@@ -226,6 +228,11 @@ where
     }
 
     fn start_zero_rtt_retirement(&mut self) {
+        // The side that sent 0-RTT has no receive keys to retire. It is told
+        // here, before the fields that a retirement needs are gathered.
+        if TypeId::of::<Early>() == TypeId::of::<ZeroRttSending<T::Crypto, VersionOf<P>>>() {
+            return;
+        }
         self.retire_early(|retirement| retirement());
     }
 

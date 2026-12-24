@@ -1,10 +1,6 @@
 //! Reborrow keys and recovery during an opened packet or accepted Retry.
 
-use core::{
-    any::{Any, TypeId},
-    marker::PhantomData,
-    time::Duration,
-};
+use core::{any::Any, marker::PhantomData, time::Duration};
 
 use nitori_driver::{
     capability::Capability,
@@ -30,7 +26,7 @@ use crate::{
         component_events::{CongestionChanged, PmtuConcluded},
         ecn::LinkPathEcnState,
         idle::IdleTimeout,
-        keys::{RetireEarlyKeys, ZeroRttReceiving, ZeroRttSending, begin_key_retirement},
+        keys::{RetireEarlyKeys, ZeroRttReceiving, begin_key_retirement},
         link::LinkClone,
         loss_detection::{driver::RecoveryLossDetection, timer::LossTimeChanged},
         pto::{
@@ -81,11 +77,6 @@ where
 
     fn assemble<'a, I: Pos>(steps: View<'a, Self::Needs, I>) -> Self::Object<'a, I> {
         move || {
-            if TypeId::of::<Keys>()
-                == TypeId::of::<ZeroRttSending<<T as StateMakerChoices>::Crypto, VersionOf<P>>>()
-            {
-                return;
-            }
             let (pending, steps) = steps.next(|keys| {
                 (keys as &dyn Any)
                         .downcast_ref::<ZeroRttReceiving<
