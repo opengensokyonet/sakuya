@@ -104,7 +104,7 @@ pub(super) fn connect_with_receivers(
     ))
 }
 
-pub(super) fn start_configured(
+pub(in super::super) fn start_configured(
     client_mp: MultipathConnectionArgs,
     server_mp: MultipathConnectionArgs,
     receivers: Vec<crate::ext_fixture::RoutedReceiver>,

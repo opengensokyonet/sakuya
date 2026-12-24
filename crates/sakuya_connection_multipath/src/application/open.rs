@@ -13,7 +13,7 @@ use sakuya_connection::{
     v1::{
         Choices, ClientSide, CloseCauseOf,
         application_handles::{
-            atomic_caps::{AddLinkPathCap, AddLinkPathError, WakeNormalCap},
+            atomic_caps::{AddLinkPathCap, WakeNormalCap},
             capabilities::ConnectionCloseCause,
             connection::ConnectionHandle,
             entry::{ConnectionEnded, ConnectionLoan},
@@ -24,7 +24,7 @@ use sakuya_connection::{
     },
 };
 use sakuya_link::Link as _;
-use sakuya_stream_v1::connection::{AbortCause, CloseReason, ConnectionClosedError};
+use sakuya_stream_v1::connection::ConnectionClosedError;
 use sakuya_wire_multipath::path_id::PathId;
 use snafu::Snafu;
 
@@ -328,11 +328,10 @@ where
                 let (initial, next) = next.next(DriverOf::<S>::initial_link);
                 let mut hinted = false;
                 let (claimed, next) = next.next(|mut tables| {
-                    let Some((_, list_pat![table, admissions, address, preferred])) =
-                        tables.iter_mut().next()
-                    else {
-                        return Err(MultipathNotNegotiatedError.into());
-                    };
+                    // invariant: the open node is there from the start of the
+                    // connection until its close reason is written
+                    let (_, list_pat![table, admissions, address, preferred]) =
+                        tables.iter_mut().next().expect("an open connection");
                     // The link is taken only on success, which ends this open.
                     let target = link.as_ref().expect("the link of an open").id();
                     address.check(&target.peer)?;
@@ -380,21 +379,15 @@ where
                                 DriverOf::<S>::add_candidate_link_path(add, path, link)
                             }
                         });
-                        match added {
-                            Ok(()) => Ok(path),
-                            Err(AddLinkPathError::NotOpen | AddLinkPathError::Closing) => {
-                                Err(ConnectionClosedError::new(CloseReason::Aborted(
-                                    AbortCause::DriverDropped,
-                                ))
-                                .into())
-                            }
-                            Err(
-                                AddLinkPathError::PathMissing
-                                | AddLinkPathError::SendSideEnded
-                                | AddLinkPathError::LinkPathOccupied
-                                | AddLinkPathError::ActiveLinkPathExists,
-                            ) => Err(MultipathNotNegotiatedError.into()),
+                        // invariant: no close reason is written, and the path
+                        // was claimed in this borrow, as one whose logical path
+                        // is built, that neither side abandoned and that has no
+                        // link path: the table drops the path or takes it from
+                        // the claimable ones in the borrow that changes any of it
+                        if let Err(error) = added {
+                            unreachable!("a path just claimed takes its first link path: {error}");
                         }
+                        Ok(path)
                     }
                     Err(error) => Err(error),
                 }

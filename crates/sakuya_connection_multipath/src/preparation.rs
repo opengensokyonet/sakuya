@@ -101,6 +101,16 @@ impl<F> PathTable<F> {
         matches!(self.0, PathTableState::SinglePath)
     }
 
+    /// Whether the connection has path zero only and keeps it so: the
+    /// negotiation settled on that, or this endpoint does not offer
+    /// multipath.
+    pub(crate) fn stays_single_path(&self) -> bool {
+        matches!(
+            self.0,
+            PathTableState::SinglePath | PathTableState::Negotiating { budget: None, .. }
+        )
+    }
+
     pub(crate) fn paths_mut(&mut self) -> Option<&mut Paths<F>> {
         match &mut self.0 {
             PathTableState::Negotiated { paths, .. } => Some(paths),

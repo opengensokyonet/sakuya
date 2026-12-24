@@ -30,7 +30,7 @@ use super::{
 use crate::{
     MULTIPATH_AUTH, MultipathChoices,
     application::states::PathHandleStates,
-    error::{MultipathNotNegotiatedError, PathNotHeldError},
+    error::{MultipathNegotiationPendingError, MultipathNotNegotiatedError, PathNotHeldError},
     preparation::PathTableOf,
 };
 
@@ -41,13 +41,18 @@ use crate::{
 #[derive(Clone, Debug, PartialEq, Eq, Snafu)]
 pub enum SetPathStatusError<C> {
     /// The connection did not negotiate multipath, so it has no path
-    /// status to set (RFC 10069 §2), or the handshake has not got far enough
-    /// to tell: the same error is returned until the connection is open,
-    /// and in that case a later attempt can succeed.
+    /// status to set (RFC 10069 §2).
     #[snafu(transparent)]
     NotNegotiated {
         /// The failure.
         source: MultipathNotNegotiatedError,
+    },
+    /// The handshake has not settled yet whether multipath is negotiated:
+    /// a later call can succeed.
+    #[snafu(transparent)]
+    NegotiationPending {
+        /// The failure.
+        source: MultipathNegotiationPendingError,
     },
     /// This endpoint does not hold the path ID as a prepared or open
     /// path: it was never prepared, or either endpoint abandoned it,
@@ -215,12 +220,13 @@ where
         return Err(ConnectionClosedError::new(reason).into());
     }
     let (outcome, next) = next.next(|mut tables| {
-        // Without an open node, nothing was negotiated yet.
-        let paths = tables
-            .iter_mut()
-            .next()
-            .and_then(|(_, table)| table.paths_mut())
-            .ok_or(MultipathNotNegotiatedError)?;
+        // invariant: the open node is there from the start of the
+        // connection until its close reason is written
+        let (_, table) = tables.iter_mut().next().expect("an open connection");
+        if table.stays_single_path() {
+            return Err(MultipathNotNegotiatedError.into());
+        }
+        let paths = table.paths_mut().ok_or(MultipathNegotiationPendingError)?;
         Ok::<_, SetPathStatusError<CloseCauseOf<T, P>>>(paths.set_local_status(path, status))
     });
     match outcome? {

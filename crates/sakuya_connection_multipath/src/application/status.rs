@@ -29,7 +29,7 @@ use snafu::Snafu;
 use super::{ChoicesOf, DriverOf, PathAccess, PathHandle, ProtocolOf, StatusSetPos};
 use crate::{
     MultipathChoices,
-    error::{MultipathNotNegotiatedError, PathNotHeldError},
+    error::{MultipathNegotiationPendingError, MultipathNotNegotiatedError, PathNotHeldError},
     paths::{
         PathAdmissions, PathStatus, PathStatuses, SetPathStatusCap, SetPathStatusError,
         set_path_status,
@@ -58,7 +58,8 @@ pub trait SetPathStatuses: ConnectionCloseCause {
     /// # Errors
     ///
     /// [`SetPathStatusError`] when the connection is closed or closing, did
-    /// not negotiate multipath, does not hold `path` (never prepared, or
+    /// not negotiate multipath or has not settled yet whether it does, does
+    /// not hold `path` (never prepared, or
     /// abandoned by either endpoint, or ended), or has no further status
     /// sequence number for it.
     fn set_path_status(
@@ -80,8 +81,9 @@ pub trait ReadPathStatuses: ConnectionCloseCause {
     /// # Errors
     ///
     /// [`ReadPathStatusesError`] when the connection is closed or closing,
-    /// did not negotiate multipath, or does not hold `path` (never prepared,
-    /// or abandoned by either endpoint, or ended).
+    /// did not negotiate multipath or has not settled yet whether it does, or
+    /// does not hold `path` (never prepared, or abandoned by either endpoint,
+    /// or ended).
     fn path_statuses(
         &self,
         path: PathId,
@@ -94,13 +96,18 @@ pub trait ReadPathStatuses: ConnectionCloseCause {
 #[derive(Clone, Debug, PartialEq, Eq, Snafu)]
 pub enum ReadPathStatusesError<C> {
     /// The connection did not negotiate multipath, so its paths have no
-    /// status (RFC 10069 §2), or the handshake has not got far enough to
-    /// tell: the same error is returned until the connection is open, and in
-    /// that case a later attempt can succeed.
+    /// status (RFC 10069 §2).
     #[snafu(transparent)]
     NotNegotiated {
         /// The failure.
         source: MultipathNotNegotiatedError,
+    },
+    /// The handshake has not settled yet whether multipath is negotiated:
+    /// a later call can succeed.
+    #[snafu(transparent)]
+    NegotiationPending {
+        /// The failure.
+        source: MultipathNegotiationPendingError,
     },
     /// This endpoint does not hold the path ID as a prepared or open path:
     /// it was never prepared, or either endpoint abandoned it, or it ended
@@ -189,12 +196,13 @@ where
                         return Err(ConnectionClosedError::new(reason).into());
                     }
                     next.next(|tables| {
-                        // Without an open node, nothing was negotiated yet.
-                        let paths = tables
-                            .iter()
-                            .next()
-                            .and_then(|(_, table)| table.paths())
-                            .ok_or(MultipathNotNegotiatedError)?;
+                        // invariant: the open node is there from the start
+                        // of the connection until its close reason is written
+                        let (_, table) = tables.iter().next().expect("an open connection");
+                        if table.stays_single_path() {
+                            return Err(MultipathNotNegotiatedError.into());
+                        }
+                        let paths = table.paths().ok_or(MultipathNegotiationPendingError)?;
                         paths
                             .statuses(path)
                             .ok_or_else(|| PathNotHeldError { path }.into())

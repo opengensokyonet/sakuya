@@ -34,7 +34,7 @@ use super::{
     ADDITIONAL_PATH, TestLink, TestLinkId, advance_to,
     claim_cap::fixture::{
         ExtClientChoices, ExtClientComp, ExtConnected, ExtParts, ExtServerChoices, ExtServerComp,
-        connect_with_ext, mock_ext,
+        connect_with_ext, mock_ext, start_configured,
     },
     common, link, ms, multipath_args,
 };
@@ -619,6 +619,80 @@ fn a_connection_without_multipath_refuses_to_set_and_to_read_statuses() {
             Err(ReadPathStatusesError::NotNegotiated { .. })
         ));
     }
+}
+
+// Nothing tells the client whether the server supports multipath before the
+// server answers. The server learns the client's parameters with its first
+// flight, but takes them only once it read it.
+#[test]
+fn a_status_waits_for_the_handshake_to_settle_whether_multipath_is_negotiated() {
+    let net = Net::new(start_configured(
+        multipath_args(Some(ADDITIONAL_PATH)),
+        multipath_args(Some(ADDITIONAL_PATH)),
+        Vec::new(),
+        |_| {},
+        link(),
+        |_| {},
+    ));
+    assert!(matches!(
+        net.client.set_path_status(PathId::ZERO, PathStatus::Backup),
+        Err(SetPathStatusError::NegotiationPending { .. })
+    ));
+    assert!(matches!(
+        net.client_sets(PathId::ZERO, PathStatus::Backup),
+        Err(SetPathStatusError::NegotiationPending { .. })
+    ));
+    assert!(matches!(
+        net.client.path_statuses(PathId::ZERO),
+        Err(ReadPathStatusesError::NegotiationPending { .. })
+    ));
+    assert!(matches!(
+        net.server.set_path_status(PathId::ZERO, PathStatus::Backup),
+        Err(SetPathStatusError::NegotiationPending { .. })
+    ));
+    assert!(matches!(
+        net.server.path_statuses(PathId::ZERO),
+        Err(ReadPathStatusesError::NegotiationPending { .. })
+    ));
+
+    // The server negotiated multipath, and the handshake is not complete.
+    let answer = net.poll_server();
+    assert!(!answer.is_empty(), "the server answers the first flight");
+    net.server
+        .set_path_status(PathId::ZERO, PathStatus::Backup)
+        .unwrap();
+    assert_eq!(
+        net.server.path_statuses(PathId::ZERO).unwrap(),
+        statuses(Some(PathStatus::Backup), None)
+    );
+    for sent in answer {
+        net.pair.client_routing.deliver(sent.datagram, &sent.target);
+    }
+    net.run(30, Cuts::default());
+    net.client
+        .set_path_status(PathId::ZERO, PathStatus::Backup)
+        .unwrap();
+}
+
+// Whatever the server answers, a client that does not offer multipath gets none.
+#[test]
+fn an_endpoint_that_does_not_offer_multipath_refuses_statuses_before_the_handshake_settles() {
+    let net = Net::new(start_configured(
+        multipath_args(None),
+        multipath_args(Some(ADDITIONAL_PATH)),
+        Vec::new(),
+        |_| {},
+        link(),
+        |_| {},
+    ));
+    assert!(matches!(
+        net.client.set_path_status(PathId::ZERO, PathStatus::Backup),
+        Err(SetPathStatusError::NotNegotiated { .. })
+    ));
+    assert!(matches!(
+        net.client.path_statuses(PathId::ZERO),
+        Err(ReadPathStatusesError::NotNegotiated { .. })
+    ));
 }
 
 // The first status frame is lost, and so is the second, which replaces
