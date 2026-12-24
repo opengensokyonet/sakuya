@@ -23,21 +23,23 @@ import os
 import subprocess
 import sys
 
-# Roughly the share of the compile time, in percent, on a runner. Other
-# packages count as OTHER. Wrong numbers only make the parts uneven.
+# Roughly the share of the compile time, in percent, on a runner: between what
+# Clippy and what the tests took in three runs of 2026-12-24. Other packages
+# count as OTHER. Wrong numbers only make the parts uneven.
 WEIGHTS = {
-    "sakuya_connection": 30,
-    "sakuya_connection_multipath": 16,
-    "sakuya_endpoint_v1": 14,
-    "sakuya_connection_datagram": 9,
-    "sakuya_connection_v2": 8,
-    "sakuya_test_support": 8,
-    "sakuya_connection_reset_stream_at": 7,
-    "sakuya_connection_address_discovery": 5,
-    "sakuya_connection_handshake": 4,
-    "sakuya_connection_version_negotiation": 3,
-    "sakuya_interop": 3,
+    "sakuya_connection": 17,
+    "sakuya_connection_multipath": 15,
+    "sakuya_endpoint_v1": 15,
+    "sakuya_connection_datagram": 10,
+    "sakuya_test_support": 7,
+    "sakuya_connection_v2": 6,
+    "sakuya_interop": 6,
+    "sakuya_connection_handshake": 5,
+    "sakuya_connection_reset_stream_at": 5,
+    "sakuya_connection_address_discovery": 4,
     "sakuya_connection_keep_alive": 2,
+    "sakuya_connection_version_negotiation": 2,
+    "sakuya_connection_defaults": 1,
     "sakuya_sync_std": 1,
 }
 OTHER = 0.1
