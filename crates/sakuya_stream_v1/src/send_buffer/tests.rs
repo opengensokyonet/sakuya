@@ -19,6 +19,7 @@ use bytes::{Buf as _, Bytes};
 use nitori_bytes::SplitTo;
 use sakuya_wire_v1::stream_id::StreamId;
 
+mod lending;
 mod selection;
 
 /// The marker of these tests: an urgency and a [`Route`].

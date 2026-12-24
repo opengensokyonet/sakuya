@@ -666,7 +666,7 @@ macro_rules! impl_sender {
                     terminal: self.terminal_state(),
                     retained: buffer
                         .retained()
-                        .map(|(offset, bytes)| (offset.get(), bytes.clone()))
+                        .map(|(offset, bytes)| (offset.get(), Bytes::copy_from_slice(bytes)))
                         .collect(),
                     covered: buffer.visibility().covered(),
                     exposed_final: buffer.visibility().exposed_final_size(),

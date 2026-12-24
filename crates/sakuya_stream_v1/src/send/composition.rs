@@ -9,11 +9,13 @@ use super::termination::{
     TerminationAction,
 };
 use crate::send_buffer::covered_bytes::CoveredBytes;
+use crate::send_buffer::lending::LendingSendBuffer;
 use crate::send_buffer::{
     AppendError, ApplyResetError, CurrentDestinationOf, DestinationChanges, ExposeUsageError,
     ExposedContent, NextSegment, ResetRetention, SelectedData, SendMarker, StreamSendBuffer,
 };
 use crate::send_options::destination::Unfulfilled;
+use core::num::NonZeroUsize;
 use core::ops::Range;
 use sakuya_var_int::VarInt;
 
@@ -107,6 +109,29 @@ where
         cause: Unfulfilled,
     ) -> DestinationChanges<CurrentDestinationOf<M>> {
         self.buffer.on_unfulfilled(destination, cause)
+    }
+}
+
+impl<S, F, P, B, R, M> LendingSendBuffer<B, R, M> for SendComposition<S, F, P>
+where
+    S: LendingSendBuffer<B, R, M>,
+    M: SendMarker,
+{
+    type Storage = S::Storage;
+
+    fn lend(&mut self, wanted: NonZeroUsize) -> S::Storage {
+        self.buffer.lend(wanted)
+    }
+
+    fn append_lent(
+        &mut self,
+        data: CoveredBytes<S::Storage, R, M>,
+    ) -> Result<(), AppendError<S::Storage, R, M>> {
+        self.buffer.append_lent(data)
+    }
+
+    fn take_back(&mut self, storage: S::Storage) {
+        self.buffer.take_back(storage);
     }
 }
 

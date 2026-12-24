@@ -381,7 +381,8 @@ impl<T: LocalResetTarget> SendFlowControlPolicy<T> for FullCeilingAdmission {
 /// Connection-wide shared byte budget for unacknowledged local send buffers.
 ///
 /// What is kept is counted as it takes memory: each piece of data kept, one
-/// for each write until sending splits it, takes its bytes and
+/// for each write until sending splits it, or one for the small writes into
+/// lent storage that wait together, takes its bytes and
 /// [`PIECE_OVERHEAD`](Self::PIECE_OVERHEAD) more, so that a peer that grants
 /// credit byte by byte cannot have a connection hold far more than its
 /// ceiling.
@@ -708,6 +709,18 @@ impl BudgetedSendAdmission {
             self.budget.reserve_kept(retained - held);
         }
         released
+    }
+
+    /// Counts `bytes` of what is charged as those of an admission not yet
+    /// settled, which is settled next. Reconciling
+    /// ([`sync_retained_bytes_without_wake`](Self::sync_retained_bytes_without_wake))
+    /// releases what an admission holds; one that stays open meanwhile, as
+    /// while lent storage is filled, is counted with what the send buffer
+    /// keeps instead, and taken out again here.
+    pub fn resume_admission(&mut self, bytes: usize) {
+        let bytes = bytes.min(self.charged);
+        self.charged -= bytes;
+        self.pending_grant = self.pending_grant.saturating_add(bytes);
     }
 
     /// Returns whether budget bytes were released without waking waiters since

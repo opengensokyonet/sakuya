@@ -44,7 +44,9 @@ impl WriteReport {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum WriteWait {
-    /// The peer's stream limit leaves no room: wait for `MAX_STREAM_DATA`.
+    /// The peer's stream limit leaves no room: wait for `MAX_STREAM_DATA`, or
+    /// for storage the stream lent to be given back, which holds the room it
+    /// may take.
     StreamCredit,
     /// The flow-control policy admitted nothing although the hard
     /// constraints leave room.

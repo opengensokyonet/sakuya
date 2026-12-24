@@ -28,6 +28,7 @@ use visibility::{
 };
 
 pub mod covered_bytes;
+pub mod lending;
 pub mod offset_map;
 pub mod visibility;
 

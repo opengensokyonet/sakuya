@@ -1,5 +1,6 @@
 //! A send buffer keyed by stream offset ([`OffsetMapStreamSendBuffer`]).
 use super::covered_bytes::CoveredBytes;
+use super::lending::LendingSendBuffer;
 use super::visibility::{CoverError, VisibilitySettlement};
 use super::{
     AppendError, ApplyResetError, CurrentDestinationOf, DestinationChanges, ExposeUsageError,
@@ -10,10 +11,11 @@ use crate::connection_send_credit::ConnectionCreditReservation;
 use crate::send_options::SendOptions;
 use crate::send_options::destination::{DestinationFallback, StreamSendDestination, Unfulfilled};
 use crate::send_options::urgency::{SendUrgency, Urgency};
-use bytes::Buf;
+use bytes::{Buf, BytesMut};
 use core::fmt;
+use core::num::NonZeroUsize;
 use core::ops::Range;
-use nitori_bytes::SplitTo;
+use nitori_bytes::{SplitTo, SplitToError};
 use sakuya_var_int::VarInt;
 use smallvec::SmallVec;
 use snafu::{IntoError, ResultExt};
@@ -38,10 +40,22 @@ use std::collections::{BTreeMap, BTreeSet};
 /// [`StreamSendDestination`].
 ///
 /// [`ready_len`](StreamSendBuffer::ready_len) counts at most
-/// [`READY_LEN_PIECES`](Self::READY_LEN_PIECES) pieces, as the pieces are
-/// never joined: after many small writes it counts less than waits.
+/// [`READY_LEN_PIECES`](Self::READY_LEN_PIECES) pieces, as pieces
+/// that were appended apart are never joined: after many small writes of
+/// their own data it counts less than waits.
 /// The data's [`SplitTo`] cuts at the same lengths as its
 /// [`Buf::remaining`] counts.
+///
+/// # Lending
+///
+/// The storage it lends ([`LendingSendBuffer`]) is the room left in a block
+/// it allocates, of [`FIRST_BLOCK`](Self::FIRST_BLOCK) bytes at first and
+/// twice as many each time up to [`LARGEST_BLOCK`](Self::LARGEST_BLOCK), so
+/// that a stream that writes little keeps little. The room a loan leaves is
+/// lent again, and a block whose data is all gone is used again. Data written
+/// into the storage with the marker of the data before it joins that data in
+/// one piece, as long as none of it was selected: writes of a few bytes that
+/// wait together are kept, and counted, as one piece.
 pub struct OffsetMapStreamSendBuffer<B, R, M: SendMarker> {
     written_end: VarInt,
     /// The data kept, by offset: not acknowledged and not abandoned by a
@@ -53,14 +67,68 @@ pub struct OffsetMapStreamSendBuffer<B, R, M: SendMarker> {
     waiting: Vec<WaitingGroup<CurrentDestinationOf<M>>>,
     visibility: VisibilitySettlement<R>,
     input: Input,
+    /// The room left in the block lent last, empty.
+    room: BytesMut,
+    /// The size of the next block.
+    next_block: usize,
 }
 
 /// A piece of data and the marker it was written with.
 #[derive(Debug)]
 struct Piece<B, M> {
-    bytes: B,
+    bytes: PieceBytes<B>,
     marker: M,
     state: PieceState,
+}
+
+/// The bytes of a piece.
+#[derive(Debug)]
+enum PieceBytes<B> {
+    /// Data that takes no more: appended by a write, or selected.
+    Whole(B),
+    /// Data written into lent storage and never selected, which data written
+    /// into the storage behind it may join.
+    Extendable(BytesMut),
+}
+
+impl<B: Buf> PieceBytes<B> {
+    fn len(&self) -> usize {
+        match self {
+            Self::Whole(bytes) => bytes.remaining(),
+            Self::Extendable(bytes) => bytes.len(),
+        }
+    }
+}
+
+impl<B: SplitTo> SplitTo for PieceBytes<B> {
+    fn split_to(&mut self, at: usize) -> Result<Self, SplitToError> {
+        match self {
+            Self::Whole(bytes) => bytes.split_to(at).map(Self::Whole),
+            Self::Extendable(bytes) => SplitTo::split_to(bytes, at).map(Self::Extendable),
+        }
+    }
+}
+
+impl<B: Clone + From<BytesMut>> PieceBytes<B> {
+    /// The bytes to send, which take no more from then on.
+    fn close(&mut self) -> B {
+        if let Self::Extendable(bytes) = self {
+            *self = Self::Whole(B::from(core::mem::take(bytes)));
+        }
+        match self {
+            Self::Whole(bytes) => bytes.clone(),
+            Self::Extendable(_) => unreachable!("the bytes were closed above"),
+        }
+    }
+}
+
+impl<B: AsRef<[u8]>> AsRef<[u8]> for PieceBytes<B> {
+    fn as_ref(&self) -> &[u8] {
+        match self {
+            Self::Whole(bytes) => bytes.as_ref(),
+            Self::Extendable(bytes) => bytes.as_ref(),
+        }
+    }
 }
 
 /// Where a piece is.
@@ -101,6 +169,8 @@ impl<B, R, M: SendMarker> Default for OffsetMapStreamSendBuffer<B, R, M> {
             waiting: Vec::new(),
             visibility: VisibilitySettlement::default(),
             input: Input::Open,
+            room: BytesMut::new(),
+            next_block: Self::FIRST_BLOCK,
         }
     }
 }
@@ -120,6 +190,8 @@ where
             .field("waiting", &self.waiting)
             .field("visibility", &self.visibility)
             .field("input", &self.input)
+            .field("room", &self.room.capacity())
+            .field("next_block", &self.next_block)
             .finish()
     }
 }
@@ -130,6 +202,16 @@ impl<B, R, M: SendMarker> OffsetMapStreamSendBuffer<B, R, M> {
     /// small the writes were.
     pub const READY_LEN_PIECES: usize = 64;
 
+    /// The size of the first block whose room is lent.
+    pub const FIRST_BLOCK: usize = 1024;
+
+    /// The size blocks grow to, and the most one loan holds.
+    pub const LARGEST_BLOCK: usize = 16 * 1024;
+
+    /// The room a loan that wants more is given rather than a new block:
+    /// what a block may be left without when the next one is taken.
+    const LEAST_ROOM: usize = 512;
+
     /// Total number of bytes currently retained in the buffer: what has not
     /// been acknowledged and not abandoned by a reset.
     pub fn retained_bytes(&self) -> usize {
@@ -137,7 +219,8 @@ impl<B, R, M: SendMarker> OffsetMapStreamSendBuffer<B, R, M> {
     }
 
     /// The number of pieces the retained bytes are kept in: one for each
-    /// append, more once selecting, feedback or a reset split them.
+    /// append whose data did not join the piece before it, more once
+    /// selecting, feedback or a reset split them.
     pub fn retained_pieces(&self) -> usize {
         self.pieces.len()
     }
@@ -152,10 +235,13 @@ impl<B, R: ConnectionCreditReservation, M: SendMarker> OffsetMapStreamSendBuffer
     /// The data kept in offset order, as `(offset, data)`: what is not
     /// acknowledged and not abandoned by a reset, whether it waits, was
     /// selected or has no destination left.
-    pub fn retained(&self) -> impl Iterator<Item = (VarInt, &B)> {
+    pub fn retained(&self) -> impl Iterator<Item = (VarInt, &[u8])>
+    where
+        B: AsRef<[u8]>,
+    {
         self.pieces
             .iter()
-            .map(|(&offset, piece)| (offset, &piece.bytes))
+            .map(|(&offset, piece)| (offset, piece.bytes.as_ref()))
     }
 
     /// The visibility settlement: exposure end, final size and uncommitted
@@ -257,13 +343,84 @@ where
     D: StreamSendDestination + Clone,
     D::Current: Clone + Eq,
 {
+    /// Takes the reservation of `data`, which is to be kept at the written
+    /// end, into the coverage, and advances the written end past it.
+    #[allow(clippy::type_complexity)] // the bytes and their marker, or the data back
+    fn cover<X: Buf>(
+        &mut self,
+        data: CoveredBytes<X, R, SendOptions<P, D>>,
+    ) -> Result<(X, SendOptions<P, D>), AppendError<X, R, SendOptions<P, D>>> {
+        if let Input::Reset(_) = self.input {
+            return append_error::AfterResetSnafu { data }.fail();
+        }
+        let offset = self.written_end;
+        let Some(end) = offset.checked_add(data.len()) else {
+            return append_error::WrittenEndOverflowSnafu {
+                written_end: offset,
+                data,
+            }
+            .fail();
+        };
+        let parts = match self.visibility.cover(offset, data) {
+            Ok(parts) => parts,
+            Err(CoverError::FinalSizeEstablished { source, data }) => {
+                // Only `apply_reset` fixes a final size, and it closes input
+                // above, so this one was exposed by a FIN.
+                return Err(append_error::AfterFinalSizeSnafu { data }.into_error(source));
+            }
+            Err(CoverError::NotContiguous { data, .. } | CoverError::EndOverflow { data, .. }) => {
+                // invariant: while input is open the coverage starts at the
+                // exposure end and ends at the written end, so it continues at
+                // `offset` and ends at `end`, a `VarInt`.
+                unreachable!(
+                    "coverage of an open send buffer ends at its written end; rejected {} bytes",
+                    data.len()
+                )
+            }
+        };
+        self.written_end = end;
+        Ok(parts)
+    }
+
+    /// Keeps `bytes`, covered already, at `offset` as a piece that waits to
+    /// be sent; nothing if there are none.
+    fn insert(&mut self, offset: VarInt, bytes: PieceBytes<B>, marker: SendOptions<P, D>) {
+        let len = bytes.len();
+        if len == 0 {
+            return;
+        }
+        self.count_retained(len);
+        enqueue(
+            &mut self.waiting,
+            marker.destination().current(),
+            marker.parameters().urgency(),
+            offset,
+        );
+        self.pieces.insert(
+            offset,
+            Piece {
+                bytes,
+                marker,
+                state: PieceState::Waiting,
+            },
+        );
+    }
+
+    /// Counts `len` more bytes as kept.
+    fn count_retained(&mut self, len: usize) {
+        self.retained_bytes = self
+            .retained_bytes
+            .checked_add(len)
+            .expect("retained bytes fit in usize");
+    }
+
     /// Makes `at` a piece boundary if a piece whose state `split` accepts
     /// straddles it; the tail keeps the state and a copy of the marker.
     fn split_at(&mut self, at: VarInt, split: impl Fn(PieceState) -> bool) {
         let Some((&start, piece)) = self.pieces.range_mut(..at).next_back() else {
             return;
         };
-        if end_of(start, piece.bytes.remaining()) <= at || !split(piece.state) {
+        if end_of(start, piece.bytes.len()) <= at || !split(piece.state) {
             return;
         }
         let head = match piece.bytes.split_to(len_between(start, at)) {
@@ -299,7 +456,7 @@ where
     /// Drops the pieces from `offset` on.
     fn drop_from(&mut self, offset: VarInt) {
         for (start, piece) in self.pieces.split_off(&offset) {
-            let len = piece.bytes.remaining();
+            let len = piece.bytes.len();
             debug_assert!(self.retained_bytes >= len, "retained_bytes underflow");
             self.retained_bytes -= len;
             if piece.state == PieceState::Waiting {
@@ -340,7 +497,7 @@ where
                 piece.state = PieceState::Exhausted;
                 changes
                     .exhausted
-                    .push(offset..end_of(offset, piece.bytes.remaining()));
+                    .push(offset..end_of(offset, piece.bytes.len()));
             }
         }
     }
@@ -349,7 +506,7 @@ where
 impl<B, R, P, D> StreamSendBuffer<B, R, SendOptions<P, D>>
     for OffsetMapStreamSendBuffer<B, R, SendOptions<P, D>>
 where
-    B: Buf + SplitTo + Clone,
+    B: Buf + SplitTo + Clone + From<BytesMut>,
     R: ConnectionCreditReservation,
     P: SendUrgency + Clone + PartialEq,
     D: StreamSendDestination + Clone,
@@ -367,56 +524,9 @@ where
         &mut self,
         data: CoveredBytes<B, R, SendOptions<P, D>>,
     ) -> Result<(), AppendError<B, R, SendOptions<P, D>>> {
-        if let Input::Reset(_) = self.input {
-            return append_error::AfterResetSnafu { data }.fail();
-        }
         let offset = self.written_end;
-        let Some(end) = offset.checked_add(data.len()) else {
-            return append_error::WrittenEndOverflowSnafu {
-                written_end: offset,
-                data,
-            }
-            .fail();
-        };
-        let (bytes, marker) = match self.visibility.cover(offset, data) {
-            Ok(parts) => parts,
-            Err(CoverError::FinalSizeEstablished { source, data }) => {
-                // Only `apply_reset` fixes a final size, and it closes input
-                // above, so this one was exposed by a FIN.
-                return Err(append_error::AfterFinalSizeSnafu { data }.into_error(source));
-            }
-            Err(CoverError::NotContiguous { data, .. } | CoverError::EndOverflow { data, .. }) => {
-                // invariant: while input is open the coverage starts at the
-                // exposure end and ends at the written end, so it continues at
-                // `offset` and ends at `end`, a `VarInt`.
-                unreachable!(
-                    "coverage of an open send buffer ends at its written end; rejected {} bytes",
-                    data.len()
-                )
-            }
-        };
-        self.written_end = end;
-        if bytes.has_remaining() {
-            let len = bytes.remaining();
-            self.retained_bytes = self
-                .retained_bytes
-                .checked_add(len)
-                .expect("retained bytes fit in usize");
-            enqueue(
-                &mut self.waiting,
-                marker.destination().current(),
-                marker.parameters().urgency(),
-                offset,
-            );
-            self.pieces.insert(
-                offset,
-                Piece {
-                    bytes,
-                    marker,
-                    state: PieceState::Waiting,
-                },
-            );
-        }
+        let (bytes, marker) = self.cover(data)?;
+        self.insert(offset, PieceBytes::Whole(bytes), marker);
         Ok(())
     }
 
@@ -439,6 +549,7 @@ where
         self.split_at(reliable_size, |_| true);
         self.drop_from(reliable_size);
         self.input = Input::Reset(retention);
+        self.room = BytesMut::new();
         Ok(())
     }
 
@@ -467,7 +578,7 @@ where
         let piece = self.pieces.get(&offset)?;
         Some(NextSegment {
             offset,
-            len: piece.bytes.remaining(),
+            len: piece.bytes.len(),
             marker: &piece.marker,
         })
     }
@@ -492,12 +603,12 @@ where
             return 0;
         };
         let parameters = first.marker.parameters();
-        let mut len = first.bytes.remaining();
+        let mut len = first.bytes.len();
         for piece in pieces {
             if len >= limit || piece.marker.parameters() != parameters {
                 break;
             }
-            len = len.saturating_add(piece.bytes.remaining());
+            len = len.saturating_add(piece.bytes.len());
         }
         len.min(limit)
     }
@@ -521,7 +632,7 @@ where
         piece.state = PieceState::Selected;
         Some(SelectedData {
             offset,
-            bytes: piece.bytes.clone(),
+            bytes: piece.bytes.close(),
         })
     }
 
@@ -536,7 +647,7 @@ where
             let Some(piece) = self.pieces.remove(&offset) else {
                 continue;
             };
-            let len = piece.bytes.remaining();
+            let len = piece.bytes.len();
             debug_assert!(self.retained_bytes >= len, "retained_bytes underflow");
             self.retained_bytes -= len;
             // Acknowledged, whatever its state: the data may go, and no later
@@ -603,5 +714,73 @@ where
         }
         changes.exhausted = join_ranges(changes.exhausted);
         changes
+    }
+}
+
+impl<B, R, P, D> LendingSendBuffer<B, R, SendOptions<P, D>>
+    for OffsetMapStreamSendBuffer<B, R, SendOptions<P, D>>
+where
+    B: Buf + SplitTo + Clone + From<BytesMut>,
+    R: ConnectionCreditReservation,
+    P: SendUrgency + Clone + PartialEq,
+    D: StreamSendDestination + Clone + PartialEq,
+    D::Current: Clone + Eq,
+{
+    type Storage = BytesMut;
+
+    fn lend(&mut self, wanted: NonZeroUsize) -> BytesMut {
+        let wanted = wanted.get().min(Self::LARGEST_BLOCK);
+        let mut room = core::mem::take(&mut self.room);
+        // the whole block again, once nothing else is kept in it
+        if room.capacity() < wanted
+            && !room.try_reclaim(wanted)
+            && room.capacity() < Self::LEAST_ROOM
+        {
+            room = BytesMut::with_capacity(self.next_block);
+            self.next_block = self.next_block.saturating_mul(2).min(Self::LARGEST_BLOCK);
+        }
+        room
+    }
+
+    fn append_lent(
+        &mut self,
+        data: CoveredBytes<BytesMut, R, SendOptions<P, D>>,
+    ) -> Result<(), AppendError<BytesMut, R, SendOptions<P, D>>> {
+        let offset = self.written_end;
+        let (mut bytes, marker) = self.cover(data)?;
+        let room = bytes.split_off(bytes.len());
+        self.take_back(room);
+        let joined = match self.pieces.last_entry() {
+            Some(mut last)
+                if end_of(*last.key(), last.get().bytes.len()) == offset
+                    && last.get().state == PieceState::Waiting
+                    && last.get().marker == marker =>
+            {
+                match &mut last.get_mut().bytes {
+                    PieceBytes::Extendable(kept) => {
+                        let len = bytes.len();
+                        match kept.try_unsplit(bytes) {
+                            Ok(()) => Ok(len),
+                            Err(bytes) => Err(bytes),
+                        }
+                    }
+                    PieceBytes::Whole(_) => Err(bytes),
+                }
+            }
+            _ => Err(bytes),
+        };
+        match joined {
+            Ok(len) => self.count_retained(len),
+            Err(bytes) => self.insert(offset, PieceBytes::Extendable(bytes), marker),
+        }
+        Ok(())
+    }
+
+    fn take_back(&mut self, mut storage: BytesMut) {
+        storage.clear();
+        // another loan may have left its room meanwhile
+        if self.input == Input::Open && storage.capacity() > self.room.capacity() {
+            self.room = storage;
+        }
     }
 }
