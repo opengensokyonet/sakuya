@@ -63,14 +63,28 @@ impl fmt::Display for OpenPathBlocked {
     }
 }
 
+/// Opening a path has to wait for a change of the connection.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Snafu)]
+#[snafu(display("a path cannot be opened now: {reason}"))]
+pub struct OpenPathBlockedError {
+    /// The obstacle.
+    pub reason: OpenPathBlocked,
+}
+
+/// The connection's ID generator cannot issue a connection ID for a path, and
+/// the path cannot open without one. Waiting does not help.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Snafu)]
+#[snafu(display("the connection ID generator cannot issue an ID for the path"))]
+pub struct PathConnectionIdsExhaustedError;
+
 /// Why [`PathTable::claim_next`] gave no path ID.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Snafu)]
 pub enum OpenPathError {
     /// Opening a path has to wait for a change of the connection.
-    #[snafu(display("a path cannot be opened now: {reason}"))]
+    #[snafu(transparent)]
     Blocked {
-        /// The obstacle.
-        reason: OpenPathBlocked,
+        /// The failure, with the obstacle.
+        source: OpenPathBlockedError,
     },
     /// The connection did not negotiate multipath, so it has no additional
     /// path (RFC 10069 §2).
@@ -82,8 +96,11 @@ pub enum OpenPathError {
     /// The connection's ID generator cannot issue a connection ID for the
     /// prepared path, and a path cannot open without one that must be
     /// issued new. Waiting does not help.
-    #[snafu(display("the connection ID generator cannot issue an ID for the path"))]
-    ConnectionIdsExhausted,
+    #[snafu(transparent)]
+    ConnectionIdsExhausted {
+        /// The failure.
+        source: PathConnectionIdsExhaustedError,
+    },
 }
 
 /// Why [`PathTable::claim`] did not claim the path ID.
@@ -97,8 +114,11 @@ pub enum ClaimPathError {
     #[snafu(display("the path is claimed, open, abandoned or ended"))]
     Taken,
     /// The path has no usable local connection ID and cannot issue one.
-    #[snafu(display("the connection ID generator cannot issue an ID for the path"))]
-    ConnectionIdsExhausted,
+    #[snafu(transparent)]
+    ConnectionIdsExhausted {
+        /// The failure.
+        source: PathConnectionIdsExhaustedError,
+    },
     /// The connection did not negotiate multipath, so it has no additional
     /// path (RFC 10069 §2).
     #[snafu(transparent)]
@@ -147,9 +167,10 @@ impl<F: PathLimitPolicy> PathTable<F> {
         } else if let Some((paths, prepare_through)) = self.negotiated_state_mut() {
             paths.claim_next(confirmation, *prepare_through, admissions, wake)
         } else {
-            Err(OpenPathError::Blocked {
+            Err(OpenPathBlockedError {
                 reason: OpenPathBlocked::HandshakeUnconfirmed,
-            })
+            }
+            .into())
         }
     }
 
@@ -236,34 +257,36 @@ impl<F: PathLimitPolicy> Paths<F> {
         use OpenPathBlocked::*;
 
         if confirmation != HandshakeConfirmation::Confirmed {
-            return Err(OpenPathError::Blocked {
+            return Err(OpenPathBlockedError {
                 reason: HandshakeUnconfirmed,
-            });
+            }
+            .into());
         }
         let smallest = self.nodes.iter().find_map(|(&path, &state)| {
             (state == State::Prepared && !self.no_local_ids.contains(&path)).then_some(path)
         });
         let Some(path) = smallest else {
             if !self.no_local_ids.is_empty() {
-                return Err(OpenPathError::ConnectionIdsExhausted);
+                return Err(PathConnectionIdsExhaustedError.into());
             }
             let (blocked, hint) = self.blocked_without_path(prepare_through);
             if hint {
                 wake();
             }
-            return Err(OpenPathError::Blocked { reason: blocked });
+            return Err(OpenPathBlockedError { reason: blocked }.into());
         };
         // Its logical path is not built yet, and a link path needs it.
         if admissions.pending.contains(&path) {
-            return Err(OpenPathError::Blocked { reason: Preparing });
+            return Err(OpenPathBlockedError { reason: Preparing }.into());
         }
         if self.lacks_first_peer_id(path) {
             if self.need_first_peer_id(path) {
                 wake();
             }
-            return Err(OpenPathError::Blocked {
+            return Err(OpenPathBlockedError {
                 reason: NoPeerConnectionId,
-            });
+            }
+            .into());
         }
         self.nodes.insert(path, State::Claimed);
         Ok(path)
@@ -293,7 +316,7 @@ impl<F: PathLimitPolicy> Paths<F> {
                 Err(ClaimPathError::NotPrepared)
             }
             PathIdStatus::Live(State::Prepared) if self.no_local_ids.contains(&path) => {
-                Err(ClaimPathError::ConnectionIdsExhausted)
+                Err(PathConnectionIdsExhaustedError.into())
             }
             PathIdStatus::Live(State::Prepared) => {
                 self.nodes.insert(path, State::Claimed);

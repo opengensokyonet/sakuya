@@ -61,7 +61,7 @@ fn next(
 }
 
 fn blocked(reason: OpenPathBlocked) -> Result<PathId, OpenPathError> {
-    Err(OpenPathError::Blocked { reason })
+    Err(OpenPathBlockedError { reason }.into())
 }
 
 #[test]
@@ -234,12 +234,12 @@ fn a_path_whose_connection_ids_cannot_be_issued_is_not_claimed() {
     table.update_local_ids(path, true);
     assert_eq!(
         next(&mut table, &admissions),
-        (Err(OpenPathError::ConnectionIdsExhausted), 0)
+        (Err(PathConnectionIdsExhaustedError.into()), 0)
     );
     assert_eq!(paths(&mut table).state(path), Some(State::Prepared));
     assert_eq!(
         table.claim(path, &admissions),
-        Err(ClaimPathError::ConnectionIdsExhausted)
+        Err(PathConnectionIdsExhaustedError.into())
     );
     // Only a prepared path is noted: path zero is open, the next is unused.
     table.update_local_ids(PathId::ZERO, true);
@@ -263,7 +263,7 @@ fn a_path_with_local_ids_is_claimed_beside_one_without() {
     assert_eq!(next(&mut table, &admissions), (Ok(first), 0));
     assert_eq!(
         next(&mut table, &admissions),
-        (Err(OpenPathError::ConnectionIdsExhausted), 0)
+        (Err(PathConnectionIdsExhaustedError.into()), 0)
     );
     // A claimed path is not noted, and opening forgets nothing else.
     table.update_local_ids(first, true);
@@ -351,11 +351,11 @@ fn losing_the_last_local_id_does_not_hide_another_prepared_path() {
     assert!(!table.update_local_ids(first, true));
     assert_eq!(
         table.claim(first, &admissions),
-        Err(ClaimPathError::ConnectionIdsExhausted)
+        Err(PathConnectionIdsExhaustedError.into())
     );
     assert_eq!(next(&mut table, &admissions), (Ok(second), 0));
     assert_eq!(
         next(&mut table, &admissions),
-        (Err(OpenPathError::ConnectionIdsExhausted), 0)
+        (Err(PathConnectionIdsExhaustedError.into()), 0)
     );
 }

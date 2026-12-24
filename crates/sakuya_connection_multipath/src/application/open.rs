@@ -38,7 +38,7 @@ use crate::{
     error::MultipathNotNegotiatedError,
     paths::{
         PathAdmissions,
-        claim::{OpenPathBlocked, OpenPathError},
+        claim::{OpenPathBlockedError, OpenPathError, PathConnectionIdsExhaustedError},
         handshake_address::HandshakeAddressOf,
         preferred_address::{FirstUse, LiveLinksNeed, PreferredAddressesOf},
     },
@@ -89,7 +89,7 @@ pub trait OpenPaths: ConnectionCloseCause + Sized {
 
     /// Open a path over `link`, once one can be opened.
     ///
-    /// While the connection has no path to open ([`OpenPathBlocked`]), it
+    /// While the connection has no path to open ([`OpenPathBlockedError`]), it
     /// waits for one, as long as the connection is not closed. Dropped
     /// while it waits, it opens nothing and claims no path ID: the open
     /// claims the ID only in the poll that opens the path. The hints the
@@ -125,10 +125,10 @@ pub trait OpenPaths: ConnectionCloseCause + Sized {
 pub enum TryOpenPathError<C> {
     /// The connection has no path to open now; a later change of the
     /// connection can remove the obstacle.
-    #[snafu(display("a path cannot be opened now: {reason}"))]
+    #[snafu(transparent)]
     Blocked {
-        /// The obstacle.
-        reason: OpenPathBlocked,
+        /// The failure, with the obstacle.
+        source: OpenPathBlockedError,
     },
     /// The connection did not negotiate multipath, so it has no additional
     /// path (RFC 10069 §2).
@@ -139,8 +139,11 @@ pub enum TryOpenPathError<C> {
     },
     /// The connection cannot issue a connection ID for the path to open,
     /// and the path cannot open without one.
-    #[snafu(display("the connection ID generator cannot issue an ID for the path"))]
-    ConnectionIdsExhausted,
+    #[snafu(transparent)]
+    ConnectionIdsExhausted {
+        /// The failure.
+        source: PathConnectionIdsExhaustedError,
+    },
     /// The peer forbids additional paths to its handshake address (RFC 10069 §2.2).
     #[snafu(transparent)]
     HandshakeAddressForbidden {
@@ -177,8 +180,11 @@ pub enum OpenPathWaitError<C> {
     },
     /// The connection cannot issue a connection ID for the path to open,
     /// and the path cannot open without one.
-    #[snafu(display("the connection ID generator cannot issue an ID for the path"))]
-    ConnectionIdsExhausted,
+    #[snafu(transparent)]
+    ConnectionIdsExhausted {
+        /// The failure.
+        source: PathConnectionIdsExhaustedError,
+    },
     /// The peer forbids additional paths to its handshake address (RFC 10069 §2.2).
     #[snafu(transparent)]
     HandshakeAddressForbidden {
@@ -262,9 +268,7 @@ where
                     Err(OpenPathWaitError::PreferredAddressRequiresMigration { source })
                 }
                 Err(TryOpenPathError::NotNegotiated { source }) => Err(source.into()),
-                Err(TryOpenPathError::ConnectionIdsExhausted) => {
-                    Err(OpenPathWaitError::ConnectionIdsExhausted)
-                }
+                Err(TryOpenPathError::ConnectionIdsExhausted { source }) => Err(source.into()),
                 Err(TryOpenPathError::ConnectionClosed { source }) => {
                     Err(OpenPathWaitError::ConnectionClosed { source })
                 }
@@ -335,13 +339,11 @@ where
                     let first_use = preferred.check(target, initial.as_ref())?;
                     let path = table
                         .claim_next(confirmation, &admissions.paths, || hinted = true)
-                        .map_err(|error| match error {
-                            OpenPathError::Blocked { reason } => {
-                                TryOpenPathError::Blocked { reason }
-                            }
-                            OpenPathError::NotNegotiated { source } => source.into(),
-                            OpenPathError::ConnectionIdsExhausted => {
-                                TryOpenPathError::ConnectionIdsExhausted
+                        .map_err(|error| -> TryOpenPathError<_> {
+                            match error {
+                                OpenPathError::Blocked { source } => source.into(),
+                                OpenPathError::NotNegotiated { source } => source.into(),
+                                OpenPathError::ConnectionIdsExhausted { source } => source.into(),
                             }
                         })?;
                     Ok((path, first_use))

@@ -14,7 +14,7 @@ use sakuya_connection_multipath::{
     application::{
         AbandonPaths, AwaitPathValidation, OpenPathWaitError, OpenPaths, TryOpenPathError,
     },
-    paths::claim::OpenPathBlocked,
+    paths::claim::{OpenPathBlocked, OpenPathBlockedError},
 };
 use std::sync::Arc;
 
@@ -174,7 +174,9 @@ fn a_second_open_finds_the_path_taken_and_says_why() {
     assert!(matches!(
         handle.try_open_path(TestLink(link())),
         Err(TryOpenPathError::Blocked {
-            reason: OpenPathBlocked::PeerPathLimit
+            source: OpenPathBlockedError {
+                reason: OpenPathBlocked::PeerPathLimit
+            }
         })
     ));
 }
@@ -205,7 +207,9 @@ fn an_unconfirmed_handshake_blocks_an_open() {
     assert!(matches!(
         handle.try_open_path(TestLink(link())),
         Err(TryOpenPathError::Blocked {
-            reason: OpenPathBlocked::HandshakeUnconfirmed
+            source: OpenPathBlockedError {
+                reason: OpenPathBlocked::HandshakeUnconfirmed
+            }
         })
     ));
 }

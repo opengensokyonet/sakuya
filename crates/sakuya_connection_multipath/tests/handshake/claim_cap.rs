@@ -22,7 +22,8 @@ use sakuya_connection_multipath::{
     paths::{
         ClaimPathCap, PathIdStatus,
         claim::{
-            ClaimAndAddError, ClaimNextAndAddError, ClaimPathError, OpenPathBlocked, OpenPathError,
+            ClaimAndAddError, ClaimNextAndAddError, ClaimPathError, OpenPathBlocked,
+            OpenPathBlockedError, OpenPathError,
         },
     },
 };
@@ -76,7 +77,9 @@ fn claim_next_and_add_blocked_triggers_paths_blocked_via_path_control_pending() 
         blocked,
         Err(ClaimNextAndAddError::Claim {
             source: OpenPathError::Blocked {
-                reason: OpenPathBlocked::PeerPathLimit,
+                source: OpenPathBlockedError {
+                    reason: OpenPathBlocked::PeerPathLimit
+                }
             }
         })
     ));

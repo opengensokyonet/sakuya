@@ -620,7 +620,7 @@ mod tests {
         paths::{
             PathAdmissions, Paths,
             budget::{OnePathAtATime, PathBudget},
-            claim::OpenPathError,
+            claim::{OpenPathError, PathConnectionIdsExhaustedError},
         },
         preparation::PathTable,
     };
@@ -730,7 +730,7 @@ mod tests {
         assert!(task.0.load(Ordering::Relaxed));
         assert_eq!(
             table.claim_next(Confirmed, &admissions, || ()),
-            Err(OpenPathError::ConnectionIdsExhausted)
+            Err(PathConnectionIdsExhaustedError.into())
         );
     }
 }
