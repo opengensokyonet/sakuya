@@ -22,6 +22,7 @@ use core::ops::Range;
 use covered_bytes::CoveredBytes;
 use sakuya_var_int::VarInt;
 use snafu::{Snafu, ensure};
+use std::collections::VecDeque;
 use visibility::{
     FinalSizeBelowExposureError, FinalSizeEstablishedError, FixFinalSizeError,
     UsageBeyondCoverageError,
@@ -513,6 +514,16 @@ impl UsageBeyondWrittenEndError {
     /// The written end.
     pub const fn written_end(self) -> VarInt {
         self.written_end
+    }
+}
+
+/// Gives back the room of `queue` beyond twice its length and 16 entries.
+///
+/// What stays is enough for half as many entries again, so that a queue that
+/// grows and shrinks does not move them each time.
+fn give_back_room<T>(queue: &mut VecDeque<T>) {
+    if queue.capacity() > 2 * queue.len() + 16 {
+        queue.shrink_to(queue.len() + queue.len() / 2);
     }
 }
 

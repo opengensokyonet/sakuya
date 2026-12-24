@@ -1,6 +1,9 @@
 //! The per-stream visibility settlement ([`VisibilitySettlement`]).
 use super::covered_bytes::CoveredBytes;
-use super::{ExposeUsageError, ExposedContent, UsageBeyondWrittenEndError, expose_usage_error};
+use super::{
+    ExposeUsageError, ExposedContent, UsageBeyondWrittenEndError, expose_usage_error,
+    give_back_room,
+};
 use crate::connection_send_credit::ConnectionCreditReservation;
 use crate::stream_end::{BeyondFinalSizeError, FinalSizeChangeError};
 use sakuya_var_int::VarInt;
@@ -198,6 +201,7 @@ impl<R: ConnectionCreditReservation> VisibilitySettlement<R> {
             beyond = beyond.saturating_sub(cancelled);
             self.covered = self.covered.saturating_sub(cancelled);
         }
+        give_back_room(&mut self.coverage);
         Ok(())
     }
 
@@ -270,6 +274,7 @@ impl<R: ConnectionCreditReservation> VisibilitySettlement<R> {
             self.covered = self.covered.saturating_sub(committed);
         }
         debug_assert_eq!(remaining, VarInt::ZERO);
+        give_back_room(&mut self.coverage);
     }
 }
 
@@ -444,3 +449,6 @@ impl UsageBeyondCoverageError {
         self.coverage_end
     }
 }
+
+#[cfg(test)]
+mod tests;

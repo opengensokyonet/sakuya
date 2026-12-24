@@ -1,4 +1,5 @@
 //! What a send buffer keeps by stream offset ([`Pieces`]).
+use crate::send_buffer::give_back_room;
 use core::fmt;
 use core::ops::Range;
 use sakuya_var_int::VarInt;
@@ -57,8 +58,7 @@ impl<T: fmt::Debug> fmt::Debug for Pieces<T> {
 }
 
 impl<T> Pieces<T> {
-    /// The empty slots, and the room of a queue, kept beyond what the number
-    /// of values accounts for.
+    /// The empty slots kept beyond half the number of values.
     const SPARE: usize = 16;
 
     /// The number of values.
@@ -244,13 +244,8 @@ impl<T> Pieces<T> {
             self.after.retain(|slot| slot.value.is_some());
             self.empty = 0;
         }
-        for queue in [&mut self.before, &mut self.after] {
-            // What stays is enough for half as many slots again, so that a
-            // queue that grows and shrinks does not move them each time.
-            if queue.capacity() > 2 * queue.len() + Self::SPARE {
-                queue.shrink_to(queue.len() + queue.len() / 2);
-            }
-        }
+        give_back_room(&mut self.before);
+        give_back_room(&mut self.after);
     }
 }
 
