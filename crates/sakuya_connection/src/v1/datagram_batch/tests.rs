@@ -1492,3 +1492,58 @@ fn take_discarded_preserves_partial_event_snapshot_prefix_without_rotation() {
     assert!(packets.is_empty());
     assert!(batch.event_packets.is_empty());
 }
+
+// A PING took the packet in flight, and with it the ACK frame after it.
+#[test]
+fn an_ack_after_a_frame_in_flight_keeps_within_the_congestion_window() {
+    const ROOM: usize = 45;
+    let ack = || {
+        AckFrame::from_packet_ranges(
+            (0..10).rev().map(|n| {
+                let number = PacketNumber::from(VarInt::from_u32(2 * n));
+                number..=number
+            }),
+            VarIntField::shortest(VarInt::ZERO),
+            None,
+        )
+        .unwrap()
+    };
+    let (sender, _) = one_rtt_keys();
+    let mut application = Journals::new();
+    let mut usage = AeadUsage::new();
+    let mut accounts = Accounts::new();
+    let mut batch = Batch::new(NonZeroUsize::new(2).unwrap());
+    {
+        let mut datagram = accounts.start(&mut batch, Role::Server, 1500, ROOM, false);
+        let packet = datagram
+            .start_one_rtt_packet(
+                application.start_attempt(()),
+                sender.send().unwrap(),
+                &mut usage,
+                None,
+            )
+            .unwrap();
+        let mut open = packet.open::<InFlightClass>();
+        open.write_frame(PingFrame, Summary::Frame("ping")).unwrap();
+        let mut open = open.into_class::<AckOnlyClass>(&FILL_TOKEN);
+        assert!(open.write_frame(ack(), Summary::Frame("ack")).is_err());
+    }
+    let in_flight = accounts.congestion.bytes_in_flight();
+    assert!(in_flight > 0 && in_flight <= ROOM, "{in_flight}");
+    {
+        let mut datagram = accounts.start(&mut batch, Role::Server, 1500, ROOM, false);
+        let packet = datagram
+            .start_one_rtt_packet(
+                application.start_attempt(()),
+                sender.send().unwrap(),
+                &mut usage,
+                None,
+            )
+            .unwrap();
+        let mut open = packet.open::<AckOnlyClass>();
+        open.write_frame(ack(), Summary::Frame("ack")).unwrap();
+    }
+    // alone, the frame is longer than the window has room for
+    assert!(batch.datagrams().nth(1).unwrap().len() > ROOM);
+    assert_eq!(accounts.congestion.bytes_in_flight(), in_flight);
+}

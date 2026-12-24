@@ -239,7 +239,9 @@ mod observation {
 /// Whether the content `next` leads the next packet with fits after the
 /// packet `current`: its packet's overhead and its least room as the last
 /// frame of that packet, since its position is not known yet, in what is
-/// left of the datagram for its class.
+/// left of the datagram for its class. After a packet that counts in flight,
+/// one led by an ACK frame is held to the room of the congestion window as
+/// well; when it does not fit, it leads the next datagram.
 fn next_fits<Id, W: PacketWriting, P>(
     next: &LeadingContent<Id>,
     current: &Supplied<W, ClassOfSource, P>,

@@ -123,8 +123,9 @@ pub trait PacketWriting {
 
     /// The bytes a frame of `class` may take now: what is left of the
     /// datagram after the packet's AEAD tag and the PADDING header
-    /// protection needs; for [`FlightClass::InFlight`], no more than may
-    /// still go in flight, counting the whole packet.
+    /// protection needs; for [`FlightClass::InFlight`], and for any class
+    /// once the packet counts in flight, no more than may still go in
+    /// flight, counting the whole packet.
     fn room(&self, class: FlightClass) -> usize;
 
     /// How many more bytes of frames the packet needs to be sealed without
@@ -372,7 +373,8 @@ impl<W: PacketWriting, C, P> OpenPacket<W, C, P> {
 impl<W: PacketWriting, C: FlightClassType, P> OpenPacket<W, C, P> {
     /// The bytes a frame may take now: what is left of the packet after
     /// its header and AEAD tag, and, for content that counts in the bytes
-    /// in flight, no more than may still go in flight.
+    /// in flight or follows some in the packet, no more than may still go
+    /// in flight.
     pub fn remaining(&self) -> usize {
         self.writer.room(C::FLIGHT_CLASS)
     }

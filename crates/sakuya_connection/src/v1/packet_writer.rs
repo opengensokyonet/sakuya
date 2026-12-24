@@ -629,17 +629,16 @@ where
             .datagram
             .max_len
             .saturating_sub(datagram_len + AEAD_TAG_LEN);
-        let room = match class {
-            FlightClass::AckOnly => room,
-            // once a frame counts in flight, so does the whole packet
-            FlightClass::InFlight => {
-                let packet_len = self.buffer.len() - self.start + AEAD_TAG_LEN;
-                room.min(
-                    self.datagram
-                        .in_flight_room
-                        .saturating_sub(self.datagram.in_flight + packet_len),
-                )
-            }
+        // once a frame counts in flight, so does the whole packet
+        let room = if class == FlightClass::InFlight || self.written.in_flight {
+            let packet_len = self.buffer.len() - self.start + AEAD_TAG_LEN;
+            room.min(
+                self.datagram
+                    .in_flight_room
+                    .saturating_sub(self.datagram.in_flight + packet_len),
+            )
+        } else {
+            room
         };
         // a frame shorter than the shortfall is padded up to it
         if room >= self.sample_shortfall() {
