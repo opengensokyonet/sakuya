@@ -156,6 +156,7 @@ fn known_peer_ack_delay_refreshes_the_probe_timeouts_of_all_active_links() {
                     Some(InFlightCharge {
                         bytes: 300,
                         app_limited: false,
+                        path_challenge_past_window: false,
                         sent_state: (),
                     }),
                 );

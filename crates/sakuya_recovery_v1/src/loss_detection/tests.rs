@@ -19,6 +19,7 @@ fn charge(bytes: usize) -> Option<InFlightCharge<()>> {
     Some(InFlightCharge {
         bytes,
         app_limited: false,
+        path_challenge_past_window: false,
         sent_state: (),
     })
 }

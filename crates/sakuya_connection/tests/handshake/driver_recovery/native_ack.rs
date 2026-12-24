@@ -214,6 +214,7 @@ fn settle_and_end_link(end_open: bool) {
                     Some(InFlightCharge {
                         bytes: BYTES,
                         app_limited: false,
+                        path_challenge_past_window: false,
                         sent_state: (),
                     }),
                 );

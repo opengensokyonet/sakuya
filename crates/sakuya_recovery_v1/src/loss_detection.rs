@@ -89,6 +89,10 @@ pub struct InFlightCharge<S> {
     /// Whether the link path was limited by the application when the
     /// packet was sealed.
     pub app_limited: bool,
+    /// Whether its datagram carried a PATH_CHALLENGE past the congestion
+    /// window, which bytes in flight over another path filled. One that went
+    /// past it on a permit of the probe timeout does not count.
+    pub path_challenge_past_window: bool,
     /// What the congestion controller gave for it when it was sealed.
     pub sent_state: S,
 }

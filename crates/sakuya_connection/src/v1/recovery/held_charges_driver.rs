@@ -27,10 +27,7 @@ use crate::{
         loss_detection::driver::RecoveryLossDetection,
         pto::ProbeTimeout,
         send::PendingProbePings,
-        sending::{
-            conditions_driver::{SendRecoveryFields, SendRecoveryState},
-            removed_packet,
-        },
+        sending::conditions_driver::{SendRecoveryFields, SendRecoveryState},
         spaces::driver::PacketNumbers,
     },
 };
@@ -187,7 +184,6 @@ where
                             .into_iter()
                             .flat_map(|datagram| datagram.in_flight)
                             .flatten()
-                            .map(removed_packet)
                             .collect();
                         let pmtu_changed = layer.reborrow().settle_probes(probes, now);
                         let congestion_changed = !removed.is_empty();

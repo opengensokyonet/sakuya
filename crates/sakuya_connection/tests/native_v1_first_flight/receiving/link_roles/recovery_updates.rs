@@ -71,7 +71,7 @@ fn record_initial(
         .unwrap();
     driver.operate(&recovery_key(over), |view| {
         let nitori_hetero::list_pat![congestion, loss] = view.into_fields::<nitori_hetero::List![LinkPathCongestionState<Duration>, RecoveryLossDetection<ServerChoices, Parts>]>();
-        let charge = ack_eliciting.then(|| InFlightCharge { bytes: DATAGRAM_BYTES, app_limited: false, sent_state: Default::default() });
+        let charge = ack_eliciting.then(|| InFlightCharge { bytes: DATAGRAM_BYTES, app_limited: false, path_challenge_past_window: false, sent_state: Default::default() });
         loss.0.get_mut(Initial).unwrap().accept(number, sent_at, ack_eliciting, false, charge);
         if ack_eliciting {
             congestion.add_in_flight(DATAGRAM_BYTES);

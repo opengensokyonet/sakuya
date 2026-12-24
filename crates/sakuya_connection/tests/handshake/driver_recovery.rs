@@ -642,6 +642,7 @@ fn discarding_initial_keys_retires_its_space_and_releases_its_in_flight_charge()
                     Some(InFlightCharge {
                         bytes,
                         app_limited: false,
+                        path_challenge_past_window: false,
                         sent_state: (),
                     }),
                 );

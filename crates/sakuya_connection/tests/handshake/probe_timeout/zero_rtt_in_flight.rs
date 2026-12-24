@@ -40,6 +40,7 @@ fn zero_rtt_in_flight_leaves_the_anti_deadlock_timeout_armed() {
                 Some(InFlightCharge {
                     bytes,
                     app_limited: false,
+                    path_challenge_past_window: false,
                     sent_state,
                 }),
             );

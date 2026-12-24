@@ -49,9 +49,11 @@ use nitori_driver::{
     need::{Pos, View},
 };
 
+use sakuya_link::MIN_DATAGRAM_SIZE;
 use sakuya_recovery_v1::{
     congestion::{CongestionContext, CongestionController},
     factory::{LendCongestion, RecoveryFactory},
+    loss_detection::InFlightCharge,
     pacing::{Pacer, PacingInput},
     pto::ProbeCount,
     rtt::RttEstimate,
@@ -193,8 +195,12 @@ pub(crate) trait EachCongestionPart<K, Id, P> {
 pub struct LinkPathCongestionState<I> {
     bytes_in_flight: usize,
     /// How many of the bytes in flight came along when the state moved to
-    /// its link path: at most `bytes_in_flight`.
+    /// its link path, without the PATH_CHALLENGEs that went past the window:
+    /// with those, at most `bytes_in_flight`.
     moved_in_flight: usize,
+    /// How many of the bytes in flight are of datagrams with a
+    /// PATH_CHALLENGE that went past the window, over whichever link path.
+    challenges_past_window: usize,
     probe_permits: u8,
     app_limited: bool,
     first_rtt_sample_at: Option<I>,
@@ -208,6 +214,7 @@ impl<I> Default for LinkPathCongestionState<I> {
         Self {
             bytes_in_flight: 0,
             moved_in_flight: 0,
+            challenges_past_window: 0,
             probe_permits: 0,
             app_limited: false,
             first_rtt_sample_at: None,
@@ -216,6 +223,11 @@ impl<I> Default for LinkPathCongestionState<I> {
         }
     }
 }
+
+/// The most bytes that datagrams with a PATH_CHALLENGE may have in flight past
+/// the window, over all link paths: two datagrams, as many as a probe timeout
+/// may send past it (RFC 9002 §6.2.4).
+const MAX_CHALLENGES_PAST_WINDOW: usize = 2 * MIN_DATAGRAM_SIZE;
 
 impl<I: Copy> LinkPathCongestionState<I> {
     /// Nothing in flight, no permits, not limited by the application, no
@@ -288,12 +300,32 @@ impl<I: Copy> LinkPathCongestionState<I> {
         self.moved_in_flight = self.moved_in_flight.saturating_sub(bytes);
     }
 
+    /// A packet that counted with `charge` left the bytes in flight, as
+    /// [`remove_in_flight`](Self::remove_in_flight) says. One that carried a
+    /// PATH_CHALLENGE past the window gives that room back, and leaves what
+    /// came along as it is.
+    pub(in crate::v1) fn remove_charge<S>(&mut self, charge: &InFlightCharge<S>) {
+        if charge.path_challenge_past_window {
+            debug_assert!(
+                charge.bytes <= self.challenges_past_window,
+                "only a challenge that is in flight leaves"
+            );
+            self.challenges_past_window = self.challenges_past_window.saturating_sub(charge.bytes);
+            self.bytes_in_flight = self.bytes_in_flight.saturating_sub(charge.bytes);
+        } else {
+            self.remove_in_flight(charge.bytes);
+        }
+    }
+
     /// The state moves to another link path: what is in flight now counts as
-    /// come along. When the state was on that link path before, that includes
-    /// what went over it then, so that a PATH_CHALLENGE may go although those
-    /// bytes fill the window.
+    /// come along, except the PATH_CHALLENGEs that went past the window. When
+    /// the state was on that link path before, that includes what went over it
+    /// then, so that a PATH_CHALLENGE may go although those bytes fill the
+    /// window.
     pub fn on_link_path_changed(&mut self) {
-        self.moved_in_flight = self.bytes_in_flight;
+        self.moved_in_flight = self
+            .bytes_in_flight
+            .saturating_sub(self.challenges_past_window);
     }
 
     /// How many datagrams may still be sent past the window.
@@ -389,11 +421,22 @@ impl<I: Copy> LinkPathCongestionState<I> {
     /// What is left of the window for a PATH_CHALLENGE: the bytes in flight
     /// that came along when the state moved to its link path do not count,
     /// as they went over another path (RFC 9000 §9.4). They still count for
-    /// all other content ([`window_left`](Self::window_left)).
+    /// all other content ([`window_left`](Self::window_left)). The datagrams
+    /// that go past the window this way have at most 2400 bytes in flight at
+    /// a time, however often the link path changes: they count here also once
+    /// the state moved on from the link path they went over.
     pub fn path_challenge_window_left<C: CongestionController<I>>(&self, controller: &C) -> usize {
-        controller
+        let past_window = controller
             .window()
             .saturating_sub(self.bytes_in_flight - self.moved_in_flight)
+            .min(MAX_CHALLENGES_PAST_WINDOW.saturating_sub(self.challenges_past_window));
+        self.window_left(controller).max(past_window)
+    }
+
+    /// The datagram with a PATH_CHALLENGE that was just charged with
+    /// `in_flight` bytes went past the window.
+    pub(in crate::v1) fn on_challenge_past_window(&mut self, in_flight: usize) {
+        self.challenges_past_window = self.challenges_past_window.saturating_add(in_flight);
     }
 
     /// The bytes pacing lets go at `now`, the instant of the poll: the

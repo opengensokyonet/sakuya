@@ -5,7 +5,7 @@ use std::collections::VecDeque;
 
 use sakuya_link::EcnMarking;
 use sakuya_recovery_v1::{
-    congestion::RemovedPacket,
+    loss_detection::InFlightCharge,
     loss_detection::LossDetectionState,
     packet_number_space::{PacketNumberSpaceKind, PacketNumberSpaceState, PacketNumberSpaces},
     send_journals::SendJournals,
@@ -14,14 +14,14 @@ use sakuya_wire_v1::packet_number::PacketNumber;
 
 use crate::v1::{datagram_batch::BatchedDatagram, ecn::LinkPathEcnState};
 
-use super::{packets_of, removed_packet};
+use super::packets_of;
 
 type Flight<Sealed, State> = BatchedDatagram<Sealed, Sealed, Sealed, State>;
 
 pub(super) struct Accepted<S> {
     pub(super) sent: bool,
     pub(super) ack_eliciting: bool,
-    pub(super) retired: Vec<RemovedPacket<S>>,
+    pub(super) retired: Vec<InFlightCharge<S>>,
     /// The packets sealed under a recovery layer that is gone: no loss
     /// detection has them.
     pub(super) unwatched: Vec<(PacketNumberSpaceKind, PacketNumber)>,
@@ -87,7 +87,7 @@ fn forget_excess_non_ack_eliciting<I, J, Summary, Link, S, Ls>(
     detection: &mut LossDetectionState<I, S, Ls>,
     ecn: Option<&mut LinkPathEcnState<I>>,
     space: PacketNumberSpaceKind,
-) -> Option<RemovedPacket<S>>
+) -> Option<InFlightCharge<S>>
 where
     I: Ord + Copy + Add<Duration, Output = I>,
     J: SendJournals<Summary, I, Link>,
@@ -100,7 +100,7 @@ where
     if let Some(ecn) = ecn {
         ecn.on_left_without_signal(space, u64::try_from(marked).unwrap_or(u64::MAX));
     }
-    packet.in_flight.map(removed_packet)
+    packet.in_flight
 }
 
 pub(super) fn accept_records<I, J, Summary, Link, S, Ls>(
@@ -132,9 +132,7 @@ where
                 .get_mut(space)
                 .filter(|_| !(early_rejected && space == PacketNumberSpaceKind::ApplicationData));
             let Some(journal) = journal else {
-                accepted
-                    .retired
-                    .extend(packet.in_flight.map(removed_packet));
+                accepted.retired.extend(packet.in_flight);
                 continue;
             };
             let record = journal.sent(packet.sealed, at);
@@ -216,6 +214,7 @@ mod tests {
                         in_flight: bytes(n).map(|bytes| InFlightCharge {
                             bytes,
                             app_limited: false,
+                            path_challenge_past_window: false,
                             sent_state: (),
                         }),
                     })

@@ -114,6 +114,7 @@ fn the_loss_timer_returns_sent_crypto_after_the_time_threshold() {
                     Some(InFlightCharge {
                         bytes: BYTES,
                         app_limited: false,
+                        path_challenge_past_window: false,
                         sent_state: (),
                     }),
                 );

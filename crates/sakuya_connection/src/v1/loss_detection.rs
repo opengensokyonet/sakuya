@@ -139,7 +139,7 @@ where
         let Some(charge) = packet.in_flight else {
             continue;
         };
-        state.remove_in_flight(charge.bytes);
+        state.remove_charge(&charge);
         if packet.pmtu_probe {
             state.on_pmtu_probe_settled();
             probe_lost(charge.bytes);
@@ -319,6 +319,7 @@ mod tests {
                     Some(InFlightCharge {
                         bytes: 1200,
                         app_limited: false,
+                        path_challenge_past_window: false,
                         sent_state: (),
                     }),
                 );
@@ -334,6 +335,7 @@ mod tests {
                     Some(InFlightCharge {
                         bytes: 1400,
                         app_limited: false,
+                        path_challenge_past_window: false,
                         sent_state: (),
                     }),
                 );
@@ -375,6 +377,7 @@ mod tests {
             Some(InFlightCharge {
                 bytes: 1200,
                 app_limited: false,
+                path_challenge_past_window: false,
                 sent_state: (),
             }),
         );
@@ -387,6 +390,7 @@ mod tests {
             Some(InFlightCharge {
                 bytes: 1400,
                 app_limited: false,
+                path_challenge_past_window: false,
                 sent_state: (),
             }),
         );

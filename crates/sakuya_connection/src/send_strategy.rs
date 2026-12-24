@@ -530,9 +530,11 @@ pub struct DatagramLimits {
     /// What the congestion window still allows a PATH_CHALLENGE in flight:
     /// [`congestion_window_left`](Self::congestion_window_left) without the
     /// bytes in flight that the recovery layer brought from the link path it
-    /// moved from, which went over another path (RFC 9000 §9.4). It is
-    /// never less than that, and the same for a recovery layer that did not
-    /// move.
+    /// moved from, which went over another path (RFC 9000 §9.4). Past the
+    /// window, at most 2400 bytes of datagrams with a PATH_CHALLENGE are in
+    /// flight, and this is no more than what is left of those. It is never
+    /// less than the window left for all content, and the same for a recovery
+    /// layer that did not move.
     pub path_challenge_window_left: usize,
     /// Whether the link path has no bytes in flight: no datagram it sent
     /// still counts in the congestion window. A packet that counts may

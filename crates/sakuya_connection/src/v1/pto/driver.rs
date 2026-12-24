@@ -875,6 +875,7 @@ mod tests {
         let charge = InFlightCharge {
             bytes: 1200,
             app_limited: false,
+            path_challenge_past_window: false,
             sent_state: (),
         };
         spaces.initial.as_mut().unwrap().accept(

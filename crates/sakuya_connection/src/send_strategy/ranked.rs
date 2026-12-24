@@ -164,7 +164,8 @@ pub enum SendPriority {
     /// to 1200 bytes, unless the anti-amplification limit allows less (RFC
     /// 9000 §8.2.1, §8.2.2), so they go once the congestion window and
     /// pacing have room for that; for a PATH_CHALLENGE, the window without
-    /// the bytes that came along with the recovery layer
+    /// the bytes that came along with the recovery layer, with a limit on
+    /// what goes past the whole window that way
     /// ([`DatagramLimits::path_challenge_window_left`]).
     PathValidation,
     /// CRYPTO and HANDSHAKE_DONE frames.

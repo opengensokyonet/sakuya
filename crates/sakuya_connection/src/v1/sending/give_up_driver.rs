@@ -90,7 +90,7 @@ where
 }
 
 pub struct UnsentDatagrams<S> {
-    pub removed: Vec<sakuya_recovery_v1::congestion::RemovedPacket<S>>,
+    pub removed: Vec<sakuya_recovery_v1::loss_detection::InFlightCharge<S>>,
     pub probes: Vec<usize>,
     pub peer: RecoveryPeerLimits,
 }

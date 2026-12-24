@@ -2,7 +2,8 @@
 
 use sakuya_link::SendAcceptance;
 use sakuya_recovery_v1::{
-    congestion::RemovedPacket, factory::LendCongestion, packet_number_space::PacketNumberSpaceKind,
+    factory::LendCongestion, loss_detection::InFlightCharge,
+    packet_number_space::PacketNumberSpaceKind,
 };
 use sakuya_wire_v1::packet_number::PacketNumber;
 
@@ -53,7 +54,7 @@ where
 pub struct AcceptedDatagrams<S, I> {
     /// The idle timer must be rearmed after an ack-eliciting send.
     pub idle_rearm: bool,
-    pub retired: Vec<RemovedPacket<S>>,
+    pub retired: Vec<InFlightCharge<S>>,
     /// The packets whose recovery layer is gone.
     pub unwatched: Vec<(PacketNumberSpaceKind, PacketNumber)>,
     pub peer: RecoveryPeerLimits,

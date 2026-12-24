@@ -763,6 +763,7 @@ impl<Si, Sh, Sa, C> DatagramBatch<Si, Sh, Sa, C> {
             zero_rtt: false,
             now,
             probe,
+            path_challenge: false,
             charged,
             congestion,
             controller,
@@ -841,6 +842,8 @@ where
     zero_rtt: bool,
     now: I,
     probe: bool,
+    /// Whether it goes in the window of a PATH_CHALLENGE.
+    path_challenge: bool,
     /// Whether its packets are charged to congestion control: those of an
     /// uncharged datagram count nothing in flight.
     charged: bool,
@@ -869,6 +872,16 @@ where
     C: CongestionController<I> + Pacer<I>,
     I: Copy,
 {
+    /// Have the datagram go in the window of a PATH_CHALLENGE, if
+    /// `path_challenge`
+    /// ([`LinkPathCongestionState::path_challenge_window_left`]): when it is
+    /// sealed with more in flight than the window has left, it counts among
+    /// those that went past it.
+    pub(in crate::v1) fn in_path_challenge_window(mut self, path_challenge: bool) -> Self {
+        self.path_challenge = path_challenge;
+        self
+    }
+
     /// The bytes written so far.
     pub fn len(&self) -> usize {
         self.buffer.len() - self.state.start
@@ -1248,6 +1261,8 @@ where
             return Some(self.batch_uncharged(len));
         }
         let app_limited = self.congestion.app_limited();
+        let past_window = self.path_challenge
+            && self.state.in_flight > self.congestion.window_left(&*self.controller);
         let (controller, now) = (&mut *self.controller, self.now);
         // the datagram's bytes come in flight when it is charged below;
         // each packet is told of those sealed before it and of itself
@@ -1257,6 +1272,7 @@ where
             InFlightCharge {
                 bytes,
                 app_limited,
+                path_challenge_past_window: past_window,
                 sent_state: controller.on_packet_sealed(&SealedPacket {
                     bytes,
                     app_limited,
@@ -1282,6 +1298,10 @@ where
         let probe = self.probe && self.state.in_flight > 0;
         self.congestion
             .on_datagram_sealed(self.controller, self.state.in_flight, probe);
+        if past_window {
+            self.congestion
+                .on_challenge_past_window(self.state.in_flight);
+        }
         // the packets above were marked with the state before this datagram
         // ended (RFC 9002 §7.8)
         self.congestion.leave_app_limited(&*self.controller);

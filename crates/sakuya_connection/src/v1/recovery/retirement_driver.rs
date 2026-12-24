@@ -10,7 +10,7 @@ use nitori_driver::{
 };
 use sakuya_link::Link;
 use sakuya_recovery_v1::{
-    congestion::{CongestionContext, CongestionController, RemovedPacket},
+    congestion::{CongestionContext, CongestionController},
     factory::LendCongestion,
     pmtu::PmtuPolicy,
     rtt::RttEstimator,
@@ -327,11 +327,8 @@ where
         .take_all()
         .filter_map(|packet| {
             let charge = packet.in_flight?;
-            state.remove_in_flight(charge.bytes);
-            Some(RemovedPacket {
-                bytes: charge.bytes,
-                sent_state: charge.sent_state,
-            })
+            state.remove_charge(&charge);
+            Some(crate::v1::sending::removed_packet(charge))
         })
         .collect();
     if removed.is_empty() {

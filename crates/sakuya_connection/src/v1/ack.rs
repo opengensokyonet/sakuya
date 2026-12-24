@@ -130,7 +130,7 @@ fn acked_in_flight<I: Copy, S>(
     let mut any = false;
     for packet in acked {
         if let Some(charge) = &packet.in_flight {
-            state.remove_in_flight(charge.bytes);
+            state.remove_charge(charge);
             any = true;
         }
     }

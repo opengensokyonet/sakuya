@@ -1,19 +1,19 @@
 //! Enter unaccepted datagrams as packets whose send result is unknown.
 
 use sakuya_recovery_v1::{
-    congestion::RemovedPacket,
+    loss_detection::InFlightCharge,
     packet_number_space::{PacketNumberSpaceKind, PacketNumberSpaces},
     send_journals::SendJournals,
 };
 
 use crate::v1::datagram_batch::{BatchedDatagram, BatchedPacket};
 
-use super::{packets_of, removed_packet};
+use super::packets_of;
 
 type Flight<Sealed, State> = BatchedDatagram<Sealed, Sealed, Sealed, State>;
 
 pub(super) struct Unaccepted<S> {
-    pub(super) removed: Vec<RemovedPacket<S>>,
+    pub(super) removed: Vec<InFlightCharge<S>>,
     pub(super) unsent_probes: Vec<usize>,
 }
 
@@ -35,7 +35,7 @@ where
         let rejected = early_rejected && datagram.carries_zero_rtt();
         for (space, packet) in packets_of(datagram) {
             let BatchedPacket { sealed, in_flight } = packet;
-            unaccepted.removed.extend(in_flight.map(removed_packet));
+            unaccepted.removed.extend(in_flight);
             if rejected && space == PacketNumberSpaceKind::ApplicationData {
                 continue;
             }

@@ -70,6 +70,7 @@ fn rejecting_early_data_clears_only_its_records_and_keeps_pto_backoff() {
                     Some(InFlightCharge {
                         bytes,
                         app_limited: false,
+                        path_challenge_past_window: false,
                         sent_state,
                     }),
                 );

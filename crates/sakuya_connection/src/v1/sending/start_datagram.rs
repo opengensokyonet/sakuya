@@ -26,6 +26,8 @@ pub(super) struct DatagramStart<T: StateChoices> {
     pub in_flight_room: usize,
     pub pmtu_probe: Option<usize>,
     pub probe: bool,
+    /// Whether it goes in the window of a PATH_CHALLENGE.
+    pub as_path_challenge: bool,
 }
 
 /// Choose the destination connection ID of the next datagram, and the room
@@ -87,5 +89,6 @@ pub(super) fn choose_datagram_start<T: StateChoices, Id>(
         in_flight_room,
         pmtu_probe,
         probe,
+        as_path_challenge: as_path_challenge && pmtu_probe.is_none(),
     })
 }

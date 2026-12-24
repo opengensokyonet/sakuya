@@ -375,7 +375,7 @@ where
     }
     pub fn remove_retired<S>(
         mut self,
-        removed: Vec<sakuya_recovery_v1::congestion::RemovedPacket<S>>,
+        removed: Vec<sakuya_recovery_v1::loss_detection::InFlightCharge<S>>,
         now: InstantOf<T>,
         peer: Option<usize>,
         ceiling: Option<usize>,
@@ -384,8 +384,8 @@ where
             for<'a> LendCongestion<InstantOf<T>, OthersOf<'a, T, P>, SentState = S>,
     {
         let state = self.state;
-        for packet in &removed {
-            state.flight.remove_in_flight(packet.bytes);
+        for charge in &removed {
+            state.flight.remove_charge(charge);
         }
         let context = CongestionContext {
             now,
@@ -398,8 +398,9 @@ where
                 ceiling,
             ),
         };
-        self.congestion
-            .lend(|mut access| access.on_removed(removed.into_iter(), &context));
+        self.congestion.lend(|mut access| {
+            access.on_removed(removed.into_iter().map(super::removed_packet), &context)
+        });
     }
     pub fn settle_probes(self, probes: Vec<usize>, now: InstantOf<T>) -> bool {
         super::give_up_driver::settle_unsent_probes::<T, P>(

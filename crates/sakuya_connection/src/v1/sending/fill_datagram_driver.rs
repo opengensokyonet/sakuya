@@ -311,7 +311,7 @@ where
                 },
             );
             let sealed = seal::<T, P, _, _, _, Q, Padding>(
-                writer,
+                writer.in_path_challenge_window(datagram.as_path_challenge),
                 state,
                 plan,
                 sources,

@@ -431,6 +431,7 @@ mod recovery {
         congestion::{
             CongestionContext, CongestionController, new_reno::NewReno, new_reno::NewRenoConfig,
         },
+        loss_detection::InFlightCharge,
         pacing::{PacedCongestionController, TokenBucketPacer, TokenBucketPacerConfig},
         rtt::RttEstimate,
     };
@@ -511,17 +512,53 @@ mod recovery {
         state.add_in_flight(window);
         assert_eq!(left(&state), (0, 0));
         state.on_link_path_changed();
-        assert_eq!(left(&state), (0, window));
-        state.add_in_flight(1200);
-        assert_eq!(left(&state), (0, window - 1200));
+        assert_eq!(left(&state), (0, 2400));
+        state.add_in_flight(window - 1000);
+        assert_eq!(left(&state), (0, 1000));
         // what leaves counts first as what came along
-        state.remove_in_flight(window - 1000);
-        assert_eq!(left(&state), (window - 2200, window - 1200));
-        state.remove_in_flight(1200);
-        assert_eq!(left(&state), (window - 1000, window - 1000));
+        state.remove_in_flight(window - 500);
+        assert_eq!(left(&state), (500, 1000));
+        state.remove_in_flight(500);
+        assert_eq!(left(&state), (1000, 1000));
         // all of it came along again when it moves back
         state.on_link_path_changed();
-        assert_eq!(left(&state), (window - 1000, window));
+        assert_eq!(left(&state), (1000, 2400));
+    }
+
+    #[test]
+    fn path_challenges_past_the_window_have_a_room_of_their_own() {
+        let controller = NewReno::<Duration>::new(NewRenoConfig::RECOMMENDED, 1200);
+        let window = CongestionController::<Duration>::window(&controller);
+        let mut state = LinkPathCongestionState::<Duration>::new();
+        let left = |state: &LinkPathCongestionState<Duration>| {
+            (
+                state.window_left(&controller),
+                state.path_challenge_window_left(&controller),
+            )
+        };
+        let charge = |bytes, path_challenge_past_window| InFlightCharge {
+            bytes,
+            app_limited: false,
+            path_challenge_past_window,
+            sent_state: (),
+        };
+        state.add_in_flight(window);
+        state.on_link_path_changed();
+        for room in [1200, 0] {
+            state.add_in_flight(1200);
+            state.on_challenge_past_window(1200);
+            assert_eq!(left(&state), (0, room));
+            // they do not come along to the next link path
+            state.on_link_path_changed();
+            assert_eq!(left(&state), (0, room));
+        }
+        // one gives its room back while what came along stays
+        state.remove_charge(&charge(1200, true));
+        assert_eq!(left(&state), (0, 1200));
+        state.remove_charge(&charge(window, false));
+        assert_eq!(left(&state), (window - 1200, window - 1200));
+        state.remove_charge(&charge(1200, true));
+        assert_eq!(left(&state), (window, window));
     }
 
     #[test]

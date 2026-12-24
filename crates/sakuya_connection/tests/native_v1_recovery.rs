@@ -220,6 +220,7 @@ impl Client {
                     Some(InFlightCharge {
                         bytes: MIN_DATAGRAM_SIZE,
                         app_limited: false,
+                        path_challenge_past_window: false,
                         sent_state: Default::default(),
                     }),
                 );
