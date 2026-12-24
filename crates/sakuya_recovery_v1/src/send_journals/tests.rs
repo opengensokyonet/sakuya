@@ -322,4 +322,24 @@ fn the_oldest_ack_eliciting_content_in_flight_is_handed_back_once() {
     assert!(record.content_handed_back);
 }
 
+/// A number whose record is gone names no record, nor the next one kept.
+#[test]
+fn a_packet_without_a_record_is_not_declared_lost_in_place_of_a_later_one() {
+    let mut journals = Journals::new();
+    for (summary, at) in [("a", 1), ("b", 2), ("c", 3)] {
+        let sealed = seal(&mut journals, 1, summary);
+        journals.sent(sealed, ms(at));
+    }
+    // between two records, then before the first
+    for gone in [1, 0] {
+        let taken = journals.take_acknowledged(&(pn(gone)..=pn(gone)));
+        assert_eq!(numbers(taken), [gone]);
+        assert_eq!(journals.declare_lost(pn(gone), ms(9)), None);
+    }
+    assert!(
+        journals.declare_lost(pn(2), ms(9)).is_some(),
+        "it was still sent"
+    );
+}
+
 mod expiry;

@@ -48,7 +48,11 @@ use core::iter::FusedIterator;
 
 use sakuya_wire_v1::packet_number::PacketNumber;
 
-use crate::{congestion::SpuriouslyLostPacket, loss::PacketThreshold};
+use crate::{
+    by_number::{position_from, positions_in},
+    congestion::SpuriouslyLostPacket,
+    loss::PacketThreshold,
+};
 
 /// How many packets that are not ack-eliciting stay outstanding on a link path
 /// in one packet number space.
@@ -192,6 +196,8 @@ impl<I: Ord + Copy + Add<Duration, Output = I>, S, Ls> LossDetectionState<I, S, 
     /// larger ones. So do the send times, except that the two links may
     /// report in another order than they accepted: a packet may then be
     /// declared lost by its time as much later as the times are apart.
+    ///
+    /// No number is accepted while a packet with it is outstanding.
     pub fn accept(
         &mut self,
         number: PacketNumber,
@@ -212,9 +218,13 @@ impl<I: Ord + Copy + Add<Duration, Output = I>, S, Ls> LossDetectionState<I, S, 
             Some(last) if number < last.number => {
                 self.disordered_until = self.disordered_until.max(Some(last.number));
                 let at = self.outstanding.partition_point(|p| p.number < number);
+                debug_assert_ne!(self.outstanding[at].number, number, "accepted twice");
                 self.outstanding.insert(at, packet);
             }
-            _ => self.outstanding.push_back(packet),
+            last => {
+                debug_assert_ne!(last.map(|p| p.number), Some(number), "accepted twice");
+                self.outstanding.push_back(packet);
+            }
         }
         self.next_seq += 1;
         if ack_eliciting {
@@ -269,13 +279,7 @@ impl<I: Ord + Copy + Add<Duration, Output = I>, S, Ls> LossDetectionState<I, S, 
 
     /// The indices of the outstanding packets whose numbers are in `range`.
     fn indices(&self, range: &RangeInclusive<PacketNumber>) -> core::ops::Range<usize> {
-        let start = self
-            .outstanding
-            .partition_point(|p| p.number < *range.start());
-        let end = self
-            .outstanding
-            .partition_point(|p| p.number <= *range.end());
-        start..end.max(start)
+        positions_in(&self.outstanding, range, |p| p.number)
     }
 
     /// Take out the outstanding packets acknowledged by `range`, oldest
@@ -317,9 +321,7 @@ impl<I: Ord + Copy + Add<Duration, Output = I>, S, Ls> LossDetectionState<I, S, 
                 || largest_acked_seq
                     .is_some_and(|acked| acked >= p.seq.saturating_add(packet_threshold.get()))
         };
-        let eligible = self
-            .outstanding
-            .partition_point(|p| p.number < largest_acked);
+        let eligible = position_from(&self.outstanding, largest_acked, |p| p.number);
         let front = self.outstanding.front().map(|p| p.number);
         if front.is_none_or(|front| Some(front) > self.disordered_until) {
             self.disordered_until = None;

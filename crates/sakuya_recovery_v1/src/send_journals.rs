@@ -24,6 +24,8 @@ use sakuya_link::EcnMarking;
 use sakuya_wire_v1::packet_number::PacketNumber;
 use smallvec::SmallVec;
 
+use crate::by_number::{position_from, positions_in};
+
 /// Where a sent packet stands.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SentPacketState<I> {
@@ -229,15 +231,13 @@ impl<I, S, P> DequeSendJournals<I, S, P> {
     }
 
     fn index(&self, number: PacketNumber) -> Option<usize> {
-        self.records
-            .binary_search_by_key(&number, |r| r.number)
-            .ok()
+        let position = position_from(&self.records, number, |r| r.number);
+        let record = self.records.get(position)?;
+        (record.number == number).then_some(position)
     }
 
     fn range(&self, range: &RangeInclusive<PacketNumber>) -> core::ops::Range<usize> {
-        let start = self.records.partition_point(|r| r.number < *range.start());
-        let end = self.records.partition_point(|r| r.number <= *range.end());
-        start..end.max(start)
+        positions_in(&self.records, range, |r| r.number)
     }
 }
 
