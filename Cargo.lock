@@ -1435,7 +1435,6 @@ dependencies = [
  "sakuya_var_int",
  "sakuya_wire",
  "sakuya_wire_v1",
- "smallvec",
  "snafu",
 ]
 

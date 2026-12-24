@@ -10,16 +10,19 @@ use super::{
 use crate::connection_send_credit::ConnectionCreditReservation;
 use crate::send_options::SendOptions;
 use crate::send_options::destination::{DestinationFallback, StreamSendDestination, Unfulfilled};
-use crate::send_options::urgency::{SendUrgency, Urgency};
+use crate::send_options::urgency::SendUrgency;
 use bytes::{Buf, BytesMut};
 use core::fmt;
 use core::num::NonZeroUsize;
 use core::ops::Range;
 use nitori_bytes::{SplitTo, SplitToError};
+use pieces::Pieces;
 use sakuya_var_int::VarInt;
-use smallvec::SmallVec;
 use snafu::{IntoError, ResultExt};
-use std::collections::{BTreeMap, BTreeSet};
+use waiting::Waiting;
+
+mod pieces;
+mod waiting;
 
 /// A send buffer that keeps each appended piece of data as it arrived, keyed
 /// by its stream offset, together with the marker it was written with.
@@ -60,11 +63,11 @@ pub struct OffsetMapStreamSendBuffer<B, R, M: SendMarker> {
     written_end: VarInt,
     /// The data kept, by offset: not acknowledged and not abandoned by a
     /// reset.
-    pieces: BTreeMap<VarInt, Piece<B, M>>,
+    pieces: Pieces<Piece<B, M>>,
     /// The sum of [`Buf::remaining`] over all pieces currently in `pieces`.
     retained_bytes: usize,
-    /// The pieces waiting to be sent, by destination; no group is empty.
-    waiting: Vec<WaitingGroup<CurrentDestinationOf<M>>>,
+    /// The pieces waiting to be sent, by destination.
+    waiting: Waiting<CurrentDestinationOf<M>>,
     visibility: VisibilitySettlement<R>,
     input: Input,
     /// The room left in the block lent last, empty.
@@ -131,6 +134,23 @@ impl<B: AsRef<[u8]>> AsRef<[u8]> for PieceBytes<B> {
     }
 }
 
+impl<B: SplitTo, M: Clone> Piece<B, M> {
+    /// Cuts the piece at `at`, an interior point, and returns what lies
+    /// behind, with the same state and a copy of the marker.
+    fn cut(&mut self, at: usize) -> Self {
+        let head = match self.bytes.split_to(at) {
+            Ok(head) => head,
+            // invariant: `at` lies inside the piece.
+            Err(error) => unreachable!("cannot split a piece at its interior: {error}"),
+        };
+        Self {
+            bytes: core::mem::replace(&mut self.bytes, head),
+            marker: self.marker.clone(),
+            state: self.state,
+        }
+    }
+}
+
 /// Where a piece is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum PieceState {
@@ -141,13 +161,6 @@ enum PieceState {
     /// It was lost or not sent, and its destination has nothing left to fall
     /// back to.
     Exhausted,
-}
-
-/// The pieces waiting for one destination, as (urgency, offset).
-#[derive(Debug)]
-struct WaitingGroup<C> {
-    destination: C,
-    pieces: BTreeSet<(Urgency, VarInt)>,
 }
 
 /// Whether the buffer still takes data.
@@ -164,9 +177,9 @@ impl<B, R, M: SendMarker> Default for OffsetMapStreamSendBuffer<B, R, M> {
     fn default() -> Self {
         Self {
             written_end: VarInt::ZERO,
-            pieces: BTreeMap::new(),
+            pieces: Pieces::default(),
             retained_bytes: 0,
-            waiting: Vec::new(),
+            waiting: Waiting::default(),
             visibility: VisibilitySettlement::default(),
             input: Input::Open,
             room: BytesMut::new(),
@@ -241,7 +254,7 @@ impl<B, R: ConnectionCreditReservation, M: SendMarker> OffsetMapStreamSendBuffer
     {
         self.pieces
             .iter()
-            .map(|(&offset, piece)| (offset, piece.bytes.as_ref()))
+            .map(|(offset, piece)| (offset, piece.bytes.as_ref()))
     }
 
     /// The visibility settlement: exposure end, final size and uncommitted
@@ -270,49 +283,6 @@ fn end_of(offset: VarInt, len: usize) -> VarInt {
 fn len_between(start: VarInt, end: VarInt) -> usize {
     // invariant: both lie within one piece, whose length is a `usize`.
     usize::try_from(end.get().saturating_sub(start.get())).unwrap_or(usize::MAX)
-}
-
-/// Adds the piece at `offset` with `urgency` to the group of `destination`.
-fn enqueue<C: Eq>(
-    waiting: &mut Vec<WaitingGroup<C>>,
-    destination: C,
-    urgency: Urgency,
-    offset: VarInt,
-) {
-    let key = (urgency, offset);
-    match waiting
-        .iter_mut()
-        .find(|group| group.destination == destination)
-    {
-        Some(group) => {
-            group.pieces.insert(key);
-        }
-        None => waiting.push(WaitingGroup {
-            destination,
-            pieces: BTreeSet::from([key]),
-        }),
-    }
-}
-
-/// Removes the piece at `offset` with `urgency` from the group of
-/// `destination`, and the group if it is left empty.
-fn unqueue<C: Eq>(
-    waiting: &mut Vec<WaitingGroup<C>>,
-    destination: &C,
-    urgency: Urgency,
-    offset: VarInt,
-) {
-    let Some(index) = waiting
-        .iter()
-        .position(|group| group.destination == *destination)
-    else {
-        return;
-    };
-    let group = &mut waiting[index];
-    group.pieces.remove(&(urgency, offset));
-    if group.pieces.is_empty() {
-        waiting.remove(index);
-    }
 }
 
 /// Records `destination` among the changed ones, once.
@@ -390,13 +360,12 @@ where
             return;
         }
         self.count_retained(len);
-        enqueue(
-            &mut self.waiting,
+        self.waiting.add(
             marker.destination().current(),
             marker.parameters().urgency(),
             offset,
         );
-        self.pieces.insert(
+        self.pieces.push(
             offset,
             Piece {
                 bytes,
@@ -416,77 +385,70 @@ where
 
     /// Makes `at` a piece boundary if a piece whose state `split` accepts
     /// straddles it; the tail keeps the state and a copy of the marker.
-    fn split_at(&mut self, at: VarInt, split: impl Fn(PieceState) -> bool) {
-        let Some((&start, piece)) = self.pieces.range_mut(..at).next_back() else {
-            return;
+    /// Returns the position of the first piece from `at` on, looked for behind
+    /// `near` first.
+    fn split_at(&mut self, at: VarInt, near: usize, split: impl Fn(PieceState) -> bool) -> usize {
+        let position = self.pieces.position_from(at, near);
+        let Some(before) = position.checked_sub(1) else {
+            return position;
+        };
+        let Some((start, piece)) = self.pieces.get_mut(before) else {
+            return position;
         };
         if end_of(start, piece.bytes.len()) <= at || !split(piece.state) {
-            return;
+            return position;
         }
-        let head = match piece.bytes.split_to(len_between(start, at)) {
-            Ok(head) => head,
-            // invariant: `at` lies inside the piece.
-            Err(error) => unreachable!("cannot split a piece at its interior: {error}"),
-        };
-        let tail = Piece {
-            bytes: core::mem::replace(&mut piece.bytes, head),
-            marker: piece.marker.clone(),
-            state: piece.state,
-        };
+        let tail = piece.cut(len_between(start, at));
         if tail.state == PieceState::Waiting {
-            enqueue(
-                &mut self.waiting,
+            self.waiting.add(
                 tail.marker.destination().current(),
                 tail.marker.parameters().urgency(),
                 at,
             );
         }
-        self.pieces.insert(at, tail);
+        self.pieces.insert_behind(before, at, tail);
+        position
     }
 
-    /// The offsets of the pieces that start in `range`: usually a few,
-    /// inline.
-    fn offsets_in(&self, range: &Range<VarInt>) -> SmallVec<[VarInt; 8]> {
-        self.pieces
-            .range(range.clone())
-            .map(|(&offset, _)| offset)
-            .collect()
-    }
-
-    /// Drops the pieces from `offset` on.
-    fn drop_from(&mut self, offset: VarInt) {
-        for (start, piece) in self.pieces.split_off(&offset) {
+    /// Removes the pieces at `positions`, whatever their state, and returns
+    /// the destinations whose waiting data changed.
+    fn remove(&mut self, positions: Range<usize>) -> Vec<D::Current> {
+        let Self {
+            pieces,
+            waiting,
+            retained_bytes,
+            ..
+        } = self;
+        let mut changed = Vec::new();
+        pieces.remove(positions, |offset, piece| {
             let len = piece.bytes.len();
-            debug_assert!(self.retained_bytes >= len, "retained_bytes underflow");
-            self.retained_bytes -= len;
+            debug_assert!(*retained_bytes >= len, "retained_bytes underflow");
+            *retained_bytes -= len;
             if piece.state == PieceState::Waiting {
-                unqueue(
-                    &mut self.waiting,
-                    &piece.marker.destination().current(),
-                    piece.marker.parameters().urgency(),
-                    start,
-                );
+                let destination = piece.marker.destination().current();
+                waiting.remove(&destination, piece.marker.parameters().urgency(), offset);
+                note_changed(&mut changed, destination);
             }
-        }
+        });
+        changed
     }
 
-    /// The piece at `offset` fell back as `fallback`; it now waits or is
+    /// The piece at `position` fell back as `fallback`; it now waits or is
     /// exhausted.
     fn apply_fallback(
         &mut self,
-        offset: VarInt,
+        position: usize,
         fallback: DestinationFallback,
         changes: &mut DestinationChanges<D::Current>,
     ) {
-        let Some(piece) = self.pieces.get_mut(&offset) else {
+        let Some((offset, piece)) = self.pieces.get_mut(position) else {
             return;
         };
         match fallback {
             DestinationFallback::Degraded => {
                 piece.state = PieceState::Waiting;
                 let destination = piece.marker.destination().current();
-                enqueue(
-                    &mut self.waiting,
+                self.waiting.add(
                     destination.clone(),
                     piece.marker.parameters().urgency(),
                     offset,
@@ -546,8 +508,8 @@ where
         // Data at and beyond the reliable size loses its eligibility for
         // sending, whatever its state; the piece straddling the reliable size
         // is cut there.
-        self.split_at(reliable_size, |_| true);
-        self.drop_from(reliable_size);
+        let first = self.split_at(reliable_size, 0, |_| true);
+        self.remove(first..self.pieces.end());
         self.input = Input::Reset(retention);
         self.room = BytesMut::new();
         Ok(())
@@ -563,19 +525,12 @@ where
     }
 
     fn destinations(&self) -> Vec<D::Current> {
-        self.waiting
-            .iter()
-            .map(|group| group.destination.clone())
-            .collect()
+        self.waiting.destinations().cloned().collect()
     }
 
     fn next(&self, destination: &D::Current) -> Option<NextSegment<'_, SendOptions<P, D>>> {
-        let group = self
-            .waiting
-            .iter()
-            .find(|group| group.destination == *destination)?;
-        let &(_, offset) = group.pieces.first()?;
-        let piece = self.pieces.get(&offset)?;
+        let offset = self.waiting.offsets(destination).next()?;
+        let (_, piece) = self.pieces.get(self.pieces.find(offset, 0)?)?;
         Some(NextSegment {
             offset,
             len: piece.bytes.len(),
@@ -587,27 +542,24 @@ where
     /// parameters equal those of the first, at most
     /// [`READY_LEN_PIECES`](Self::READY_LEN_PIECES) of them.
     fn ready_len(&self, destination: &D::Current, limit: usize) -> usize {
-        let Some(group) = self
+        let mut position = 0;
+        let mut pieces = self
             .waiting
-            .iter()
-            .find(|group| group.destination == *destination)
-        else {
-            return 0;
-        };
-        let mut pieces = group
-            .pieces
-            .iter()
+            .offsets(destination)
             .take(Self::READY_LEN_PIECES)
-            .map_while(|(_, offset)| self.pieces.get(offset));
+            .map_while(|offset| {
+                position = self.pieces.find(offset, position)?;
+                self.pieces.get(position).map(|(_, piece)| piece)
+            });
         let Some(first) = pieces.next() else {
             return 0;
         };
         let parameters = first.marker.parameters();
         let mut len = first.bytes.len();
-        for piece in pieces {
-            if len >= limit || piece.marker.parameters() != parameters {
-                break;
-            }
+        while len < limit
+            && let Some(piece) = pieces.next()
+            && piece.marker.parameters() == parameters
+        {
             len = len.saturating_add(piece.bytes.len());
         }
         len.min(limit)
@@ -617,53 +569,31 @@ where
         if max_len == 0 {
             return None;
         }
-        let NextSegment { offset, len, .. } = self.next(destination)?;
-        if len > max_len {
-            // The rest keeps waiting at the same position of the order.
-            self.split_at(end_of(offset, max_len), |_| true);
-        }
-        let piece = self.pieces.get_mut(&offset)?;
-        unqueue(
-            &mut self.waiting,
-            destination,
-            piece.marker.parameters().urgency(),
-            offset,
-        );
+        let offset = self.waiting.offsets(destination).next()?;
+        let position = self.pieces.find(offset, 0)?;
+        let (_, piece) = self.pieces.get_mut(position)?;
+        let tail = (piece.bytes.len() > max_len).then(|| piece.cut(max_len));
         piece.state = PieceState::Selected;
-        Some(SelectedData {
-            offset,
-            bytes: piece.bytes.close(),
-        })
+        let bytes = piece.bytes.close();
+        let rest = tail.map(|tail| {
+            // The rest keeps waiting at the same position of the order.
+            let rest = end_of(offset, max_len);
+            self.pieces.insert_behind(position, rest, tail);
+            rest
+        });
+        self.waiting.take_first(destination, rest);
+        Some(SelectedData { offset, bytes })
     }
 
     fn on_acknowledged(&mut self, range: Range<VarInt>) -> Vec<D::Current> {
-        let mut changed = Vec::new();
         if range.is_empty() {
-            return changed;
+            return Vec::new();
         }
-        self.split_at(range.start, |_| true);
-        self.split_at(range.end, |_| true);
-        for offset in self.offsets_in(&range) {
-            let Some(piece) = self.pieces.remove(&offset) else {
-                continue;
-            };
-            let len = piece.bytes.len();
-            debug_assert!(self.retained_bytes >= len, "retained_bytes underflow");
-            self.retained_bytes -= len;
-            // Acknowledged, whatever its state: the data may go, and no later
-            // loss finds it again.
-            if piece.state == PieceState::Waiting {
-                let destination = piece.marker.destination().current();
-                unqueue(
-                    &mut self.waiting,
-                    &destination,
-                    piece.marker.parameters().urgency(),
-                    offset,
-                );
-                note_changed(&mut changed, destination);
-            }
-        }
-        changed
+        let first = self.split_at(range.start, 0, |_| true);
+        let end = self.split_at(range.end, first, |_| true);
+        // Acknowledged, whatever its state: the data may go, and no later
+        // loss finds it again.
+        self.remove(first..end)
     }
 
     fn on_lost(&mut self, range: Range<VarInt>) -> DestinationChanges<D::Current> {
@@ -672,10 +602,10 @@ where
             return changes;
         }
         let selected = |state| state == PieceState::Selected;
-        self.split_at(range.start, selected);
-        self.split_at(range.end, selected);
-        for offset in self.offsets_in(&range) {
-            let Some(piece) = self.pieces.get_mut(&offset) else {
+        let first = self.split_at(range.start, 0, selected);
+        let end = self.split_at(range.end, first, selected);
+        for position in first..end {
+            let Some((_, piece)) = self.pieces.get_mut(position) else {
                 continue;
             };
             // Waiting and exhausted pieces are not in flight: a loss
@@ -684,7 +614,7 @@ where
                 continue;
             }
             let fallback = piece.marker.destination_mut().on_lost();
-            self.apply_fallback(offset, fallback, &mut changes);
+            self.apply_fallback(position, fallback, &mut changes);
         }
         changes.exhausted = join_ranges(changes.exhausted);
         changes
@@ -696,21 +626,21 @@ where
         cause: Unfulfilled,
     ) -> DestinationChanges<D::Current> {
         let mut changes = DestinationChanges::default();
-        let Some(index) = self
-            .waiting
-            .iter()
-            .position(|group| group.destination == *destination)
-        else {
+        let Some((destination, offsets)) = self.waiting.take_group(destination) else {
             return changes;
         };
-        let group = self.waiting.remove(index);
-        note_changed(&mut changes.pending_changed, group.destination);
-        for (_, offset) in group.pieces {
-            let Some(piece) = self.pieces.get_mut(&offset) else {
+        note_changed(&mut changes.pending_changed, destination);
+        let mut near = 0;
+        for offset in offsets {
+            let Some(position) = self.pieces.find(offset, near) else {
+                continue;
+            };
+            near = position;
+            let Some((_, piece)) = self.pieces.get_mut(position) else {
                 continue;
             };
             let fallback = piece.marker.destination_mut().on_unfulfilled(cause);
-            self.apply_fallback(offset, fallback, &mut changes);
+            self.apply_fallback(position, fallback, &mut changes);
         }
         changes.exhausted = join_ranges(changes.exhausted);
         changes
@@ -750,13 +680,13 @@ where
         let (mut bytes, marker) = self.cover(data)?;
         let room = bytes.split_off(bytes.len());
         self.take_back(room);
-        let joined = match self.pieces.last_entry() {
-            Some(mut last)
-                if end_of(*last.key(), last.get().bytes.len()) == offset
-                    && last.get().state == PieceState::Waiting
-                    && last.get().marker == marker =>
+        let joined = match self.pieces.last_mut() {
+            Some((start, last))
+                if end_of(start, last.bytes.len()) == offset
+                    && last.state == PieceState::Waiting
+                    && last.marker == marker =>
             {
-                match &mut last.get_mut().bytes {
+                match &mut last.bytes {
                     PieceBytes::Extendable(kept) => {
                         let len = bytes.len();
                         match kept.try_unsplit(bytes) {

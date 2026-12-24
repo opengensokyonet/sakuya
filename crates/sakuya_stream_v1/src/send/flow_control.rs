@@ -432,10 +432,11 @@ impl fmt::Debug for SharedSendBufferBudget {
 
 impl SharedSendBufferBudget {
     /// What a piece of data kept in a send buffer counts beside its bytes:
-    /// 150. A one-byte piece that waits to be sent was measured to take 151
-    /// bytes of heap on a 64-bit target, in an
+    /// 150. With 64 one-byte pieces or more in an
     /// [`OffsetMapStreamSendBuffer`](crate::send_buffer::offset_map::OffsetMapStreamSendBuffer)
-    /// of [`Bytes`](bytes::Bytes).
+    /// of [`Bytes`](bytes::Bytes), a piece that waits to be sent was measured
+    /// to take 115 to 195 bytes of heap on a 64-bit target, and one of those
+    /// that sparse acknowledgements leave over up to 386.
     pub const PIECE_OVERHEAD: usize = 150;
 
     /// Creates a shared send buffer budget with the optional local ceiling
