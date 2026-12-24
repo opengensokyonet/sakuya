@@ -367,10 +367,15 @@ macro_rules! drive {
                 }
                 // Validate the handle even while kasen is waiting on an
                 // external service and might perform no transport operation.
+                let first = Self::check_first_message(&self.handshake);
                 let setup = target.interact(&mut self.handshake, |transport| match &self.phase {
                     Phase::Start {
                         settings, limits, ..
-                    } => Self::prepare(transport, settings, limits).map(Some),
+                    } => {
+                        // no window helps a handshake that cannot go on
+                        first?;
+                        Self::prepare(transport, settings, limits).map(Some)
+                    }
                     _ => Ok(None),
                 });
                 match setup {
@@ -382,7 +387,8 @@ macro_rules! drive {
                     // Window preparation precedes parameter publication and
                     // engine work. Keep the engine for a corrected grant.
                     Ok(Err(
-                        source @ (HandshakeRunError::MissingWindow { .. }
+                        source @ (HandshakeRunError::FirstMessageReadElsewhere
+                        | HandshakeRunError::MissingWindow { .. }
                         | HandshakeRunError::Capacity { .. }
                         | HandshakeRunError::Operation {
                             source: HandshakeOperationError::Window { .. },
@@ -396,7 +402,6 @@ macro_rules! drive {
                         );
                     }
                     Ok(Ok(Some(data))) => {
-                        Self::check_first_message(&self.handshake)?;
                         self.phase = match mem::replace(&mut self.phase, Phase::Ended) {
                             Phase::Start { engine, limits, .. } => Phase::Running {
                                 data,

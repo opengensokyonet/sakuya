@@ -94,8 +94,14 @@ fn a_message_read_and_not_recorded_fails_the_handshake_at_once() {
         } = input.start(server.connection.clone()).unwrap();
         assert!(handshake.first_message_read_elsewhere());
         let starts = server.connection.handshake();
+        // The windows are too small for this ClientHello, which does not matter
+        // any more: raising them would not let the handshake go on.
+        let limits = MessageLimits {
+            client_hello: MessageLimit::new(32 * 1024).unwrap(),
+            ..starts.limits()
+        };
         let mut flow: quic::ServerHandshake<ServerComposition, _> =
-            quic::ServerHandshake::new(handshake, starts.start(), starts.limits());
+            quic::ServerHandshake::new(handshake, starts.start(), limits);
         let mut cx = Context::from_waker(Waker::noop());
         for _ in 0..2 {
             assert!(matches!(
