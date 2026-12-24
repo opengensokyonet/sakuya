@@ -155,6 +155,11 @@ impl<E: EndpointChoices, Tk: AddressTokens<PeerOf<E>>> ReadyInput<E, Tk> {
     /// A [shared driver](sakuya_connection::shared::SharedConnection)
     /// also gives the application access through handles.
     ///
+    /// Bound how long the handshake may take. The Initial packet that led
+    /// here was not opened yet, and the connection does not end by itself if
+    /// neither it nor a later one can be: the idle timeout starts only when a
+    /// packet is processed.
+    ///
     /// # Errors
     ///
     /// [`StartIncomingError`]. A closed endpoint, a stopped original binding

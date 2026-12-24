@@ -69,7 +69,8 @@ pub(crate) type TlsSynchronization = sakuya_sync_std::endpoint::LockingEndpointS
 ///
 /// Longer than the idle timeout the programs declare, so that under heavy loss
 /// and at long round-trip times the idle timeout is what ends a connection
-/// that receives nothing.
+/// that receives nothing more. A server that never received a packet it can
+/// open has no idle timeout running, and only this bound ends it.
 #[cfg(not(test))]
 pub(crate) const HANDSHAKE: Duration = Duration::from_secs(60);
 

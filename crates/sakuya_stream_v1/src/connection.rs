@@ -169,10 +169,6 @@ pub enum AbortCause {
     /// through the connection handle remains the reason even if the
     /// driver is dropped before its next poll.
     DriverDropped,
-    /// The connection did not form: at the deadline, no valid Initial
-    /// packet was in the first datagrams. Only a server ends a connection
-    /// for this cause.
-    NoValidInitial,
     /// The peer moved to a new address, the path validation of that address
     /// failed, and no validated path was left to return to: the connection
     /// closes silently, its state discarded and nothing sent
@@ -185,7 +181,6 @@ impl fmt::Display for AbortCause {
         f.write_str(match self {
             Self::Panicked => "a panic unwound through the connection's driver",
             Self::DriverDropped => "the connection's driver was dropped",
-            Self::NoValidInitial => "no valid Initial packet arrived",
             Self::PathValidationFailed => {
                 "the peer moved to a new address whose path validation failed, with no path to return to"
             }

@@ -17,7 +17,9 @@ use core::time::Duration;
 /// ends. The timer restarts when a packet from the peer is processed, and
 /// when an ack-eliciting packet is sent if none was sent since the last
 /// packet processed. It starts at the first of these: before it, the
-/// connection has nothing to be idle from and there is no deadline.
+/// connection has nothing to be idle from and there is no deadline. A server
+/// that never receives a packet it can open has none, and stays until the
+/// host ends it.
 ///
 /// `I` is the instant of the connection's clock.
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -115,6 +115,11 @@ pub trait ConnectionComposition: Sized + 'static {
     /// The driver of a new connection: its parts made from `connection`,
     /// read on `clock`, with the logical path `path` and its active link
     /// path over `link` asked for before the first poll.
+    ///
+    /// The host bounds how long the handshake may take. The idle timeout does
+    /// not: it starts when a packet is processed or an ack-eliciting one is
+    /// sent, so a server that receives no packet it can open stays until the
+    /// host ends it.
     fn connection(
         clock: <Self::Choices as ConnectionChoices>::Clock,
         connection: ConnectionArgsOf<Self::Choices, Self::Protocol>,
