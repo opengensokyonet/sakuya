@@ -643,3 +643,35 @@ fn after_confirmation_only_long_headers_with_live_keys_need_the_peer_source_id()
     );
     assert_drop(EncryptionLevel::Handshake, "NoReceiveKeys");
 }
+
+#[test]
+fn server_ignores_received_version_negotiation_packet() {
+    let (mut server, routing, link) = server();
+    let outer = Outer::new();
+    let keys = PacketKeys::new();
+
+    // RFC 9368 §2.1 / RFC 9000 §6: a server MUST ignore Version Negotiation packets.
+    let mut vn = vec![0x80, 0, 0, 0, 0];
+    vn.push(SERVER_CID.len() as u8);
+    vn.extend_from_slice(&SERVER_CID);
+    vn.push(CLIENT_DCID.len() as u8);
+    vn.extend_from_slice(&CLIENT_DCID);
+    vn.extend_from_slice(&0x6b33_43cf_u32.to_be_bytes());
+
+    poll_after(&mut server, &outer, &routing, &link, Bytes::from(vn), ms(5));
+    assert!(is_open(&mut server));
+    assert!(received().is_empty());
+
+    // Subsequent valid Initial packets still open and deliver CRYPTO.
+    poll_after(
+        &mut server,
+        &outer,
+        &routing,
+        &link,
+        padded_initial(0, &crypto(0, b"after vn"), &keys.client_initial),
+        ms(6),
+    );
+    assert!(is_open(&mut server));
+    assert_eq!(received(), [(EncryptionLevel::Initial, 0)]);
+    assert_eq!(crypto_bytes(&mut server), b"after vn");
+}

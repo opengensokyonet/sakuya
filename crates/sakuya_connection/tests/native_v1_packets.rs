@@ -334,6 +334,33 @@ fn an_ack_samples_the_rtt_and_settles_what_it_newly_acknowledges() {
 }
 
 #[test]
+fn an_ack_of_only_non_ack_eliciting_packets_does_not_sample_rtt() {
+    // First establish a 20 ms RTT sample via an ack-eliciting Initial packet (pn 0).
+    let mut server = Server::new(b"initial crypto", initial(0, PING), ms(10));
+    server.poll();
+    assert_eq!(common::take_sent().len(), 1);
+    server.receive(initial(1, ACK_ZERO), ms(30));
+    let baseline = events::last_recovery_metrics(Role::Server).expect("first sample recorded");
+    assert_eq!(baseline.latest_rtt, ms(20));
+
+    // A second client PING causes the server to send an ACK-only (non-ack-eliciting)
+    // Initial packet (pn 1).
+    server.receive(initial(2, PING), ms(40));
+    let sent = common::take_sent();
+    assert_eq!(sent.len(), 1, "expected one ACK-only Initial packet");
+    assert_eq!(server.recovery().0, 0);
+
+    // Newly acknowledging only that non-ack-eliciting packet much later must not
+    // generate an RTT sample (RFC 9002 §5.1).
+    let ack_one = &[0x02, 1, 0, 0, 0];
+    server.receive(initial(3, ack_one), ms(500));
+    assert!(server.close_reason().is_none());
+    let after = events::last_recovery_metrics(Role::Server).expect("metrics remain present");
+    assert_eq!(after.latest_rtt, ms(20));
+    assert_eq!(after.smoothed_rtt, baseline.smoothed_rtt);
+}
+
+#[test]
 fn an_ack_that_acknowledges_nothing_new_keeps_the_backoff() {
     let mut server = Server::new(&[0x42; 2600], initial(0, PING), ms(10));
     server.poll();

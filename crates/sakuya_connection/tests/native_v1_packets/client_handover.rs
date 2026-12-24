@@ -232,3 +232,85 @@ fn a_client_sends_the_initial_packets_it_sealed_before_its_first_handshake_packe
             .all(|(_, datagram)| datagram[0] & 0xf0 != 0xc0)
     );
 }
+
+#[test]
+fn a_client_drops_received_zero_rtt_packets_without_holding_or_decrypting() {
+    common::reset_links();
+    events::reset();
+    advance_to(ms(5));
+    let link = link();
+    let (routing, receiver) = Routing::new(&[cid(&CLIENT_CID)]);
+    let (start, inputs) = args::<ClientChoices, Parts>(
+        ClientOnlyStart::new(Bytes::new(), common::TestTokenSink, ContinueOnRetry),
+        AddressValidation::Validated,
+        client_capacities(),
+        FirstFlight::Datagrams(Vec::new()),
+        receiver,
+        &routing,
+        first_local(&CLIENT_CID, 0xc1),
+    )
+    .into_driver_inputs();
+    let sakuya_connection::v1::handshake::Started {
+        driver: mut client,
+        handshake: _handshake,
+    } = ConnectionDriver::<ClientDriver>::start(
+        TestClock,
+        list![start],
+        list![inputs, (), ()],
+        SoleLogicalPath,
+        TestLink(link.clone()),
+    );
+    let open = sakuya_connection::kind::Open::<ClientChoices, Parts>::at();
+    client
+        .operate(&open, |mut view| {
+            ViewField::<HandshakeCancellation>::field_mut(&mut view).cancel();
+        })
+        .unwrap()
+        .unwrap();
+
+    let secrets = InitialSecrets::derive(&AwsLcBackend, &cid(&CLIENT_DCID)).unwrap();
+    let server_keys = DirectionKeys::derive(&AwsLcBackend, INITIAL_AEAD, &secrets.server);
+    let zero_rtt = protected_long(0xd3, &CLIENT_CID, &SERVER_CID, &server_keys, 0, PING, 80);
+
+    let outer = Outer::new();
+    advance_to(ms(6));
+    routing.deliver(zero_rtt, &link);
+    assert!(outer.poll(&mut client).is_pending());
+
+    let recorded = events::recorded(Role::Client);
+    assert!(
+        recorded.contains(&events::Recorded::Dropped {
+            level: Some(EncryptionLevel::ZeroRtt),
+            reason: "NoReceiveKeys".into(),
+        }),
+        "expected ZeroRtt NoReceiveKeys drop, got {recorded:?}"
+    );
+    assert!(
+        !recorded
+            .iter()
+            .any(|event| matches!(event, events::Recorded::Received { .. })),
+        "0-RTT packet must not be decrypted or processed by a client: {recorded:?}"
+    );
+
+    // The connection stays open and continues processing valid server Initial packets.
+    let inbound_initial = protected_long(
+        0xc3,
+        &CLIENT_CID,
+        &SERVER_CID,
+        &server_keys,
+        0,
+        &[0],
+        MIN_DATAGRAM_SIZE,
+    );
+    advance_to(ms(7));
+    routing.deliver(inbound_initial, &link);
+    assert!(outer.poll(&mut client).is_pending());
+    assert!(events::recorded(Role::Client).iter().any(|event| matches!(
+        event,
+        events::Recorded::Received {
+            level: EncryptionLevel::Initial,
+            number: 0,
+            ..
+        }
+    )));
+}

@@ -273,6 +273,25 @@ fn handshake_done_goes_in_1_rtt_packets_only() {
 }
 
 #[test]
+fn ack_intents_go_only_in_their_own_space_and_never_in_zero_rtt_or_probes() {
+    for (space, at) in [
+        (PacketNumberSpaceKind::Initial, 0),
+        (PacketNumberSpaceKind::Handshake, 1),
+        (PacketNumberSpaceKind::ApplicationData, 3),
+    ] {
+        let mut expected = [None; 6];
+        expected[at] = Some(FrameSourceId::Ack(space));
+        for intent in [AckIntent::new(space, 6), AckIntent::piggyback(space, 6)] {
+            assert_eq!(
+                carried_by_each(SendIntents::inject(intent)),
+                expected,
+                "{intent:?}"
+            );
+        }
+    }
+}
+
+#[test]
 fn the_shortest_crypto_frame_grows_with_its_offset() {
     let at = |offset: u32| CryptoIntent::new(CryptoLevel::Initial, VarInt::from_u32(offset));
     assert_eq!(at(0).shortest(), 4);

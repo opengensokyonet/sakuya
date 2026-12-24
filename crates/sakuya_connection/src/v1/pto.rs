@@ -169,3 +169,100 @@ where
         .map(|(space, _)| space)
         .collect()
 }
+
+#[cfg(test)]
+mod tests {
+    use sakuya_recovery_v1::loss_detection::InFlightCharge;
+    use sakuya_wire_v1::packet_number::PacketNumber;
+
+    use super::*;
+
+    fn record_sent(
+        detection: &mut LossDetectionState<Duration, (), ()>,
+        number: u64,
+        at: Duration,
+    ) {
+        detection.accept(
+            PacketNumber::new(number).unwrap(),
+            at,
+            true,
+            false,
+            Some(InFlightCharge {
+                bytes: 1200,
+                app_limited: false,
+                sent_state: (),
+            }),
+        );
+    }
+
+    fn ms(millis: u64) -> Duration {
+        Duration::from_millis(millis)
+    }
+
+    #[test]
+    fn earliest_probe_timeout_picks_the_earlier_space_and_waits_for_confirmation_on_application_data()
+     {
+        let pto = ProbeTimeout::new();
+        let rtt = RttEstimate::initial(ms(333));
+        let granularity = ms(1);
+        let peer_max_ack_delay = ms(25);
+        // Initial RTT 333 ms gives smoothed=333, rttvar=166.5 -> 4*rttvar=666 -> PTO=999 ms
+        // for Initial and Handshake, and +25 ms = 1024 ms for ApplicationData.
+        let handshake_pto = ms(999);
+        let app_pto = ms(1024);
+
+        let earliest = |spaces: &PacketNumberSpaces<LossDetectionState<Duration, (), ()>>,
+                        confirmation| {
+            pto.earliest_with(
+                spaces,
+                &rtt,
+                granularity,
+                peer_max_ack_delay,
+                confirmation,
+                PacketNumberSpaceKind::Initial,
+                Duration::checked_add,
+            )
+        };
+
+        // Initial sent earlier than Handshake; ApplicationData is earlier still but ignored
+        // before handshake confirmation (RFC 9002 §6.2.1).
+        let mut initial_first = PacketNumberSpaces {
+            initial: Some(LossDetectionState::new()),
+            handshake: Some(LossDetectionState::new()),
+            application_data: LossDetectionState::new(),
+        };
+        record_sent(initial_first.initial.as_mut().unwrap(), 0, ms(10));
+        record_sent(initial_first.handshake.as_mut().unwrap(), 0, ms(40));
+        record_sent(&mut initial_first.application_data, 0, ms(5));
+        assert_eq!(
+            earliest(&initial_first, HandshakeConfirmation::NotConfirmed),
+            Some((ms(10) + handshake_pto, PacketNumberSpaceKind::Initial))
+        );
+
+        // Handshake sent earlier than Initial: Handshake wins.
+        let mut handshake_first = PacketNumberSpaces {
+            initial: Some(LossDetectionState::new()),
+            handshake: Some(LossDetectionState::new()),
+            application_data: LossDetectionState::new(),
+        };
+        record_sent(handshake_first.initial.as_mut().unwrap(), 0, ms(50));
+        record_sent(handshake_first.handshake.as_mut().unwrap(), 0, ms(20));
+        record_sent(&mut handshake_first.application_data, 0, ms(5));
+        assert_eq!(
+            earliest(&handshake_first, HandshakeConfirmation::NotConfirmed),
+            Some((ms(20) + handshake_pto, PacketNumberSpaceKind::Handshake))
+        );
+
+        // Once confirmed, ApplicationData participates with peer_max_ack_delay included.
+        assert_eq!(
+            earliest(&handshake_first, HandshakeConfirmation::Confirmed),
+            Some((ms(20) + handshake_pto, PacketNumberSpaceKind::Handshake))
+        );
+        handshake_first.initial = None;
+        handshake_first.handshake = None;
+        assert_eq!(
+            earliest(&handshake_first, HandshakeConfirmation::Confirmed),
+            Some((ms(5) + app_pto, PacketNumberSpaceKind::ApplicationData))
+        );
+    }
+}
