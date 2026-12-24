@@ -36,6 +36,8 @@ mod fallback;
 mod minimum;
 #[path = "native_v1_migration/moved_recovery.rs"]
 mod moved_recovery;
+#[path = "native_v1_migration/peer_close.rs"]
+mod peer_close;
 #[path = "native_v1_migration/permits.rs"]
 mod permits;
 #[path = "native_v1_migration/port_change.rs"]

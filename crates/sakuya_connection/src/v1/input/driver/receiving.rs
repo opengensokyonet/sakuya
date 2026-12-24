@@ -584,7 +584,10 @@ where
             if *level == EncryptionLevel::Handshake {
                 phases.validate_after_handshake(over);
             }
-            if phases.apply_processed(over, *destination, may_move_peer, *at) {
+            // A packet that closed the connection moves it no more.
+            if !phases.close_written()
+                && phases.apply_processed(over, *destination, may_move_peer, *at)
+            {
                 Next::SettleThenValidate
             } else {
                 apply_current_validation::<T, P, Ie>(phases, *at, false)
@@ -637,6 +640,14 @@ where
     // An owned validation wake has already consumed its notification. A
     // structural request can also interrupt the drain before it is empty.
     if !resume && !pending {
+        return Next::Wire;
+    }
+    // Closing ends the path validations and recovery layers, possibly not
+    // before this lend is over. A conclusion still there must not move the
+    // connection, whose close is sent on the link paths it had (RFC 9000
+    // §10.2).
+    if phases.close_written() {
+        phases.receive_queue(|queue| queue.validation_close = None);
         return Next::Wire;
     }
     match phases.apply_validation(at) {
