@@ -26,9 +26,12 @@ use crate::{
     protocol::StreamResetsOfParts,
     v1::{
         Choices, CloseCauseOf, SendParametersOf, ServerSide,
-        application_handles::stream::{
-            AbortReading, AllAcknowledgedError, ResetStream, StopStream, StreamIdAccess,
-            StreamWrite,
+        application_handles::{
+            capabilities::ConnectionCloseCause,
+            stream::{
+                AbortReading, AllAcknowledgedError, ResetStream, StopStream, StreamIdAccess,
+                StreamWrite,
+            },
         },
         send::SendTypes,
         send_planning::{
@@ -119,6 +122,17 @@ macro_rules! borrowed_half {
             }
         }
 
+        impl<T, P, F> ConnectionCloseCause for $name<'_, T, P, F>
+        where
+            T: Choices,
+            P: ConnectionErrorsOf,
+            SendTypes<T, P>: HostSendStrategyTypes,
+            F: StreamSetFamily<SendParameters = SendParametersOf<T>>
+                + ComponentPublishing<SendTypes<T, P>, StreamIntent<SendParametersOf<T>>>,
+        {
+            type CloseCause = CloseCauseOf<T, P>;
+        }
+
         impl<T, P, F> fmt::Debug for $name<'_, T, P, F>
         where
             T: Choices,
@@ -207,7 +221,6 @@ where
 {
     type Parameters = SendParametersOf<T>;
     type Destination = AnyActiveLinkPath;
-    type CloseCause = CloseCauseOf<T, P>;
     type WriteLimitReason = WriteLimitReasonOf<T, P, F>;
     type Flush<'a>
         = impl Future<Output = Result<(), FlushError<CloseCauseOf<T, P>>>> + 'a
@@ -269,8 +282,6 @@ where
             SendParameters = SendParametersOf<T>,
         >,
 {
-    type CloseCause = CloseCauseOf<T, P>;
-
     fn reset(&mut self, code: ApplicationErrorCode) -> Result<(), ResetError<CloseCauseOf<T, P>>> {
         self.streams
             .reset::<P::Intent, _>(self.publisher, self.id, code)
@@ -366,8 +377,6 @@ where
             SendParameters = SendParametersOf<T>,
         >,
 {
-    type CloseCause = CloseCauseOf<T, P>;
-
     fn stop(&mut self, code: ApplicationErrorCode) -> Result<(), StopError<CloseCauseOf<T, P>>> {
         self.streams
             .stop::<P::Intent, _>(self.publisher, self.id, code)

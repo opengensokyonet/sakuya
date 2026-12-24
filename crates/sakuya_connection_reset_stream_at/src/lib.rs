@@ -338,10 +338,7 @@ impl<Prev: Protocol> ProtocolStep<Prev> for Part {
 ///
 /// The semantics are those of the sending part
 /// (`sakuya_stream_reset_stream_at::send`).
-pub trait ResetStreamAt {
-    /// This endpoint's reason for closing, which the layer's end carries.
-    type CloseCause;
-
+pub trait ResetStreamAt: ConnectionCloseCause {
     /// Resets the stream with `code`, keeping the reliable delivery of its
     /// first `reliable_size` bytes, and ends it with RESET_STREAM_AT, also
     /// for a reliable size of zero.
@@ -426,8 +423,6 @@ impl<C> From<LayerEndedError<C>> for ResetAtError<C> {
 
 /// A borrowed share resets as the share does.
 impl<E: ResetStreamAt + ?Sized> ResetStreamAt for &mut E {
-    type CloseCause = E::CloseCause;
-
     fn reset_at(
         &mut self,
         code: ApplicationErrorCode,
@@ -456,13 +451,11 @@ impl<E: ResetStreamAt + ?Sized> ResetStreamAt for &mut E {
 
 /// The writer resets through its share.
 impl<E: StreamWrite + ResetStreamAt> ResetStreamAt for StreamWriter<E> {
-    type CloseCause = <E as ResetStreamAt>::CloseCause;
-
     fn reset_at(
         &mut self,
         code: ApplicationErrorCode,
         reliable_size: VarInt,
-    ) -> Result<(), ResetAtError<<E as ResetStreamAt>::CloseCause>> {
+    ) -> Result<(), ResetAtError<E::CloseCause>> {
         self.share.reset_at(code, reliable_size)
     }
 
@@ -479,7 +472,7 @@ impl<E: StreamWrite + ResetStreamAt> ResetStreamAt for StreamWriter<E> {
         &mut self,
         registration: &mut Option<WakerRegistration>,
         cx: &mut Context<'_>,
-    ) -> Poll<Result<VarInt, LayerEndedError<<E as ResetStreamAt>::CloseCause>>> {
+    ) -> Poll<Result<VarInt, LayerEndedError<E::CloseCause>>> {
         self.share.poll_reliable_acknowledged(registration, cx)
     }
 }
@@ -495,8 +488,6 @@ where
     E: SharedEvents,
     C: StreamHolder,
 {
-    type CloseCause = Lc;
-
     fn reset_at(
         &mut self,
         code: ApplicationErrorCode,
@@ -538,8 +529,6 @@ where
     P: Clone + PartialEq + Default + SendUrgency,
     E: SharedEvents,
 {
-    type CloseCause = Lc;
-
     fn reset_at(
         &mut self,
         code: ApplicationErrorCode,

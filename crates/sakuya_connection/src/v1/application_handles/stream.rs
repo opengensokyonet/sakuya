@@ -47,6 +47,8 @@ use sakuya_stream_v1::{
 use sakuya_wire_v1::{application_error::ApplicationErrorCode, stream_id::StreamId};
 use snafu::Snafu;
 
+use super::capabilities::ConnectionCloseCause;
+
 /// What a stream's sending part can be asked besides taking bytes
 /// (`StreamWrite`): the write primitive with the parameters and destination
 /// of the data, close, flush and waiting for every byte and the end
@@ -55,13 +57,11 @@ use snafu::Snafu;
 /// The semantics are those of the sending part (`sakuya_stream_v1::send`):
 /// a write takes a prefix of the input, or waits; it hands the data and its
 /// reliable delivery to the transport, which does not mean it was sent.
-pub trait StreamWrite {
+pub trait StreamWrite: ConnectionCloseCause {
     /// The parameters application data is sent with.
     type Parameters;
     /// Where application data is sent.
     type Destination;
-    /// This endpoint's reason for closing, which the layer's end carries.
-    type CloseCause;
     /// The reason the termination policy gives for a write limit.
     type WriteLimitReason;
     /// The future of [`flush`](Self::flush).
@@ -147,10 +147,7 @@ pub enum AllAcknowledgedError<C> {
 /// What can reset a stream's sending part (`ResetStream`).
 ///
 /// The semantics are those of the sending part (`sakuya_stream_v1::send`).
-pub trait ResetStream {
-    /// This endpoint's reason for closing, which the layer's end carries.
-    type CloseCause;
-
+pub trait ResetStream: ConnectionCloseCause {
     /// Resets the stream with `code`.
     ///
     /// # Errors
@@ -162,10 +159,7 @@ pub trait ResetStream {
 /// What can have the peer stop sending on a stream (`StopStream`).
 ///
 /// The semantics are those of the receiving part (`sakuya_stream_v1::receive`).
-pub trait StopStream {
-    /// This endpoint's reason for closing, which the layer's end carries.
-    type CloseCause;
-
+pub trait StopStream: ConnectionCloseCause {
     /// Asks the peer to stop sending, with `code` (STOP_SENDING). What
     /// arrived, and what still arrives, is read as before.
     ///
@@ -261,7 +255,6 @@ impl<E: StreamIdAccess + ?Sized> StreamIdAccess for &mut E {
 impl<E: StreamWrite + ?Sized> StreamWrite for &mut E {
     type Parameters = E::Parameters;
     type Destination = E::Destination;
-    type CloseCause = E::CloseCause;
     type WriteLimitReason = E::WriteLimitReason;
     type Flush<'a>
         = E::Flush<'a>
@@ -297,8 +290,6 @@ impl<E: StreamWrite + ?Sized> StreamWrite for &mut E {
 
 /// A borrowed share resets as the share does.
 impl<E: ResetStream + ?Sized> ResetStream for &mut E {
-    type CloseCause = E::CloseCause;
-
     fn reset(&mut self, code: ApplicationErrorCode) -> Result<(), ResetError<E::CloseCause>> {
         (**self).reset(code)
     }
@@ -306,8 +297,6 @@ impl<E: ResetStream + ?Sized> ResetStream for &mut E {
 
 /// A borrowed share stops as the share does.
 impl<E: StopStream + ?Sized> StopStream for &mut E {
-    type CloseCause = E::CloseCause;
-
     fn stop(&mut self, code: ApplicationErrorCode) -> Result<(), StopError<E::CloseCause>> {
         (**self).stop(code)
     }
@@ -461,6 +450,11 @@ impl<E: StreamWrite + IsExclusive> IsExclusive for StreamWriter<E> {
     }
 }
 
+/// A writer's stream is of the same connection as its share.
+impl<E: StreamWrite> ConnectionCloseCause for StreamWriter<E> {
+    type CloseCause = E::CloseCause;
+}
+
 /// The writer writes through its share; [`poll_write_with`] is given the
 /// parameters and destination of each call, not the writer's own.
 ///
@@ -468,7 +462,6 @@ impl<E: StreamWrite + IsExclusive> IsExclusive for StreamWriter<E> {
 impl<E: StreamWrite> StreamWrite for StreamWriter<E> {
     type Parameters = E::Parameters;
     type Destination = E::Destination;
-    type CloseCause = E::CloseCause;
     type WriteLimitReason = E::WriteLimitReason;
     type Flush<'a>
         = E::Flush<'a>
@@ -505,12 +498,7 @@ impl<E: StreamWrite> StreamWrite for StreamWriter<E> {
 
 /// The writer resets through its share.
 impl<E: StreamWrite + ResetStream> ResetStream for StreamWriter<E> {
-    type CloseCause = <E as ResetStream>::CloseCause;
-
-    fn reset(
-        &mut self,
-        code: ApplicationErrorCode,
-    ) -> Result<(), ResetError<<E as ResetStream>::CloseCause>> {
+    fn reset(&mut self, code: ApplicationErrorCode) -> Result<(), ResetError<E::CloseCause>> {
         self.share.reset(code)
     }
 }

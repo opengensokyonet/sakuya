@@ -3,6 +3,7 @@ use sakuya_connection::{
     send_strategy::{AnyActiveLinkPath, HoldWakes, IntentPublisher},
     v1::{
         application_handles::{
+            capabilities::ConnectionCloseCause,
             layer_call::LayerLender,
             stream::{StreamWrite, StreamWriter, holder::StreamHolder},
         },
@@ -26,10 +27,7 @@ use crate::ReliableStreamResets;
 /// Requires a prefix that the automatic resets of a stream keep
 /// (`RequirePrefix`), as a protocol does that writes at the start of a stream
 /// what the stream belongs to.
-pub trait RequirePrefix {
-    /// This endpoint's reason for closing, which the layer's end carries.
-    type CloseCause;
-
+pub trait RequirePrefix: ConnectionCloseCause {
     /// From now on a reset that this endpoint decides itself, for the peer's
     /// STOP_SENDING or an abandoned writer, keeps the first `end` bytes of the
     /// stream. A STOP_SENDING that arrives before they are written resets the
@@ -76,12 +74,7 @@ fn require<C>(
 }
 
 impl<E: StreamWrite + RequirePrefix> RequirePrefix for StreamWriter<E> {
-    type CloseCause = <E as RequirePrefix>::CloseCause;
-
-    fn require_prefix(
-        &mut self,
-        end: VarInt,
-    ) -> Result<(), PrefixRequirementError<<E as RequirePrefix>::CloseCause>> {
+    fn require_prefix(&mut self, end: VarInt) -> Result<(), PrefixRequirementError<E::CloseCause>> {
         self.share.require_prefix(end)
     }
 }
@@ -94,8 +87,6 @@ where
     E: SharedEvents,
     C: StreamHolder,
 {
-    type CloseCause = Lc;
-
     fn require_prefix(&mut self, end: VarInt) -> Result<(), PrefixRequirementError<Lc>> {
         self.adapt_termination(require(end))?
     }
@@ -108,8 +99,6 @@ where
     P: Clone + PartialEq + Default + SendUrgency,
     E: SharedEvents,
 {
-    type CloseCause = Lc;
-
     fn require_prefix(&mut self, end: VarInt) -> Result<(), PrefixRequirementError<Lc>> {
         self.adapt_termination(require(end))?
     }

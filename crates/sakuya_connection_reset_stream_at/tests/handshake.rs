@@ -64,6 +64,7 @@ use sakuya_stream_reset_stream_at::send::ResetAtError as SendResetAtError;
 use sakuya_stream_v1::{
     connection::{CloseReason, LayerEnd, LayerEndedError},
     receive::read::ReadError,
+    send::finish::CloseError,
     waker_registration::WakerRegistration,
 };
 use sakuya_test_support::driving::{self, SharedStart};
@@ -452,6 +453,24 @@ where
     layer.peer_supports_reset_stream_at()
 }
 
+/// What code generic over a writer is told by two of its capabilities once
+/// the layer ended: the same type of error, with no bound that says so.
+fn told_by_close_and_reset<W>(writer: &mut W) -> [LayerEndedError<W::CloseCause>; 2]
+where
+    W: StreamWrite + ResetsAt,
+{
+    let Err(CloseError::LayerEnded { source: by_close }) = writer.close() else {
+        panic!("the layer ended");
+    };
+    let Err(ResetAtError::Stream {
+        source: SendResetAtError::LayerEnded { source: by_reset },
+    }) = writer.reset_at(code(7), VarInt::ZERO)
+    else {
+        panic!("the layer ended");
+    };
+    [by_close, by_reset]
+}
+
 /// A layer tells before any reset whether the peer announced
 /// `reset_stream_at`.
 #[test]
@@ -683,7 +702,7 @@ macro_rules! writers_agree_on_the_layer_end {
                 && let Some((layer, first, second)) = writers.as_mut()
                 && matches!(
                     first.close(),
-                    Err(sakuya_stream_v1::send::finish::CloseError::LayerEnded { .. })
+                    Err(CloseError::LayerEnded { .. })
                 )
             {
                 let ended = peer_support(&client_handle, layer)
@@ -731,6 +750,13 @@ macro_rules! writers_agree_on_the_layer_end {
                     LocalCloseCause::Application(common::AppClose(7))
                 ));
                 assert!(Arc::ptr_eq(&first_cause, &second_cause));
+                for ended in told_by_close_and_reset(second) {
+                    assert!(matches!(
+                        ended.end(),
+                        LayerEnd::ConnectionClosed(CloseReason::Local(cause))
+                            if Arc::ptr_eq(cause, &first_cause)
+                    ));
+                }
                 verified = true;
                 break;
             }

@@ -94,10 +94,13 @@ use crate::v1::streams::set_state::{
 use crate::{
     send_strategy::{HoldWakes, IntentPublisher},
     v1::{
-        application_handles::stream::{
-            AbortReading, AllAcknowledgedError, AwaitReset, IsReadingEnded, ResetStream,
-            StopStream, StreamWrite, StreamWriter,
-            holder::{Exclusive, StreamHolder},
+        application_handles::{
+            capabilities::ConnectionCloseCause,
+            stream::{
+                AbortReading, AllAcknowledgedError, AwaitReset, IsReadingEnded, ResetStream,
+                StopStream, StreamWrite, StreamWriter,
+                holder::{Exclusive, StreamHolder},
+            },
         },
         events::{EventInitiator, NoEvents, SharedEvents},
         streams::{StreamWaiter, StreamWaiterToken, send::StreamIntent},
@@ -832,6 +835,17 @@ where
     }
 }
 
+impl<Lc, K, Rs: StreamResets, P, H, E, C> ConnectionCloseCause
+    for LockedStreamSendShare<Lc, K, Rs, P, H, E, C>
+where
+    P: Clone + PartialEq + Default + SendUrgency,
+    H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K> + HoldWakes + Clone,
+    E: SharedEvents,
+    C: StreamHolder,
+{
+    type CloseCause = Lc;
+}
+
 /// The sending part's operations, under its lock; see the
 /// [module documentation](self).
 impl<Lc, K, Rs: StreamResets, P, H, E, C> StreamWrite
@@ -844,7 +858,6 @@ where
 {
     type Parameters = P;
     type Destination = AnyActiveLinkPath;
-    type CloseCause = Lc;
     type WriteLimitReason = WriteLimitReasonOf<Rs, P>;
     type Flush<'a>
         = impl Future<Output = Result<(), FlushError<Lc>>> + 'a
@@ -898,8 +911,6 @@ where
     E: SharedEvents,
     C: StreamHolder,
 {
-    type CloseCause = Lc;
-
     fn reset(&mut self, code: ApplicationErrorCode) -> Result<(), ResetError<Lc>> {
         self.access().reset(code)
     }
@@ -937,6 +948,17 @@ where
     }
 }
 
+impl<Lc, K, Rs: StreamResets, P, H, Ro, E, C> ConnectionCloseCause
+    for LockedStreamReceiveShare<Lc, K, Rs, P, H, Ro, E, C>
+where
+    P: Clone + PartialEq + Default + SendUrgency,
+    H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K> + HoldWakes + Clone,
+    E: SharedEvents,
+    C: StreamHolder,
+{
+    type CloseCause = Lc;
+}
+
 /// The receiving part's STOP, under its lock.
 impl<Lc, K, Rs: StreamResets, P, H, Ro, E, C> StopStream
     for LockedStreamReceiveShare<Lc, K, Rs, P, H, Ro, E, C>
@@ -946,8 +968,6 @@ where
     E: SharedEvents,
     C: StreamHolder,
 {
-    type CloseCause = Lc;
-
     fn stop(&mut self, code: ApplicationErrorCode) -> Result<(), StopError<Lc>> {
         self.access().stop(code)
     }

@@ -28,6 +28,7 @@ use super::super::{
     WriteLimitReasonOf, placed,
 };
 use crate::v1::application_handles::{
+    capabilities::ConnectionCloseCause,
     layer_call::LayerLender,
     stream::{
         AllAcknowledgedError, ResetStream, StreamIdAccess, StreamWrite,
@@ -374,6 +375,10 @@ where
     }
 }
 
+impl<A: LayerLender, Ij, H: StreamHolder> ConnectionCloseCause for LentStreamSend<A, Ij, H> {
+    type CloseCause = A::CloseCause;
+}
+
 impl<A, Lc, K, Rs, P, E, Ij, H: StreamHolder> StreamWrite for LentStreamSend<A, Ij, H>
 where
     A: LayerLender<Set = OwnedStreamSet<Lc, K, Rs, P, E>, CloseCause = Lc>,
@@ -384,7 +389,6 @@ where
 {
     type Parameters = P;
     type Destination = AnyActiveLinkPath;
-    type CloseCause = Lc;
     type WriteLimitReason = WriteLimitReasonOf<Rs, P>;
     type Flush<'a>
         = impl Future<Output = Result<(), FlushError<Lc>>> + 'a
@@ -453,8 +457,6 @@ where
     P: Clone + PartialEq + Default + SendUrgency,
     E: SharedEvents,
 {
-    type CloseCause = Lc;
-
     fn reset(&mut self, code: ApplicationErrorCode) -> Result<(), ResetError<Lc>> {
         let id = self.stream_id;
         self.lender

@@ -27,6 +27,7 @@ use super::super::{
     StrategyPublisherForTicket, StreamIntent, placed,
 };
 use crate::v1::application_handles::{
+    capabilities::ConnectionCloseCause,
     layer_call::LayerLender,
     stream::{
         AbortReading, AwaitReset, IsReadingEnded, StopStream, StreamIdAccess,
@@ -412,6 +413,12 @@ where
     }
 }
 
+impl<A: LayerLender, Ij, Ro, H: StreamHolder> ConnectionCloseCause
+    for LentStreamReceive<A, Ij, Ro, H>
+{
+    type CloseCause = A::CloseCause;
+}
+
 impl<A, Lc, K, Rs, P, E, Ij, Ro, H: StreamHolder> StopStream for LentStreamReceive<A, Ij, Ro, H>
 where
     A: LayerLender<Set = OwnedStreamSet<Lc, K, Rs, P, E>, CloseCause = Lc>,
@@ -420,8 +427,6 @@ where
     P: Clone + PartialEq + Default + SendUrgency,
     E: SharedEvents,
 {
-    type CloseCause = Lc;
-
     fn stop(&mut self, code: ApplicationErrorCode) -> Result<(), StopError<Lc>> {
         self.with_set(|set, publish, id| set.stop_through(publish, id, code))
             .unwrap_or_else(|ended| Err(ended.into()))

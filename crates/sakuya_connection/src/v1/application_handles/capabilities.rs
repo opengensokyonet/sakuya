@@ -10,9 +10,9 @@
 //! - [`AwaitLayerEnd`]: wait for the end of an established layer.
 //!
 //! The first three are implemented on [`ConnectionHandle`]. They, and what
-//! an established layer can do, share the type of the reason the connection
-//! closed for ([`ConnectionCloseCause`]), so that a bound on several of them
-//! names it once. The futures they give are associated types, named for the
+//! an established layer and its streams can do, share the type of the reason
+//! the connection closed for ([`ConnectionCloseCause`]), so that a bound on
+//! several of them names it once. The futures they give are associated types, named for the
 //! method that gives them, as the futures of [`Link`](sakuya_link::Link)
 //! are; each borrows the handle and nothing else, and every task that waits
 //! gets the same result.
@@ -43,10 +43,10 @@ use crate::{
 };
 
 /// The type of the reason a connection closed for (`ConnectionCloseCause`),
-/// which the capabilities of the handles of a connection and of its
-/// established layers share: a capability whose errors tell why the
-/// connection closed, or how the layer ended, has this as a supertrait and
-/// declares no such type of its own.
+/// which the capabilities of the handles of a connection, of its established
+/// layers and of their streams share: a capability whose signatures name
+/// that type, as in the error for a layer that ended, has this as a
+/// supertrait and declares no such type of its own.
 pub trait ConnectionCloseCause {
     /// This endpoint's reason for closing, which the connection's close
     /// reason and the end of its layers carry.
@@ -55,6 +55,11 @@ pub trait ConnectionCloseCause {
 
 /// A borrowed handle is of the same connection.
 impl<H: ConnectionCloseCause + ?Sized> ConnectionCloseCause for &H {
+    type CloseCause = H::CloseCause;
+}
+
+/// A handle borrowed to be changed is of the same connection.
+impl<H: ConnectionCloseCause + ?Sized> ConnectionCloseCause for &mut H {
     type CloseCause = H::CloseCause;
 }
 
