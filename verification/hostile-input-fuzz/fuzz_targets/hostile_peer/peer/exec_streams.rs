@@ -1,16 +1,20 @@
 //! Stream, RESET_STREAM_AT, STOP_SENDING, and flow-control handlers.
 
-use sakuya_wire_v1::{role::Role, transport_error::TransportErrorCode};
+use sakuya_wire_v1::transport_error::TransportErrorCode;
 
 use super::super::{
     application::SutApplication,
     frames::{FrameBuf, stream_pattern_byte},
     harness::EstablishedSession,
-    model::ProtocolModel,
+    model::{Effect, ProtocolModel, StreamFrame},
 };
 use super::{Action, HostilePeer};
 
 impl HostilePeer {
+    fn stream_effect(&mut self, id: u64, frame: StreamFrame) {
+        self.effects.push(Effect::Stream(id, frame));
+    }
+
     pub(super) fn execute_stream_action(
         &mut self,
         action: &Action,
@@ -27,15 +31,11 @@ impl HostilePeer {
                 len,
                 fin,
                 with_len,
-                fill,
             } => {
                 let pid = self.select_path_id(*path_idx);
                 let sid = self.peer_initiated_stream_id(*stream_sel, *dir_mode);
                 let data_len = usize::from(*len % 64);
-                let (prev_highest, prev_final_opt) = self
-                    .streams
-                    .get(&sid)
-                    .map_or((0, None), |s| (s.highest_end, s.final_size));
+                let prev_highest = self.streams.get(&sid).map_or(0, |s| s.highest_end);
                 let offset = match offset_mode % 6 {
                     0 => prev_highest,                                     // in-order append
                     1 => prev_highest.saturating_add(16),                  // out-of-order gap
@@ -46,7 +46,6 @@ impl HostilePeer {
                 };
                 let end = offset.saturating_add(data_len as u64);
                 let mut fb = FrameBuf::new();
-                let _ = fill;
                 let data: Vec<u8> = (0..data_len)
                     .map(|i| stream_pattern_byte(sid, offset.saturating_add(i as u64)))
                     .collect();
@@ -61,56 +60,10 @@ impl HostilePeer {
                     *fin,
                     &data,
                 );
-                // Classify RFC expectations.
-                let is_sut_init = (sid & 1) == u64::from(self.cfg.sut_role == Role::Server);
-                let is_uni = (sid & 2) != 0;
-                if is_sut_init && is_uni {
-                    self.require_or_allow_close(
-                        model,
-                        pid,
-                        "STREAM frame on SUT-initiated unidirectional stream",
-                        &[TransportErrorCode::STREAM_STATE_ERROR],
-                    );
-                } else if is_sut_init {
-                    model.allow_error(TransportErrorCode::STREAM_STATE_ERROR);
-                }
-                if (sid >> 2) >= u64::from(self.cfg.initial_max_streams) && !is_sut_init {
-                    model.allow_error(TransportErrorCode::STREAM_LIMIT_ERROR);
-                }
-                if end > model.sut_max_stream_data_seen && !is_sut_init {
-                    self.require_or_allow_close(
-                        model,
-                        pid,
-                        "STREAM frame exceeds SUT stream receive flow-control window",
-                        &[
-                            TransportErrorCode::FLOW_CONTROL_ERROR,
-                            TransportErrorCode::STREAM_LIMIT_ERROR,
-                            TransportErrorCode::FINAL_SIZE_ERROR,
-                        ],
-                    );
-                } else if end > u64::from(self.cfg.initial_max_stream_data)
-                    || self.peer_total_stream_bytes.saturating_add(end)
-                        > u64::from(self.cfg.initial_max_data)
-                {
-                    model.allow_error(TransportErrorCode::FLOW_CONTROL_ERROR);
-                }
-                if let Some(prev_final) = prev_final_opt {
-                    if end > prev_final || (*fin && end != prev_final) {
-                        model.allow_error(TransportErrorCode::FINAL_SIZE_ERROR);
-                    }
-                } else if *fin && end < prev_highest {
-                    model.allow_error(TransportErrorCode::FINAL_SIZE_ERROR);
-                }
+                let (start, fin) = (offset, *fin);
+                self.stream_effect(sid, StreamFrame::Stream { start, end, fin });
                 let st = self.streams.entry(sid).or_default();
-                if end > st.highest_end {
-                    self.peer_total_stream_bytes = self
-                        .peer_total_stream_bytes
-                        .saturating_add(end - st.highest_end);
-                    st.highest_end = end;
-                }
-                if *fin && st.final_size.is_none() {
-                    st.final_size = Some(end);
-                }
+                st.highest_end = st.highest_end.max(end);
                 self.send_packet_and_step(
                     session,
                     app,
@@ -143,18 +96,14 @@ impl HostilePeer {
                 };
                 let mut fb = FrameBuf::new();
                 fb.reset_stream(sid, u64::from(*err_code), final_size);
-                model.allow_errors(&[
-                    TransportErrorCode::STREAM_STATE_ERROR,
-                    TransportErrorCode::STREAM_LIMIT_ERROR,
-                    TransportErrorCode::FINAL_SIZE_ERROR,
-                    TransportErrorCode::FLOW_CONTROL_ERROR,
-                ]);
-                if st.final_size.is_none() {
-                    st.final_size = Some(final_size);
-                }
-                if st.reset_code.is_none() {
-                    st.reset_code = Some(u64::from(*err_code));
-                }
+                self.stream_effect(
+                    sid,
+                    StreamFrame::Reset {
+                        code: u64::from(*err_code),
+                        final_size,
+                        reliable_size: 0,
+                    },
+                );
                 self.send_packet_and_step(
                     session,
                     app,
@@ -199,34 +148,26 @@ impl HostilePeer {
                 let mut fb = FrameBuf::new();
                 fb.reset_stream_at(sid, u64::from(*err_code), final_size, reliable_size);
                 if !self.cfg.sut_reset_stream_at {
-                    self.require_or_allow_close(
-                        model,
-                        pid,
-                        "RESET_STREAM_AT sent when SUT did not advertise reset_stream_at",
+                    self.breaks(
+                        "RESET_STREAM_AT that the endpoint did not offer",
                         &[TransportErrorCode::FRAME_ENCODING_ERROR],
                     );
                 } else if reliable_size > final_size {
-                    self.require_or_allow_close(
-                        model,
-                        pid,
-                        "RESET_STREAM_AT with reliable_size > final_size",
+                    self.breaks(
+                        "RESET_STREAM_AT with a reliable size above the final size",
                         &[TransportErrorCode::FRAME_ENCODING_ERROR],
                     );
                 } else {
-                    model.allow_errors(&[
-                        TransportErrorCode::STREAM_STATE_ERROR,
-                        TransportErrorCode::STREAM_LIMIT_ERROR,
-                        TransportErrorCode::FINAL_SIZE_ERROR,
-                        TransportErrorCode::FLOW_CONTROL_ERROR,
-                    ]);
+                    self.stream_effect(
+                        sid,
+                        StreamFrame::Reset {
+                            code: u64::from(*err_code),
+                            final_size,
+                            reliable_size,
+                        },
+                    );
                 }
                 let st = self.streams.entry(sid).or_default();
-                if st.final_size.is_none() {
-                    st.final_size = Some(final_size);
-                }
-                if st.reset_code.is_none() {
-                    st.reset_code = Some(u64::from(*err_code));
-                }
                 st.reliable_size = Some(
                     st.reliable_size
                         .map_or(reliable_size, |r| r.min(reliable_size)),
@@ -255,10 +196,7 @@ impl HostilePeer {
                 let sid = self.peer_initiated_stream_id(*stream_sel, *dir_mode);
                 let mut fb = FrameBuf::new();
                 fb.stop_sending(sid, u64::from(*err_code));
-                model.allow_errors(&[
-                    TransportErrorCode::STREAM_STATE_ERROR,
-                    TransportErrorCode::STREAM_LIMIT_ERROR,
-                ]);
+                self.stream_effect(sid, StreamFrame::StopSending);
                 self.send_packet_and_step(
                     session,
                     app,
@@ -292,24 +230,19 @@ impl HostilePeer {
                 match kind % 6 {
                     0 => {
                         fb.max_data(val);
-                        model.note_peer_max_data(val);
+                        model.sent.note_peer_max_data(val);
                     }
                     1 => {
                         fb.max_stream_data(sid, val);
-                        model.note_peer_max_stream_data(sid, val);
-                        model.allow_errors(&[
-                            TransportErrorCode::STREAM_STATE_ERROR,
-                            TransportErrorCode::STREAM_LIMIT_ERROR,
-                        ]);
+                        model.sent.note_peer_max_stream_data(sid, val);
+                        self.stream_effect(sid, StreamFrame::MaxStreamData);
                     }
                     2 => {
                         let bidi = value_mode & 0x80 == 0;
                         fb.max_streams(bidi, val);
                         if val > (1u64 << 60) {
-                            self.require_or_allow_close(
-                                model,
-                                pid,
-                                "MAX_STREAMS > 2^60",
+                            self.breaks(
+                                "MAX_STREAMS above 2^60",
                                 &[TransportErrorCode::FRAME_ENCODING_ERROR],
                             );
                         }
@@ -317,20 +250,18 @@ impl HostilePeer {
                     3 => fb.data_blocked(val),
                     4 => {
                         fb.stream_data_blocked(sid, val);
-                        model.allow_errors(&[
-                            TransportErrorCode::STREAM_STATE_ERROR,
-                            TransportErrorCode::STREAM_LIMIT_ERROR,
-                        ]);
+                        self.stream_effect(sid, StreamFrame::StreamDataBlocked);
                     }
                     _ => {
                         let bidi = value_mode & 0x80 == 0;
                         fb.streams_blocked(bidi, val);
                         if val > (1u64 << 60) {
-                            self.require_or_allow_close(
-                                model,
-                                pid,
-                                "STREAMS_BLOCKED > 2^60",
-                                &[TransportErrorCode::FRAME_ENCODING_ERROR],
+                            self.breaks(
+                                "STREAMS_BLOCKED above 2^60",
+                                &[
+                                    TransportErrorCode::FRAME_ENCODING_ERROR,
+                                    TransportErrorCode::STREAM_LIMIT_ERROR,
+                                ],
                             );
                         }
                     }

@@ -14,7 +14,6 @@ pub enum Action {
         len: u8,
         fin: bool,
         with_len: bool,
-        fill: u8,
     },
     SendResetStream {
         path_idx: u8,
@@ -52,7 +51,6 @@ pub enum Action {
         use_mp: bool,
         target_path: u8,
         variant: u8,
-        tag: u8,
     },
     SendRetireCid {
         path_idx: u8,
@@ -161,7 +159,8 @@ pub fn decode_action(input: &mut Input<'_>) -> Option<Action> {
             let b1 = input.byte();
             let b2 = input.byte();
             let len = input.byte();
-            let fill = input.byte();
+            // Not used, and read so that inputs keep their meaning.
+            input.byte();
             Action::SendStream {
                 path_idx: b1 & 0x03,
                 stream_sel: (b1 >> 2) & 0x07,
@@ -170,7 +169,6 @@ pub fn decode_action(input: &mut Input<'_>) -> Option<Action> {
                 fin: b2 & 0x10 != 0,
                 with_len: b2 & 0x20 != 0,
                 len,
-                fill,
             }
         }
         1 => {
@@ -222,13 +220,13 @@ pub fn decode_action(input: &mut Input<'_>) -> Option<Action> {
         5 => {
             let b1 = input.byte();
             let b2 = input.byte();
-            let tag = input.byte();
+            // Not used, and read so that inputs keep their meaning.
+            input.byte();
             Action::SendNewCid {
                 path_idx: b1 & 0x03,
                 use_mp: b1 & 0x04 != 0,
                 target_path: (b1 >> 3) & 0x03,
                 variant: b2,
-                tag,
             }
         }
         6 => {

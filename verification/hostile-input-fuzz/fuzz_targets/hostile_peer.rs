@@ -20,6 +20,10 @@
 #![recursion_limit = "2048"]
 
 mod hostile_peer {
+    /// Whether to print each action and each packet of the endpoint.
+    pub static TRACE: std::sync::LazyLock<bool> =
+        std::sync::LazyLock::new(|| std::env::var_os("TRACE").is_some());
+
     pub mod application;
     pub mod crypto;
     pub mod frames;
@@ -31,6 +35,7 @@ mod hostile_peer {
 
 use hostile_input_fuzz::Input;
 use hostile_peer::{
+    TRACE,
     application::SutApplication,
     harness::{SessionConfig, establish},
     memory,
@@ -38,16 +43,22 @@ use hostile_peer::{
     peer::{Action, HostilePeer, MAX_TOTAL_STEPS, decode_action},
 };
 use libfuzzer_sys::fuzz_target;
+use sakuya_wire_multipath::path_id::PathId;
 
 #[global_allocator]
 static ALLOC: memory::Marking = memory::Marking;
 
-// R6 memory ceilings (calibrated against STATS=1 over 1,333 corpus inputs:
-// max_hs_live = 69,262 B, max_peak_live = 222,040 B, max_single_alloc = 131,072 B).
+// R6 memory ceilings, for a connection that sent no packets: measured over the
+// seeds and the corpus of a long run (`STATS=1`), then rounded up.
 const BASE_LIVE_LIMIT: usize = 192 * 1024;
 const PER_STREAM_HANDLE_LIMIT: usize = 16 * 1024;
 const PER_PATH_LIMIT: usize = 24 * 1024;
 const MAX_SINGLE_ALLOC: usize = 128 * 1024;
+/// A packet that the peer did not acknowledge yet: its records in the send journal
+/// (256 octets) and in loss detection (64), in lists that double. The endpoint
+/// keeps 8000 of them at most that do not elicit an acknowledgment, which is
+/// more than an input can bring about.
+const PER_SENT_PACKET: usize = 2 * (256 + 64);
 
 fuzz_target!(|data: &[u8]| {
     let stats_on = std::env::var_os("STATS").is_some();
@@ -62,7 +73,16 @@ fuzz_target!(|data: &[u8]| {
 
     let mut session = establish(cfg);
     let mut app = SutApplication::attach(&session.sut);
-    let mut model = ProtocolModel::new(cfg, session.sut_last_pn_path0);
+    let mut model = ProtocolModel::new(
+        cfg,
+        session.sut_last_pn_path0,
+        core::iter::once((PathId::ZERO, 0)).chain(
+            session
+                .helper_handshake_cids
+                .iter()
+                .map(|(path, seq, _)| (*path, *seq)),
+        ),
+    );
     let mut peer = HostilePeer::new(&session);
 
     let mut history: Vec<Action> = Vec::new();
@@ -86,12 +106,14 @@ fuzz_target!(|data: &[u8]| {
                             break 'repeat;
                         }
                         memory::reset_largest();
+                        trace(&session, steps, repeated);
                         peer.execute_action(repeated, &mut session, &mut app, &mut model);
                         steps += 1;
                         check_r6(
                             &session,
                             &app,
                             &peer,
+                            &model,
                             steps,
                             &mut peak_live,
                             &mut max_single_alloc,
@@ -103,12 +125,14 @@ fuzz_target!(|data: &[u8]| {
         }
 
         memory::reset_largest();
+        trace(&session, steps, &action);
         peer.execute_action(&action, &mut session, &mut app, &mut model);
         steps += 1;
         check_r6(
             &session,
             &app,
             &peer,
+            &model,
             steps,
             &mut peak_live,
             &mut max_single_alloc,
@@ -127,44 +151,40 @@ fuzz_target!(|data: &[u8]| {
     // Deliver any remaining delayed packets so pending violations / ACKs take effect.
     if session.sut_closed.is_none() {
         session.advance_time(core::time::Duration::from_millis(200));
-        peer.flush_delayed(&mut session, &mut app, &mut model);
         peer.step_and_process(&mut session, &mut app, &mut model);
+        peer.flush_delayed(&mut session, &mut app, &mut model);
     }
 
     // R3 liveness probe while connection is still open (skipped when closing/draining).
     peer.liveness_probe(&mut session, &mut app, &mut model);
 
-    // Initiate clean application close ONLY when no mandatory-close violation
-    // and no clean peer Draining is already pending; otherwise let the SUT finish
-    // its own Closing/Draining timer naturally so missed violations still fail R4.
-    let initiate_app_close = session.sut_closed.is_none()
-        && !model.draining_must_be_silent()
-        && !model.has_pending_must_close();
+    // Close as the application, unless the connection closes already.
+    let initiate_app_close = session.sut_closed.is_none() && !model.is_closing();
     if initiate_app_close {
         model.note_local_app_close();
+        session.app_close();
+        peer.step_and_process(&mut session, &mut app, &mut model);
     }
 
     // Build silent-period / post-end probes, then drop `peer` so no harness
     // `FuzzLink` / `FuzzOutbox` clone outlives the R7 teardown check.
     let draining_probe = peer.build_probe_packet(&mut session);
     let post_end_probe = peer.build_probe_packet(&mut session);
-    let draining_silent = model.draining_must_be_silent();
+    let draining_silent = model.is_draining();
     drop(peer);
 
     let mem_after_hs = session
         .mem_after_handshake
         .saturating_sub(session.mem_before);
     // R3 termination + post-end silence + all parked tasks woken + R4 verify + R7 zero leak.
-    session.finish_and_check_teardown(
-        initiate_app_close,
-        draining_silent,
-        draining_probe,
-        post_end_probe,
-        |sess| {
-            model.verify_close(sess.sut_closed.as_ref());
-            app.verify_all_tasks_finish_and_drop();
-        },
-    );
+    session.finish_and_check_teardown(draining_silent, draining_probe, post_end_probe, |sess| {
+        let closed = sess.sut_closed.as_ref().expect("the driver ended");
+        model.verify_close(closed);
+        if stats_on {
+            eprintln!("STATS broken={} closed={closed:?}", model.broken);
+        }
+        app.verify_all_tasks_finish_and_drop();
+    });
 
     if stats_on {
         eprintln!(
@@ -175,14 +195,26 @@ fuzz_target!(|data: &[u8]| {
     }
 });
 
+fn trace(session: &hostile_peer::harness::EstablishedSession, step: usize, action: &Action) {
+    if *TRACE {
+        eprintln!(
+            "TRACE {step} at {:?} with {} octets allocated: {action:?}",
+            session.clock.now(),
+            memory::live().saturating_sub(session.mem_before)
+        );
+    }
+}
+
 fn check_r6(
     session: &hostile_peer::harness::EstablishedSession,
     app: &SutApplication,
     peer: &HostilePeer,
+    model: &ProtocolModel,
     step: usize,
     peak_live: &mut usize,
     max_single_alloc: &mut usize,
 ) {
+    let packets_budget = model.sent.most_unacknowledged() * PER_SENT_PACKET;
     let largest = memory::largest();
     let live = memory::live().saturating_sub(session.mem_before);
     if live > *peak_live {
@@ -191,14 +223,15 @@ fn check_r6(
     if largest > *max_single_alloc {
         *max_single_alloc = largest;
     }
+    let largest_limit = MAX_SINGLE_ALLOC + packets_budget;
     assert!(
-        largest <= MAX_SINGLE_ALLOC,
-        "R6 violation at step {step}: single SUT allocation {largest} exceeds limit {MAX_SINGLE_ALLOC}"
+        largest <= largest_limit,
+        "R6 violation at step {step}: single SUT allocation {largest} exceeds limit {largest_limit}"
     );
     let stream_budget = app.active_stream_handles() * PER_STREAM_HANDLE_LIMIT;
     let path_budget = peer.active_path_count() * PER_PATH_LIMIT;
     let data_budget = usize::try_from(session.cfg.initial_max_data).unwrap_or(65_536) * 2;
-    let limit = BASE_LIVE_LIMIT + stream_budget + path_budget + data_budget;
+    let limit = BASE_LIVE_LIMIT + stream_budget + path_budget + data_budget + packets_budget;
     if live > limit {
         memory::trace::report();
     }

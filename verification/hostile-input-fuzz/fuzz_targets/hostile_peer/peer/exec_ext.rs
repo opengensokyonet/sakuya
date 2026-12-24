@@ -6,10 +6,13 @@ use sakuya_wire_multipath::path_id::PathId;
 use sakuya_wire_v1::{role::Role, transport_error::TransportErrorCode};
 
 use super::super::{
-    application::SutApplication, frames::FrameBuf, harness::EstablishedSession, memory,
-    model::ProtocolModel,
+    application::SutApplication,
+    frames::FrameBuf,
+    harness::{EstablishedSession, INITIAL_MAX_PATH_ID},
+    memory,
+    model::{Effect, ProtocolModel},
 };
-use super::{Action, HostilePeer, PathWireState};
+use super::{Action, HostilePeer};
 
 impl HostilePeer {
     pub(super) fn execute_ext_and_env_action(
@@ -38,13 +41,6 @@ impl HostilePeer {
                 match kind % 6 {
                     0 => {
                         fb.path_abandon(raw_tpid, u64::from(*arg));
-                        if raw_tpid <= u64::from(u32::MAX) {
-                            let tp = PathId::new(raw_tpid as u32);
-                            model.note_path_abandon_sent(tp);
-                            if let Some(p) = self.paths.get_mut(&tp) {
-                                p.abandoned = true;
-                            }
-                        }
                     }
                     1 => {
                         let seq = self
@@ -67,26 +63,34 @@ impl HostilePeer {
                 }
 
                 if !self.cfg.multipath_negotiated() {
-                    self.require_or_allow_close(
-                        model,
-                        pid,
-                        "multipath control frame without multipath",
-                        &[
-                            TransportErrorCode::FRAME_ENCODING_ERROR,
-                            TransportErrorCode::PROTOCOL_VIOLATION,
-                        ],
-                    );
+                    self.not_negotiated();
                 } else if raw_tpid > u64::from(u32::MAX) {
-                    self.require_or_allow_close(
-                        model,
-                        pid,
-                        "multipath Path ID > 2^32 - 1",
+                    self.breaks(
+                        "a path ID above 2^32 - 1",
                         &[TransportErrorCode::PROTOCOL_VIOLATION],
                     );
                 } else {
-                    model.allow_error(TransportErrorCode::PROTOCOL_VIOLATION);
+                    let path = PathId::new(raw_tpid as u32);
+                    match kind % 6 {
+                        // The limit of the peer, not of a path.
+                        3 if raw_tpid < u64::from(INITIAL_MAX_PATH_ID) => self.breaks(
+                            "MAX_PATH_ID below the first limit",
+                            &[TransportErrorCode::PROTOCOL_VIOLATION],
+                        ),
+                        3 => {}
+                        _ => self.effects.push(Effect::PathId(raw_tpid)),
+                    }
+                    match kind % 6 {
+                        0 => self.effects.push(Effect::PathAbandon(path)),
+                        5 if *arg >= 1000 => self.effects.push(Effect::BreaksOnPath(
+                            path,
+                            "PATH_CIDS_BLOCKED beyond the IDs that were issued",
+                            &[TransportErrorCode::PROTOCOL_VIOLATION],
+                        )),
+                        5 => self.may_break(&[TransportErrorCode::PROTOCOL_VIOLATION]),
+                        _ => {}
+                    }
                 }
-
                 self.send_packet_and_step(
                     session,
                     app,
@@ -120,9 +124,7 @@ impl HostilePeer {
                 let frame_len = fb.len();
                 let sut_limit = self.cfg.sut_datagram_limit.unwrap_or(0);
                 if sut_limit == 0 || frame_len > usize::from(sut_limit) {
-                    self.require_or_allow_close(
-                        model,
-                        pid,
+                    self.breaks(
                         "DATAGRAM sent when not advertised or exceeding limit",
                         &[TransportErrorCode::PROTOCOL_VIOLATION],
                     );
@@ -163,18 +165,14 @@ impl HostilePeer {
                         // Non-zero reserved bits in short header (RFC 9000 §17.3.1 -> PROTOCOL_VIOLATION)
                         fb.ping();
                         reserved = 1 + (*arg % 3);
-                        self.require_or_allow_close(
-                            model,
-                            pid,
+                        self.breaks(
                             "non-zero short-header reserved bits",
                             &[TransportErrorCode::PROTOCOL_VIOLATION],
                         );
                     }
                     3 => {
                         // Empty 1-RTT payload (RFC 9000 §12.4 -> PROTOCOL_VIOLATION)
-                        self.require_or_allow_close(
-                            model,
-                            pid,
+                        self.breaks(
                             "empty 1-RTT packet payload",
                             &[TransportErrorCode::PROTOCOL_VIOLATION],
                         );
@@ -183,9 +181,7 @@ impl HostilePeer {
                         // HANDSHAKE_DONE: forbidden for server SUT (RFC 9000 §19.20)
                         fb.handshake_done();
                         if self.cfg.sut_role == Role::Server {
-                            self.require_or_allow_close(
-                                model,
-                                pid,
+                            self.breaks(
                                 "HANDSHAKE_DONE sent to server",
                                 &[TransportErrorCode::PROTOCOL_VIOLATION],
                             );
@@ -196,16 +192,12 @@ impl HostilePeer {
                         let tok = if *arg & 1 == 0 { &[][..] } else { b"fuzz-tok" };
                         fb.new_token(tok);
                         if tok.is_empty() {
-                            self.require_or_allow_close(
-                                model,
-                                pid,
+                            self.breaks(
                                 "empty NEW_TOKEN",
                                 &[TransportErrorCode::FRAME_ENCODING_ERROR],
                             );
                         } else if self.cfg.sut_role == Role::Server {
-                            self.require_or_allow_close(
-                                model,
-                                pid,
+                            self.breaks(
                                 "NEW_TOKEN sent to server",
                                 &[TransportErrorCode::PROTOCOL_VIOLATION],
                             );
@@ -213,18 +205,20 @@ impl HostilePeer {
                     }
                     6 => {
                         // 1-RTT CRYPTO carrying TLS KeyUpdate handshake message (RFC 9001 §6 -> CRYPTO_ERROR 0x010a)
-                        fb.crypto(u64::from(*arg % 4) * 5, &[0x18, 0x00, 0x00, 0x01, 0x00]);
-                        model.note_crypto_frame_delivered();
+                        let offset = u64::from(*arg % 4) * 5;
+                        fb.crypto(offset, &[0x18, 0x00, 0x00, 0x01, 0x00]);
+                        self.effects
+                            .push(Effect::KeyUpdateMessage { first: offset == 0 });
                     }
                     7 => {
                         // Peer CONNECTION_CLOSE (transport)
                         fb.connection_close_transport(u64::from(*arg), 0, b"peer-bye");
-                        model.note_peer_close_sent(self.is_path_deliverable_now(pid));
+                        self.effects.push(Effect::Close);
                     }
                     8 => {
                         // Peer CONNECTION_CLOSE (application)
                         fb.connection_close_app(u64::from(*arg), b"peer-app-bye");
-                        model.note_peer_close_sent(self.is_path_deliverable_now(pid));
+                        self.effects.push(Effect::Close);
                     }
                     9 => {
                         // Short header with Fixed Bit = 0 (RFC 9000 §17.3.1 -> silently ignored).
@@ -232,11 +226,10 @@ impl HostilePeer {
                         clear_fixed_bit = true;
                     }
                     10 => {
-                        // Non-shortest varint frame type (2-byte PING -> PROTOCOL_VIOLATION).
+                        // A frame type that is not in its shortest form. RFC 9000 §12.4 lets the
+                        // endpoint end the connection; sakuya always does.
                         fb.non_shortest_ping();
-                        self.require_or_allow_close(
-                            model,
-                            pid,
+                        self.breaks(
                             "non-shortest frame type encoding",
                             &[TransportErrorCode::PROTOCOL_VIOLATION],
                         );
@@ -244,9 +237,7 @@ impl HostilePeer {
                     11 => {
                         // Unknown frame type 0x1f -> FRAME_ENCODING_ERROR.
                         fb.unknown_frame();
-                        self.require_or_allow_close(
-                            model,
-                            pid,
+                        self.breaks(
                             "unknown frame type 0x1f",
                             &[TransportErrorCode::FRAME_ENCODING_ERROR],
                         );
@@ -291,23 +282,19 @@ impl HostilePeer {
                 let pid = self.select_path_id(*path_idx);
                 let mut fb = FrameBuf::new();
                 fb.raw(bytes);
-                if *corrupt_tag {
-                    if self.is_path_deliverable_now(pid) {
-                        model.note_aead_auth_failure();
-                    } else {
-                        model.allow_error(TransportErrorCode::AEAD_LIMIT_REACHED);
-                    }
-                } else {
-                    model.note_raw_bytes_delivered();
-                    app.disable_payload_verification();
+                if !*corrupt_tag {
                     if *reserved != 0 {
-                        self.require_or_allow_close(
-                            model,
-                            pid,
+                        self.breaks(
                             "non-zero reserved bits on raw packet",
                             &[TransportErrorCode::PROTOCOL_VIOLATION],
                         );
                     }
+                    // PADDING and PING change nothing.
+                    let harmless = bytes.iter().all(|byte| *byte <= 1);
+                    if !harmless {
+                        app.disable_payload_verification();
+                    }
+                    self.effects.push(Effect::Raw { harmless });
                 }
                 self.send_packet_and_step(
                     session,
@@ -335,22 +322,18 @@ impl HostilePeer {
                 }
                 3 => {
                     // Duplicate/replay last packet verbatim (SUT must deduplicate silently).
-                    if let Some((link_idx, raw)) = self.last_sent_raw.clone() {
-                        let link = self.links[link_idx % self.links.len()].clone();
-                        session.deliver_to_sut(&raw, &link);
-                        self.step_and_process(session, app, model);
-                    }
+                    self.repeat_last(session, model);
+                    self.step_and_process(session, app, model);
                 }
                 _ => {
                     // Replay last packet with one flipped ciphertext byte (may fail routing or AEAD).
-                    if let Some((link_idx, mut raw)) = self.last_sent_raw.clone()
-                        && !raw.is_empty()
-                    {
-                        let pos = usize::from(*arg) % raw.len();
-                        raw[pos] ^= 0x01;
-                        model.allow_error(TransportErrorCode::AEAD_LIMIT_REACHED);
-                        let link = self.links[link_idx % self.links.len()].clone();
-                        session.deliver_to_sut(&raw, &link);
+                    if let Some((mut packet, _)) = self.last_sent.clone() {
+                        let pos = usize::from(*arg) % packet.raw.len();
+                        packet.raw[pos] ^= 0x01;
+                        packet.effects.clear();
+                        packet.unreadable = true;
+                        packet.doubtful = true;
+                        self.arrive(&packet, session, model);
                         self.step_and_process(session, app, model);
                     }
                 }
@@ -360,18 +343,9 @@ impl HostilePeer {
                 let delta = match mode % 3 {
                     0 => Duration::from_millis(1 + u64::from(*amount % 50)),
                     1 => Duration::from_millis(100 + u64::from(*amount) * 8),
-                    _ => {
-                        model.note_idle_advance();
-                        Duration::from_millis(u64::from(self.cfg.max_idle_timeout_ms) + 200)
-                    }
+                    _ => Duration::from_millis(u64::from(self.cfg.max_idle_timeout_ms) + 200),
                 };
                 session.advance_time(delta);
-                self.silent_clock_elapsed = self.silent_clock_elapsed.saturating_add(delta);
-                if self.silent_clock_elapsed
-                    >= Duration::from_millis(u64::from(self.cfg.max_idle_timeout_ms))
-                {
-                    model.note_idle_advance();
-                }
                 self.flush_delayed(session, app, model);
                 self.step_and_process(session, app, model);
             }
@@ -420,21 +394,11 @@ impl HostilePeer {
                     0 => {
                         let link_idx = 2 + usize::from(*arg & 1);
                         let link = self.links[link_idx % self.links.len()].clone();
-                        if let Some(opened_pid) = app.try_open_path(link, *arg & 2 != 0) {
-                            self.paths
-                                .entry(opened_pid)
-                                .and_modify(|p| {
-                                    p.link_idx = link_idx;
-                                    p.sut_opened = true;
-                                })
-                                .or_insert_with(|| {
-                                    PathWireState::new_for_extra_path(link_idx, true)
-                                });
-                        }
+                        app.try_open_path(link, link_idx, *arg & 2 != 0);
                     }
                     1 => app.set_path_status(pid, *arg & 1 != 0),
                     2 => {
-                        model.note_local_path_abandon();
+                        model.note_path_abandon();
                         app.abandon_path(pid, u32::from(*arg));
                     }
                     _ => app.await_path_validation(pid),

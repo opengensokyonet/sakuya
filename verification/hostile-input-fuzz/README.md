@@ -53,32 +53,69 @@ workspace and has its own dependency graph (no workspace crate depends on it).
   `KeyUpdateThreshold`, near-limit AEAD failure injection
   (`AeadUsage::having_failed((1 << 52) - 2)` via `sakuya_connection/test-util`),
   and small initial flow-control / stream / CID / idle limits.
+- **How a packet is judged**: each packet of the peer carries what it may and
+  must bring about. It is judged when it arrives, also when it was delayed,
+  against the state of that moment: the limits that the endpoint sent (also in
+  packets that were lost), the octets and final size of each stream, the
+  connection IDs, the paths and the key generations. An error code is allowed
+  only in the step of the packet that allows it, and a rule that must end the
+  connection has to end it in that step. Where the endpoint can have dropped the
+  packet (another address than that of the path, a retired connection ID, a late
+  packet number that the endpoint takes for a repeat, RFC 9000 §13.2.3, the first
+  packet of a key generation on a path that was idle, as sakuya specifies), what it
+  must do becomes what it may do, for that packet only. For the octets and the
+  final size of a stream the target keeps the least and the most that can have
+  arrived.
 - **Invariants verified (R1–R7)**:
   - **R1 (No panics)**: built with `-O -a` (`debug_assert!` + overflow checks).
   - **R2 (Bounded work)**: poll rounds per step `<= 64` and outgoing datagrams
     per step `<= 128` under strict real-`Waker` scheduling.
-  - **R3 (Liveness & termination)**: end-of-run 1-RTT liveness probe, driver
-    termination, every parked application future woken by a real `Waker` and
-    resolving to `Poll::Ready`, plus post-end silence (no sends and no wakeups
-    after `Poll::Ready`).
-  - **R4 (RFC close error codes)**: mandatory-close violations checked against
-    expected RFC 9000 / 9001 / 9002 / 9221 / 10069 / RESET_STREAM_AT draft-11
-    transport error codes, wire `CONNECTION_CLOSE` code consistency, and
-    unconditional ban on `INTERNAL_ERROR`.
-  - **R5 (Wire invariants & payload integrity)**: strictly increasing 1-RTT
-    packet numbers per path (with RFC 9000 §10.2.1 verbatim `SealedClosePacket`
-    resends per closing link path), zero reserved bits, no unadvertised
-    `DATAGRAM`/`RESET_STREAM_AT`, peer flow-control limits, no sends after
-    `PATH_ABANDON`, Draining/IdleTimeout/Ended silence, and end-to-end stream
-    byte & DATAGRAM payload verification on non-raw runs.
-  - **R6 (Bounded memory & subsystem queues)**: marked global allocator tracks
-    SUT heap inside `memory::running`, enforcing single-allocation and per-step
-    live-heap ceilings (calibrated via `STATS=1`), `PATH_RESPONSE <= 8` per
-    link per step (`KEPT_CHALLENGES`), and DATAGRAM receive queue bounds.
+  - **R3 (Liveness & termination)**: at the end the peer answers the challenges,
+    and the endpoint has to acknowledge a PING on a path in use, unless the
+    connection closes, arbitrary frame bytes arrived or no path is left. The peer
+    gives a new connection ID first when the endpoint can have used the last one
+    for another address. Driver termination, every parked application
+    future woken by a real `Waker` and resolving to `Poll::Ready`, plus post-end
+    silence (no sends and no wakeups after `Poll::Ready`).
+  - **R4 (Close reasons)**: the reason that the connection reports, from the
+    start of the closing period, is one that the step allows and one that a
+    broken rule demands (RFC 9000 / 9001 / 9221 / 10069 and draft-11 of
+    RESET_STREAM_AT; stream, connection and stream-count limits, streams that
+    were not created or go one way, `active_connection_id_limit`, path IDs
+    above the limit). The `CONNECTION_CLOSE` frames that were sent carry the
+    same code. `INTERNAL_ERROR` is never allowed.
+  - **R5 (Wire invariants & payload integrity)**: every 1-RTT packet of the
+    endpoint opens (until arbitrary frame bytes arrived); no packet number is
+    used twice on a path, and they increase on each link (except for a sealed
+    `CONNECTION_CLOSE` that is sent again, RFC 9000 §10.2.1); zero reserved bits,
+    no unadvertised `DATAGRAM`/`RESET_STREAM_AT`, peer flow-control limits, no
+    sends after `PATH_ABANDON`, and silence once the peer closed or no path is left. Stream bytes
+    are compared as they are read, a stream ends where the peer ended it, and a
+    DATAGRAM is delivered once at most. An acknowledgment covers only packets
+    that the peer sent and that open.
+  - **R6 (Bounded memory & subsystem queues)**: a marked global allocator tracks
+    the heap of the endpoint inside `memory::running`. The ceilings were measured
+    (`STATS=1`) and grow with the stream handles, the paths, the connection
+    window and the packets that were not acknowledged. `PATH_RESPONSE <= 8` per link per step
+    (`KEPT_CHALLENGES`), and DATAGRAM receive queue bounds.
   - **R7 (Zero leaks on drop)**: all local CID route registrations and marked
-    SUT heap bytes return strictly to `0` after teardown.
-- **Seeds**: deterministic regression seeds covering all action groups and
-  R1–R7 live in `seeds/hostile_peer/`.
+    heap bytes return strictly to `0` after teardown.
+- **Seeds**: `seeds/hostile_peer/` has an input for each group of actions, for
+  each rule above that must end the connection, and for failures of earlier
+  versions of the target.
+- **Not checked (`hostile_peer`)**:
+  - a rule that must end the connection, once arbitrary frame bytes other than
+    PADDING and PING arrived;
+  - that the endpoint sends a `CONNECTION_CLOSE` when it closes, and that the
+    idle timeout comes when it is due;
+  - data that arrived in full and is not delivered, the errors that a reader
+    gets, and what a reader that stopped early missed;
+  - which address gets the only connection ID that is left (a test of
+    `sakuya_connection` has that);
+  - long header packets after the handshake, and the packets that the endpoint
+    sends while the target waits for the driver to end;
+  - memory while the connection closes, and the bound of 8000 packets without an
+    acknowledgment, which takes more steps than an input has.
 
 ## Scope notes and not covered
 
@@ -110,11 +147,6 @@ workspace and has its own dependency graph (no workspace crate depends on it).
     frame bytes), strict exact-match assertions relax to safety invariants
     (no panics, held-packet limits, and consistency checks); strict checks
     remain active throughout all clean trajectories.
-- **Baseline switch (`hostile_peer`)**: `model::ALLOW_BASELINE_M1_IDLE_PATH_KEY_UPDATE_DROP`
-  explicitly scopes a single relaxation to known baseline issue `[M1]`
-  (RFC 10069 §2.5 idle-path next-generation key-update drop while the previous
-  generation has not expired). Flip this constant to `false` once the `[M1]`
-  fix lands.
 - **Invalid Retry token verification (`stateless_check`)**: for the specific
   Initial packet selected by `attempt()` carrying an invalid Retry token,
   `stateless_check` strictly requires `SendInvalidTokenClose` (verified in
@@ -138,9 +170,18 @@ toolchain of the repository root.
 ```sh
 cargo fuzz run --fuzz-dir . -O -a first_flight -- -max_total_time=1800 -max_len=4096
 cargo fuzz run --fuzz-dir . -O -a stateless_check -- -max_total_time=1800 -max_len=4096
-cargo fuzz run --fuzz-dir . -O -a hostile_peer seeds/hostile_peer -- -max_total_time=1800 -max_len=4096
+cargo fuzz run --fuzz-dir . -O -a hostile_peer corpus/hostile_peer seeds/hostile_peer -- -max_total_time=1800 -max_len=4096
+```
+
+New inputs go to the first directory, so `corpus/hostile_peer` (ignored by git)
+comes before the seeds; create it first. To run the seeds only, without fuzzing:
+
+```sh
+cargo fuzz run --fuzz-dir . -O -a hostile_peer seeds/hostile_peer -- -runs=0
 ```
 
 `-a` keeps the debug assertions of the crates in an optimized build. For
 `hostile_peer`, set `STATS=1` when replaying seeds to print per-input live heap
-peaks, or `LIVEMAP=1` to dump live allocation stacks on R6/R7 failures.
+peaks and how the connection ended, `TRACE=1` to print each action, each
+packet that arrives and each packet that is sent with its frames, or `LIVEMAP=1` to dump live allocation stacks on R6/R7
+failures.

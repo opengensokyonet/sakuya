@@ -1,11 +1,6 @@
-//! Real-`Waker` task wrappers and per-role application state machines.
+//! Per-role application state machines.
 
-use core::{
-    future::{Future, poll_fn},
-    num::NonZeroUsize,
-    pin::Pin,
-    task::{Context, Poll},
-};
+use core::{future::poll_fn, num::NonZeroUsize, pin::Pin};
 
 use bytes::{Buf as _, Bytes};
 use nitori_io::{
@@ -20,10 +15,14 @@ use sakuya_connection_reset_stream_at::ResetStreamAt as _;
 use sakuya_var_int::VarInt;
 use sakuya_wire_v1::application_error::ApplicationErrorCode;
 
-use super::super::{
-    frames::stream_pattern_byte,
-    harness::{ClientComp, ServerComp, SharedConn, WakeFlag},
-    memory,
+use super::{
+    super::{
+        frames::stream_pattern_byte,
+        harness::{ClientComp, ServerComp, SharedConn},
+        memory,
+        model::OpenedStreams,
+    },
+    woken::WokenTask,
 };
 
 pub(super) const MAX_WRITERS: usize = 10;
@@ -32,67 +31,14 @@ pub(super) const MAX_PENDING_OPENS: usize = 4;
 pub(super) const MAX_DG_TICKETS: usize = 12;
 pub(super) const MAX_PATH_WAITS: usize = 4;
 
-/// A suspended future paired with its own real `WakeFlag`.
-pub(super) struct WokenTask<T> {
-    fut: Pin<Box<dyn Future<Output = T>>>,
-    wake: WakeFlag,
-    /// Set once the future has been polled at least once and returned `Pending`.
-    parked: bool,
-}
-
-impl<T> WokenTask<T> {
-    pub(super) fn new(fut: impl Future<Output = T> + 'static) -> Self {
-        memory::paused(|| Self {
-            fut: Box::pin(fut),
-            wake: WakeFlag::new(true),
-            parked: false,
-        })
-    }
-
-    /// Polls the future ONLY if its `WakeFlag` is set.
-    pub(super) fn poll_if_woken(&mut self) -> Option<T> {
-        if !self.wake.take() {
-            return None;
-        }
-        let waker = self.wake.waker();
-        let mut cx = Context::from_waker(&waker);
-        match memory::running(|| self.fut.as_mut().poll(&mut cx)) {
-            Poll::Ready(out) => Some(out),
-            Poll::Pending => {
-                self.parked = true;
-                None
-            }
-        }
-    }
-
-    /// Verifies R3 after the connection has closed: any parked task MUST have
-    /// been woken by a real `Waker` and MUST resolve to `Poll::Ready` now.
-    pub(super) fn assert_finishes_on_close(mut self, label: &str) -> T {
-        if self.parked {
-            assert!(
-                self.wake.take(),
-                "R3 missed wakeup: parked application task '{label}' was NOT woken when connection closed"
-            );
-        }
-        let waker = self.wake.waker();
-        let mut cx = Context::from_waker(&waker);
-        match memory::running(|| self.fut.as_mut().poll(&mut cx)) {
-            Poll::Ready(out) => out,
-            Poll::Pending => {
-                panic!(
-                    "R3 hang: parked application task '{label}' returned Pending after connection closed"
-                )
-            }
-        }
-    }
-}
-
 /// Generic per-role application state (instantiated for `ServerComp` and `ClientComp`).
 pub(super) struct RoleApp<L, W, R, DgSend, DgRead, DgTicket> {
     pub(super) layer: L,
     pub(super) accept_bi: Option<WokenTask<Option<(W, R)>>>,
     pub(super) accept_uni: Option<WokenTask<Option<R>>>,
     pub(super) pending_open_bi: Vec<WokenTask<Option<(W, R)>>>,
+    /// The most streams that the application can have opened.
+    pub(super) opened: OpenedStreams,
     pub(super) pending_open_uni: Vec<WokenTask<Option<W>>>,
     pub(super) writers: Vec<WriterSlot<W>>,
     pub(super) readers: Vec<ReaderSlot<R>>,
@@ -106,9 +52,8 @@ pub(super) struct RoleApp<L, W, R, DgSend, DgRead, DgTicket> {
     pub(super) expected_dgs: Vec<Bytes>,
     /// Whether to verify stream bytes and DATAGRAM payloads against deterministic peer patterns.
     pub(super) verify_payload: bool,
-    /// Statistics for diagnostics / memory bounds.
-    pub total_bytes_read: usize,
-    pub total_dgs_read: usize,
+    /// The streams that a reader read to their end, and where it was.
+    pub(super) ended: Vec<(u64, u64)>,
 }
 
 pub(super) struct TrackedReader<R> {
@@ -128,7 +73,7 @@ pub(super) enum WriterSlot<W> {
 pub(super) enum ReaderSlot<R> {
     Idle(TrackedReader<R>),
     /// Suspended `read_chunk_unpin` holding the reader until data/EOF/reset/close.
-    Reading(WokenTask<(TrackedReader<R>, Option<usize>)>),
+    Reading(WokenTask<(TrackedReader<R>, bool)>),
 }
 
 pub(super) type ServerLayer = EstablishedLayerHandle<SharedConn<ServerComp>>;
@@ -296,10 +241,10 @@ macro_rules! impl_role_app {
                 // Suspended reads.
                 for slot in &mut self.readers {
                     if let ReaderSlot::Reading(task) = slot
-                        && let Some((r, got)) = task.poll_if_woken()
+                        && let Some((r, ended)) = task.poll_if_woken()
                     {
-                        if let Some(n) = got {
-                            self.total_bytes_read = self.total_bytes_read.saturating_add(n);
+                        if ended {
+                            memory::paused(|| self.ended.push((r.stream_id, r.read_offset)));
                         }
                         *slot = ReaderSlot::Idle(r);
                     }
@@ -312,7 +257,6 @@ macro_rules! impl_role_app {
                     self.dg_recv_wait = None;
                     if let Some(payload) = got {
                         self.verify_received_datagram(&payload);
-                        self.total_dgs_read = self.total_dgs_read.saturating_add(1);
                     }
                 }
 
@@ -329,12 +273,16 @@ macro_rules! impl_role_app {
 
             pub(super) fn try_open_stream(&mut self, bidi: bool) {
                 if bidi {
+                    self.opened.bidirectional += 1;
                     if let Ok((w, r)) = memory::running(|| self.layer.try_open_bi()) {
                         self.push_writer(w);
                         self.push_reader(r);
                     }
-                } else if let Ok(w) = memory::running(|| self.layer.try_open_uni()) {
-                    self.push_writer(w);
+                } else {
+                    self.opened.unidirectional += 1;
+                    if let Ok(w) = memory::running(|| self.layer.try_open_uni()) {
+                        self.push_writer(w);
+                    }
                 }
             }
 
@@ -343,6 +291,7 @@ macro_rules! impl_role_app {
                     if self.pending_open_bi.len() >= MAX_PENDING_OPENS {
                         return;
                     }
+                    self.opened.bidirectional += 1;
                     let fut = memory::running(|| self.layer.open_bi());
                     let mut task = WokenTask::new(async move { fut.await.ok() });
                     if let Some(res) = task.poll_if_woken() {
@@ -357,6 +306,7 @@ macro_rules! impl_role_app {
                     if self.pending_open_uni.len() >= MAX_PENDING_OPENS {
                         return;
                     }
+                    self.opened.unidirectional += 1;
                     let fut = memory::running(|| self.layer.open_uni());
                     let mut task = WokenTask::new(async move { fut.await.ok() });
                     if let Some(res) = task.poll_if_woken() {
@@ -500,9 +450,8 @@ macro_rules! impl_role_app {
                 let verify = self.verify_payload;
                 let max = NonZeroUsize::new(max_bytes.max(1)).expect("non-zero");
                 let mut task = WokenTask::new(async move {
-                    let got = match tr.reader.read_chunk_unpin(max).await {
+                    let ended = match tr.reader.read_chunk_unpin(max).await {
                         Ok(Some(ChunkSegment { mut chunk, .. })) => {
-                            let n = chunk.remaining();
                             while chunk.has_remaining() {
                                 let slice = chunk.chunk();
                                 if verify {
@@ -520,15 +469,16 @@ macro_rules! impl_role_app {
                                 tr.read_offset = tr.read_offset.saturating_add(step as u64);
                                 chunk.advance(step);
                             }
-                            Some(n)
+                            false
                         }
-                        _ => None,
+                        Ok(None) => true,
+                        Err(_) => false,
                     };
-                    (tr, got)
+                    (tr, ended)
                 });
-                if let Some((tr, got)) = task.poll_if_woken() {
-                    if let Some(n) = got {
-                        self.total_bytes_read = self.total_bytes_read.saturating_add(n);
+                if let Some((tr, ended)) = task.poll_if_woken() {
+                    if ended {
+                        memory::paused(|| self.ended.push((tr.stream_id, tr.read_offset)));
                     }
                     memory::paused(|| self.readers.push(ReaderSlot::Idle(tr)));
                 } else {
@@ -587,13 +537,17 @@ macro_rules! impl_role_app {
                 });
             }
 
-            fn verify_received_datagram(&self, payload: &Bytes) {
+            /// Each datagram is delivered once at most.
+            fn verify_received_datagram(&mut self, payload: &Bytes) {
                 if self.verify_payload {
-                    assert!(
-                        self.expected_dgs.iter().any(|p| p == payload),
-                        "R5 integrity violation: SUT delivered DATAGRAM payload (len={}) never sent by peer",
-                        payload.len()
-                    );
+                    let sent = self.expected_dgs.iter().position(|p| p == payload);
+                    let sent = sent.unwrap_or_else(|| {
+                        panic!(
+                            "R5 integrity violation: SUT delivered DATAGRAM payload (len={}) more often than the peer sent it",
+                            payload.len()
+                        )
+                    });
+                    memory::paused(|| drop(self.expected_dgs.swap_remove(sent)));
                 }
             }
 
@@ -615,7 +569,6 @@ macro_rules! impl_role_app {
                             self.verify_received_datagram(&payload);
                             drained += 1;
                             drained_bytes += payload.len();
-                            self.total_dgs_read = self.total_dgs_read.saturating_add(1);
                             assert!(
                                 drained <= 16 && drained_bytes <= 8 * 1024,
                                 "R6 violation: DATAGRAM receive queue exceeded configured bounds ({drained} items, {drained_bytes} B)"

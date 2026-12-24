@@ -97,6 +97,17 @@ impl EstablishedSession {
         sent
     }
 
+    /// Why the connection closes, once it does.
+    pub fn closing(&self) -> Option<ObservedClose> {
+        self.sut_closed.clone().or_else(|| self.sut.closing())
+    }
+
+    /// Closes the connection as its application.
+    pub fn app_close(&mut self) {
+        memory::running(|| self.sut.app_close(0));
+        self.sut_wake.mark();
+    }
+
     /// Delivers a raw datagram from the hostile peer to the SUT over `link`.
     pub fn deliver_to_sut(&mut self, bytes: &[u8], link: &FuzzLink) {
         let now = self.clock.now();
@@ -117,29 +128,23 @@ impl EstablishedSession {
     /// `Waker` wakeups and drop all application handles before the R7 leak check.
     pub fn finish_and_check_teardown(
         mut self,
-        initiate_app_close: bool,
         draining_must_be_silent: bool,
         draining_probe: Option<Vec<u8>>,
         post_end_probe: Option<Vec<u8>>,
         on_closed: impl FnOnce(&EstablishedSession),
     ) {
-        if self.sut_closed.is_none() {
-            if draining_must_be_silent {
-                if let Some(probe) = draining_probe {
-                    let link = self.sut_initial_link.clone();
-                    self.deliver_to_sut(&probe, &link);
-                    let sent = self.drive_sut();
-                    assert!(
-                        sent.is_empty(),
-                        "R5 violation: SUT emitted {} packet(s) while Draining after peer CONNECTION_CLOSE",
-                        sent.len()
-                    );
-                }
-            } else if initiate_app_close {
-                memory::running(|| self.sut.app_close(0));
-                self.sut_wake.mark();
-                let _ = self.drive_sut();
-            }
+        if self.sut_closed.is_none()
+            && draining_must_be_silent
+            && let Some(probe) = draining_probe
+        {
+            let link = self.sut_initial_link.clone();
+            self.deliver_to_sut(&probe, &link);
+            let sent = self.drive_sut();
+            assert!(
+                sent.is_empty(),
+                "R5 violation: SUT emitted {} packet(s) while Draining after peer CONNECTION_CLOSE",
+                sent.len()
+            );
         }
         // Advance clock through closing/draining/idle until driver resolves.
         for _ in 0..64 {

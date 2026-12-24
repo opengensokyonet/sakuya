@@ -1,720 +1,453 @@
-//! RFC error-code expectation tracker (R4) and SUT outgoing-packet invariant
-//! checker (R5), including the explicit baseline switch for known issue `[M1]`.
+//! What the endpoint may and must do about each packet of the peer (R4), and
+//! the checks of what it sends (R5, in [`wire`]).
+//!
+//! A packet is judged when it arrives, against the state of that moment, and
+//! what it allows is over at the end of the step: a code that an earlier packet
+//! allowed says nothing about a later one, and a rule that must end the
+//! connection has to end it in the step that breaks it.
 
-use core::marker::PhantomData;
+mod streams;
+mod wire;
+
 use std::collections::{BTreeMap, BTreeSet};
 
-use nitori_driver::nitori_hetero::sum::Sum4;
-use sakuya_wire_multipath::{frame::Frame as MpFrame, path_id::PathId};
-use sakuya_wire_v1::{
-    connection_id::ConnectionId,
-    frame::{FrameRun, connection_close::CloseErrorCode, set::Frames},
-    role::Role,
-    transport_error::TransportErrorCode,
-};
+use sakuya_wire_multipath::path_id::PathId;
+use sakuya_wire_v1::{role::Role, transport_error::TransportErrorCode as Code};
 
-use super::{
-    crypto::OpenedShortPacket,
-    harness::{ObservedClose, Parts, SessionConfig},
-};
+pub use streams::{OpenedStreams, StreamFrame};
+pub use wire::{SentPackets, WireClose};
 
-/// Baseline relaxation switch requested by coordinator for `[M1]`
-/// (RFC 10069 §2.5 idle-path key update drop on `64c7f1f6`).
-///
-/// ONLY relaxes the single case: multipath negotiated + idle path (zero packets
-/// received at current generation on that path) + previous generation not yet
-/// expired + peer sends next-generation packet on that path. Flip to `false`
-/// once the `[M1]` fix lands to verify the fix immediately.
-pub const ALLOW_BASELINE_M1_IDLE_PATH_KEY_UPDATE_DROP: bool = true;
+use super::harness::{ObservedClose, SessionConfig};
+use streams::PeerStreams;
 
 /// AES-128-GCM integrity limit (RFC 9001 §6.6).
 pub const AES_GCM_INTEGRITY_LIMIT: u64 = 1u64 << 52;
 
-/// Per-stream send accounting for R5 (peer-advertised flow-control bounds).
-#[derive(Default, Debug, Clone)]
-struct SutStreamTrack {
-    highest_end: u64,
-    max_stream_data: u64,
+const UNEXPECTED_MESSAGE: [Code; 1] = [Code::crypto_error(10)];
+
+/// One thing in a packet of the peer that the model has to judge.
+#[derive(Clone, Copy, Debug)]
+pub enum Effect {
+    /// Ends the connection with one of the codes, whatever its state is.
+    Breaks(&'static str, &'static [Code]),
+    /// The same, unless the path was abandoned.
+    BreaksOnPath(PathId, &'static str, &'static [Code]),
+    /// Can end the connection.
+    MayBreak(&'static [Code]),
+    Stream(u64, StreamFrame),
+    NewConnectionId {
+        path: PathId,
+        seq: u64,
+        retire: u64,
+    },
+    /// A multipath frame about a path that the limits do not allow.
+    PathId(u64),
+    PathAbandon(PathId),
+    /// Retires a connection ID of the endpoint.
+    Retire(PathId, u64),
+    /// Acknowledges a packet of the endpoint, and can acknowledge others before
+    /// it.
+    Ack(PathId, u64),
+    /// A KeyUpdate message at the start of the CRYPTO data, or elsewhere.
+    KeyUpdateMessage {
+        first: bool,
+    },
+    Close,
+    /// Octets that can have any effect, or only effects that change nothing.
+    Raw {
+        harmless: bool,
+    },
 }
 
-/// Decoded wire events extracted from a single SUT 1-RTT packet for the hostile
-/// peer to react to (ACKs, PATH_CHALLENGEs, newly issued SUT CIDs, etc.).
+/// Whether a packet of the peer is processed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Fate {
+    Processed,
+    /// Its keys, its path or its connection ID can have been dropped.
+    Unsure,
+    /// It opens with no key.
+    Unreadable,
+}
+
+/// What the packets of one step allow and demand.
 #[derive(Default, Debug)]
-pub struct SutPacketEffects {
-    pub path_challenges: Vec<[u8; 8]>,
-    pub path_response_count: usize,
-    pub new_cids: Vec<(PathId, u64, u64, ConnectionId)>,
-    pub retired_cids: Vec<(PathId, u64)>,
-    pub acked_peer_pns: Vec<(PathId, u64)>,
-    pub acked_peer_ranges: Vec<(PathId, u64, u64)>,
-    pub abandoned_paths: Vec<PathId>,
-    pub saw_ack_eliciting: bool,
-    pub saw_close: Option<WireClose>,
-    pub sut_stream_ids: Vec<u64>,
+pub struct Step {
+    may: BTreeSet<Code>,
+    must: Vec<(&'static str, &'static [Code])>,
+    crypto: bool,
+    raw: bool,
+    may_close: bool,
+    must_close: bool,
+    /// The frames in judgement may not have arrived.
+    unsure: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum WireClose {
-    Transport(TransportErrorCode),
-    Application(u64),
+impl Step {
+    fn may(&mut self, codes: &[Code]) {
+        debug_assert!(!codes.contains(&Code::INTERNAL_ERROR));
+        self.may.extend(codes);
+    }
+
+    fn must(&mut self, why: &'static str, codes: &'static [Code]) {
+        self.may(codes);
+        if !self.unsure {
+            self.must.push((why, codes));
+        }
+    }
 }
 
-/// Tracks R4 error expectations and R5 wire invariants across a fuzz run.
+/// The connection IDs that the peer gave for a path.
+#[derive(Default)]
+struct PeerIds {
+    active: BTreeSet<u64>,
+    /// All that can have arrived.
+    seen: BTreeSet<u64>,
+    prior_to: u64,
+    unsure: bool,
+}
+
 pub struct ProtocolModel {
     cfg: SessionConfig,
-    /// Transport error codes permitted if the SUT closes with a transport error.
-    allowed_errors: BTreeSet<TransportErrorCode>,
-    /// Actions that MUST close the connection (with one of the listed codes)
-    /// once delivered to the SUT while still open.
-    must_close_any: Vec<(&'static str, Vec<TransportErrorCode>)>,
-    /// Whether any peer-inducible transport error (EXCEPT `INTERNAL_ERROR`) is
-    /// allowed after injecting arbitrary raw frame bytes.
-    pub raw_bytes_delivered: bool,
-    /// Whether CRYPTO_ERROR (`0x0100..=0x01ff`) is permitted (after 1-RTT CRYPTO).
-    allow_crypto_error: bool,
-    /// Whether `PeerTransport` / `PeerApplication` close is allowed.
-    allow_peer_close: bool,
-    /// Whether SUT entered Draining solely from a peer `CONNECTION_CLOSE`
-    /// (with no prior local error/close), so outgoing packets must be 0.
-    draining_must_be_silent: bool,
-    /// Whether `IdleTimeout` is allowed.
-    allow_idle_timeout: bool,
-    /// Whether `LastPathAbandoned` is allowed.
-    allow_last_path_abandoned: bool,
-    /// Whether local application initiated a close.
-    allow_app_close: bool,
-    /// Accumulated AEAD decryption failures on the SUT.
-    aead_failures: u64,
-    /// Whether `[M1]` idle-path key-update drop was triggered on this run.
-    pub m1_idle_path_drop_triggered: bool,
-
-    // ---- R5 outgoing wire invariants ----
-    /// Largest 1-RTT packet number observed from SUT per path (strictly increasing
-    /// for non-close packets; RFC 9000 §10.2.1 permits re-sending the sealed close
-    /// packet with the same PN).
-    sut_largest_pn: BTreeMap<PathId, u64>,
-    /// Sealed `CONNECTION_CLOSE` payloads keyed by `(path_id, pn)` (one per closing link path).
-    sealed_close_packets: BTreeMap<(PathId, u64), Vec<u8>>,
-    /// Paths on which SUT has already sent or received `PATH_ABANDON` and stopped.
-    abandoned_paths: BTreeSet<PathId>,
-    /// Peer `PATH_CHALLENGE` tokens sent to SUT (for verifying `PATH_RESPONSE` echoes).
-    peer_challenges_sent: BTreeSet<[u8; 8]>,
-    /// Peer-advertised connection-level `MAX_DATA` limit.
-    peer_max_data: u64,
-    /// Peer-advertised default stream limits (bidi local/remote, uni).
-    peer_init_stream_bidi: u64,
-    peer_init_stream_uni: u64,
-    /// Highest `MAX_STREAM_DATA` advertised by SUT for any peer-initiated stream.
-    pub sut_max_stream_data_seen: u64,
-    /// Per-stream highest offset sent by SUT.
-    sut_streams: BTreeMap<u64, SutStreamTrack>,
-    /// Observed `CONNECTION_CLOSE` frames sent by SUT on the wire.
-    pub observed_wire_closes: Vec<WireClose>,
+    pub sent: SentPackets,
+    streams: PeerStreams,
+    ids: BTreeMap<PathId, PeerIds>,
+    step: Step,
+    /// Why the connection closes, once it does.
+    closing: Option<ObservedClose>,
+    /// Octets of the peer can have had any effect.
+    tainted: bool,
+    app_close: bool,
+    /// A path was abandoned, and the last one ends the connection.
+    path_abandoned: bool,
+    /// The paths that the peer abandoned, and whether the endpoint knows in any
+    /// case.
+    abandoned: BTreeMap<PathId, bool>,
+    /// The fewest and the most packets that did not open.
+    unreadable: (u64, u64),
+    pub opened: OpenedStreams,
+    /// How many rules that end the connection the peer broke in any case.
+    pub broken: usize,
 }
 
 impl ProtocolModel {
-    pub fn new(cfg: SessionConfig, initial_sut_pn_path0: Option<u64>) -> Self {
-        let mut sut_largest_pn = BTreeMap::new();
-        if let Some(pn) = initial_sut_pn_path0 {
-            sut_largest_pn.insert(PathId::ZERO, pn);
+    pub fn new(
+        cfg: SessionConfig,
+        initial_sut_pn_path0: Option<u64>,
+        peer_ids: impl IntoIterator<Item = (PathId, u64)>,
+    ) -> Self {
+        let mut ids = BTreeMap::<PathId, PeerIds>::new();
+        for (path, seq) in peer_ids {
+            let ids = ids.entry(path).or_default();
+            ids.active.insert(seq);
+            ids.seen.insert(seq);
         }
-        let aead_failures = if cfg.near_aead_limit {
+        let failed = if cfg.near_aead_limit {
             AES_GCM_INTEGRITY_LIMIT - 2
         } else {
             0
         };
         Self {
             cfg,
-            allowed_errors: BTreeSet::new(),
-            must_close_any: Vec::new(),
-            raw_bytes_delivered: false,
-            allow_crypto_error: false,
-            allow_peer_close: false,
-            draining_must_be_silent: false,
-            allow_idle_timeout: false,
-            allow_last_path_abandoned: false,
-            allow_app_close: false,
-            aead_failures,
-            m1_idle_path_drop_triggered: false,
-            sut_largest_pn,
-            sealed_close_packets: BTreeMap::new(),
-            abandoned_paths: BTreeSet::new(),
-            peer_challenges_sent: BTreeSet::new(),
-            // Helper peer advertises 65536 / 16384 in `harness::make_transport_params`.
-            peer_max_data: 65_536,
-            peer_init_stream_bidi: 16_384,
-            peer_init_stream_uni: 16_384,
-            sut_max_stream_data_seen: u64::from(cfg.initial_max_stream_data),
-            sut_streams: BTreeMap::new(),
-            observed_wire_closes: Vec::new(),
+            sent: SentPackets::new(cfg, initial_sut_pn_path0),
+            streams: PeerStreams::new(cfg.sut_role),
+            ids,
+            step: Step::default(),
+            closing: None,
+            tainted: false,
+            app_close: false,
+            path_abandoned: false,
+            abandoned: BTreeMap::new(),
+            unreadable: (failed, failed),
+            opened: OpenedStreams::default(),
+            broken: 0,
         }
     }
 
-    pub fn allow_error(&mut self, code: TransportErrorCode) {
-        debug_assert_ne!(
-            code,
-            TransportErrorCode::INTERNAL_ERROR,
-            "model must never allow INTERNAL_ERROR"
-        );
-        self.allowed_errors.insert(code);
+    /// Whether the peer sent octets that can have had any effect.
+    pub fn is_tainted(&self) -> bool {
+        self.tainted
     }
 
-    pub fn allow_errors(&mut self, codes: &[TransportErrorCode]) {
-        for &c in codes {
-            self.allow_error(c);
-        }
+    /// Whether the connection closes, or is closed.
+    pub fn is_closing(&self) -> bool {
+        self.closing.is_some()
     }
 
-    pub fn require_close(&mut self, reason: &'static str, codes: &[TransportErrorCode]) {
-        self.allow_errors(codes);
-        self.must_close_any.push((reason, codes.to_vec()));
+    /// Whether the connection ended so that the endpoint sends nothing: the peer
+    /// closed it (RFC 9000 §10.2.2), or no path is left.
+    pub fn is_draining(&self) -> bool {
+        matches!(
+            self.closing,
+            Some(
+                ObservedClose::PeerTransport { .. }
+                    | ObservedClose::PeerApplication(_)
+                    | ObservedClose::LastPathAbandoned
+            )
+        )
     }
 
-    pub fn note_raw_bytes_delivered(&mut self) {
-        self.raw_bytes_delivered = true;
-        self.allow_crypto_error = true;
-    }
-
-    pub fn note_crypto_frame_delivered(&mut self) {
-        self.allow_crypto_error = true;
-        self.allow_errors(&[
-            TransportErrorCode::PROTOCOL_VIOLATION,
-            TransportErrorCode::CRYPTO_BUFFER_EXCEEDED,
-            TransportErrorCode::FRAME_ENCODING_ERROR,
-        ]);
-    }
-
-    pub fn note_peer_close_sent(&mut self, delivered_now: bool) {
-        self.allow_peer_close = true;
-        if delivered_now
-            && self.must_close_any.is_empty()
-            && self.allowed_errors.is_empty()
-            && !self.raw_bytes_delivered
-            && !self.allow_app_close
-            && self.observed_wire_closes.is_empty()
-        {
-            self.draining_must_be_silent = true;
-        }
-    }
-
-    pub fn draining_must_be_silent(&self) -> bool {
-        self.draining_must_be_silent
-    }
-
-    pub fn note_peer_path_challenge(&mut self, token: [u8; 8]) {
-        self.peer_challenges_sent.insert(token);
-    }
-
-    pub fn note_aead_auth_failure(&mut self) {
-        self.aead_failures = self.aead_failures.saturating_add(1);
-        if self.aead_failures > AES_GCM_INTEGRITY_LIMIT {
-            self.require_close(
-                "AEAD decryption failures exceeded 2^52 integrity limit",
-                &[TransportErrorCode::AEAD_LIMIT_REACHED],
-            );
-        }
-    }
-
-    pub fn note_idle_advance(&mut self) {
-        self.allow_idle_timeout = true;
-    }
-
-    pub fn note_path_abandon_sent(&mut self, path_id: PathId) {
-        if self.cfg.multipath_negotiated() {
-            self.allow_last_path_abandoned = true;
-            // Only record after path is actually abandoned; SUT may still emit
-            // PATH_ABANDON on another path or in-flight packets on this path
-            // before processing our frame, so we mark strictly on SUT's own
-            // outbound PATH_ABANDON or after SUT processes ours.
-            let _ = path_id;
-        }
+    /// Whether the connection closes because no path is left.
+    pub fn lost_last_path(&self) -> bool {
+        matches!(self.closing, Some(ObservedClose::LastPathAbandoned))
     }
 
     pub fn note_local_app_close(&mut self) {
-        self.allow_app_close = true;
+        self.app_close = true;
     }
 
-    pub fn note_local_path_abandon(&mut self) {
-        if self.cfg.multipath_negotiated() {
-            self.allow_last_path_abandoned = true;
+    pub fn note_path_abandon(&mut self) {
+        self.path_abandoned |= self.cfg.multipath_negotiated();
+    }
+
+    /// The endpoint retired a connection ID of the peer.
+    pub fn note_retired(&mut self, path: PathId, seq: u64) {
+        let ids = self.ids.entry(path).or_default();
+        ids.active.remove(&seq);
+    }
+
+    /// The application read the stream to its end, at `offset`.
+    pub fn stream_ended(&self, id: u64, offset: u64) {
+        assert!(
+            self.tainted || self.streams.can_end_at(id, offset),
+            "R5 integrity violation: stream {id} ended at {offset}, where the peer did not end it"
+        );
+    }
+
+    /// A packet arrives.
+    pub fn arrives(&mut self, effects: &[Effect], fate: Fate) {
+        if fate != Fate::Processed {
+            self.unreadable.0 += u64::from(fate == Fate::Unreadable);
+            self.unreadable.1 += 1;
+            if self.unreadable.1 > AES_GCM_INTEGRITY_LIMIT {
+                self.step.may(&[Code::AEAD_LIMIT_REACHED]);
+            }
+            if self.unreadable.0 > AES_GCM_INTEGRITY_LIMIT {
+                let why = "more packets that do not open than the integrity limit";
+                self.step.unsure = false;
+                self.step.must(why, &[Code::AEAD_LIMIT_REACHED]);
+            }
+            if fate == Fate::Unreadable {
+                return;
+            }
+        }
+        self.step.unsure = self.tainted || fate != Fate::Processed;
+        for effect in effects {
+            self.judge(*effect);
         }
     }
 
-    pub fn note_peer_max_data(&mut self, limit: u64) {
-        self.peer_max_data = self.peer_max_data.max(limit);
+    /// Whether the path was abandoned, in any case or only maybe.
+    fn abandoned(&self, path: PathId) -> Option<bool> {
+        if self.sent.is_abandoned(path) {
+            return Some(true);
+        }
+        self.abandoned.get(&path).copied()
     }
 
-    pub fn note_peer_max_stream_data(&mut self, stream_id: u64, limit: u64) {
-        let default_limit = self.default_peer_stream_limit(stream_id);
-        let entry = self.sut_streams.entry(stream_id).or_insert(SutStreamTrack {
-            highest_end: 0,
-            max_stream_data: default_limit,
-        });
-        entry.max_stream_data = entry.max_stream_data.max(limit);
-    }
-
-    fn default_peer_stream_limit(&self, stream_id: u64) -> u64 {
-        let is_uni = (stream_id & 0x02) != 0;
-        if is_uni {
-            self.peer_init_stream_uni
-        } else {
-            self.peer_init_stream_bidi
+    fn judge(&mut self, effect: Effect) {
+        let on_abandoned = match effect {
+            Effect::BreaksOnPath(path, ..) | Effect::NewConnectionId { path, .. } => {
+                self.abandoned(path)
+            }
+            _ => None,
+        };
+        if on_abandoned == Some(true) {
+            // RFC 10069 §4: it is ignored.
+            return;
+        }
+        let on_abandoned = on_abandoned.is_some();
+        let step = &mut self.step;
+        match effect {
+            Effect::Breaks(why, codes) => step.must(why, codes),
+            Effect::BreaksOnPath(_, _, codes) if on_abandoned => step.may(codes),
+            Effect::BreaksOnPath(_, why, codes) => step.must(why, codes),
+            Effect::MayBreak(codes) => step.may(codes),
+            Effect::Retire(..) => step.may(&[Code::PROTOCOL_VIOLATION]),
+            Effect::Stream(id, frame) => {
+                let certain = !step.unsure;
+                self.streams
+                    .judge(id, frame, certain, self.opened, &self.sent, step);
+            }
+            Effect::NewConnectionId { path, seq, retire } => {
+                let ids = self.ids.entry(path).or_default();
+                let known = !ids.seen.insert(seq);
+                ids.unsure |= step.unsure || on_abandoned;
+                ids.prior_to = ids.prior_to.max(retire);
+                let prior_to = ids.prior_to;
+                if known {
+                    // RFC 9000 §19.15: the same number for another ID.
+                    step.may(&[Code::PROTOCOL_VIOLATION]);
+                } else {
+                    ids.active.insert(seq);
+                }
+                ids.active.retain(|seq| *seq >= prior_to);
+                let limit = self.cfg.active_cid_limit as usize;
+                if ids.active.len() > limit && !ids.unsure {
+                    // RFC 9000 §5.1.1.
+                    let why = "more connection IDs than the limit";
+                    step.must(why, &[Code::CONNECTION_ID_LIMIT_ERROR]);
+                } else {
+                    // The endpoint can also limit those that it retires.
+                    step.may(&[Code::CONNECTION_ID_LIMIT_ERROR]);
+                }
+            }
+            Effect::PathId(id) => {
+                if id > u64::from(self.sent.limits.max_path_id) {
+                    // RFC 10069 §4.
+                    let why = "a path ID above the limit";
+                    step.must(why, &[Code::PROTOCOL_VIOLATION]);
+                }
+            }
+            Effect::PathAbandon(path) => {
+                self.path_abandoned = true;
+                *self.abandoned.entry(path).or_default() |= !step.unsure;
+            }
+            Effect::Ack(path, number) => {
+                if !step.unsure {
+                    self.sent.note_acknowledged(path, number);
+                }
+            }
+            Effect::KeyUpdateMessage { first: true } if self.cfg.sut_role == Role::Server => {
+                // RFC 9001 §6: unexpected_message. A client got tickets before.
+                step.must("a TLS KeyUpdate message", &UNEXPECTED_MESSAGE);
+            }
+            Effect::KeyUpdateMessage { .. } => {
+                step.crypto = true;
+                step.may(&[
+                    Code::PROTOCOL_VIOLATION,
+                    Code::CRYPTO_BUFFER_EXCEEDED,
+                    Code::FRAME_ENCODING_ERROR,
+                ]);
+            }
+            Effect::Close => {
+                step.may_close = true;
+                step.must_close |= !step.unsure;
+            }
+            Effect::Raw { harmless } => {
+                step.raw = true;
+                if !harmless {
+                    self.tainted = true;
+                    self.sent.tainted = true;
+                }
+            }
         }
     }
 
-    pub fn has_pending_must_close(&self) -> bool {
-        !self.must_close_any.is_empty()
-    }
-
-    /// Verifies R5 invariants on a decrypted 1-RTT packet sent by the SUT and
-    /// extracts protocol effects needed by the hostile peer.
-    pub fn inspect_sut_packet(
-        &mut self,
-        path_id: PathId,
-        opened: &OpenedShortPacket,
-    ) -> SutPacketEffects {
-        // R5.0: Short header Fixed Bit MUST be 1 (RFC 9000 §17.3.1, RFC 9287 not negotiated).
-        assert!(
-            opened.fixed_bit,
-            "R5 violation: SUT sent 1-RTT packet with Fixed Bit = 0 on path {}",
-            path_id.get()
-        );
-
-        // R5.1: Short header reserved bits MUST be zero (RFC 9000 §17.3.1).
-        assert_eq!(
-            opened.reserved_bits,
-            0,
-            "R5 violation: SUT sent 1-RTT packet with non-zero reserved bits {:#b} on path {}",
-            opened.reserved_bits,
-            path_id.get()
-        );
-
-        // R5.2: Draining after a clean peer CONNECTION_CLOSE must emit zero packets (RFC 9000 §10.2.2).
-        assert!(
-            !self.draining_must_be_silent,
-            "R5 violation: SUT sent 1-RTT packet PN={} on path {} while Draining",
-            opened.packet_number,
-            path_id.get()
-        );
-
-        // R5.3: Once a path is confirmed abandoned by SUT, SUT MUST NOT send more packets on it.
-        assert!(
-            !self.abandoned_paths.contains(&path_id),
-            "R5 violation: SUT sent 1-RTT packet PN={} on already-abandoned path {}",
-            opened.packet_number,
-            path_id.get()
-        );
-
-        let mut effects = SutPacketEffects::default();
-        let mut saw_any_frame = false;
-
-        for item in Frames::new(&opened.payload[..], PhantomData::<Parts>) {
-            saw_any_frame = true;
-            let frame = item.unwrap_or_else(|e| {
-                panic!(
-                    "R5 violation: SUT emitted malformed 1-RTT frame on path {} PN={}: {e:?}",
-                    path_id.get(),
-                    opened.packet_number
-                )
-            });
-            match frame {
-                Sum4::V0(v1_frame) => self.inspect_v1_frame(path_id, v1_frame, &mut effects),
-                Sum4::V1(mp_frame) => self.inspect_mp_frame(mp_frame, &mut effects),
-                Sum4::V2(dg_frame) => {
-                    effects.saw_ack_eliciting = true;
-                    // R5.4: Must NOT send DATAGRAM when peer did not advertise > 0.
-                    let peer_limit = self.cfg.peer_datagram_limit.unwrap_or(0);
-                    assert!(
-                        peer_limit > 0,
-                        "R5 violation: SUT sent DATAGRAM frame to peer that did not advertise max_datagram_frame_size"
-                    );
-                    let encoded_len = dg_frame.encoded_len();
-                    assert!(
-                        encoded_len <= usize::from(peer_limit),
-                        "R5 violation: SUT sent DATAGRAM of {encoded_len} bytes exceeding peer limit {peer_limit}"
-                    );
-                }
-                Sum4::V3(_rsa_frame) => {
-                    effects.saw_ack_eliciting = true;
-                    // R5.5: Must NOT send RESET_STREAM_AT when peer did not advertise it.
-                    assert!(
-                        self.cfg.peer_reset_stream_at,
-                        "R5 violation: SUT sent RESET_STREAM_AT to peer that did not advertise reset_stream_at"
-                    );
-                }
-                Sum4::Next(never) => match never {},
-            }
+    /// The endpoint did what it does about the step: the connection closes for
+    /// `seen`, if it does. `idle` is whether nothing arrived for long enough.
+    pub fn end_step(&mut self, seen: Option<ObservedClose>, idle: bool) {
+        let step = core::mem::take(&mut self.step);
+        if self.closing.is_none() {
+            self.broken += step.must.len();
         }
-
-        // R5.6: Packet numbers on a path MUST strictly increase (RFC 9000 §12.3),
-        // except verbatim resends of a link path's sealed Closing packet (§10.2.1).
-        let is_sealed_close_resend = effects.saw_close.is_some()
-            && self
-                .sealed_close_packets
-                .get(&(path_id, opened.packet_number))
-                .is_some_and(|payload| *payload == opened.payload);
-        if !is_sealed_close_resend {
-            if self.sealed_close_packets.keys().any(|&(p, _)| p == path_id) {
-                assert!(
-                    effects.saw_close.is_some(),
-                    "R5 violation: SUT sent non-close packet PN={} after sealed close on path {}",
-                    opened.packet_number,
-                    path_id.get()
-                );
-            }
-            if let Some(&prev) = self.sut_largest_pn.get(&path_id) {
-                assert!(
-                    opened.packet_number > prev,
-                    "R5 violation: SUT sent non-increasing PN {} after {} on path {}",
-                    opened.packet_number,
-                    prev,
-                    path_id.get()
-                );
-            }
-            self.sut_largest_pn.insert(path_id, opened.packet_number);
-            if effects.saw_close.is_some() {
-                self.sealed_close_packets
-                    .insert((path_id, opened.packet_number), opened.payload.clone());
-            }
-        }
-
-        // R5.6: A 1-RTT packet MUST contain at least one frame (RFC 9000 §12.4).
-        assert!(
-            saw_any_frame,
-            "R5 violation: SUT emitted empty 1-RTT packet PN={} on path {}",
-            opened.packet_number,
-            path_id.get()
-        );
-
-        // R5.7: Check connection-level total sent stream data <= peer_max_data.
-        let total_sent: u64 = self.sut_streams.values().map(|s| s.highest_end).sum();
-        assert!(
-            total_sent <= self.peer_max_data,
-            "R5 violation: SUT total stream data {total_sent} exceeds peer MAX_DATA {}",
-            self.peer_max_data
-        );
-
-        effects
-    }
-
-    fn inspect_v1_frame(
-        &mut self,
-        path_id: PathId,
-        frame: FrameRun<&[u8]>,
-        effects: &mut SutPacketEffects,
-    ) {
-        match frame {
-            FrameRun::Padding(_) => {}
-            FrameRun::Ping(_) => effects.saw_ack_eliciting = true,
-            FrameRun::Ack(ack) => {
-                // In multipath mode, 1-RTT MUST use PATH_ACK instead of ACK (RFC 10069 §4.1).
-                assert!(
-                    !self.cfg.multipath_negotiated(),
-                    "R5 violation: SUT emitted v1 ACK in 1-RTT while multipath is negotiated"
-                );
-                effects
-                    .acked_peer_pns
-                    .push((path_id, ack.largest_acknowledged().get().get()));
-                for r in ack.packet_ranges() {
-                    effects
-                        .acked_peer_ranges
-                        .push((path_id, r.start().get(), r.end().get()));
-                }
-            }
-            FrameRun::Stream(s) => {
-                effects.saw_ack_eliciting = true;
-                let sid = s.stream_id().get().get().get();
-                let off = s.data_offset().get();
-                let end = off.saturating_add(s.data().len() as u64);
-                effects.sut_stream_ids.push(sid);
-                let default_lim = self.default_peer_stream_limit(sid);
-                let track = self.sut_streams.entry(sid).or_insert(SutStreamTrack {
-                    highest_end: 0,
-                    max_stream_data: default_lim,
-                });
-                if end > track.highest_end {
-                    track.highest_end = end;
-                }
-                assert!(
-                    track.highest_end <= track.max_stream_data,
-                    "R5 violation: SUT sent STREAM {sid} up to {end} exceeding peer limit {}",
-                    track.max_stream_data
-                );
-            }
-            FrameRun::ResetStream(r) => {
-                effects.saw_ack_eliciting = true;
-                let sid = r.stream_id().get().get().get();
-                let final_size = r.final_size().get().get();
-                let default_lim = self.default_peer_stream_limit(sid);
-                let track = self.sut_streams.entry(sid).or_insert(SutStreamTrack {
-                    highest_end: 0,
-                    max_stream_data: default_lim,
-                });
-                if final_size > track.highest_end {
-                    track.highest_end = final_size;
-                }
-                assert!(
-                    track.highest_end <= track.max_stream_data,
-                    "R5 violation: SUT RESET_STREAM {sid} final_size {final_size} exceeds peer limit {}",
-                    track.max_stream_data
-                );
-            }
-            FrameRun::NewConnectionId(nci) => {
-                effects.saw_ack_eliciting = true;
-                assert!(
-                    !self.cfg.multipath_negotiated(),
-                    "R5 violation: SUT emitted v1 NEW_CONNECTION_ID while multipath is negotiated"
-                );
-                effects.new_cids.push((
-                    PathId::ZERO,
-                    nci.sequence_number().get().get(),
-                    nci.retire_prior_to().get().get(),
-                    nci.connection_id().get(),
-                ));
-            }
-            FrameRun::RetireConnectionId(rci) => {
-                effects.saw_ack_eliciting = true;
-                assert!(
-                    !self.cfg.multipath_negotiated(),
-                    "R5 violation: SUT emitted v1 RETIRE_CONNECTION_ID while multipath is negotiated"
-                );
-                effects
-                    .retired_cids
-                    .push((PathId::ZERO, rci.sequence_number().get().get()));
-            }
-            FrameRun::PathChallenge(pc) => {
-                effects.saw_ack_eliciting = true;
-                effects.path_challenges.push(pc.data());
-            }
-            FrameRun::ConnectionClose(cc) => {
-                let wc = match cc.error_code() {
-                    CloseErrorCode::Transport { code, .. } => WireClose::Transport(code.get()),
-                    CloseErrorCode::Application { code } => {
-                        WireClose::Application(code.get().get().get())
-                    }
-                };
-                self.observed_wire_closes.push(wc.clone());
-                effects.saw_close = Some(wc);
-            }
-            FrameRun::HandshakeDone(_) => {
-                effects.saw_ack_eliciting = true;
+        if let Some(closing) = &self.closing {
+            if let Some(seen) = &seen {
                 assert_eq!(
-                    self.cfg.sut_role,
-                    Role::Server,
-                    "R5 violation: client SUT emitted HANDSHAKE_DONE"
-                );
-            }
-            FrameRun::NewToken(_) => {
-                effects.saw_ack_eliciting = true;
-                assert_eq!(
-                    self.cfg.sut_role,
-                    Role::Server,
-                    "R5 violation: client SUT emitted NEW_TOKEN"
-                );
-            }
-            FrameRun::PathResponse(pr) => {
-                effects.saw_ack_eliciting = true;
-                effects.path_response_count += 1;
-                if !self.raw_bytes_delivered {
-                    let tok = pr.data();
-                    assert!(
-                        self.peer_challenges_sent.contains(&tok),
-                        "R5 violation: SUT emitted PATH_RESPONSE with unissued token {tok:02x?}"
-                    );
-                }
-            }
-            FrameRun::MaxStreamData(msd) => {
-                effects.saw_ack_eliciting = true;
-                self.sut_max_stream_data_seen = self
-                    .sut_max_stream_data_seen
-                    .max(msd.maximum_stream_data().get().get());
-            }
-            FrameRun::StopSending(_)
-            | FrameRun::Crypto(_)
-            | FrameRun::MaxData(_)
-            | FrameRun::MaxStreams(_)
-            | FrameRun::DataBlocked(_)
-            | FrameRun::StreamDataBlocked(_)
-            | FrameRun::StreamsBlocked(_) => {
-                effects.saw_ack_eliciting = true;
-            }
-        }
-    }
-
-    fn inspect_mp_frame(&mut self, frame: MpFrame, effects: &mut SutPacketEffects) {
-        assert!(
-            self.cfg.multipath_negotiated(),
-            "R5 violation: SUT emitted multipath frame {frame:?} when multipath is NOT negotiated"
-        );
-        match frame {
-            MpFrame::PathAck(pa) => {
-                let pid = pa.path_id().get();
-                effects
-                    .acked_peer_pns
-                    .push((pid, pa.ack().largest_acknowledged().get().get()));
-                for r in pa.ack().packet_ranges() {
-                    effects
-                        .acked_peer_ranges
-                        .push((pid, r.start().get(), r.end().get()));
-                }
-            }
-            MpFrame::PathAbandon(ab) => {
-                effects.saw_ack_eliciting = true;
-                let pid = ab.path_id().get();
-                self.abandoned_paths.insert(pid);
-                effects.abandoned_paths.push(pid);
-            }
-            MpFrame::PathNewConnectionId(nci) => {
-                effects.saw_ack_eliciting = true;
-                effects.new_cids.push((
-                    nci.path_id().get(),
-                    nci.sequence_number().get().get(),
-                    nci.retire_prior_to().get().get(),
-                    nci.connection_id().get(),
-                ));
-            }
-            MpFrame::PathRetireConnectionId(rci) => {
-                effects.saw_ack_eliciting = true;
-                effects
-                    .retired_cids
-                    .push((rci.path_id().get(), rci.sequence_number().get().get()));
-            }
-            MpFrame::PathStatusBackup(_)
-            | MpFrame::PathStatusAvailable(_)
-            | MpFrame::MaxPathId(_)
-            | MpFrame::PathsBlocked(_)
-            | MpFrame::PathCidsBlocked(_) => {
-                effects.saw_ack_eliciting = true;
-            }
-        }
-    }
-
-    /// Validates R4 close semantics once the SUT closes (or fails to close on a
-    /// `must_close` violation).
-    pub fn verify_close(&self, closed: Option<&ObservedClose>) {
-        let Some(reason) = closed else {
-            if let Some((why, codes)) = self.must_close_any.first() {
-                panic!(
-                    "R4 violation: SUT stayed open after mandatory-close violation '{why}' (expected one of {codes:?})"
+                    closing, seen,
+                    "R4 violation: the reason of the close changed"
                 );
             }
             return;
+        }
+        let Some(seen) = seen else {
+            assert!(
+                step.must.is_empty(),
+                "R4 violation: SUT stayed open after {:?}",
+                step.must
+            );
+            assert!(
+                !step.must_close,
+                "R4 violation: SUT stayed open after CONNECTION_CLOSE"
+            );
+            return;
         };
+        self.check_reason(&seen, &step, idle);
+        self.closing = Some(seen);
+    }
 
-        match reason {
+    fn check_reason(&self, seen: &ObservedClose, step: &Step, idle: bool) {
+        // A step has one packet, so only the rule that it breaks can end the
+        // connection.
+        if let Some((why, codes)) = step.must.first() {
+            let expected = step.must.iter().any(|(_, codes)| {
+                matches!(seen, ObservedClose::Transport { code, .. } if codes.contains(code))
+            });
+            assert!(
+                expected,
+                "R4 violation: SUT closed with {seen:?} after {why} (expected one of {codes:?})"
+            );
+        }
+        match seen {
             ObservedClose::Transport { code, detail, .. } => {
-                // INTERNAL_ERROR is unconditionally forbidden, even after raw bytes.
                 assert_ne!(
                     *code,
-                    TransportErrorCode::INTERNAL_ERROR,
+                    Code::INTERNAL_ERROR,
                     "R4 violation: SUT closed with INTERNAL_ERROR ({detail})"
                 );
-                let ok_crypto = self.allow_crypto_error && code.crypto_alert().is_some();
-                let ok_raw = self.raw_bytes_delivered && is_peer_inducible_transport_error(*code);
-                let ok_expected = self.allowed_errors.contains(code);
+                let crypto = step.crypto && code.crypto_alert().is_some();
+                let raw = (step.raw || self.tainted) && is_peer_inducible_transport_error(*code);
                 assert!(
-                    ok_expected || ok_crypto || ok_raw,
-                    "R4 violation: unexpected SUT transport close {code} ({detail}); allowed={:?}, allow_crypto={}, raw={}",
-                    self.allowed_errors,
-                    self.allow_crypto_error,
-                    self.raw_bytes_delivered
-                );
-                // Wire CONNECTION_CLOSE consistency check.
-                for wc in &self.observed_wire_closes {
-                    match wc {
-                        WireClose::Transport(wcode) => {
-                            assert_eq!(
-                                wcode, code,
-                                "R4 violation: wire CONNECTION_CLOSE code {wcode} != reported {code}"
-                            );
-                        }
-                        WireClose::Application(acode) => {
-                            panic!(
-                                "R4 violation: SUT sent application close {acode} but reported transport close {code}"
-                            );
-                        }
-                    }
-                }
-            }
-            ObservedClose::Application(code) => {
-                assert!(
-                    self.allow_app_close,
-                    "R4 violation: SUT reported local application close({code}) without app close"
-                );
-                for wc in &self.observed_wire_closes {
-                    match wc {
-                        WireClose::Application(wcode) => {
-                            assert_eq!(
-                                wcode, code,
-                                "R4 violation: wire app close {wcode} != reported {code}"
-                            );
-                        }
-                        WireClose::Transport(tcode) => {
-                            panic!(
-                                "R4 violation: SUT sent transport close {tcode} for app close {code}"
-                            );
-                        }
-                    }
-                }
-            }
-            ObservedClose::PeerTransport { .. } | ObservedClose::PeerApplication(_) => {
-                assert!(
-                    self.allow_peer_close || self.raw_bytes_delivered,
-                    "R4 violation: SUT reported peer close ({reason:?}) when peer never sent CONNECTION_CLOSE"
+                    step.may.contains(code) || crypto || raw,
+                    "R4 violation: unexpected SUT transport close {code} ({detail}); {step:?}"
                 );
             }
-            ObservedClose::IdleTimeout => {
-                if let Some((why, codes)) = self.must_close_any.first() {
-                    assert!(
-                        self.allow_idle_timeout,
-                        "R4 violation: SUT hit IdleTimeout instead of mandatory-close violation '{why}' (expected one of {codes:?})"
-                    );
-                }
-                assert!(
-                    self.allow_idle_timeout,
-                    "R4 violation: SUT hit idle timeout without time advancing past idle threshold"
-                );
-                assert!(
-                    self.observed_wire_closes.is_empty(),
-                    "R5 violation: SUT emitted CONNECTION_CLOSE on IdleTimeout (RFC 9000 §10.1)"
-                );
-            }
-            ObservedClose::LastPathAbandoned => {
-                assert!(
-                    self.allow_last_path_abandoned || self.raw_bytes_delivered,
-                    "R4 violation: SUT closed with LastPathAbandoned without PATH_ABANDON"
-                );
-            }
+            ObservedClose::Application(code) => assert!(
+                self.app_close,
+                "R4 violation: SUT reported local application close({code}) without app close"
+            ),
+            ObservedClose::PeerTransport { .. } | ObservedClose::PeerApplication(_) => assert!(
+                step.may_close || step.raw || self.tainted,
+                "R4 violation: SUT reported {seen:?} when the peer did not close"
+            ),
+            ObservedClose::IdleTimeout => assert!(
+                idle,
+                "R4 violation: SUT hit idle timeout without time advancing past idle threshold"
+            ),
+            ObservedClose::LastPathAbandoned => assert!(
+                self.path_abandoned || self.tainted,
+                "R4 violation: SUT closed with LastPathAbandoned without PATH_ABANDON"
+            ),
             ObservedClose::StatelessReset => {
-                assert!(
-                    self.raw_bytes_delivered,
-                    "R4 violation: unexpected StatelessReset"
-                );
+                assert!(self.tainted, "R4 violation: unexpected StatelessReset");
             }
-            ObservedClose::LinkEnded => {
-                panic!("R4 violation: unexpected LinkEnded");
-            }
-            ObservedClose::Aborted(msg) => {
-                panic!("R4 violation: SUT aborted unexpectedly: {msg}");
-            }
+            ObservedClose::LinkEnded => panic!("R4 violation: unexpected LinkEnded"),
+            ObservedClose::Aborted(why) => panic!("R4 violation: SUT aborted unexpectedly: {why}"),
+        }
+    }
+
+    /// The driver ended, for `seen`: the frames that the endpoint sent say the
+    /// same.
+    pub fn verify_close(&mut self, seen: &ObservedClose) {
+        // Time passed until the driver ended.
+        self.end_step(Some(seen.clone()), true);
+        for sent in &self.sent.observed_wire_closes {
+            let same = match (seen, sent) {
+                (ObservedClose::Transport { code, .. }, WireClose::Transport(sent)) => code == sent,
+                (ObservedClose::Application(code), WireClose::Application(sent)) => code == sent,
+                _ => false,
+            };
+            assert!(
+                same,
+                "R4 violation: SUT sent {sent:?} and reported {seen:?}"
+            );
         }
     }
 }
 
 /// RFC transport error codes that arbitrary raw peer frame bytes can legitimately
 /// trigger (strictly excludes `INTERNAL_ERROR`).
-fn is_peer_inducible_transport_error(code: TransportErrorCode) -> bool {
+fn is_peer_inducible_transport_error(code: Code) -> bool {
     matches!(
         code,
-        TransportErrorCode::FLOW_CONTROL_ERROR
-            | TransportErrorCode::STREAM_LIMIT_ERROR
-            | TransportErrorCode::STREAM_STATE_ERROR
-            | TransportErrorCode::FINAL_SIZE_ERROR
-            | TransportErrorCode::FRAME_ENCODING_ERROR
-            | TransportErrorCode::CONNECTION_ID_LIMIT_ERROR
-            | TransportErrorCode::PROTOCOL_VIOLATION
-            | TransportErrorCode::CRYPTO_BUFFER_EXCEEDED
-            | TransportErrorCode::KEY_UPDATE_ERROR
-            | TransportErrorCode::AEAD_LIMIT_REACHED
+        Code::FLOW_CONTROL_ERROR
+            | Code::STREAM_LIMIT_ERROR
+            | Code::STREAM_STATE_ERROR
+            | Code::FINAL_SIZE_ERROR
+            | Code::FRAME_ENCODING_ERROR
+            | Code::CONNECTION_ID_LIMIT_ERROR
+            | Code::PROTOCOL_VIOLATION
+            | Code::CRYPTO_BUFFER_EXCEEDED
+            | Code::KEY_UPDATE_ERROR
+            | Code::AEAD_LIMIT_REACHED
     ) || code.crypto_alert().is_some()
 }

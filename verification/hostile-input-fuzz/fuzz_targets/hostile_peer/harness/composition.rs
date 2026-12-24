@@ -71,7 +71,10 @@ use sakuya_wire_v1::{
     },
 };
 
-use super::super::crypto::{FixedCrypto, FuzzClientConfig, FuzzServerConfig};
+use super::super::{
+    crypto::{FixedCrypto, FuzzClientConfig, FuzzServerConfig},
+    memory,
+};
 
 use super::env::*;
 
@@ -299,6 +302,27 @@ impl SutDriver {
         }
     }
 
+    /// Why the connection closes, from the start of the closing or draining
+    /// period.
+    pub fn closing(&self) -> Option<ObservedClose> {
+        let mut cx = Context::from_waker(Waker::noop());
+        // What describes the reason does not belong to the endpoint.
+        let reason = match self {
+            Self::Server { handle, .. } => {
+                memory::running(|| Pin::new(&mut handle.closed()).poll(&mut cx))
+                    .map(|reason| classify_close_with_local(&reason))
+            }
+            Self::Client { handle, .. } => {
+                memory::running(|| Pin::new(&mut handle.closed()).poll(&mut cx))
+                    .map(|reason| classify_close_with_local(&reason))
+            }
+        };
+        match reason {
+            Poll::Ready(reason) => Some(reason),
+            Poll::Pending => None,
+        }
+    }
+
     pub fn is_confirmed(&self) -> bool {
         match self {
             Self::Server { conn, .. } => {
@@ -403,11 +427,14 @@ fn make_transport_params(
     p.known
 }
 
+/// The highest path ID that each endpoint allows at first.
+pub const INITIAL_MAX_PATH_ID: u32 = 1;
+
 pub(super) fn make_multipath_args(enabled: bool) -> MultipathConnectionArgs {
     let budget = enabled.then(|| {
         PathBudget::new(
             NonZeroU64::new(3).expect("3 paths"),
-            Some(InitialMaxPathId::new(PathId::new(1))),
+            Some(InitialMaxPathId::new(PathId::new(INITIAL_MAX_PATH_ID))),
         )
         .expect("valid budget")
     });

@@ -1,6 +1,7 @@
 //! Fuzz-driven local application tasks with genuine per-task `Waker` discipline.
 
 mod tasks;
+mod woken;
 
 use bytes::Bytes;
 use core::task::{Context, Poll};
@@ -18,8 +19,10 @@ use sakuya_wire_multipath::path_id::PathId;
 use super::{
     harness::{ClientConnHandle, FuzzLink, ServerConnHandle, SutDriver, WakeFlag},
     memory,
+    model::OpenedStreams,
 };
 use tasks::*;
+use woken::WokenTask;
 
 /// Role-erased local application driver attached to a live SUT session.
 pub struct SutApplication(SutAppInner);
@@ -46,9 +49,25 @@ enum SutAppInner {
             ClientDgReader,
             ClientDgTicket,
         >,
-        open_path_waits: Vec<WokenTask<Option<PathHandle<ClientConnHandle>>>>,
+        /// With the index of the link.
+        open_path_waits: Vec<(usize, WokenTask<Option<PathHandle<ClientConnHandle>>>)>,
+        opened_paths: Vec<(PathId, usize)>,
         path_handles: Vec<PathHandle<ClientConnHandle>>,
     },
+}
+
+fn keep_path(
+    handle: PathHandle<ClientConnHandle>,
+    link_idx: usize,
+    handles: &mut Vec<PathHandle<ClientConnHandle>>,
+    opened: &mut Vec<(PathId, usize)>,
+) {
+    memory::paused(|| {
+        opened.push((handle.id(), link_idx));
+        if handles.len() < 8 {
+            handles.push(handle);
+        }
+    });
 }
 
 fn take_established_now<H: TakeEstablishedLayers>(handle: &H) -> H::Layer {
@@ -75,6 +94,7 @@ impl SutApplication {
                     accept_bi: None,
                     accept_uni: None,
                     pending_open_bi: Vec::new(),
+                    opened: OpenedStreams::default(),
                     pending_open_uni: Vec::new(),
                     writers: Vec::new(),
                     readers: Vec::new(),
@@ -85,8 +105,7 @@ impl SutApplication {
                     path_waits: Vec::new(),
                     expected_dgs: Vec::new(),
                     verify_payload: true,
-                    total_bytes_read: 0,
-                    total_dgs_read: 0,
+                    ended: Vec::new(),
                 };
                 app.arm_acceptors();
                 Self(SutAppInner::Server { conn, app })
@@ -101,6 +120,7 @@ impl SutApplication {
                     accept_bi: None,
                     accept_uni: None,
                     pending_open_bi: Vec::new(),
+                    opened: OpenedStreams::default(),
                     pending_open_uni: Vec::new(),
                     writers: Vec::new(),
                     readers: Vec::new(),
@@ -111,14 +131,14 @@ impl SutApplication {
                     path_waits: Vec::new(),
                     expected_dgs: Vec::new(),
                     verify_payload: true,
-                    total_bytes_read: 0,
-                    total_dgs_read: 0,
+                    ended: Vec::new(),
                 };
                 app.arm_acceptors();
                 Self(SutAppInner::Client {
                     conn,
                     app,
                     open_path_waits: Vec::new(),
+                    opened_paths: Vec::new(),
                     path_handles: Vec::new(),
                 })
             }
@@ -146,6 +166,32 @@ impl SutApplication {
         }
     }
 
+    /// The streams that were read to their end since the last call, and where
+    /// it was.
+    pub fn take_ended(&mut self) -> Vec<(u64, u64)> {
+        match &mut self.0 {
+            SutAppInner::Server { app, .. } => core::mem::take(&mut app.ended),
+            SutAppInner::Client { app, .. } => core::mem::take(&mut app.ended),
+        }
+    }
+
+    /// The most streams that the application can have opened.
+    pub fn opened_streams(&self) -> OpenedStreams {
+        match &self.0 {
+            SutAppInner::Server { app, .. } => app.opened,
+            SutAppInner::Client { app, .. } => app.opened,
+        }
+    }
+
+    /// The paths that the application opened since the last call, and their
+    /// links.
+    pub fn take_opened_paths(&mut self) -> Vec<(PathId, usize)> {
+        match &mut self.0 {
+            SutAppInner::Server { .. } => Vec::new(),
+            SutAppInner::Client { opened_paths, .. } => core::mem::take(opened_paths),
+        }
+    }
+
     /// Polls ONLY application tasks whose `WakeFlag` was genuinely set by the SUT.
     pub fn poll_woken(&mut self) {
         match &mut self.0 {
@@ -153,18 +199,17 @@ impl SutApplication {
             SutAppInner::Client {
                 app,
                 open_path_waits,
+                opened_paths,
                 path_handles,
                 ..
             } => {
                 app.poll_woken();
                 let mut i = 0;
                 while i < open_path_waits.len() {
-                    if let Some(res) = open_path_waits[i].poll_if_woken() {
-                        open_path_waits.swap_remove(i);
-                        if let Some(ph) = res
-                            && path_handles.len() < 8
-                        {
-                            memory::paused(|| path_handles.push(ph));
+                    if let Some(res) = open_path_waits[i].1.poll_if_woken() {
+                        let (link_idx, _) = open_path_waits.swap_remove(i);
+                        if let Some(ph) = res {
+                            keep_path(ph, link_idx, path_handles, opened_paths);
                         }
                     } else {
                         i += 1;
@@ -269,43 +314,29 @@ impl SutApplication {
         }
     }
 
-    pub fn try_open_path(&mut self, link: FuzzLink, wait_async: bool) -> Option<PathId> {
+    pub fn try_open_path(&mut self, link: FuzzLink, link_idx: usize, wait_async: bool) {
         let SutAppInner::Client {
             conn,
             open_path_waits,
+            opened_paths,
             path_handles,
             ..
         } = &mut self.0
         else {
-            return None;
+            return;
         };
         if wait_async {
             if open_path_waits.len() < MAX_PATH_WAITS {
                 let h = conn.clone();
                 let mut task = WokenTask::new(async move { h.open_path(link).await.ok() });
                 match task.poll_if_woken() {
-                    Some(Some(ph)) => {
-                        let id = ph.id();
-                        if path_handles.len() < 8 {
-                            memory::paused(|| path_handles.push(ph));
-                        }
-                        return Some(id);
-                    }
+                    Some(Some(ph)) => keep_path(ph, link_idx, path_handles, opened_paths),
                     Some(None) => {}
-                    None => memory::paused(|| open_path_waits.push(task)),
+                    None => memory::paused(|| open_path_waits.push((link_idx, task))),
                 }
             }
-            return None;
-        }
-        let res = memory::running(|| conn.try_open_path(link));
-        if let Ok(ph) = res {
-            let id = ph.id();
-            if path_handles.len() < 8 {
-                memory::paused(|| path_handles.push(ph));
-            }
-            Some(id)
-        } else {
-            None
+        } else if let Ok(ph) = memory::running(|| conn.try_open_path(link)) {
+            keep_path(ph, link_idx, path_handles, opened_paths);
         }
     }
 
@@ -396,9 +427,10 @@ impl SutApplication {
                 app,
                 open_path_waits,
                 path_handles,
+                ..
             } => {
                 app.verify_all_tasks_finish_and_drop();
-                for t in open_path_waits {
+                for (_, t) in open_path_waits {
                     let _ = t.assert_finishes_on_close("open_path");
                 }
                 drop(path_handles);

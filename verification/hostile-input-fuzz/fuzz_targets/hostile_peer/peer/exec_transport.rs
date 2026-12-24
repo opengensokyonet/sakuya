@@ -1,6 +1,5 @@
 //! CID, path validation/migration, ACK, and key-update handlers.
 
-use core::time::Duration;
 use sakuya_wire_multipath::path_id::PathId;
 use sakuya_wire_v1::{
     connection_id::ConnectionId, header::KeyPhase, role::Role, transport_error::TransportErrorCode,
@@ -10,11 +9,26 @@ use super::super::{
     application::SutApplication,
     frames::FrameBuf,
     harness::{CID_LEN, EstablishedSession},
-    model::{ALLOW_BASELINE_M1_IDLE_PATH_KEY_UPDATE_DROP, ProtocolModel},
+    model::{Effect, ProtocolModel},
 };
 use super::{Action, HostilePeer, PathWireState};
 
 impl HostilePeer {
+    /// The packet that is made has a multipath frame without multipath.
+    pub(super) fn not_negotiated(&mut self) {
+        self.breaks(
+            "a multipath frame without multipath",
+            &[
+                TransportErrorCode::FRAME_ENCODING_ERROR,
+                TransportErrorCode::PROTOCOL_VIOLATION,
+            ],
+        );
+    }
+
+    fn is_open(&self, path: &PathWireState) -> bool {
+        !path.abandoned && (self.cfg.sut_role == Role::Server || path.sut_opened)
+    }
+
     pub(super) fn execute_transport_action(
         &mut self,
         action: &Action,
@@ -28,7 +42,6 @@ impl HostilePeer {
                 use_mp,
                 target_path,
                 variant,
-                tag,
             } => {
                 let pid = self.select_path_id(*path_idx);
                 let tpid = if *use_mp {
@@ -40,7 +53,6 @@ impl HostilePeer {
                     .paths
                     .get(&tpid)
                     .map_or(u64::from(tpid == PathId::ZERO), |p| p.peer_next_cid_seq);
-                let _ = tag;
                 let (seq, retire, cid_bytes, token) = match variant % 6 {
                     0 => {
                         // Valid new CID retiring prior
@@ -99,41 +111,26 @@ impl HostilePeer {
                         });
                         tp.peer_issued_cids.insert(seq, (cid, token));
                         tp.peer_next_cid_seq = seq + 1;
-                        tp.peer_retire_prior_to = tp.peer_retire_prior_to.max(retire);
                     } else if let Some(tp) = self.paths.get_mut(&tpid) {
                         tp.peer_issued_cids.insert(seq, (cid, token));
                         tp.peer_next_cid_seq = seq + 1;
-                        tp.peer_retire_prior_to = tp.peer_retire_prior_to.max(retire);
                     }
                 }
 
-                // RFC error expectations (RFC 10069 §4.4: plain NEW_CONNECTION_ID
-                // with multipath negotiated is valid and applies to path zero).
+                // RFC 10069 §4.4: with multipath NEW_CONNECTION_ID is about path 0.
                 if *use_mp && !self.cfg.multipath_negotiated() {
-                    self.require_or_allow_close(
-                        model,
-                        pid,
-                        "PATH_NEW_CONNECTION_ID without multipath",
-                        &[
-                            TransportErrorCode::FRAME_ENCODING_ERROR,
-                            TransportErrorCode::PROTOCOL_VIOLATION,
-                        ],
-                    );
+                    self.not_negotiated();
                 } else if cid_bytes.is_empty() || retire > seq {
-                    self.require_or_allow_close(
-                        model,
-                        pid,
+                    self.breaks(
                         "malformed NEW_CONNECTION_ID (empty CID or retire > seq)",
                         &[TransportErrorCode::FRAME_ENCODING_ERROR],
                     );
                 } else {
-                    model.allow_errors(&[
-                        TransportErrorCode::PROTOCOL_VIOLATION,
-                        TransportErrorCode::CONNECTION_ID_LIMIT_ERROR,
-                        TransportErrorCode::FRAME_ENCODING_ERROR,
-                    ]);
+                    let path = tpid;
+                    self.effects.push(Effect::PathId(u64::from(path.get())));
+                    self.effects
+                        .push(Effect::NewConnectionId { path, seq, retire });
                 }
-
                 self.send_packet_and_step(
                     session,
                     app,
@@ -188,33 +185,25 @@ impl HostilePeer {
                 } else {
                     fb.retire_connection_id(seq);
                 }
-                // RFC 10069 §4.4: plain RETIRE_CONNECTION_ID with multipath applies to path 0.
+                // RFC 10069 §4.5: with multipath RETIRE_CONNECTION_ID is about path 0.
                 if *use_mp && !self.cfg.multipath_negotiated() {
-                    self.require_or_allow_close(
-                        model,
-                        pid,
-                        "PATH_RETIRE_CONNECTION_ID without multipath",
-                        &[
-                            TransportErrorCode::FRAME_ENCODING_ERROR,
-                            TransportErrorCode::PROTOCOL_VIOLATION,
-                        ],
-                    );
+                    self.not_negotiated();
                 } else if self.cfg.sut_zero_len_cid {
-                    self.require_or_allow_close(
-                        model,
-                        pid,
-                        "RETIRE_CONNECTION_ID sent when SUT uses zero-length local CID",
-                        &[TransportErrorCode::PROTOCOL_VIOLATION],
-                    );
-                } else if seq == 999 && self.paths.get(&tpid).is_some_and(|p| !p.abandoned) {
-                    self.require_or_allow_close(
-                        model,
-                        pid,
-                        "RETIRE_CONNECTION_ID references never-issued sequence",
+                    self.breaks(
+                        "RETIRE_CONNECTION_ID for an endpoint with zero-length IDs",
                         &[TransportErrorCode::PROTOCOL_VIOLATION],
                     );
                 } else {
-                    model.allow_error(TransportErrorCode::PROTOCOL_VIOLATION);
+                    self.effects.push(Effect::PathId(u64::from(tpid.get())));
+                    if seq == 999 {
+                        self.effects.push(Effect::BreaksOnPath(
+                            tpid,
+                            "RETIRE_CONNECTION_ID for an ID that was not issued",
+                            &[TransportErrorCode::PROTOCOL_VIOLATION],
+                        ));
+                    } else {
+                        self.effects.push(Effect::Retire(tpid, seq));
+                    }
                 }
                 self.send_packet_and_step(
                     session,
@@ -242,12 +231,12 @@ impl HostilePeer {
                     // the per-link `KEPT_CHALLENGES = 8` queue bound.
                     for i in 0u8..12 {
                         let tok = [*token, i, 0x11, 0x22, 0x33, 0x44, 0x55, i ^ *token];
-                        model.note_peer_path_challenge(tok);
+                        model.sent.note_peer_path_challenge(tok);
                         fb.path_challenge(tok);
                     }
                 } else {
                     let tok = [*token; 8];
-                    model.note_peer_path_challenge(tok);
+                    model.sent.note_peer_path_challenge(tok);
                     fb.path_challenge(tok);
                 }
                 self.send_packet_and_step(
@@ -271,7 +260,9 @@ impl HostilePeer {
             } => {
                 let pid = self.select_path_id(*path_idx);
                 let (preferred_link, mut data) =
-                    if let Some((l, tok)) = self.pending_challenges.pop() {
+                    if let Some((_, l, tok)) = self.pending_challenges.pop() {
+                        // This answer can be wrong or get lost.
+                        self.lost_challenge = true;
                         (l, tok)
                     } else {
                         (usize::from(*link_sel), [0x55; 8])
@@ -317,7 +308,7 @@ impl HostilePeer {
                 if *non_probing {
                     fb.ping();
                 } else {
-                    model.note_peer_path_challenge([0x77; 8]);
+                    model.sent.note_peer_path_challenge([0x77; 8]);
                     fb.path_challenge([0x77; 8]);
                 }
                 self.send_packet_and_step(
@@ -364,7 +355,8 @@ impl HostilePeer {
                         }
                     }
                     2 => {
-                        // INVALID: ACK a guaranteed-unsent packet number (RFC 9000 §13.1).
+                        // INVALID: ACK a guaranteed-unsent packet number (RFC 9000 §13.1:
+                        // SHOULD be a PROTOCOL_VIOLATION; sakuya always does).
                         let bad = known_largest.map_or(1_000_000, |l| l + 1_000_000);
                         (bad, 0, Vec::new(), true)
                     }
@@ -406,42 +398,33 @@ impl HostilePeer {
                     fb.ack(largest, 10, first_range, &extra, ecn);
                 }
 
-                // RFC 10069 §2.3: endpoints MUST still process plain ACK for path 0
-                // even after multipath is negotiated.
+                // RFC 10069 §2.3: with multipath ACK is still processed, for path 0.
                 if send_mp_ack && !self.cfg.multipath_negotiated() {
-                    self.require_or_allow_close(
-                        model,
-                        pid,
-                        "PATH_ACK without multipath",
-                        &[
-                            TransportErrorCode::FRAME_ENCODING_ERROR,
-                            TransportErrorCode::PROTOCOL_VIOLATION,
-                        ],
-                    );
+                    self.not_negotiated();
                 } else if first_range > largest {
-                    self.require_or_allow_close(
-                        model,
-                        pid,
-                        "ACK range underflows packet number 0",
+                    self.breaks(
+                        "ACK range below packet number 0",
                         &[TransportErrorCode::FRAME_ENCODING_ERROR],
                     );
-                } else if guaranteed_unsent {
-                    model.allow_error(TransportErrorCode::PROTOCOL_VIOLATION);
-                    // Only require_close when target_path is known active & opened.
-                    if self.paths.get(&tpid).is_some_and(|p| {
-                        !p.abandoned && (self.cfg.sut_role == Role::Server || p.sut_opened)
-                    }) {
-                        self.require_or_allow_close(
-                            model,
-                            pid,
-                            "ACK for unsent packet number",
-                            &[TransportErrorCode::PROTOCOL_VIOLATION],
-                        );
-                    }
                 } else {
-                    model.allow_error(TransportErrorCode::PROTOCOL_VIOLATION);
+                    self.effects.push(Effect::PathId(u64::from(tpid.get())));
+                    self.effects.push(Effect::Ack(tpid, largest));
+                    let known = self.paths.get(&tpid);
+                    if guaranteed_unsent && known.is_some_and(|path| self.is_open(path)) {
+                        self.effects.push(Effect::BreaksOnPath(
+                            tpid,
+                            "ACK for a packet that was not sent",
+                            &[TransportErrorCode::PROTOCOL_VIOLATION],
+                        ));
+                    } else if known_largest.is_none() || mode % 5 != 0 {
+                        // The range can have packet numbers that were not sent.
+                        self.may_break(&[TransportErrorCode::PROTOCOL_VIOLATION]);
+                    }
+                    if self.sut_send_gen > self.current_send_gen {
+                        // The peer lost the packets with the new keys.
+                        self.may_break(&[TransportErrorCode::KEY_UPDATE_ERROR]);
+                    }
                 }
-
                 self.send_packet_and_step(
                     session,
                     app,
@@ -471,43 +454,7 @@ impl HostilePeer {
                         } else {
                             self.current_send_gen + 1
                         };
-                        let is_idle_path = self
-                            .paths
-                            .get(&pid)
-                            .is_some_and(|p| !p.sut_seen_current_gen);
-                        let prev_not_expired = self.sut_recv_gen >= 1
-                            && self.last_gen_change_at.is_some_and(|t| {
-                                session.clock.now().saturating_sub(t) < Duration::from_secs(3)
-                            });
-                        if ALLOW_BASELINE_M1_IDLE_PATH_KEY_UPDATE_DROP
-                            && self.cfg.multipath_negotiated()
-                            && is_idle_path
-                            && prev_not_expired
-                            && next_gen > self.sut_recv_gen
-                        {
-                            self.saw_m1_trigger = true;
-                            model.m1_idle_path_drop_triggered = true;
-                        }
-                        let peer_initiated = next_gen > self.sut_send_gen;
-                        if peer_initiated
-                            && self.peer_gen_trigger_pn.is_some()
-                            && !self.peer_gen_acked_by_sut
-                        {
-                            self.require_or_allow_close(
-                                model,
-                                pid,
-                                "consecutive peer key update before previous update acknowledged",
-                                &[TransportErrorCode::KEY_UPDATE_ERROR],
-                            );
-                        }
-                        let advanced = next_gen > self.current_send_gen;
                         self.current_send_gen = next_gen;
-                        if advanced {
-                            self.last_gen_change_at = Some(session.clock.now());
-                            for p in self.paths.values_mut() {
-                                p.sut_seen_current_gen = false;
-                            }
-                        }
                         self.send_packet_and_step(
                             session,
                             app,
@@ -525,9 +472,6 @@ impl HostilePeer {
                         // Send a packet sealed with the previous generation (late reordered packet;
                         // after 3*PTO SUT may have dropped previous keys -> AEAD auth failure).
                         let old_gen = self.current_send_gen.saturating_sub(1);
-                        if self.current_send_gen > 0 {
-                            model.allow_error(TransportErrorCode::AEAD_LIMIT_REACHED);
-                        }
                         self.send_packet_and_step(
                             session,
                             app,
@@ -542,7 +486,8 @@ impl HostilePeer {
                         );
                     }
                     2 => {
-                        // Hostile: ACK a new-generation SUT packet using an OLD key (RFC 9001 §6.1 -> KEY_UPDATE_ERROR)
+                        // Hostile: ACK a new-generation SUT packet using an OLD key (RFC 9001 §6.2: MAY be a KEY_UPDATE_ERROR).
+                        // An endpoint that has the new keys can drop the packet instead
                         if self.current_send_gen > 0
                             && let Some(l) = self.paths.get(&pid).and_then(|p| p.sut_largest_pn)
                         {
@@ -552,8 +497,8 @@ impl HostilePeer {
                             } else {
                                 ack_fb.ack(l, 0, 0, &[], None);
                             }
-                            model.allow_error(TransportErrorCode::KEY_UPDATE_ERROR);
-                            model.allow_error(TransportErrorCode::AEAD_LIMIT_REACHED);
+                            self.effects.push(Effect::Ack(pid, l));
+                            self.may_break(&[TransportErrorCode::KEY_UPDATE_ERROR]);
                             self.send_packet_and_step(
                                 session,
                                 app,
@@ -575,11 +520,6 @@ impl HostilePeer {
                         } else {
                             KeyPhase::Zero
                         };
-                        if self.is_path_deliverable_now(pid) {
-                            model.note_aead_auth_failure();
-                        } else {
-                            model.allow_error(TransportErrorCode::AEAD_LIMIT_REACHED);
-                        }
                         self.send_packet_and_step(
                             session,
                             app,
@@ -596,11 +536,6 @@ impl HostilePeer {
                     _ => {
                         // Hostile: flip KeyPhase with next-generation key AND corrupt AEAD tag;
                         // SUT MUST drop silently without advancing receive key generation.
-                        if self.is_path_deliverable_now(pid) {
-                            model.note_aead_auth_failure();
-                        } else {
-                            model.allow_error(TransportErrorCode::AEAD_LIMIT_REACHED);
-                        }
                         self.send_packet_and_step(
                             session,
                             app,

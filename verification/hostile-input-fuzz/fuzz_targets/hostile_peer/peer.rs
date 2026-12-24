@@ -1,6 +1,7 @@
 //! Hostile-peer state machine, packet orchestration, and R3 liveness probe.
 
 pub mod actions;
+mod delivery;
 mod exec_ext;
 mod exec_streams;
 mod exec_transport;
@@ -8,23 +9,30 @@ mod exec_transport;
 pub use actions::{Action, decode_action};
 
 use core::time::Duration;
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
-use sakuya_link::Link as _;
 use sakuya_wire_multipath::path_id::PathId;
 use sakuya_wire_v1::{
     connection_id::ConnectionId, header::KeyPhase, packet_number::PacketNumberLength, role::Role,
+    transport_error::TransportErrorCode,
 };
 
 use super::{
     application::SutApplication,
     frames::FrameBuf,
     harness::{CID_LEN, EstablishedSession, FuzzLink, SessionConfig, client_addr, server_addr},
-    model::ProtocolModel,
+    model::{Effect, Fate, ProtocolModel},
 };
+use delivery::Packet;
 
 pub const MAX_TOTAL_STEPS: usize = 1024;
 const MAX_IN_FLIGHT_DELAYED: usize = 16;
+/// An acknowledgment waits for max_ack_delay, 25 ms, at most.
+const PROBE_WAIT: Duration = Duration::from_millis(40);
+const PROBE_ROUNDS: usize = 3;
+/// Enough for the endpoint to send a `PATH_CHALLENGE` again.
+const PROBE_ROUNDS_AFTER_LOSS: usize = 75;
+const PROBE_PADDING: usize = 1100;
 
 // ---- Hostile-peer wire tracking ----
 
@@ -35,14 +43,34 @@ pub(super) struct PathWireState {
     pub(super) active_sut_cid_idx: usize,
     pub(super) peer_issued_cids: BTreeMap<u64, (ConnectionId, [u8; 16])>,
     pub(super) peer_next_cid_seq: u64,
-    pub(super) peer_retire_prior_to: u64,
-    pub(super) sut_received_pns: Vec<u64>,
     pub(super) sut_largest_pn: Option<u64>,
-    pub(super) peer_largest_acked_by_sut: Option<u64>,
-    /// Most recent clean peer PN sent on this path (for duplicate-PN filtering probe).
+    /// The last ranges that the endpoint acknowledged.
+    pub(super) acked: Vec<(u64, u64)>,
+    /// The largest packet number of the peer that the endpoint acknowledged.
     pub(super) last_admitted_pn: Option<u64>,
-    /// Whether the SUT has received any packet on this path at `current_send_gen`.
-    pub(super) sut_seen_current_gen: bool,
+    /// The peer can have acknowledged an ACK for this packet number, after
+    /// which the endpoint takes the ones up to it for repeats (RFC 9000
+    /// §13.2.3), also one that is late.
+    pub(super) forgotten_through: Option<u64>,
+    /// The packet numbers that the endpoint processed in any case.
+    pub(super) processed: BTreeSet<u64>,
+    /// Those that open with no key.
+    pub(super) unreadable: BTreeSet<u64>,
+    /// The largest packet number that arrived.
+    pub(super) last_arrived: Option<u64>,
+    /// The links that the endpoint can take for the one the peer uses.
+    pub(super) active_links: BTreeSet<usize>,
+    /// A new connection ID arrived when the endpoint can have taken another
+    /// link for the one in use, and can have used the ID for that. It does not
+    /// have to keep one for a link that the peer comes to later.
+    pub(super) cid_can_be_elsewhere: bool,
+    /// The last key generation of which the endpoint processed a packet here.
+    pub(super) received_gen: Option<usize>,
+    /// A packet of this generation can have been dropped here, since the path
+    /// was idle; the endpoint takes the next.
+    pub(super) tried_gen: Option<usize>,
+    /// The connection IDs of the endpoint that the peer retired.
+    pub(super) retired_sut_cids: BTreeSet<u64>,
     /// Whether the SUT has actually opened this path (always true for Path 0 and
     /// for server SUT; for client SUT, non-zero paths start `Prepared` and only
     /// become open once the client calls `try_open_path` / `open_path`, RFC 10069 §3.1).
@@ -50,6 +78,19 @@ pub(super) struct PathWireState {
     pub(super) link_idx: usize,
     pub(super) abandoned: bool,
     pub(super) status_seq: u64,
+}
+
+/// Whether all frames are PADDING, PATH_CHALLENGE or PATH_RESPONSE. The other
+/// probing frames count as not known.
+fn only_probing(mut frames: &[u8]) -> bool {
+    while let [kind, rest @ ..] = frames {
+        frames = match kind {
+            0 => rest,
+            0x1a | 0x1b if rest.len() >= 8 => &rest[8..],
+            _ => return false,
+        };
+    }
+    true
 }
 
 impl PathWireState {
@@ -66,12 +107,18 @@ impl PathWireState {
             active_sut_cid_idx: 0,
             peer_issued_cids,
             peer_next_cid_seq: 1,
-            peer_retire_prior_to: 0,
-            sut_received_pns: Vec::new(),
             sut_largest_pn: None,
-            peer_largest_acked_by_sut: None,
+            acked: Vec::new(),
             last_admitted_pn: None,
-            sut_seen_current_gen: true,
+            forgotten_through: None,
+            processed: BTreeSet::new(),
+            unreadable: BTreeSet::new(),
+            last_arrived: None,
+            active_links: BTreeSet::from([link_idx]),
+            cid_can_be_elsewhere: false,
+            received_gen: Some(0),
+            tried_gen: None,
+            retired_sut_cids: BTreeSet::new(),
             sut_opened: true,
             link_idx,
             abandoned: false,
@@ -89,12 +136,18 @@ impl PathWireState {
             active_sut_cid_idx: 0,
             peer_issued_cids: BTreeMap::new(),
             peer_next_cid_seq: 0,
-            peer_retire_prior_to: 0,
-            sut_received_pns: Vec::new(),
             sut_largest_pn: None,
-            peer_largest_acked_by_sut: None,
+            acked: Vec::new(),
             last_admitted_pn: None,
-            sut_seen_current_gen: false,
+            forgotten_through: None,
+            processed: BTreeSet::new(),
+            unreadable: BTreeSet::new(),
+            last_arrived: None,
+            active_links: BTreeSet::new(),
+            cid_can_be_elsewhere: false,
+            received_gen: None,
+            tried_gen: None,
+            retired_sut_cids: BTreeSet::new(),
             sut_opened,
             link_idx,
             abandoned: false,
@@ -110,6 +163,16 @@ impl PathWireState {
         }
     }
 
+    /// How many packet numbers above `pn` the endpoint may not have processed:
+    /// there is one between any two of its ranges.
+    fn missing_above(&self, pn: u64) -> usize {
+        let sent = usize::try_from(self.next_pn.saturating_sub(pn + 1)).unwrap_or(usize::MAX);
+        if sent < delivery::MAX_ACK_RANGES {
+            return 0;
+        }
+        sent - self.processed.range(pn + 1..).count()
+    }
+
     fn alloc_pn(&mut self) -> u64 {
         let pn = self.next_pn;
         self.next_pn = self.next_pn.saturating_add(1);
@@ -117,11 +180,10 @@ impl PathWireState {
     }
 }
 
+/// What the peer sent on a stream, whether it arrived or not.
 #[derive(Default, Clone, Debug)]
 pub(super) struct PeerStreamState {
     pub(super) highest_end: u64,
-    pub(super) final_size: Option<u64>,
-    pub(super) reset_code: Option<u64>,
     pub(super) reliable_size: Option<u64>,
 }
 
@@ -131,25 +193,32 @@ pub struct HostilePeer {
     pub(super) links: Vec<FuzzLink>,
     pub(super) paths: BTreeMap<PathId, PathWireState>,
     pub(super) streams: BTreeMap<u64, PeerStreamState>,
-    pub(super) peer_total_stream_bytes: u64,
     pub(super) current_send_gen: usize,
     pub(super) sut_send_gen: usize,
     /// Highest key generation SUT has actually received and promoted into its
     /// receive keys (RFC 9001 §6.1: SUT only derives `g + 1` receive key after
     /// receiving a packet protected with `g`).
     pub(super) sut_recv_gen: usize,
+    /// The same, if a packet that can have been dropped was not.
+    pub(super) sut_recv_gen_max: usize,
     /// Trigger `(path_id, pn)` of the latest peer-initiated key update and
     /// whether SUT has sent an ACK covering it at `>= current_send_gen` (RFC 9001 §6.2).
     pub(super) peer_gen_trigger_pn: Option<(PathId, u64)>,
     pub(super) peer_gen_acked_by_sut: bool,
-    /// Time of last key-generation transition (for `[M1]` previous-key window check).
-    pub(super) last_gen_change_at: Option<Duration>,
-    /// Delayed packets waiting to be delivered to SUT (`(deliver_at, link_idx, raw_bytes)`).
-    pub(super) delayed_to_sut: VecDeque<(Duration, usize, Vec<u8>)>,
-    /// Recent outgoing packets for replay / bit-flip tests.
-    pub(super) last_sent_raw: Option<(usize, Vec<u8>)>,
-    /// Pending `PATH_CHALLENGE` tokens observed from SUT (`(link_idx, token)`).
-    pub(super) pending_challenges: Vec<(usize, [u8; 8])>,
+    /// Another packet can have been the trigger.
+    pub(super) peer_gen_doubtful: bool,
+    /// Packets on their way to the endpoint, with the time that they arrive.
+    delayed_to_sut: VecDeque<(Duration, Packet)>,
+    /// The last packet, to repeat it, and what became of it if it arrived.
+    last_sent: Option<(Packet, Option<Fate>)>,
+    /// What the frames of the packet that is made do.
+    pub(super) effects: Vec<Effect>,
+    /// When the endpoint last processed a packet in any case.
+    pub(super) last_processed: Duration,
+    /// Pending `PATH_CHALLENGE` tokens observed from SUT (`(path, link_idx, token)`).
+    pub(super) pending_challenges: Vec<(PathId, usize, [u8; 8])>,
+    /// The peer lost a `PATH_CHALLENGE`, which comes again after a while.
+    pub(super) lost_challenge: bool,
     /// Drop the next batch of packets emitted by the SUT.
     pub(super) drop_next_sut_batch: bool,
     /// Delay the next packet emitted by the hostile peer.
@@ -158,10 +227,6 @@ pub struct HostilePeer {
     pub(super) ecn_counts: [u64; 3],
     /// Monotonic counter for deterministic synthetic CIDs.
     pub(super) cid_counter: u32,
-    /// Cumulative clock advance since the last valid peer packet reached SUT.
-    pub(super) silent_clock_elapsed: Duration,
-    /// Whether `M1` idle-path drop occurred on this run.
-    pub saw_m1_trigger: bool,
 }
 
 impl HostilePeer {
@@ -193,9 +258,6 @@ impl HostilePeer {
         p0.next_pn = session.helper_last_pn_path0.map_or(0, |p| p + 1);
         p0.last_admitted_pn = session.helper_last_pn_path0;
         p0.sut_largest_pn = session.sut_last_pn_path0;
-        if let Some(pn) = session.sut_last_pn_path0 {
-            p0.sut_received_pns.push(pn);
-        }
         for &(pid, seq, cid) in &session.sut_handshake_cids {
             if pid == PathId::ZERO && !p0.sut_cids.iter().any(|(s, _)| *s == seq) {
                 p0.sut_cids.push((seq, cid));
@@ -243,23 +305,39 @@ impl HostilePeer {
             links,
             paths,
             streams: BTreeMap::new(),
-            peer_total_stream_bytes: 0,
             current_send_gen: 0,
             sut_send_gen: 0,
             sut_recv_gen: 0,
+            sut_recv_gen_max: 0,
             peer_gen_trigger_pn: None,
             peer_gen_acked_by_sut: true,
-            last_gen_change_at: None,
+            peer_gen_doubtful: false,
             delayed_to_sut: VecDeque::new(),
-            last_sent_raw: None,
+            last_sent: None,
+            effects: Vec::new(),
+            // The handshake ends with some empty ticks.
+            last_processed: session
+                .clock
+                .now()
+                .saturating_sub(Duration::from_millis(100)),
             pending_challenges: Vec::new(),
+            lost_challenge: false,
             drop_next_sut_batch: false,
             delay_next_peer_packet_ms: 0,
             ecn_counts: [0, 0, 0],
             cid_counter: 10,
-            silent_clock_elapsed: Duration::ZERO,
-            saw_m1_trigger: false,
         }
+    }
+
+    /// The application opened a path.
+    pub(super) fn note_opened(&mut self, path: PathId, link_idx: usize) {
+        self.paths
+            .entry(path)
+            .and_modify(|p| {
+                p.link_idx = link_idx;
+                p.sut_opened = true;
+            })
+            .or_insert_with(|| PathWireState::new_for_extra_path(link_idx, true));
     }
 
     pub fn active_path_count(&self) -> usize {
@@ -296,59 +374,15 @@ impl HostilePeer {
         }
     }
 
-    /// Checks whether a packet sent on `path_id` at `current_send_gen` will hit
-    /// the known `[M1]` baseline idle-path key-update drop on `64c7f1f6`.
-    pub(super) fn would_hit_m1_idle_drop(&self, path_id: PathId, now: Duration) -> bool {
-        if !super::model::ALLOW_BASELINE_M1_IDLE_PATH_KEY_UPDATE_DROP
-            || !self.cfg.multipath_negotiated()
-            || self.current_send_gen < 2
-        {
-            return false;
-        }
-        let idle_path = self
-            .paths
-            .get(&path_id)
-            .is_some_and(|p| !p.sut_seen_current_gen);
-        let prev_not_expired = self
-            .last_gen_change_at
-            .is_some_and(|t| now.saturating_sub(t) < Duration::from_secs(3));
-        idle_path && prev_not_expired
+    /// The packet that is made breaks a rule that ends the connection with one
+    /// of `codes`.
+    pub(super) fn breaks(&mut self, why: &'static str, codes: &'static [TransportErrorCode]) {
+        self.effects.push(Effect::Breaks(why, codes));
     }
 
-    /// Whether a packet sent on `path_id` right now will actually be delivered
-    /// to an open, non-abandoned SUT link path without being delayed or dropped
-    /// by `LinkPathNotAdmitted` / `[M1]`.
-    pub(super) fn is_path_deliverable_now(&self, path_id: PathId) -> bool {
-        let path_ready = self.paths.get(&path_id).is_some_and(|p| {
-            !p.abandoned
-                && !p.sut_cids.is_empty()
-                && (self.cfg.sut_role == Role::Server || p.sut_opened)
-        });
-        let m1_at_risk = super::model::ALLOW_BASELINE_M1_IDLE_PATH_KEY_UPDATE_DROP
-            && self.cfg.multipath_negotiated()
-            && self.current_send_gen >= 2
-            && self
-                .paths
-                .get(&path_id)
-                .is_some_and(|p| !p.sut_seen_current_gen);
-        path_ready && self.delay_next_peer_packet_ms == 0 && !self.saw_m1_trigger && !m1_at_risk
-    }
-
-    /// Registers a mandatory-close expectation only when the packet will actually
-    /// be delivered to an active, open, non-abandoned, non-draining path.
-    pub(super) fn require_or_allow_close(
-        &self,
-        model: &mut ProtocolModel,
-        path_id: PathId,
-        reason: &'static str,
-        codes: &[sakuya_wire_v1::transport_error::TransportErrorCode],
-    ) {
-        let deliverable = self.is_path_deliverable_now(path_id) && !model.draining_must_be_silent();
-        if deliverable {
-            model.require_close(reason, codes);
-        } else {
-            model.allow_errors(codes);
-        }
+    /// The packet that is made can end the connection with one of `codes`.
+    pub(super) fn may_break(&mut self, codes: &'static [TransportErrorCode]) {
+        self.effects.push(Effect::MayBreak(codes));
     }
 
     /// Generates a globally unique synthetic `(cid, reset_token)` pair so
@@ -436,18 +470,11 @@ impl HostilePeer {
         frames: &[u8],
         corrupt_tag: bool,
     ) {
-        if !corrupt_tag
-            && !clear_fixed_bit
-            && key_phase_override.is_none()
-            && self.would_hit_m1_idle_drop(path_id, session.clock.now())
-        {
-            self.saw_m1_trigger = true;
-            model.m1_idle_path_drop_triggered = true;
-        }
+        let effects = core::mem::take(&mut self.effects);
         let Some(pstate) = self.paths.get_mut(&path_id) else {
             return;
         };
-        let Some((_, dcid)) = pstate.current_sut_cid() else {
+        let Some((cid_seq, dcid)) = pstate.current_sut_cid() else {
             return;
         };
         let pn = pn_override.unwrap_or_else(|| pstate.alloc_pn());
@@ -457,6 +484,9 @@ impl HostilePeer {
             2 => PacketNumberLength::Three,
             _ => PacketNumberLength::Four,
         };
+        if corrupt_tag || key_phase_override.is_some() {
+            pstate.unreadable.insert(pn);
+        }
         let link_idx = link_idx_override.unwrap_or(pstate.link_idx) % self.links.len();
         let wire = session.peer_send.seal_short(
             dcid,
@@ -470,219 +500,31 @@ impl HostilePeer {
             frames,
             corrupt_tag,
         );
-        self.last_sent_raw = Some((link_idx, wire.clone()));
-
-        if !corrupt_tag
-            && !clear_fixed_bit
-            && key_phase_override.is_none()
-            && reserved_bits == 0
-            && pn_override.is_none()
-            && generation == self.current_send_gen
-            && !pstate.abandoned
-            && (self.cfg.sut_role == Role::Server || pstate.sut_opened)
-            && !self.saw_m1_trigger
-            && self.delay_next_peer_packet_ms == 0
-        {
-            pstate.sut_seen_current_gen = true;
-            self.silent_clock_elapsed = Duration::ZERO;
-            if generation == self.sut_recv_gen + 1 {
-                self.sut_recv_gen = generation;
-                // RFC 9001 §6.1: every promotion of SUT's receive generation records
-                // this triggering PN; peer MUST NOT initiate a further key update
-                // until SUT acknowledges a packet of `generation`.
-                self.peer_gen_trigger_pn = Some((path_id, pn));
-                self.peer_gen_acked_by_sut = false;
-            }
-        }
-
+        let repeats = pn_override.is_some();
+        let packet = Packet {
+            raw: wire,
+            link_idx,
+            path: path_id,
+            pn,
+            cid_seq,
+            generation,
+            effects,
+            probing: only_probing(frames),
+            unreadable: corrupt_tag || key_phase_override.is_some(),
+            // It is dropped before it is opened, or because it is a repeat.
+            doubtful: clear_fixed_bit || repeats,
+        };
         if self.delay_next_peer_packet_ms > 0 && self.delayed_to_sut.len() < MAX_IN_FLIGHT_DELAYED {
-            let deliver_at =
-                session.clock.now() + Duration::from_millis(self.delay_next_peer_packet_ms);
+            let delay = Duration::from_millis(self.delay_next_peer_packet_ms);
             self.delay_next_peer_packet_ms = 0;
-            self.delayed_to_sut.push_back((deliver_at, link_idx, wire));
+            self.last_sent = Some((packet.clone(), None));
+            self.delayed_to_sut
+                .push_back((session.clock.now() + delay, packet));
         } else {
-            let link = self.links[link_idx].clone();
-            session.deliver_to_sut(&wire, &link);
+            let fate = self.arrive(&packet, session, model);
+            self.last_sent = Some((packet, Some(fate)));
         }
         self.step_and_process(session, app, model);
-    }
-
-    pub fn flush_delayed(
-        &mut self,
-        session: &mut EstablishedSession,
-        app: &mut SutApplication,
-        model: &mut ProtocolModel,
-    ) {
-        let now = session.clock.now();
-        let mut remaining = VecDeque::new();
-        let mut delivered = false;
-        while let Some((at, link_idx, wire)) = self.delayed_to_sut.pop_front() {
-            if at <= now {
-                let link = self.links[link_idx % self.links.len()].clone();
-                session.deliver_to_sut(&wire, &link);
-                delivered = true;
-            } else {
-                remaining.push_back((at, link_idx, wire));
-            }
-        }
-        self.delayed_to_sut = remaining;
-        if delivered {
-            self.step_and_process(session, app, model);
-        }
-    }
-
-    pub fn step_and_process(
-        &mut self,
-        session: &mut EstablishedSession,
-        app: &mut SutApplication,
-        model: &mut ProtocolModel,
-    ) {
-        let sent = session.drive_sut();
-        app.poll_woken();
-        // Drive SUT again in case woken application tasks queued new frames/intents.
-        let mut more = session.drive_sut();
-        let mut all = sent;
-        all.append(&mut more);
-
-        if model.draining_must_be_silent() {
-            assert!(
-                all.is_empty(),
-                "R5 violation: SUT emitted {} datagram(s) while Draining after peer CONNECTION_CLOSE",
-                all.len()
-            );
-        }
-
-        if self.drop_next_sut_batch {
-            self.drop_next_sut_batch = false;
-            return;
-        }
-
-        let mut path_responses_per_link = [0usize; 4];
-
-        for dg in &all {
-            if dg.bytes.first().is_none_or(|b| b & 0x80 != 0) {
-                continue;
-            }
-            // Identify which path this 1-RTT packet belongs to by matching its DCID
-            // (first `CID_LEN` bytes after byte 0) against peer-issued CIDs.
-            let target_pid = self.identify_sut_packet_path(&dg.bytes);
-            let largest_pn = self.paths.get(&target_pid).and_then(|p| p.sut_largest_pn);
-            let Some(opened) = session.peer_recv.open_short(
-                &dg.bytes,
-                CID_LEN,
-                target_pid,
-                largest_pn,
-                self.sut_send_gen,
-            ) else {
-                // Could be a packet on an unknown/abandoned path or a stateless reset.
-                continue;
-            };
-            if opened.generation > self.sut_send_gen {
-                self.sut_send_gen = opened.generation;
-                if opened.generation > self.current_send_gen {
-                    self.current_send_gen = opened.generation;
-                    self.peer_gen_trigger_pn = None;
-                    self.peer_gen_acked_by_sut = true;
-                    self.last_gen_change_at = Some(session.clock.now());
-                    for p in self.paths.values_mut() {
-                        p.sut_seen_current_gen = false;
-                    }
-                }
-            }
-            let link_idx = self
-                .links
-                .iter()
-                .position(|l| l.id() == &dg.link)
-                .unwrap_or(0);
-            let effects = model.inspect_sut_packet(target_pid, &opened);
-
-            if effects.path_response_count > 0 {
-                let slot = &mut path_responses_per_link[link_idx % path_responses_per_link.len()];
-                *slot += effects.path_response_count;
-                assert!(
-                    *slot <= 8,
-                    "R6 violation: SUT emitted {} PATH_RESPONSE frames on link {link_idx} in one step (KEPT_CHALLENGES limit = 8)",
-                    *slot
-                );
-            }
-
-            if let Some(pstate) = self.paths.get_mut(&target_pid) {
-                pstate.sut_largest_pn = Some(
-                    pstate
-                        .sut_largest_pn
-                        .map_or(opened.packet_number, |p| p.max(opened.packet_number)),
-                );
-                if pstate.sut_received_pns.len() < 64 {
-                    pstate.sut_received_pns.push(opened.packet_number);
-                } else {
-                    pstate.sut_received_pns.remove(0);
-                    pstate.sut_received_pns.push(opened.packet_number);
-                }
-            }
-
-            for token in effects.path_challenges {
-                if self.pending_challenges.len() < 16 {
-                    self.pending_challenges.push((link_idx, token));
-                }
-            }
-            for (pid, seq, _retire_prior, cid) in effects.new_cids {
-                let sut_is_server = self.cfg.sut_role == Role::Server;
-                let entry = self.paths.entry(pid).or_insert_with(|| {
-                    PathWireState::new_for_extra_path(
-                        usize::from((pid.get() as u8).min(3)),
-                        sut_is_server,
-                    )
-                });
-                if !entry.sut_cids.iter().any(|(s, _)| *s == seq) {
-                    entry.sut_cids.push((seq, cid));
-                }
-            }
-            for (pid, acked_pn) in effects.acked_peer_pns {
-                if let Some(pstate) = self.paths.get_mut(&pid) {
-                    pstate.peer_largest_acked_by_sut = Some(
-                        pstate
-                            .peer_largest_acked_by_sut
-                            .map_or(acked_pn, |p| p.max(acked_pn)),
-                    );
-                    pstate.last_admitted_pn = Some(
-                        pstate
-                            .last_admitted_pn
-                            .map_or(acked_pn, |p| p.max(acked_pn)),
-                    );
-                }
-            }
-            if let Some((trig_pid, trig_pn)) = self.peer_gen_trigger_pn
-                && opened.generation >= self.current_send_gen
-                && effects
-                    .acked_peer_ranges
-                    .iter()
-                    .any(|&(pid, lo, hi)| pid == trig_pid && (lo..=hi).contains(&trig_pn))
-            {
-                self.peer_gen_acked_by_sut = true;
-            }
-            for pid in effects.abandoned_paths {
-                if let Some(pstate) = self.paths.get_mut(&pid) {
-                    pstate.abandoned = true;
-                }
-            }
-        }
-    }
-
-    fn identify_sut_packet_path(&self, raw: &[u8]) -> PathId {
-        if !self.cfg.multipath_negotiated() || raw.len() < 1 + CID_LEN {
-            return PathId::ZERO;
-        }
-        let dcid_slice = &raw[1..1 + CID_LEN];
-        for (&pid, pstate) in &self.paths {
-            if pstate
-                .peer_issued_cids
-                .values()
-                .any(|(cid, _)| cid.as_bytes() == dcid_slice)
-            {
-                return pid;
-            }
-        }
-        PathId::ZERO
     }
 
     pub fn execute_action(
@@ -716,65 +558,135 @@ impl HostilePeer {
         }
     }
 
-    /// R3 liveness probe: when the connection is still open and has an active
-    /// non-abandoned path, send a polite 1-RTT `PING` (+ ACK / `PATH_RESPONSE`)
-    /// and verify the SUT responds without hanging or raising an unexpected error.
+    /// A path on which the endpoint processes packets in any case.
+    fn path_in_use(&self) -> Option<PathId> {
+        self.paths.iter().find_map(|(pid, path)| {
+            (!path.abandoned
+                && (self.cfg.sut_role == Role::Server || path.sut_opened)
+                && path
+                    .current_sut_cid()
+                    .is_some_and(|(seq, _)| !path.retired_sut_cids.contains(&seq)))
+            .then_some(*pid)
+        })
+    }
+
+    /// R3 liveness: the endpoint acknowledges a PING on a path in use.
+    ///
+    /// Without such a path there is nothing to ask.
     pub fn liveness_probe(
         &mut self,
         session: &mut EstablishedSession,
         app: &mut SutApplication,
         model: &mut ProtocolModel,
     ) {
-        if session.sut_closed.is_some()
-            || model.has_pending_must_close()
-            || model.draining_must_be_silent()
-            || self.saw_m1_trigger
-        {
-            return;
-        }
-        // Clear impairments and pick an active non-abandoned path.
         self.drop_next_sut_batch = false;
         self.delay_next_peer_packet_ms = 0;
-        let Some(&probe_pid) = self
-            .paths
-            .iter()
-            .find_map(|(pid, p)| (!p.abandoned && !p.sut_cids.is_empty()).then_some(pid))
-        else {
-            return;
-        };
-
-        let mut fb = FrameBuf::new();
-        fb.ping();
-        if let Some((_, tok)) = self.pending_challenges.pop() {
-            fb.path_response(tok);
-        }
-        if let Some(l) = self.paths.get(&probe_pid).and_then(|p| p.sut_largest_pn) {
-            if self.cfg.multipath_negotiated() {
-                fb.path_ack(u64::from(probe_pid.get()), l, 0, 0, &[], None);
+        while let Some(path) = self.path_in_use() {
+            // The endpoint can drop the first of a new generation, and answers no
+            // more than three times what an address sent before it is validated.
+            for _ in 0..2 {
+                if model.is_closing() || model.is_tainted() {
+                    return;
+                }
+                self.send_ping(session, app, model, path);
+            }
+            let pn = self.paths[&path].next_pn - 1;
+            let mut rounds = if self.lost_challenge {
+                PROBE_ROUNDS_AFTER_LOSS
             } else {
-                fb.ack(l, 0, 0, &[], None);
+                PROBE_ROUNDS
+            };
+            // The path can be abandoned meanwhile.
+            while self.path_in_use() == Some(path) {
+                let acked = &self.paths[&path].acked;
+                if model.is_closing()
+                    || acked.iter().any(|(low, high)| (*low..=*high).contains(&pn))
+                {
+                    return;
+                }
+                // The endpoint sends only probes to an address that it did not
+                // validate on a path that the peer opened.
+                let challenge = self.pending_challenges.iter().position(|c| c.0 == path);
+                if let Some(challenge) = challenge {
+                    let (_, link, token) = self.pending_challenges.remove(challenge);
+                    let mut fb = FrameBuf::new();
+                    fb.path_response(token);
+                    fb.padding(PROBE_PADDING);
+                    self.send_probe(session, app, model, path, Some(link), &fb);
+                    continue;
+                }
+                assert!(
+                    rounds > 0,
+                    "R3 violation: SUT did not acknowledge packet {pn} on path {path:?}"
+                );
+                rounds -= 1;
+                session.advance_time(PROBE_WAIT);
+                self.step_and_process(session, app, model);
+                if self.paths[&path].cid_can_be_elsewhere {
+                    // Another link can have taken the last one too.
+                    self.send_ping(session, app, model, path);
+                }
             }
         }
-        let prev_pn = self.paths.get(&probe_pid).and_then(|p| p.sut_largest_pn);
+    }
+
+    fn send_ping(
+        &mut self,
+        session: &mut EstablishedSession,
+        app: &mut SutApplication,
+        model: &mut ProtocolModel,
+        path: PathId,
+    ) {
+        let mut fb = FrameBuf::new();
+        if self.paths[&path].cid_can_be_elsewhere {
+            self.replace_cids(path, &mut fb);
+        }
+        fb.ping();
+        fb.padding(PROBE_PADDING);
+        self.send_probe(session, app, model, path, None, &fb);
+    }
+
+    fn send_probe(
+        &mut self,
+        session: &mut EstablishedSession,
+        app: &mut SutApplication,
+        model: &mut ProtocolModel,
+        path: PathId,
+        link: Option<usize>,
+        frames: &FrameBuf,
+    ) {
+        let generation = self.current_send_gen;
         self.send_packet_and_step(
             session,
             app,
             model,
-            probe_pid,
-            None,
-            self.current_send_gen,
+            path,
+            link,
+            generation,
             None,
             0,
-            fb.as_slice(),
+            frames.as_slice(),
             false,
         );
-        if session.sut_closed.is_none()
-            && self.paths.get(&probe_pid).and_then(|p| p.sut_largest_pn) == prev_pn
-        {
-            session.advance_time(Duration::from_millis(40));
-            self.step_and_process(session, app, model);
+    }
+
+    /// Gives a new connection ID for the path, and retires all others.
+    fn replace_cids(&mut self, path: PathId, fb: &mut FrameBuf) {
+        let (cid, token) = self.next_synthetic_cid_and_token(CID_LEN);
+        let state = self.paths.get_mut(&path).expect("a path in use");
+        let seq = state.peer_next_cid_seq;
+        state.peer_next_cid_seq += 1;
+        let id = ConnectionId::new(&cid).expect("a length in the range");
+        state.peer_issued_cids.insert(seq, (id, token));
+        if self.cfg.multipath_negotiated() {
+            fb.path_new_connection_id(u64::from(path.get()), seq, seq, &cid, token);
+        } else {
+            fb.new_connection_id(seq, seq, &cid, token);
         }
-        // Verify R4 even if the probe finished a pending close (e.g. delayed error).
-        model.verify_close(session.sut_closed.as_ref());
+        self.effects.push(Effect::NewConnectionId {
+            path,
+            seq,
+            retire: seq,
+        });
     }
 }
