@@ -269,3 +269,66 @@ fn nothing_is_too_large_without_an_active_link_path() {
     assert!(!published.waits_too_large(&ticket));
     published.withdraw(ticket);
 }
+
+/// A link path that grew holds an intent too large no more, though no other
+/// link path held it so: a second one that then finds it too large does not
+/// make it wait as too large, through the publisher or the intake.
+#[test]
+fn a_link_path_that_grew_no_longer_holds_an_intent_too_large() {
+    let grown = || DatagramLimits {
+        pmtu_conclusion: 1400,
+        ..limits(12_000)
+    };
+
+    let mut core = Core::new();
+    let _ = core.send_keys_available(EncryptionLevel::OneRtt);
+    let mut first = active(&mut core, 1, limits(12_000));
+    let mut second = active(&mut core, 2, limits(12_000));
+    let mut published = Publisher::default();
+    let ticket = publish(&mut published, stream_needing(1, 1171));
+    plan_once(&mut first, &mut core, &mut published);
+    let _ = first.observe(grown());
+    plan_once(&mut first, &mut core, &mut published);
+    plan_once(&mut second, &mut core, &mut published);
+    assert!(!published.waits_too_large(&ticket), "the first carries it");
+    published.withdraw(ticket);
+
+    let mut core = Core::new();
+    let _ = core.send_keys_available(EncryptionLevel::OneRtt);
+    let mut first = active(&mut core, 1, limits(12_000));
+    let mut second = active(&mut core, 2, limits(12_000));
+    let mut published = Publisher::default();
+    let ticket = core
+        .intake()
+        .handle::<StreamIntent<Urgency>, _>()
+        .publish_to(stream_needing(1, 1171), AnyActiveLinkPath);
+    plan_once(&mut first, &mut core, &mut published);
+    let _ = first.observe(grown());
+    plan_once(&mut first, &mut core, &mut published);
+    plan_once(&mut second, &mut core, &mut published);
+    assert!(
+        matches!(ticket.state(), IntentState::Waiting),
+        "the first carries it"
+    );
+    // too large for both, and then for one again
+    let _ = first.observe(limits(12_000));
+    plan_once(&mut first, &mut core, &mut published);
+    assert!(matches!(ticket.state(), IntentState::WaitingTooLarge));
+    let _ = first.observe(grown());
+    plan_once(&mut first, &mut core, &mut published);
+    assert!(matches!(ticket.state(), IntentState::Waiting));
+}
+
+/// The publisher keeps no key of an intent withdrawn while it waited as too
+/// large.
+#[test]
+fn an_intent_withdrawn_while_too_large_leaves_no_key() {
+    let (mut core, mut planner) = setup(&ALL, 12_000);
+    let mut published = Publisher::default();
+    let ticket = publish(&mut published, stream_needing(1, 1171));
+    plan_once(&mut planner, &mut core, &mut published);
+    assert!(published.waits_too_large(&ticket));
+    published.withdraw(ticket);
+    plan_once(&mut planner, &mut core, &mut published);
+    assert!(published.too_large.is_empty());
+}

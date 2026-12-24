@@ -65,25 +65,27 @@ fn tier<L>(entry: &super::LinkPathEntry<L>) -> Tier {
 
 impl<I: SendStrategyTypes> RankedSendStrategy<I> {
     /// The link paths that carry the content of `AnyActiveLinkPath` now.
-    pub(super) fn carrying_serials(&self) -> Carriers {
+    fn carrying(&self) -> impl Iterator<Item = u64> + '_ {
         let active = || {
             self.link_paths
                 .iter()
                 .filter(|entry| entry.role == LinkPathRoleKind::Active)
         };
-        let Some(best) = active().map(tier).min() else {
-            return Carriers::new();
-        };
+        let best = active().map(tier).min();
         active()
-            .filter(|entry| tier(entry) == best)
+            .filter(move |entry| Some(tier(entry)) == best)
             .map(|entry| entry.serial)
-            .collect()
+    }
+
+    /// The serials of the link paths that carry now.
+    pub(super) fn carrying_serials(&self) -> Carriers {
+        self.carrying().collect()
     }
 
     /// Whether the link path of `serial` carries the content of
     /// `AnyActiveLinkPath` now.
     pub(super) fn carries(&self, serial: u64) -> bool {
-        self.carrying_serials().contains(&serial)
+        self.carrying().any(|carrier| carrier == serial)
     }
 
     /// What decides which link paths carry may have changed, from the
@@ -152,17 +154,19 @@ impl<I: SendStrategyTypes> RankedLinkPathSendPlanner<I> {
         preference: LinkPathPreference,
     ) {
         let stalled = self.limits.as_ref().is_some_and(DatagramLimits::is_stalled);
-        let before = core.carrying_serials();
-        let Some(entry) = core
+        let Some(at) = core
             .link_paths
-            .iter_mut()
-            .find(|entry| entry.serial == self.serial)
+            .iter()
+            .position(|entry| entry.serial == self.serial)
         else {
             return;
         };
+        let entry = &core.link_paths[at];
         if entry.preference == preference && entry.stalled == stalled {
             return;
         }
+        let before = core.carrying_serials();
+        let entry = &mut core.link_paths[at];
         entry.preference = preference;
         entry.stalled = stalled;
         core.carriers_changed(&before, Some(published), self.serial);

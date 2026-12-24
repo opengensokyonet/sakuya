@@ -1185,6 +1185,17 @@ impl<I: SendStrategyTypes> RankedSendStrategy<I> {
         too_large: &[Held],
         published: &mut RankedSendPublisher<I>,
     ) {
+        // usually none was too large and none is
+        if too_large.is_empty()
+            && published.too_large.is_empty()
+            && self.keyed.iter().all(|entry| entry.too_large_on.is_empty())
+            && self
+                .celled
+                .iter()
+                .all(|entry| entry.too_large_on.is_empty())
+        {
+            return;
+        }
         for entry in &mut self.keyed {
             entry.too_large_on.retain(|on| *on != serial);
         }
