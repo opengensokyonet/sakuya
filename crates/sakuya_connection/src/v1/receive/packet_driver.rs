@@ -125,6 +125,11 @@ where
         Ok(closing) => closing,
         Err(reason) => return Ok(Opening::Done(PacketOutcome::Dropped(reason))),
     };
+    if usage.integrity_limit_exceeded() {
+        return Ok(Opening::Done(PacketOutcome::Dropped(
+            DropReason::NoReceiveKeys { level },
+        )));
+    }
     let keys = match keys {
         LevelReceiveKeys::Ready(keys) => keys,
         LevelReceiveKeys::NotYet if !closing => {

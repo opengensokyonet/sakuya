@@ -4,7 +4,7 @@ use bytes::Bytes;
 use nitori_crypto_aws_lc::AwsLcBackend;
 use nitori_driver::{driver::ViewField, structure::KeyAddress};
 use sakuya_connection::v1::{
-    aead_usage::AeadUsage,
+    aead_usage::{AeadLimitReachedError, AeadUsage},
     close::LocalCloseCause,
     error::ConnectionError,
     events::{EventInitiator, KeyChange},
@@ -23,7 +23,7 @@ use sakuya_wire_v1::{encryption_level::EncryptionLevel, packet_number::PacketNum
 use super::peer::{self, PING};
 use crate::{
     common::{self, advance_to, ms},
-    fixtures::{Server, ServerRoot},
+    fixtures::{ObservedLinkPathRole, Server, ServerRoot},
 };
 
 type Keys = OneRttKeys<AwsLcBackend, Duration>;
@@ -250,4 +250,56 @@ fn initial_and_handshake_packets_that_fail_authentication_count() {
         assert!(server.poll().is_pending());
         assert_eq!(failed(&server), expected);
     }
+}
+
+/// Beyond the integrity limit no packet is processed any more (RFC 9001 §6.6),
+/// so a CONNECTION_CLOSE of the peer does not end the closing period early.
+#[test]
+fn beyond_the_integrity_limit_the_closing_connection_opens_no_more_packets() {
+    const TRANSPORT_NO_ERROR: &[u8] = &[0x1c, 0x00, 0x00, 0x00];
+
+    let mut server = peer::server();
+    server
+        .connection
+        .borrow_mut()
+        .operate(&KeyAddress::<ServerRoot, ServerRoot>::here(), |view| {
+            // the limit of AES-GCM, which protects Initial packets
+            *ViewField::<AeadUsage>::into_field(view) = AeadUsage::having_failed(1 << 52);
+        })
+        .unwrap()
+        .unwrap();
+    advance_to(ms(5));
+    let mut forged = peer::client_initial(1, PING).to_vec();
+    *forged.last_mut().unwrap() ^= 1;
+    server.routing.deliver(Bytes::from(forged), &server.link);
+    assert!(server.poll().is_pending());
+    let CloseReason::Local(cause) = peer::reason(&server) else {
+        panic!("expected local close")
+    };
+    let LocalCloseCause::Connection(error) = &*cause else {
+        panic!("expected connection error")
+    };
+    assert!(matches!(
+        get::<_, In<0>, _>(&error.0),
+        Some(ConnectionError::AeadLimitReached {
+            source: AeadLimitReachedError::IntegrityLimitExceeded { .. }
+        })
+    ));
+    let closing = server.role(&server.link);
+    assert!(matches!(closing, Some(ObservedLinkPathRole::Closing(_))));
+    assert_eq!(common::take_sent().len(), 1);
+
+    advance_to(ms(6));
+    server
+        .routing
+        .deliver(peer::client_initial(2, TRANSPORT_NO_ERROR), &server.link);
+    assert!(server.poll().is_pending());
+    assert_eq!(server.role(&server.link), closing);
+    // the datagram counts all the same, and the close packet answers it
+    assert_eq!(common::take_sent().len(), 1);
+    assert!(peer::events().contains(&common::events::Recorded::Dropped {
+        level: Some(EncryptionLevel::Initial),
+        reason: "NoReceiveKeys".into(),
+    }));
+    common::take_sent_markings();
 }

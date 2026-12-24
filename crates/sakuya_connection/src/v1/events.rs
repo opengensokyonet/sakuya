@@ -824,8 +824,9 @@ pub enum DropReason {
         scid: ConnectionId,
     },
     /// The packet's level has no keys to read it with, and none are to come:
-    /// they were discarded, the link path is closing, or, for 0-RTT, this
-    /// side is a client or rejected 0-RTT.
+    /// they were discarded, the link path is closing, more packets failed
+    /// authentication than the AEAD allows, or, for 0-RTT, this side is a
+    /// client or rejected 0-RTT.
     NoReceiveKeys {
         /// The level of the packet.
         level: EncryptionLevel,

@@ -36,6 +36,7 @@ pub struct KeyUpdateThreshold {
 pub struct AeadUsage {
     sealed_with_current: u64,
     failed_authentication: u64,
+    integrity_limit_exceeded: bool,
     threshold: KeyUpdateThreshold,
 }
 
@@ -88,9 +89,28 @@ impl AeadUsage {
     ) -> Result<(), AeadLimitReachedError> {
         self.failed_authentication = self.failed_authentication.saturating_add(1);
         if self.failed_authentication > integrity_limit(aead) {
+            self.integrity_limit_exceeded = true;
             Err(AeadLimitReachedError::IntegrityLimitExceeded { aead })
         } else {
             Ok(())
+        }
+    }
+
+    /// Whether more packets failed authentication than the AEAD of the last
+    /// of them allows: no more packets are opened, not even to look for a
+    /// CONNECTION_CLOSE of the peer while this side closes (RFC 9001 §6.6).
+    pub fn integrity_limit_exceeded(&self) -> bool {
+        self.integrity_limit_exceeded
+    }
+
+    /// The counts after `failed` packets of the connection failed
+    /// authentication, as the tests start from.
+    #[cfg(feature = "test-util")]
+    #[doc(hidden)]
+    pub fn having_failed(failed: u64) -> Self {
+        Self {
+            failed_authentication: failed,
+            ..Self::default()
         }
     }
 
@@ -225,12 +245,14 @@ mod tests {
         // the limit of AES-GCM is far above
         let mut copy = usage;
         assert!(copy.authentication_failed(AeadAlgorithm::Aes256Gcm).is_ok());
+        assert!(!copy.integrity_limit_exceeded());
         assert!(matches!(
             usage.authentication_failed(AeadAlgorithm::ChaCha20Poly1305),
             Err(AeadLimitReachedError::IntegrityLimitExceeded {
                 aead: AeadAlgorithm::ChaCha20Poly1305
             })
         ));
+        assert!(usage.integrity_limit_exceeded());
         let mut usage = AeadUsage {
             failed_authentication: (1 << 52) - 1,
             ..AeadUsage::new()
