@@ -197,10 +197,12 @@ pub trait HoldWakes {
 /// A holder gets a handle for the one kind of intent it publishes; the
 /// place `Idx` of that kind stays in the handle's type, inferred where the
 /// handle is taken. The wakes that publishing causes can be put off
-/// ([`HoldWakes`]).
+/// ([`HoldWakes`]) through the intake and through each handle, as a component
+/// that publishes under its own lock may hold only a handle.
 pub trait SendIntentIntake<D>: Clone + HoldWakes {
     /// The handle that publishes intents `J` at the place `Idx`.
     type Handle<J: SendIntent, Idx>: SendIntentHandle<J, D, Outcome = <Self as PublishOutcome<J, D>>::Outcome>
+        + HoldWakes
     where
         Self: SharedPublishTo<J, D, Idx>;
 

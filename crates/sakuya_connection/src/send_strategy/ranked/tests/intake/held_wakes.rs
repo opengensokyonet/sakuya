@@ -55,6 +55,32 @@ fn a_hold_puts_off_what_publishing_and_its_tickets_wake() {
     }
 }
 
+/// A component that knows an intake only by its trait puts the wakes off
+/// through the handle it takes.
+#[test]
+fn the_handle_of_any_intake_puts_wakes_off() {
+    fn publish_held<K, Idx>(
+        intake: &K,
+        held: impl FnOnce(),
+    ) -> <K as PublishOutcome<TestIntent, AnyActiveLinkPath>>::Outcome
+    where
+        K: SendIntentIntake<AnyActiveLinkPath>
+            + SharedPublishTo<TestIntent, AnyActiveLinkPath, Idx>,
+    {
+        let handle = intake.handle::<TestIntent, Idx>();
+        let _hold = handle.hold_wakes();
+        let ticket = handle.publish_to(data(1, 3), AnyActiveLinkPath);
+        held();
+        ticket
+    }
+
+    let (mut core, mut planner, _handle) = setup(12_000);
+    let (count, waker) = waker();
+    assert_eq!(all(&mut planner, &mut core, &waker), None);
+    let _ticket = publish_held(&core.intake(), || assert_eq!(wakes(&count), 0, "put off"));
+    assert_eq!(wakes(&count), 1);
+}
+
 #[test]
 fn a_hold_nothing_was_put_off_for_wakes_nobody() {
     let (mut core, mut planner, handle) = setup(100);
