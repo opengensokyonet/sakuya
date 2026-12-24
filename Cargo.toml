@@ -159,3 +159,15 @@ debug = "line-tables-only"
 
 [profile.dev.package.sakuya_v1_test_server]
 debug = "line-tables-only"
+
+# A composition is tens of megabytes of generated code. These three handle its
+# tokens in the procedural macros; optimized they pay off from about six
+# compositions on.
+[profile.dev.package.proc-macro2]
+opt-level = 1
+
+[profile.dev.package.quote]
+opt-level = 1
+
+[profile.dev.package.syn]
+opt-level = 1
