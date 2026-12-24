@@ -32,6 +32,7 @@ use crate::{
 use super::{
     DropReason, OpenedPacket, Opening, PacketOutcome, ReceivedPacket,
     dispatch_driver::dispatch_frames,
+    fails_authentication,
     opened_driver::{ReceiveKeyPhases, accept_key_generation, check_header},
     record_driver::RecordedPacket,
     v1_error,
@@ -229,12 +230,23 @@ where
     P::Kind: Alternative<FrameType, Ik>,
     <P as ConnectionErrorsOf>::ConnectionErrors: Alternative<V1ConnectionErrorOf<P>, Ie>,
 {
+    let level = packet.packet().level();
     let opened = match phases
         .open(packet, role)
         .map_err(|source| v1_error::<P, Ie>(ConnectionError::AeadLimitReached { source }))?
     {
         Opening::Opened(opened) => opened,
-        Opening::Done(outcome) => return Ok(outcome),
+        Opening::Done(outcome) => {
+            if level == EncryptionLevel::OneRtt
+                && let PacketOutcome::Dropped(reason) = &outcome
+                && fails_authentication(reason)
+                && let Some(current) =
+                    phases.promote_receive_key(|keys, _| keys.current_generation())
+            {
+                phases.phase_numbers(|phases| phases.authentication_failed(current));
+            }
+            return Ok(outcome);
+        }
     };
     let Some(role) = role else {
         return Ok(match phases.admit(&opened) {

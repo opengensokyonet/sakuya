@@ -407,11 +407,15 @@ where
         ),
         ReceiveKeys::OneRtt(keys) => {
             let current = keys.current().generation();
-            let lowest = phases().lowest_received(current);
+            let phases = phases();
+            let below = phases.previous_below(current);
             let (opened, generation) =
-                open_one_rtt(keys, path, lowest, bytes.as_mut(), pn_offset, largest)
+                open_one_rtt(keys, path, below, bytes.as_mut(), pn_offset, largest)
                     .map_err(|reason| (reason, keys.current().aead()))?;
-            (opened, Some((generation, current, lowest)))
+            (
+                opened,
+                Some((generation, current, phases.lowest_received(current))),
+            )
         }
     };
     Ok(OpenedPacket {
@@ -779,9 +783,8 @@ pub(crate) fn open<B: CryptoBackend, V: VersionProtection<B>>(
 /// in place, as [`open`] does, with the one receiving generation its Key Phase
 /// and packet number select (RFC 9001 §6.5): the current one for the current
 /// Key Phase; for the other, the previous one when it is kept and the
-/// packet number is lower than `lowest`, the lowest one this logical path
-/// received with the current generation, or `lowest` is `None`; the next
-/// one otherwise. The payload is opened once, with that generation only, as
+/// packet number is lower than `previous_below`, or that is `None`
+/// ([`KeyPhaseNumbers::previous_below`]); the next one otherwise. The payload is opened once, with that generation only, as
 /// the [`key_phase`](super::key_phase) module says.
 ///
 /// # Errors
@@ -790,7 +793,7 @@ pub(crate) fn open<B: CryptoBackend, V: VersionProtection<B>>(
 pub(crate) fn open_one_rtt<B, I, V, PathKey, K>(
     keys: &OneRttReceiveKeys<B, I, V, K>,
     path: &PathKey,
-    lowest: Option<PacketNumber>,
+    previous_below: Option<PacketNumber>,
     packet: &mut [u8],
     pn_offset: usize,
     largest: Option<PacketNumber>,
@@ -812,8 +815,7 @@ where
         (keys.current().packet(), ReceiveGeneration::Current)
     } else {
         match keys.previous() {
-            // "lower than any" holds when there is none
-            Some(previous) if lowest.is_none_or(|lowest| number < lowest) => {
+            Some(previous) if previous_below.is_none_or(|below| number < below) => {
                 (previous, ReceiveGeneration::Previous)
             }
             // the peer updated; or the previous generation is discarded,

@@ -5,12 +5,23 @@
 //! Phase and packet number select (§6.5): the current generation for the
 //! current Key Phase; for the other, the previous generation when the
 //! packet number is lower than every one this logical path received with
-//! the current generation in the Application Data space, which holds when
-//! it received none, and the next generation otherwise, as it is when the
-//! previous one is discarded. No other generation is tried when the
-//! selected one fails: the selection is a comparison of numbers, and no
-//! second attempt reveals through its timing whether the Key Phase bit was
-//! valid (§6.5, §9.5).
+//! the current generation in the Application Data space, and the next
+//! generation otherwise, as it is when the previous one is discarded. No
+//! other generation is tried when the selected one fails: the selection is
+//! a comparison of numbers, and no second attempt reveals through its timing
+//! whether the Key Phase bit was valid (§6.5, §9.5).
+//!
+//! While this logical path received nothing with the current generation,
+//! which another one made current, no number tells a delayed packet from one
+//! of a peer that updated its keys again. The previous generation is
+//! selected until a 1-RTT packet of the logical path fails authentication,
+//! and the next one from then on. A second update so costs a logical path
+//! its first packet, not all until the previous generation is discarded;
+//! what a failure costs is the delayed packets after it, which need not be
+//! opened (§6.3). The selection does not go back, or a forged packet before
+//! each packet of the peer would keep them all from opening. A failure
+//! counts whatever the Key Phase of the packet, so that what becomes of the
+//! packets after a forged one does not tell its Key Phase.
 //!
 //! The previous generation therefore opens no packet with a higher number
 //! than one opened with the current generation, and while the level still
@@ -33,8 +44,9 @@ use sakuya_wire_v1::packet_number::PacketNumber;
 /// The packet numbers of the Application Data space of one logical path
 /// that the 1-RTT key generations have seen: for the current receiving
 /// generation, the lowest number received and the packet that made the
-/// generation current; for the last two sending generations the logical
-/// path sealed with, the lowest number sent.
+/// generation current, and whether a packet failed authentication; for the
+/// last two sending generations the logical path sealed with, the lowest
+/// number sent.
 ///
 /// The received numbers belong to the receiving generation they were noted
 /// for. When the connection's current receiving generation has moved on,
@@ -47,6 +59,7 @@ pub struct KeyPhaseNumbers {
     generation: u64,
     lowest_received: Option<PacketNumber>,
     trigger: Option<(PacketNumber, bool)>,
+    failed: bool,
     lowest_sent: Option<LowestSent>,
     lowest_sent_before: Option<LowestSent>,
 }
@@ -68,6 +81,16 @@ impl KeyPhaseNumbers {
     /// The lowest packet number received with `generation`, if any.
     pub fn lowest_received(&self, generation: u64) -> Option<PacketNumber> {
         self.of(generation)?.lowest_received
+    }
+
+    /// The number below which a packet of the other Key Phase is opened with
+    /// the generation before `generation`, the current one, as the
+    /// [module documentation](self) says; `None` when every number is.
+    pub(crate) fn previous_below(&self, generation: u64) -> Option<PacketNumber> {
+        let numbers = self.of(generation)?;
+        numbers
+            .lowest_received
+            .or(numbers.failed.then_some(PacketNumber::ZERO))
     }
 
     /// The lowest packet number sent with the sending generation
@@ -112,6 +135,12 @@ impl KeyPhaseNumbers {
         );
     }
 
+    /// A 1-RTT packet failed authentication while `generation` was the
+    /// current one.
+    pub(crate) fn authentication_failed(&mut self, generation: u64) {
+        self.at(generation).failed = true;
+    }
+
     /// A packet numbered `number` was opened with the next receiving
     /// generation, which made it `generation`, the current one.
     pub fn promoted(&mut self, generation: u64, number: PacketNumber) {
@@ -119,6 +148,7 @@ impl KeyPhaseNumbers {
             generation,
             lowest_received: Some(number),
             trigger: Some((number, false)),
+            failed: false,
             ..*self
         };
     }
@@ -172,6 +202,7 @@ impl KeyPhaseNumbers {
                 generation,
                 lowest_received: None,
                 trigger: None,
+                failed: false,
                 ..*self
             };
         }
@@ -205,6 +236,29 @@ mod tests {
         assert_eq!(numbers.lowest_received(2), Some(pn(12)));
         assert_eq!(numbers.trigger(2), None);
         assert_eq!(numbers.lowest_sent(2), None);
+    }
+
+    #[test]
+    fn a_failure_rules_the_previous_generation_out_until_the_next_promotion() {
+        let mut numbers = KeyPhaseNumbers::new();
+        numbers.received(0, pn(3));
+        // another logical path promoted generation 1
+        assert_eq!(numbers.previous_below(1), None);
+        numbers.authentication_failed(1);
+        assert_eq!(numbers.previous_below(1), Some(pn(0)));
+        assert_eq!(numbers.lowest_received(1), None);
+        numbers.authentication_failed(1);
+        assert_eq!(numbers.previous_below(1), Some(pn(0)));
+        // a number received decides again
+        numbers.received(1, pn(7));
+        assert_eq!(numbers.previous_below(1), Some(pn(7)));
+        // another logical path promoted generation 2
+        assert_eq!(numbers.previous_below(2), None);
+        numbers.authentication_failed(2);
+        // this one promoted generation 3, and another one generation 4
+        numbers.promoted(3, pn(20));
+        assert_eq!(numbers.previous_below(3), Some(pn(20)));
+        assert_eq!(numbers.previous_below(4), None);
     }
 
     #[test]
