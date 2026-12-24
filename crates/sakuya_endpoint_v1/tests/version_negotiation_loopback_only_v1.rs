@@ -1,5 +1,9 @@
 //! Interoperability between `OnlyV1` version-negotiation part and pure `v1::Part`
-//! over UDP loopback in both directions.
+//! over UDP loopback in both directions, and version negotiation that starts
+//! with the tag admitted by the endpoint.
+//!
+//! The server with `OnlyV1`'s rules is the composition of `admitted_version`,
+//! whose recognizer accepts v1 unless a test on the same thread turns that off.
 
 #![cfg(target_os = "linux")]
 #![feature(impl_trait_in_assoc_type)]
@@ -9,15 +13,10 @@ mod common;
 use common::vn::*;
 
 struct ServerPureV1Comp;
-struct ServerOnlyV1Comp;
 struct ClientPureV1Comp;
 struct ClientOnlyV1Comp;
 
 sakuya_connection::composition!(impl Send for ServerPureV1Comp: ServerChoicesV1 => sakuya_v1_test_server);
-sakuya_connection::composition!(
-    impl Send for ServerOnlyV1Comp: server ServerChoicesV1,
-    [vn::Part<OnlyV1>]
-);
 sakuya_connection::composition!(impl Send for ClientPureV1Comp: ClientChoicesV1 => sakuya_v1_test_client);
 sakuya_connection::composition!(
     impl Send for ClientOnlyV1Comp: client ClientChoicesV1,
@@ -25,16 +24,18 @@ sakuya_connection::composition!(
 );
 
 type ServerPureV1 = AcceptingServer<ServerPureV1Comp, PartsPureV1, AeadAddressTokens<AwsLcBackend>>;
-type ServerOnlyV1 = AcceptingServer<ServerOnlyV1Comp, PartsOnlyV1, AeadAddressTokens<AwsLcBackend>>;
 type ClientPureV1 =
     ConnectingClient<ClientPureV1Comp, PartsPureV1, WatchedAddressTokens, ContinueOnRetry>;
 type ClientOnlyV1 =
     ConnectingClient<ClientOnlyV1Comp, PartsOnlyV1, WatchedAddressTokens, ContinueOnRetry>;
 
+#[path = "version_negotiation_loopback/admitted_version.rs"]
+mod admitted_version;
+
 #[test]
 fn only_v1_interoperates_with_pure_v1_part_over_udp_both_directions() {
     run(async {
-        // Direction A: Pure v1::Part client -> OnlyV1 server.
+        // Direction A: Pure v1::Part client -> server with OnlyV1's rules.
         let s_cfg = server_plan!(
             ServerStarts::new(false),
             server_conn_capacities(),
@@ -46,7 +47,10 @@ fn only_v1_interoperates_with_pure_v1_part_over_udp_both_directions() {
             aead_tokens(),
             TestRetryPolicy::Never,
         );
-        let server = spawn_server::<UdpV1, ServerOnlyV1>(s_cfg, BindingDeclarations::default());
+        let server = spawn_server::<admitted_version::Udp, admitted_version::ServerRole>(
+            s_cfg,
+            BindingDeclarations::default(),
+        );
         let mut incoming = server.attempts;
 
         let c_cfg = Configured::new(
@@ -85,7 +89,7 @@ fn only_v1_interoperates_with_pure_v1_part_over_udp_both_directions() {
         assert_eq!(input.facts().version, V1_VERSION);
         let (s_conn, s_task) = drive_connection!(
             input
-                .start::<ServerOnlyV1>(server.connection.clone())
+                .start::<admitted_version::ServerRole>(server.connection.clone())
                 .unwrap(),
             server_tls!(server.connection)
         );

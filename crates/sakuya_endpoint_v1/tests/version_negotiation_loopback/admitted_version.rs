@@ -26,7 +26,7 @@ impl VersionRecognizer for Recognizer {
 }
 
 // Keep OnlyV1's negotiation rules and vary just the recognizer.
-struct Suite;
+pub(super) struct Suite;
 
 impl VersionSuite for Suite {
     type Version = V1;
@@ -70,13 +70,14 @@ impl VersionSuite for Suite {
 }
 
 define_udp_endpoint!(Udp, Recognizer);
-type ServerChoices = ServerConnectionChoices<Udp, ObservedHost, AeadNewTokenIssuer<AwsLcBackend>>;
-struct ServerComposition;
+pub(super) type ServerChoices =
+    ServerConnectionChoices<Udp, ObservedHost, AeadNewTokenIssuer<AwsLcBackend>>;
+pub(super) struct ServerComposition;
 sakuya_connection::composition!(
     impl Send for ServerComposition: server ServerChoices,
     [vn::Part<Suite>]
 );
-type ServerRole = AcceptingServer<
+pub(super) type ServerRole = AcceptingServer<
     ServerComposition,
     List![VersionNegotiationPart<Suite>],
     AeadAddressTokens<AwsLcBackend>,
