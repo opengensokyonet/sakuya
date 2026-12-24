@@ -18,13 +18,23 @@
 //! fails while a switch waits for another's, with no fallback, keeps the
 //! connection until that one concludes (§8.2.4). When the active link
 //! path's validation sets the instant it gives up at, the fallback in
-//! `Settling` keeps at least until then ([`hold_fallback`]).
+//! `Settling` keeps at least until then ([`hold_fallback`]), and until it
+//! does, however long its first challenge waits to be sent.
+//!
+//! The fallback is challenged too (§9.3.3). When that gives up while the
+//! active link path's address is not validated either, the fallback stays:
+//! it is still the last address validated, which §9.3.2 reverts to. It ends
+//! once the active one's address is validated, whether or not 1200 bytes are
+//! known to reach that one.
 //!
 //! A switch to a link path whose address is not validated makes a
 //! PATH_CHALLENGE due on it and on the link path it took over from (RFC
 //! 9000 §9.3, §9.3.3), and so does a switch that waits for the validation of
 //! its link path, on the active one; a switch back to a validated address
-//! challenges neither.
+//! challenges neither, and drops the challenge of that address still under
+//! way, as does the peer coming back to the active link path before such a
+//! switch: were it to give up, the connection would close for an address
+//! that was validated and that the peer is at.
 use crate::v1::state_choices::StateChoices;
 use core::time::Duration;
 
@@ -299,7 +309,7 @@ impl<M, Lo: Clone + PartialEq, P: Clone> ConnectionMigration<M, Lo, P> {
     {
         if validated.role == LinkPathRoleKind::Active {
             // the active link path is validated: nothing to revert to
-            self.fallback = None;
+            self.drop_fallback();
             return MigrationStep::Stay;
         }
         if self.abandoned {
@@ -377,10 +387,12 @@ impl<M, Lo: Clone + PartialEq, P: Clone> ConnectionMigration<M, Lo, P> {
             }
         };
         if to.validated() {
-            self.fallback = None;
+            self.drop_fallback();
         } else if let Some(from) = from.filter(|from| from.validated()) {
-            self.fallback = Some(from.link.clone());
+            self.keep_fallback(from.link.clone());
         }
+        // back on what was the fallback: it is active now
+        self.unusable_fallback.take_if(|link| link == to.link);
         if let Some(from) = from.filter(|from| from.link.local != to.link.local) {
             self.left_local = Some(from.link.local.clone());
         }

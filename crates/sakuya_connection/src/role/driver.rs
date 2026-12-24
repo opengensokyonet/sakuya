@@ -1,5 +1,7 @@
 //! End a link path when its settling or closing deadline arrives.
 
+use core::time::Duration;
+
 use nitori_driver::{
     call::Composition,
     component::{ArgsOf, Build, Component, EndCause, Part, PartList},
@@ -181,9 +183,14 @@ where
     }
 }
 
-enum WakeAction {
+/// How long after its deadline a fallback that is still needed is looked at
+/// again: about the probe timeout of a new path (RFC 9002 §6.2.2).
+const FALLBACK_RECHECK: Duration = Duration::from_secs(1);
+
+enum WakeAction<I> {
     Done,
     Yield,
+    Hold(I),
     End,
     Rearm,
 }
@@ -253,44 +260,70 @@ where
                 };
                 let now = clock.now().max(at);
                 if expiry.end_time().is_some_and(|due| due <= now) {
-                    // Timers due together can be queued in registration order. Let
-                    // an already queued validation failure use its fallback first.
+                    if !expiry.is_settling() {
+                        return WakeAction::End;
+                    }
+                    let later = |at| {
+                        clock
+                            .checked_add(at, FALLBACK_RECHECK)
+                            .map(WakeAction::Hold)
+                    };
                     // An abandoned path has no migration state, so no fallback.
-                    if expiry.is_settling()
-                        && sides.iter().next().is_some_and(
-                            |(_, ::nitori_driver::nitori_hetero::list_pat![migration, active])| {
+                    sides
+                        .iter()
+                        .next()
+                        .filter(
+                            |(_, ::nitori_driver::nitori_hetero::list_pat![migration, _])| {
                                 migration.fallback() == Some(&link)
-                                    && paths.iter().any(
+                            },
+                        )
+                        .and_then(
+                            |(_, ::nitori_driver::nitori_hetero::list_pat![_, active])| {
+                                paths
+                                    .iter()
+                                    .find(
+                                        |(
+                                            _,
+                                            ::nitori_driver::nitori_hetero::list_pat![over, _],
+                                        )| {
+                                            active.is_active(over)
+                                        },
+                                    )
+                                    .and_then(
                                         |(
                                             _,
                                             ::nitori_driver::nitori_hetero::list_pat![
-                                                other_link,
+                                                _,
                                                 validations
                                             ],
                                         )| {
-                                            active.is_active(other_link)
-                                                && validations.iter().next().is_some_and(
-                                                    |(
-                                                        _,
-                                                        ::nitori_driver::nitori_hetero::list_pat![
-                                                            validation, path_waker
-                                                        ],
-                                                    )| {
-                                                        validation
-                                                            .abandon_at()
-                                                            .is_some_and(|due| due <= now)
-                                                            && timers.get(path_waker).is_none()
-                                                    },
-                                                )
+                                            let (
+                                                _,
+                                                ::nitori_driver::nitori_hetero::list_pat![
+                                                    validation, path_waker
+                                                ],
+                                            ) = validations.iter().next()?;
+                                            match validation.abandon_at() {
+                                                // Its first challenge is yet to be
+                                                // written.
+                                                None if validation.is_validating() => later(now),
+                                                Some(due) if due > now => later(due),
+                                                // Timers due together can be queued in
+                                                // registration order. Let an already
+                                                // queued validation failure use its
+                                                // fallback first.
+                                                Some(_) if timers.get(path_waker).is_none() => {
+                                                    Some(WakeAction::Yield)
+                                                }
+                                                // Its timer is about to expire.
+                                                Some(_) => later(now),
+                                                None => None,
+                                            }
                                         },
                                     )
                             },
                         )
-                    {
-                        WakeAction::Yield
-                    } else {
-                        WakeAction::End
-                    }
+                        .unwrap_or(WakeAction::End)
                 } else {
                     WakeAction::Rearm
                 }
@@ -302,6 +335,14 @@ where
                 next.next(
                     |::nitori_driver::nitori_hetero::list_pat![_, timer, _, _, _, wakes]| {
                         wakes.wake(&timer.1, ConnectionPriority::Timer);
+                    },
+                );
+            }
+            WakeAction::Hold(at) => {
+                next.next(
+                    |::nitori_driver::nitori_hetero::list_pat![expiry, timer, _, _, _, _]| {
+                        let _ = expiry.hold_settling_until(at);
+                        expiry.update::<T>(timer);
                     },
                 );
             }

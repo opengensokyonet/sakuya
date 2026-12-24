@@ -30,6 +30,8 @@ mod connection;
 mod ecn;
 #[path = "native_v1_migration/ended_recovery.rs"]
 mod ended_recovery;
+#[path = "native_v1_migration/fallback.rs"]
+mod fallback;
 #[path = "native_v1_migration/minimum.rs"]
 mod minimum;
 #[path = "native_v1_migration/moved_recovery.rs"]

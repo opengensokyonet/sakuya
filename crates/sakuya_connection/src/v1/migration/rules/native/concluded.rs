@@ -3,10 +3,9 @@
 use core::time::Duration;
 use sakuya_wire::version::Version;
 
-use nitori_driver::{id::Numbered, request::NodeRequest, structure::KeyAddress};
+use nitori_driver::id::Numbered;
 
 use crate::{
-    kind::{LinkPath, LinkPathRequest, LogicalPath, LogicalPathRequest},
     send_strategy::LinkPathRoleKind,
     share::{InitialLogicalPathKey, LogicalPathKeys},
     start::PartStarts,
@@ -20,7 +19,8 @@ use crate::{
 use super::super::super::{AwaitingValidation, SwitchRecovery};
 use super::super::{FailedValidation, Gathered, MigrationStep, PathValidationClose, SwitchEffects};
 use super::processed::{
-    ApplyProcessedPacket, MigrationMember, MigrationRequests, gather, switch_path,
+    ApplyProcessedPacket, MigrationMember, MigrationRequests, end_path, end_path_validation,
+    end_unusable_fallback, gather, switch_path,
 };
 use super::{Choices, InstantOf, LinkIdOf, LocalOf, MigrationPolicy, MigrationPolicyOf, PeerOf};
 
@@ -130,7 +130,8 @@ where
             end_path_validation::<T, P>(phases, over);
             ended_validation = true;
         }
-        if result? {
+        let released = end_unusable_fallback::<T, P>(phases);
+        if result? || released {
             return Ok(true);
         }
     }
@@ -174,6 +175,7 @@ where
                     if migration.failed_active() == Some(over) {
                         migration.set_failed_active(None);
                     }
+                    migration.drop_failed_fallback();
                 });
                 if !supports_minimum {
                     return Ok(false);
@@ -258,6 +260,17 @@ where
                     .fallback()
                     .and_then(|link| paths.iter().find(|path| &path.link == link))
                     .map(Gathered::state);
+                if address
+                    && !was_active
+                    && active.is_some()
+                    && !migration.is_active_path_validated()
+                    && fallback
+                        .as_ref()
+                        .is_some_and(|fallback| fallback.link == over)
+                {
+                    migration.fallback_challenge_failed();
+                    return None;
+                }
                 if address && was_active && fallback.is_none() && others_await {
                     migration.set_failed_active(Some(over.clone()));
                     migration.set_active_validated(false);
@@ -341,29 +354,4 @@ where
     P: InitialLogicalPathKey + PartStarts<T, P> + 'static,
 {
     phases.with_requests(|MigrationRequests { path, .. }| path != P::initial_key())
-}
-
-fn end_path<T, P>(phases: &mut impl ApplyProcessedPacket<T, P>, link: LinkIdOf<T>)
-where
-    T: Choices,
-    P: LogicalPathKeys + PartStarts<T, P> + 'static,
-{
-    phases.with_requests(|MigrationRequests { path, requests, .. }| {
-        let at = LogicalPath::<T, P>::at(path);
-        requests.push(NodeRequest::new(at, LogicalPathRequest::EndLinkPath(link)));
-    });
-}
-
-fn end_path_validation<T, P>(phases: &mut impl ApplyProcessedPacket<T, P>, link: LinkIdOf<T>)
-where
-    T: Choices,
-    P: LogicalPathKeys + PartStarts<T, P> + 'static,
-{
-    phases.with_requests(|MigrationRequests { path, links, .. }| {
-        let at = LogicalPath::<T, P>::below(
-            path,
-            KeyAddress::<LogicalPath<T, P>, LogicalPath<T, P>>::child::<LinkPath<T, P>, _>(link),
-        );
-        links.push(NodeRequest::new(at, LinkPathRequest::EndPathValidation));
-    });
 }

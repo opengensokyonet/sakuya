@@ -248,7 +248,7 @@ fn change_port(peer: &mut Peer, change: u8, port: u16) -> TestLinkId {
     link
 }
 
-fn challenged(sent: &[Sent], link: &TestLinkId) -> bool {
+pub(super) fn challenged(sent: &[Sent], link: &TestLinkId) -> bool {
     sent.iter().any(|packet| {
         packet.link == *link
             && packet

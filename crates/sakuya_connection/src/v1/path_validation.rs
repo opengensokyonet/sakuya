@@ -505,6 +505,23 @@ impl<I: Copy + Ord + core::ops::Sub<Output = Duration>> PathValidation<I> {
         self.finish();
     }
 
+    /// The active link path is back on this one, whose address was validated
+    /// before: the challenge of its address is not needed, and neither is
+    /// the failure of one the rules of connection migration have not acted
+    /// on. The validation of its ability to carry 1200 bytes goes on.
+    /// Whether something was dropped and nothing is left.
+    pub(crate) fn drop_address_validation(&mut self) -> bool {
+        let before = self.conclusions.len();
+        self.conclusions
+            .retain(|conclusion| *conclusion != PathValidationConclusion::Failed);
+        let mut dropped = self.conclusions.len() != before;
+        if self.is_validating_address() {
+            self.finish();
+            dropped = true;
+        }
+        dropped && !self.is_validating() && !self.has_conclusion()
+    }
+
     /// What the latest conclusion still waiting for the rules of connection
     /// migration is: the one just reached, as its point is fired.
     pub(crate) fn latest_outcome(&self) -> Option<PathValidationOutcome> {

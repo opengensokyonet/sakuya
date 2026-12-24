@@ -257,6 +257,7 @@ fn the_fixed_part_ends_neither_the_active_link_path_nor_the_fallback() {
     let mut migration = ConnectionMigration::<_, (), SocketAddr> {
         policy: EndAll,
         fallback: None,
+        unusable_fallback: None,
         moved: None,
         left_local: None,
         holds_back: None,
@@ -312,6 +313,7 @@ fn a_dropped_admission_builds_nothing() {
     let mut migration = ConnectionMigration::<_, (), SocketAddr> {
         policy: DropAll,
         fallback: None,
+        unusable_fallback: None,
         moved: None,
         left_local: None,
         holds_back: None,
@@ -561,6 +563,7 @@ fn a_move_that_names_other_link_paths_gets_a_new_layer() {
     let mut migration = ConnectionMigration::<_, (), SocketAddr> {
         policy: Stale(SameNetworkAddressChange::check(&a, &c).unwrap()),
         fallback: None,
+        unusable_fallback: None,
         moved: None,
         left_local: None,
         holds_back: None,

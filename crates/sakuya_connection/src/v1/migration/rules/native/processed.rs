@@ -136,25 +136,58 @@ where
     }) else {
         return false;
     };
+    let mut ended_validation = false;
     if moves
         && on_active
         && phases.with_migration(|migration, _| {
             migration.failed_active().is_none() && migration.take_may_await()
         }) == Some(true)
     {
+        let validated = phases.with_migration(|migration, _| migration.is_active_path_validated())
+            == Some(true);
         for key in phases.link_keys() {
-            phases.with_member(&key, |path| {
+            let unneeded = phases.with_member(&key, |path| {
                 path.migration.clear_peer_awaiting();
+                // challenged for the switch that is not made any more
+                validated
+                    && &key == link
+                    && path.migration.revalidates()
+                    && path
+                        .validation
+                        .is_some_and(PathValidation::drop_address_validation)
             });
+            if unneeded == Some(true) {
+                end_path_validation::<T, P>(phases, key);
+                ended_validation = true;
+            }
         }
     }
+    // The peer is back where its unanswered challenge had the connection
+    // wait for another address. This link path was validated before: the
+    // other failing too does not close the connection any more. A switch to
+    // the other still waits, until the peer sends here again.
+    if moves
+        && on_active
+        && phases.with_migration(|migration, _| migration.failed_active().is_some()) == Some(true)
+        && phases.with_member(link, |path| path.migration.revalidates()) == Some(true)
+        && phases
+            .with_recovery_paths(gather::<T, P>)
+            .0
+            .iter()
+            .any(|path| path.link == *link && path.state().validated())
+    {
+        let _ = phases.with_migration(|migration, _| {
+            migration.set_failed_active(None);
+            migration.set_active_validated(true);
+        });
+    }
     if quick {
-        return false;
+        return ended_validation;
     }
 
     let (mut paths, granularity) = phases.with_recovery_paths(gather::<T, P>);
     let Some(arrival) = paths.iter().position(|path| path.link == *link) else {
-        return false;
+        return ended_validation;
     };
     let active = paths
         .iter()
@@ -173,7 +206,7 @@ where
     let switched_id = !zero && active.is_none_or(|index| paths[index].used != paths[arrival].used);
     let here = paths[arrival].state();
     let there = active.map(|index| paths[index].state());
-    let Some((step, effects)) = phases.with_migration(|migration, clock| {
+    let Some((step, mut effects)) = phases.with_migration(|migration, clock| {
         let step = migration.on_processed(
             &here,
             paths[arrival].is_awaiting(migration),
@@ -200,10 +233,10 @@ where
         (step, effects)
     }) else {
         // `arrival` found the send side in this same loan.
-        return false;
+        return ended_validation;
     };
     let switch = match step {
-        MigrationStep::Stay => return false,
+        MigrationStep::Stay => return ended_validation,
         MigrationStep::Await(recovery) => {
             let mut recovery = Some(recovery);
             let mut add_validation = Vec::new();
@@ -218,6 +251,10 @@ where
                         let challenge = effects.challenge
                             && (&over == link || effects.active.as_ref() == Some(&over));
                         if challenge {
+                            if &over != link {
+                                path.migration
+                                    .challenged_for_switch(is_validating(&path.validation));
+                            }
                             if let Some(validation) = path.validation {
                                 let _ = validation.challenge_due();
                                 return (true, false);
@@ -238,22 +275,92 @@ where
             for over in add_validation {
                 add_path_validation::<T, P>(phases, over);
             }
-            return requested;
+            return requested || ended_validation;
         }
         MigrationStep::Switch(switch) => {
-            let validated = !effects.challenge
-                && !phases
-                    .with_member(&switch.to, |path| {
-                        path.validation
-                            .as_deref()
-                            .is_some_and(PathValidation::is_validating_address)
-                    })
-                    .unwrap_or(false);
-            let _ = phases.with_migration(|migration, _| migration.set_active_validated(validated));
+            // The address is known valid, but the link path is still being
+            // validated: whether 1200 bytes reach it, or for the first time,
+            // its address being valid from another logical path. The former
+            // active link path is there to revert to.
+            let (address_pending, minimum_pending) = phases
+                .with_member(&switch.to, |path| {
+                    let Some(validation) = path.validation else {
+                        return (false, false);
+                    };
+                    if validation.is_validating_address() {
+                        (!path.migration.revalidates(), false)
+                    } else {
+                        (false, validation.is_validating())
+                    }
+                })
+                .unwrap_or_default();
+            let _ = phases.with_migration(|migration, _| {
+                migration.set_active_validated(!effects.challenge && !address_pending);
+                if !effects.challenge
+                    && (address_pending || minimum_pending)
+                    && let Some(former) = &switch.from
+                    && there.as_ref().is_some_and(|former| former.validated())
+                {
+                    migration.keep_fallback(former.link.clone());
+                    effects.fallback = migration.fallback().cloned();
+                }
+            });
             switch
         }
     };
-    switch_path::<T, P>(phases, switch, effects, now)
+    let requested = switch_path::<T, P>(phases, switch, effects, now);
+    end_unusable_fallback::<T, P>(phases) || requested
+}
+
+fn is_validating<I>(validation: &Option<&mut PathValidation<I>>) -> bool
+where
+    I: Copy + Ord + core::ops::Sub<Output = core::time::Duration>,
+{
+    validation
+        .as_deref()
+        .is_some_and(PathValidation::is_validating)
+}
+
+/// End the link path whose own validation failed while it was the fallback,
+/// once it is that no more. Whether there was one.
+pub(super) fn end_unusable_fallback<T, P>(phases: &mut impl ApplyProcessedPacket<T, P>) -> bool
+where
+    T: Choices,
+    P: LogicalPathKeys + PartStarts<T, P> + 'static,
+{
+    let Some(Some(link)) = phases.with_migration(|migration, _| migration.take_unusable_fallback())
+    else {
+        return false;
+    };
+    end_path::<T, P>(phases, link);
+    true
+}
+
+pub(super) fn end_path<T, P>(phases: &mut impl ApplyProcessedPacket<T, P>, link: LinkIdOf<T>)
+where
+    T: Choices,
+    P: LogicalPathKeys + PartStarts<T, P> + 'static,
+{
+    phases.with_requests(|MigrationRequests { path, requests, .. }| {
+        let at = LogicalPath::<T, P>::at(path);
+        requests.push(NodeRequest::new(at, LogicalPathRequest::EndLinkPath(link)));
+    });
+}
+
+pub(super) fn end_path_validation<T, P>(
+    phases: &mut impl ApplyProcessedPacket<T, P>,
+    link: LinkIdOf<T>,
+) where
+    T: Choices,
+    P: LogicalPathKeys + PartStarts<T, P> + 'static,
+{
+    phases.with_requests(|MigrationRequests { path, links, .. }| {
+        let at = LogicalPath::<T, P>::below(
+            path,
+            KeyAddress::<LogicalPath<T, P>, LogicalPath<T, P>>::child::<LinkPath<T, P>, _>(link),
+        );
+        links.push(NodeRequest::new(at, LinkPathRequest::EndPathValidation));
+    });
 }
 
 pub(super) fn gather<T: Choices, P: LogicalPathKeys>(
@@ -308,6 +415,7 @@ where
     let Switch { to, from, layer } = switch;
     phases.set_active_link(Some(to.clone()));
     let mut until = None;
+    let mut unneeded_validation = false;
     let keys = phases.link_keys();
     let mut expiry_changed = Vec::with_capacity(keys.len());
     let mut challenge_changed = Vec::with_capacity(2);
@@ -315,9 +423,15 @@ where
     for over in &keys {
         let (changed, notify_challenge, needs_node) = if over == &to {
             phases
-                .with_member(over, |path| {
+                .with_member(over, |mut path| {
                     let changed = path.expiry.clear_settling().is_some();
                     path.migration.entered_role(now);
+                    if !effects.challenge
+                        && path.migration.revalidates()
+                        && let Some(validation) = path.validation.as_deref_mut()
+                    {
+                        unneeded_validation = validation.drop_address_validation();
+                    }
                     until = path
                         .validation
                         .as_deref()
@@ -350,6 +464,8 @@ where
                     };
                     path.migration.entered_role(now);
                     let (notify, needs_node) = if effects.challenge {
+                        path.migration
+                            .challenged_for_switch(is_validating(&path.validation));
                         match path.validation {
                             Some(validation) => {
                                 let _ = validation.challenge_due();
@@ -396,7 +512,10 @@ where
         phases.challenge_changed(&over);
     }
 
-    let has_new_validation = !add_validation.is_empty();
+    if unneeded_validation {
+        end_path_validation::<T, P>(phases, to.clone());
+    }
+    let validation_requested = unneeded_validation || !add_validation.is_empty();
     if let (SwitchLayer::Move, Some(former)) = (&layer, &from) {
         phases.recovery_layer_moves(&former.link);
     }
@@ -448,5 +567,5 @@ where
             }
         },
     );
-    layer_requested || has_new_validation
+    layer_requested || validation_requested
 }

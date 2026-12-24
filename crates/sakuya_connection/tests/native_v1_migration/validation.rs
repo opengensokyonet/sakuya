@@ -361,6 +361,18 @@ fn a_switch_that_waits_past_the_active_link_paths_failure_waits_on_when_the_peer
     assert!(peer.recovery(&candidate));
 }
 
+#[test]
+fn an_active_link_path_that_failed_stays_once_the_peer_came_back_and_the_candidate_fails() {
+    let (mut peer, candidate, _) = awaiting_while_the_active_fails();
+    let original = peer.original.clone();
+    peer.receive(&original, &ping());
+    let abandon = peer.abandon_at(&candidate);
+    advance_to(abandon);
+    peer.pending();
+    assert_eq!(peer.role(&candidate), None);
+    assert_eq!(peer.role(&original), Some(ObservedLinkPathRole::Active));
+}
+
 fn assert_silent_validation_failure(peer: &mut Peer, deadline: Duration) {
     use nitori_driver::structure::KeyAddress;
     use sakuya_connection::v1::application_handles::connection::ConnectionHandleStateOf;

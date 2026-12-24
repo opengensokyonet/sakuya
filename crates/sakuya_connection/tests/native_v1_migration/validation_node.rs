@@ -22,7 +22,7 @@ use crate::{
     fixtures::link,
 };
 
-fn has_validation(peer: &mut Peer, link: &TestLinkId) -> bool {
+pub(super) fn has_validation(peer: &mut Peer, link: &TestLinkId) -> bool {
     peer.server
         .operate(&validation_at(link), |_| ())
         .unwrap()

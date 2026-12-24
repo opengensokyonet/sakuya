@@ -52,7 +52,13 @@
 //! - The link path that stops being active enters `Candidate` when its
 //!   recovery layer moved away, and `Settling` otherwise, for as long as
 //!   the policy says; while it is the fallback, the path validation of the
-//!   new active link path holds it until that validation gives up.
+//!   new active link path holds it until that validation gives up. When its
+//!   own challenge gives up first, it ends once the new address is
+//!   validated.
+//! - A switch back to a validated address drops the challenge its link path
+//!   got for the switch away, still under way, whose failure would close the
+//!   connection. The first validation of a link path goes on although its
+//!   address is known valid, as from another logical path.
 //! - A switch to a link path whose address is not validated validates both
 //!   link paths: a PATH_CHALLENGE becomes due on the new active one and on
 //!   the one it took over from (RFC 9000 §9.3, §9.3.3), and so it does on
@@ -490,7 +496,10 @@ pub struct ConnectionMigration<M, Lo, P> {
     opening: bool,
     /// The link path validated last, while the active one is not validated
     /// or not known to carry 1200 bytes.
-    fallback: Option<LinkId<Lo, P>>,
+    fallback: Option<Fallback<Lo, P>>,
+    /// A link path whose own validation failed while it was the fallback,
+    /// and which is that no more: it is to end.
+    unusable_fallback: Option<LinkId<Lo, P>>,
     /// The active link path whose validation failed while a switch waited
     /// for another's, with no fallback: the connection goes on until that
     /// one concludes.
@@ -529,12 +538,21 @@ pub struct ConnectionMigration<M, Lo, P> {
     min_auto_activate_epoch: u64,
 }
 
+/// The link path an active one whose validation fails reverts to.
+struct Fallback<Lo, P> {
+    link: LinkId<Lo, P>,
+    /// Its own address was challenged again and did not answer. It is still
+    /// the last one validated, which RFC 9000 §9.3.2 reverts to.
+    challenge_failed: bool,
+}
+
 impl<M: Default, Lo, P> Default for ConnectionMigration<M, Lo, P> {
     fn default() -> Self {
         Self {
             policy: M::default(),
             opening: false,
             fallback: None,
+            unusable_fallback: None,
             failed_active: None,
             moved: None,
             left_local: None,
@@ -571,20 +589,59 @@ impl<M, Lo, P> ConnectionMigration<M, Lo, P> {
     /// validated last while the active one is not validated, or not known
     /// to carry 1200 bytes.
     pub fn fallback(&self) -> Option<&LinkId<Lo, P>> {
-        self.fallback.as_ref()
+        self.fallback.as_ref().map(|fallback| &fallback.link)
     }
 
     /// The link path over `link`, validated, is the fallback: a switch away
     /// from it went to a link path whose address is validated but not its
     /// ability to carry 1200 bytes.
     pub(crate) fn keep_fallback(&mut self, link: LinkId<Lo, P>) {
-        self.fallback = Some(link);
+        self.replace_fallback(Some(link));
     }
 
     /// The active link path carries 1200 bytes, its address validated:
     /// there is nothing to revert to.
     pub(crate) fn drop_fallback(&mut self) {
-        self.fallback = None;
+        self.replace_fallback(None);
+    }
+
+    fn replace_fallback(&mut self, link: Option<LinkId<Lo, P>>) {
+        let next = link.map(|link| Fallback {
+            link,
+            challenge_failed: false,
+        });
+        if let Some(former) = core::mem::replace(&mut self.fallback, next)
+            && former.challenge_failed
+        {
+            self.unusable_fallback = Some(former.link);
+        }
+    }
+
+    /// The validation of the fallback's own address failed. It stays while
+    /// the active link path's address is not validated, being the last one
+    /// validated (RFC 9000 §9.3.2).
+    pub(crate) fn fallback_challenge_failed(&mut self) {
+        if let Some(fallback) = &mut self.fallback {
+            fallback.challenge_failed = true;
+        }
+    }
+
+    /// The active link path's address is validated, the last one that was:
+    /// a fallback whose own validation failed is of no use any more.
+    pub(crate) fn drop_failed_fallback(&mut self) {
+        if self
+            .fallback
+            .as_ref()
+            .is_some_and(|fallback| fallback.challenge_failed)
+        {
+            self.drop_fallback();
+        }
+    }
+
+    /// The link path to end, being neither the fallback any more nor
+    /// usable, taken.
+    pub(crate) fn take_unusable_fallback(&mut self) -> Option<LinkId<Lo, P>> {
+        self.unusable_fallback.take()
     }
 
     /// The active link path whose validation failed while a switch waited
@@ -700,8 +757,11 @@ impl<M, Lo, P> ConnectionMigration<M, Lo, P> {
     /// The link path over `link` ended: it is no longer the fallback, and a
     /// change of the recovery layer that involves it moves nothing back.
     pub(crate) fn link_path_ended(&mut self, link: &LinkId<Lo, P>) {
-        if self.fallback.as_ref() == Some(link) {
+        if self.fallback() == Some(link) {
             self.fallback = None;
+        }
+        if self.unusable_fallback.as_ref() == Some(link) {
+            self.unusable_fallback = None;
         }
         if self.holds_back.as_ref() == Some(link) {
             self.holds_back = None;
@@ -758,6 +818,9 @@ pub struct LinkPathMigration<Lo, P, I> {
     /// [`LinkPathStart::peer_address_may_change`](crate::kind::LinkPathStart::peer_address_may_change),
     /// which the path's migration state takes if this is its first link path.
     peer_address_may_change: bool,
+    /// Whether a validation under way is one started for a switch away from
+    /// the link path (RFC 9000 §9.3.3), and not the first it needs itself.
+    revalidates: bool,
 }
 
 impl<Lo, P, I> Default for LinkPathMigration<Lo, P, I> {
@@ -768,6 +831,7 @@ impl<Lo, P, I> Default for LinkPathMigration<Lo, P, I> {
             last_new_ack_at: None,
             largest_received: None,
             peer_address_may_change: false,
+            revalidates: false,
         }
     }
 }
@@ -816,6 +880,18 @@ impl<Lo, P, I: Copy> LinkPathMigration<Lo, P, I> {
     /// its logical path may change.
     pub(crate) fn peer_address_may_change(&self) -> bool {
         self.peer_address_may_change
+    }
+
+    /// The active link path is challenged for a switch away from it;
+    /// `under_way` is whether a validation of it already was.
+    pub(crate) fn challenged_for_switch(&mut self, under_way: bool) {
+        self.revalidates |= !under_way;
+    }
+
+    /// Whether a validation of its address under way is not needed for the
+    /// link path to be active: it was before that started.
+    pub(crate) fn revalidates(&self) -> bool {
+        self.revalidates
     }
 
     /// The link path entered a role at `now`; nothing waits for it.
