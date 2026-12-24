@@ -140,9 +140,9 @@ pub trait Transport {
     ///
     /// # Errors
     ///
-    /// Returns [`CryptoWindowError`] for a server, while Handshake is not
-    /// open, or for a window below the declared requirement while the level is
-    /// not open.
+    /// Returns [`CryptoWindowError`] for a server, before Handshake is first
+    /// opened, or for a window below the declared requirement while the level
+    /// is not open.
     fn ensure_one_rtt_window(&mut self, window: OneRttWindow) -> Result<bool, CryptoWindowError>;
     /// Raise the Initial window without resetting input: whether the limit
     /// increased. A smaller window has no effect.
