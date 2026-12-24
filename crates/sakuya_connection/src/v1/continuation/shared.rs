@@ -1,5 +1,16 @@
 //! Share the selected application layer without transferring the power
 //! to poll the transport or to choose another implementation.
+//!
+//! # Lock order
+//!
+//! When an operation borrows both an [`ApplicationSlot`] and a
+//! [`SharedConnection`](crate::shared::SharedConnection), it always borrows the
+//! [`ApplicationSlot`] first and the
+//! [`SharedConnection`](crate::shared::SharedConnection) second (through
+//! [`DriverOwner::with_driver_keeping`]). Neither [`ConnectionDriver`] nor the
+//! connection tree holds or borrows an [`ApplicationSlot`], so no library path
+//! takes the two wrappers in the reverse order. Callbacks and wakers running
+//! while either wrapper is borrowed must not reenter the other.
 
 use super::{DriverOwner, Layer, Running, Selection};
 use crate::{

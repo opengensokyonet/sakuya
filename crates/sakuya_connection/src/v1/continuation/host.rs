@@ -77,6 +77,10 @@ impl<S: SharedConnection> DriverOwner for SharedConnectionDriver<S> {
         ended: &mut EndedNodesOf<S::Composition>,
         op: impl FnOnce(&mut ConnectionDriver<S::Composition>) -> O,
     ) -> O {
+        // Lock order: callers inside an `ApplicationSlot` borrow already hold
+        // that slot when entering here and borrow `SharedConnection` second
+        // (`ApplicationSlot` -> `SharedConnection`). `ConnectionDriver` never
+        // borrows `ApplicationSlot`.
         let mut take = TakeEnded {
             discarded: Discarded::default(),
             ended,

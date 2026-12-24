@@ -322,6 +322,10 @@ where
             // What the components are notified of from here on is applied
             // before this poll returns, or wakes `cx`. After a panic they are
             // not lent again, and this poll ends the connection.
+            // Lock order: `with_layer` borrows `SharedConnection` while any
+            // surrounding `ApplicationSlot` is already borrowed
+            // (`ApplicationSlot` -> `SharedConnection`). Neither `register`
+            // nor a waker it drops may reenter either wrapper.
             if !driver.is_stopped() {
                 driver.with_selected(|_| {
                     <Application<S, D> as Layer<C>>::register(&mut layer.0, cx.waker());
