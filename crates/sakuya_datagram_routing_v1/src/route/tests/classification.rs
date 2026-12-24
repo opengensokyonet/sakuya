@@ -680,3 +680,44 @@ fn rejected_candidates_and_unreadable_packets_are_not_direct_misses() {
     assert_eq!(work.datagram().payload(), &new);
     assert!(domain.next_work().is_none());
 }
+
+#[test]
+fn unsupported_version_with_long_connection_ids_goes_to_the_version_service() {
+    let domain = Domain::new(&[8]);
+    let end = local_end();
+    let entries = entries(&domain, 1, &end);
+
+    // RFC 9000 §17.2.1: version-specific CID length limits do not apply to
+    // unknown versions.
+    let long_cid_version = Version::new(0x0a0a_0a0a);
+    let mut long_cids = vec![0xc0];
+    long_cids.extend(long_cid_version.to_be_bytes());
+    long_cids.push(25);
+    long_cids.extend([0xaa; 25]);
+    long_cids.push(32);
+    long_cids.extend([0xbb; 32]);
+    long_cids.extend([0; 16]);
+    domain.route(long_cids, &link(&end));
+
+    // A 255-byte DCID with an empty SCID still parses as an invariant long header.
+    let max_cid_version = Version::new(0x1a1a_1a1a);
+    let mut max_cid = vec![0xc0];
+    max_cid.extend(max_cid_version.to_be_bytes());
+    max_cid.push(u8::MAX);
+    max_cid.extend([0xcc; 255]);
+    max_cid.push(0);
+    domain.route(max_cid, &link(&end));
+
+    // Coalescing a second unsupported version in one datagram reports only the first.
+    let coalesced_first = Version::new(0x2a2a_2a2a);
+    let coalesced_second = Version::new(0x3a3a_3a3a);
+    let mut coalesced = other_version(coalesced_first, &cid(1));
+    coalesced.extend(other_version(coalesced_second, &cid(2)));
+    domain.route(coalesced, &link(&end));
+
+    assert_eq!(counts(&entries), [0, 0, 0]);
+    assert_eq!(
+        *domain.versions.0.lock().unwrap(),
+        [long_cid_version, max_cid_version, coalesced_first]
+    );
+}
