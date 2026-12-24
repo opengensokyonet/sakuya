@@ -231,6 +231,12 @@ where
     /// Only available to client endpoints (`T::Side: ClientSide`), since
     /// RFC 9000 §9 prohibits server-initiated active migration.
     ///
+    /// A peer that uses a zero-length connection ID is not refused, though
+    /// RFC 9000 §9.5 recommends not to migrate then: every path carries the
+    /// same connection ID, so an observer can link the packets of the old
+    /// path and the new one. The caller weighs that against losing the
+    /// connection with its network.
+    ///
     /// Server endpoints cannot call `probe_and_switch`:
     ///
     /// ```compile_fail,E0277
