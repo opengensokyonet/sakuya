@@ -43,6 +43,8 @@ mod open_waiters;
 mod reaction_panic;
 #[path = "handshake/retransmitted_flights.rs"]
 mod retransmitted_flights;
+#[path = "handshake/stream_ends.rs"]
+mod stream_ends;
 #[path = "handshake/stream_io.rs"]
 mod stream_io;
 #[path = "handshake/streams.rs"]

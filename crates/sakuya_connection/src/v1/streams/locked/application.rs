@@ -144,6 +144,19 @@ where
     H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K> + HoldWakes + Clone,
     E: SharedEvents,
 {
+    /// The layer's end, once the part is done and the layer ended. The part of
+    /// a reclaimed stream left the set's table, so it does not hear of the end
+    /// itself; the mark of a part that is done never turns back. Takes the
+    /// set's lock, and only when the part is done: before the part's.
+    fn end_once_done(&self) -> Result<(), LayerEndedError<Lc>> {
+        if self.part.is_done()
+            && let Some(end) = &lock(&self.shared.set).end
+        {
+            return Err(LayerEndedError::new(end.clone()));
+        }
+        Ok(())
+    }
+
     /// What [`with_part`](Self::with_part) does under the part's lock: the
     /// change, the intents and the mark of whether the part is done; the
     /// stream's ID with what `change` came to, and what is to be woken once
@@ -153,6 +166,7 @@ where
         &mut self,
         change: impl FnOnce(&mut SendingEnd<Lc, K, Rs, P>, &mut WriterWakes) -> R,
     ) -> Result<(R, StreamId, WriterWakes), LayerEndedError<Lc>> {
+        self.end_once_done()?;
         let (part, shared) = (self.part, self.shared);
         // The input of a write is the application's code, which may panic:
         // what the write had reserved of the budget and of the connection's
@@ -191,7 +205,8 @@ where
     /// is done (`StreamSetShare::reclaim_if_done`), and then wake whom
     /// `change` had woken through what it is given last, and the driver if
     /// the intents published are what it waits for. Once the driver
-    /// panicked, the end it marked, and nothing changes.
+    /// panicked, the end it marked, and nothing changes; the same for a part
+    /// that is done once the layer ended.
     pub(super) fn with_part<R>(
         &mut self,
         change: impl FnOnce(&mut SendingEnd<Lc, K, Rs, P>, &mut WriterWakes) -> R,
@@ -409,6 +424,7 @@ where
     /// See [`StreamWrite::flush`]: writes go into the send buffer at once,
     /// so nothing is held back.
     pub(super) fn flush(&mut self) -> Result<(), FlushError<Lc>> {
+        self.end_once_done()?;
         let end = self.part.lock();
         match self.shared.panic_end() {
             Some(marked) => Err(LayerEndedError::new(marked.clone()).into()),

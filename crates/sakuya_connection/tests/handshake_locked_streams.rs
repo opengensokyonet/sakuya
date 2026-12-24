@@ -34,6 +34,8 @@ mod loopback;
 mod open_waiters;
 #[path = "handshake/reaction_panic.rs"]
 mod reaction_panic;
+#[path = "handshake/stream_ends.rs"]
+mod stream_ends;
 #[path = "handshake/stream_io.rs"]
 mod stream_io;
 

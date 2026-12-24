@@ -87,7 +87,9 @@
 //! MAX_STREAMS due for a stream of the peer (RFC 9000 §4.6). The set's
 //! lock only reads the marks, so it still takes no part's lock. The
 //! handles of a reclaimed stream keep their parts, which hold only their
-//! last result. Nothing is reclaimed once the layer ended or the driver
+//! last result. The end of the layer is told to the sending parts in the
+//! table only, so an operation on one that is done looks for it under the
+//! set's lock first. Nothing is reclaimed once the layer ended or the driver
 //! panicked.
 //!
 //! A part held through the shared connection, by a capability that finds
