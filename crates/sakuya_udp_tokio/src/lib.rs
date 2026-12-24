@@ -23,9 +23,9 @@
 //! socket when it covers both, and batches with GSO and GRO when the kernel can;
 //! Windows has GSO alone, macOS neither ([`UdpBinding`]). Because the kernel can
 //! refuse a send for ECN or GSO with an error that a datagram or peer can
-//! also cause, the binding stops marking ECN only once an unmarked send goes
-//! through, and a [`UdpLink`] pauses GSO for itself alone only once a
-//! single-datagram send goes through; a paused link automatically probes GSO
+//! also cause, a [`UdpLink`] stops marking ECN only once an unmarked send goes
+//! through, and pauses GSO only once a single-datagram send goes through, each
+//! for itself alone; a paused link automatically probes GSO
 //! again with exponential backoff after its cooldown and enough successful
 //! single-datagram sends.
 //!

@@ -159,7 +159,7 @@ fn a_failed_send_leaves_out_only_what_it_had_and_the_failure_can_come_from() {
         #[cfg(target_os = "linux")]
         (Failure::Segmentation, [refused, refused, no_gso, no_gso]),
         (Failure::SendOption, [refused, no_ecn, no_gso, no_gso]),
-        (Failure::TooLarge, [too_large; 4]),
+        (Failure::TooLarge, [too_large, too_large, no_gso, no_gso]),
         #[cfg(not(target_os = "linux"))]
         (Failure::AddressGone, [refused; 4]),
         (Failure::Passing, [refused; 4]),
@@ -534,11 +534,10 @@ fn non_gso_refusal_during_probe_restores_paused_without_escalating_backoff() {
 
 #[test]
 fn non_probing_gso_success_does_not_overwrite_concurrent_pause() {
-    use core::sync::atomic::{AtomicBool, Ordering};
+    use core::sync::atomic::Ordering;
 
     let clock = ManualClock::new(Duration::from_secs(10));
     let entry = test_entry(5007);
-    let may_mark_ecn = AtomicBool::new(true);
 
     // An in-flight non-probing GSO send begins while GSO is Enabled.
     let (use_gso, mut probe_guard) = entry.begin_gso_attempt(&clock, true);
@@ -566,7 +565,6 @@ fn non_probing_gso_success_does_not_overwrite_concurrent_pause() {
         super::Without::Nothing,
         true,
         &mut probe_guard,
-        &may_mark_ecn,
     );
     assert_eq!(gso_state(&entry), expected_paused);
     assert!(entry.gso_paused.load(Ordering::Acquire));
@@ -584,8 +582,30 @@ fn non_probing_gso_success_does_not_overwrite_concurrent_pause() {
         super::Without::Nothing,
         true,
         &mut probe_guard,
-        &may_mark_ecn,
     );
     assert_eq!(gso_state(&entry), LinkGsoState::Enabled);
     assert!(!entry.gso_paused.load(Ordering::Acquire));
+}
+
+#[test]
+fn a_link_whose_mark_was_refused_leaves_the_others_to_mark() {
+    run(async {
+        let clock = ManualClock::new(Duration::from_secs(10));
+        let binding = bind(clock.clone());
+        let to = |port| binding.connect(SocketAddr::from((Ipv4Addr::LOCALHOST, port)));
+        let (refused, other) = (to(4001).await.unwrap(), to(4002).await.unwrap());
+
+        // A send of the first went through only without the mark.
+        super::settle_send_gso_outcome(
+            refused.entry(),
+            &clock,
+            clock.now(),
+            Without::Ecn,
+            false,
+            &mut None,
+        );
+        assert!(!refused.may_mark_ecn());
+        assert!(other.may_mark_ecn());
+        assert!(to(4003).await.unwrap().may_mark_ecn());
+    });
 }

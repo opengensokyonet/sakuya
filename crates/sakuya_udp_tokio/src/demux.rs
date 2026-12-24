@@ -86,6 +86,9 @@ pub(crate) struct LinkEntry<I> {
     pub(crate) conclusion: AtomicUsize,
     pub(crate) gso: Mutex<LinkGsoState<I>>,
     pub(crate) gso_paused: AtomicBool,
+    /// True until the system has refused a marked datagram and taken it unmarked.
+    /// What it refuses can depend on the socket, the version of IP and the way to the peer.
+    pub(crate) may_mark_ecn: AtomicBool,
     /// What is known of the size of datagrams it sends.
     size: Mutex<KnownSize>,
     pub(crate) lowered: Arc<Lowered>,
@@ -300,6 +303,7 @@ pub(crate) fn new_entry<C: MonotonicClock + 'static>(
         conclusion: AtomicUsize::new(MIN_DATAGRAM_SIZE),
         gso: Mutex::new(LinkGsoState::Enabled),
         gso_paused: AtomicBool::new(false),
+        may_mark_ecn: AtomicBool::new(true),
         size: Mutex::default(),
         lowered: Arc::default(),
         charge: Mutex::new(charge),

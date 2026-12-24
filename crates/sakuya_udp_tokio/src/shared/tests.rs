@@ -21,7 +21,8 @@ use std::{
 use nitori_clock::MonotonicClock;
 use nitori_clock_tokio::TokioClock;
 use sakuya_link::{
-    AcceptingLinkBinding, ConnectingLinkBinding, EcnMarking, Link, LinkBinding, OutgoingDatagram,
+    AcceptingLinkBinding, ConnectingLinkBinding, EcnCodepoint, EcnMarking, Link, LinkBinding,
+    OutgoingDatagram,
 };
 
 use super::{Charge, QueuedPayload, Resting, Shared, lock};
@@ -484,6 +485,30 @@ fn a_socket_rests_twice_as_long_after_each_failure_until_a_receive_works() {
         send(&to_server, b"one").await;
         within(server.accept()).await.unwrap();
         rests_anew();
+    });
+}
+
+#[test]
+fn a_link_that_no_longer_marks_sends_what_is_to_be_marked_without_it() {
+    run(async {
+        let (server, client) = (bind(), bind());
+        let to_server = client.connect(server.local_address()).await.unwrap();
+        let batch = [OutgoingDatagram {
+            payload: b"one",
+            ecn: EcnMarking::Ect0,
+        }];
+        within(to_server.send(&batch)).await.unwrap();
+        let link = within(server.accept()).await.unwrap();
+        let ecn = within(link.recv()).await.unwrap().arrival().ecn();
+        assert_eq!(ecn, Some(EcnCodepoint::Ect0));
+
+        to_server
+            .entry()
+            .may_mark_ecn
+            .store(false, Ordering::Relaxed);
+        within(to_server.send(&batch)).await.unwrap();
+        let ecn = within(link.recv()).await.unwrap().arrival().ecn();
+        assert_eq!(ecn, Some(EcnCodepoint::NotEct));
     });
 }
 

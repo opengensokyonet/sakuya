@@ -5,7 +5,6 @@ use core::{
     future::{Future, pending, poll_fn},
     net::{IpAddr, SocketAddr},
     pin::{Pin, pin},
-    sync::atomic::AtomicBool,
     task::{Context, Poll},
 };
 use std::{
@@ -62,7 +61,6 @@ pub(crate) struct Shared<C: MonotonicClock + 'static> {
     pub(crate) config: UdpBindingConfig,
     pub(crate) network: Arc<Network<Self>>,
     pub(crate) coverage: Coverage,
-    pub(crate) may_mark_ecn: AtomicBool,
     /// One permit: whoever holds it reads the sockets for everyone.
     pub(crate) reader: Semaphore,
     buffers: Mutex<ReadBuffers>,
@@ -90,7 +88,6 @@ impl<C: MonotonicClock + 'static> Shared<C> {
             config,
             network,
             coverage,
-            may_mark_ecn: AtomicBool::new(true),
             reader: Semaphore::new(1),
             buffers: Mutex::new(ReadBuffers {
                 pool: new_receive_pool(),

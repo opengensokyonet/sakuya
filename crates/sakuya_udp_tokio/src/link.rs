@@ -8,7 +8,7 @@ use core::{
     num::NonZeroUsize,
     ops::{Deref, DerefMut},
     pin::pin,
-    sync::atomic::{AtomicBool, Ordering},
+    sync::atomic::Ordering,
 };
 use std::{io, io::IoSlice, sync::Arc};
 
@@ -147,11 +147,13 @@ pub enum LinkEndedError {
 /// connected, the link still sends through the first.
 ///
 /// GSO fallback applies per link rather than to the whole binding: if a
-/// multi-datagram GSO send is refused (`EIO` or `EINVAL`) and a
+/// multi-datagram GSO send is refused (`EIO`, `EINVAL` or `EMSGSIZE`) and a
 /// single-datagram send succeeds, GSO is paused only on that link. Once the
 /// cooldown (starting at 30 s and doubling up to 600 s on repeated probe
 /// failures) and 64 successful single-datagram sends have passed, the next
-/// eligible multi-datagram batch probes GSO again.
+/// eligible multi-datagram batch probes GSO again. ECN is per link too, but for
+/// good: once a marked send is refused and an unmarked one succeeds, that link
+/// marks no more.
 pub struct UdpLink<C: MonotonicClock + 'static> {
     entry: Arc<LinkEntry<C::Instant>>,
     shared: Arc<Shared<C>>,
@@ -240,12 +242,15 @@ impl<C: MonotonicClock + 'static> UdpLink<C> {
             }
         };
         // What this send has left out after the kernel refused it: a link
-        // pauses GSO only once a send without it went through, and the
-        // binding stops marking ECN only once a send without it went through,
-        // since the same refusal can come from the datagram or its peer
-        // instead.
+        // pauses GSO, and stops marking ECN, only once a send without it went
+        // through, since the same refusal can come from the datagram or its
+        // peer instead.
         let mut without = Without::Nothing;
         let mut probe_guard = None;
+        // Asked once: were the mark gone from one try to the next because of
+        // another send, this one would put down its refusal to GSO.
+        let marks =
+            batch[0].ecn != EcnMarking::NotEct && entry.may_mark_ecn.load(Ordering::Relaxed);
         loop {
             if let Some(end) = shared.link_end(&entry) {
                 return Err(end.into());
@@ -269,10 +274,7 @@ impl<C: MonotonicClock + 'static> UdpLink<C> {
             };
             let count = if use_gso { max_gso_count } else { 1 };
             let segment = size.filter(|_| count > 1);
-            let ecn = (shared.may_mark_ecn.load(Ordering::Relaxed)
-                && without != Without::Ecn
-                && first.ecn != EcnMarking::NotEct)
-                .then(|| ecn_bits(first.ecn));
+            let ecn = (marks && without != Without::Ecn).then(|| ecn_bits(first.ecn));
             let slices: Vec<IoSlice<'_>> = batch[..count]
                 .iter()
                 .map(|d| IoSlice::new(d.payload))
@@ -300,7 +302,6 @@ impl<C: MonotonicClock + 'static> UdpLink<C> {
                         without,
                         segment.is_some(),
                         &mut probe_guard,
-                        &shared.may_mark_ecn,
                     );
                     let count = NonZeroUsize::new(count).expect("a batch is not empty");
                     return Ok(SendAcceptance { count, at });
@@ -321,7 +322,8 @@ impl<C: MonotonicClock + 'static> UdpLink<C> {
             let failure = sys::failure(&error);
             // The system may no longer have the address without having told. Nor
             // does Windows tell of every change of an MTU: if this one is another
-            // now, the refusal does not count against the new one.
+            // now, this refusal does not count against the new one. That of a
+            // single datagram tried after a batch does, as it was tried under it.
             #[cfg(not(target_os = "linux"))]
             if failure == Failure::AddressGone || cfg!(windows) && failure == Failure::TooLarge {
                 shared.network.read_again();
@@ -335,7 +337,6 @@ impl<C: MonotonicClock + 'static> UdpLink<C> {
                 AfterFailure::EndBinding => shared.fail(&error),
                 AfterFailure::GiveUp { too_large } => {
                     if too_large {
-                        // In a GSO batch, none is larger than the first.
                         let size = first.payload.len();
                         entry.size_refused(&shared.network, generation, size);
                     }
@@ -346,7 +347,7 @@ impl<C: MonotonicClock + 'static> UdpLink<C> {
     }
 }
 
-/// Updates GSO state after a kernel `send` succeeds.
+/// Updates what is known of GSO and ECN after a kernel `send` succeeds.
 fn settle_send_gso_outcome<C: MonotonicClock>(
     entry: &LinkEntry<C::Instant>,
     clock: &C,
@@ -354,7 +355,6 @@ fn settle_send_gso_outcome<C: MonotonicClock>(
     without: Without,
     used_gso: bool,
     probe_guard: &mut Option<GsoProbeGuard<C::Instant>>,
-    may_mark_ecn: &AtomicBool,
 ) {
     match without {
         Without::Nothing if used_gso => {
@@ -375,7 +375,7 @@ fn settle_send_gso_outcome<C: MonotonicClock>(
             }
         }
         Without::Ecn => {
-            may_mark_ecn.store(false, Ordering::Relaxed);
+            entry.may_mark_ecn.store(false, Ordering::Relaxed);
             if probe_guard.is_none() {
                 entry.record_single_send();
             }
@@ -419,6 +419,9 @@ fn after_failure(failure: Failure, segmented: bool, marked: bool) -> AfterFailur
         #[cfg(target_os = "linux")]
         Failure::Segmentation if segmented => AfterFailure::TryWithout(Without::Gso),
         Failure::SendOption if segmented => AfterFailure::TryWithout(Without::Gso),
+        // Either the first datagram is too large, or only the batch: the first
+        // alone tells.
+        Failure::TooLarge if segmented => AfterFailure::TryWithout(Without::Gso),
         // One that refuses the ECN control message: try once unmarked, and
         // without GSO, which was ruled out or not used.
         Failure::SendOption if marked => AfterFailure::TryWithout(Without::Ecn),
@@ -571,7 +574,7 @@ impl<C: MonotonicClock + 'static> Link for UdpLink<C> {
     }
 
     fn may_mark_ecn(&self) -> bool {
-        self.shared.may_mark_ecn.load(Ordering::Relaxed)
+        self.entry.may_mark_ecn.load(Ordering::Relaxed)
     }
 
     /// The MTU of the link's interface, on Windows that for the peer's IP

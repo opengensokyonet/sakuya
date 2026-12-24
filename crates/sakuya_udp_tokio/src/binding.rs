@@ -166,10 +166,10 @@ pub enum ConnectError {
 /// A socket does not fragment: IPv4 datagrams carry DF and IPv6 ones are
 /// not fragmented locally; on Linux and Windows, neither follows the path MTU the
 /// kernel learns from ICMP. It reads the ECN codepoint of what arrives, marks what
-/// it sends (turning marking off for the binding if an unmarked send goes
-/// through after a refusal), and batches with GSO and GRO when the kernel
-/// can; GSO fallback applies per [`UdpLink`], which probes GSO again after a
-/// cooldown and enough successful single-datagram sends. macOS has neither GSO nor
+/// it sends, and batches with GSO and GRO when the kernel can. A [`UdpLink`] whose
+/// marked send was refused marks no more if an unmarked one goes through; one that
+/// fell back from GSO probes it again after a cooldown and enough successful
+/// single-datagram sends. macOS has neither GSO nor
 /// GRO, and on Windows there is no GRO.
 pub struct UdpBinding<C: MonotonicClock + 'static> {
     shared: Arc<Shared<C>>,
