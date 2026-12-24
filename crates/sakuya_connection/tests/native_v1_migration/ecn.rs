@@ -219,6 +219,65 @@ fn a_packet_whose_send_result_is_unknown_counts_as_sent() {
     );
 }
 
+/// The congestion window once the peer acknowledged a marked datagram that
+/// the link had not reported accepted by then, and a later one; the link did
+/// `outcome` with it. `ce` packets were reported CE, in the first of the two
+/// ACK frames already. With `earlier`, an earlier marked packet is still
+/// outstanding at that frame.
+fn window_after_an_early_ack_frame(outcome: SendOutcome, earlier: bool, ce: u8) -> usize {
+    let mut peer = Peer::connected();
+    let original = peer.original.clone();
+    let first = send_marked_response(&mut peer, &original);
+    if !earlier {
+        acknowledge(&mut peer, &original, first, 1, 0);
+        peer.sent();
+    }
+    advance_to(common::now() + ms(2));
+    common::plan_sends([outcome]);
+    peer.receive(&original, &path_challenge());
+    assert!(peer.sent().is_empty(), "the link reported nothing yet");
+    let early = first.checked_add(1).unwrap();
+    acknowledge_range(&mut peer, &original, first..=early, 2 - ce, ce);
+
+    advance_to(common::now() + ms(2));
+    common::release_held_send();
+    peer.pending();
+    // it sends nothing for a while after a refusal
+    advance_to(common::now() + ms(30));
+    peer.receive(&original, &path_challenge());
+    let (largest, marked) = sent_marked(&mut peer);
+    assert!(largest > early);
+    let accepted = matches!(outcome, SendOutcome::Hold(_));
+    let total = 1 + u8::from(!accepted) + marked;
+    advance_to(common::now() + ms(2));
+    acknowledge_range(&mut peer, &original, first..=largest, total - ce, ce);
+    assert_eq!(
+        state(&mut peer, &original),
+        (EcnValidationOutcome::Capable, 0)
+    );
+    common::events::last_recovery_metrics(Role::Server)
+        .expect("the server recorded its recovery metrics")
+        .congestion_window
+}
+
+#[test]
+fn a_ce_mark_on_a_packet_acknowledged_before_the_link_accepts_it_is_a_congestion_event() {
+    for outcome in [
+        SendOutcome::Hold(usize::MAX),
+        SendOutcome::HoldThenGiveUp,
+        SendOutcome::GiveUp,
+    ] {
+        for earlier in [true, false] {
+            let without = window_after_an_early_ack_frame(outcome, earlier, 0);
+            let with = window_after_an_early_ack_frame(outcome, earlier, 1);
+            assert!(
+                with < without,
+                "{outcome:?}, {earlier}: with CE: {with}, without CE: {without}"
+            );
+        }
+    }
+}
+
 fn switch_while_marked(peer: &mut Peer, original: &TestLinkId, new: &TestLinkId) -> PacketNumber {
     let marked = send_marked_response(peer, original);
     advance_to(common::now() + ms(2));

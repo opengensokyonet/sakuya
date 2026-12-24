@@ -42,13 +42,14 @@
 //!    late acknowledgment.
 //!
 //! A frame that newly acknowledges nothing only acknowledges late: no RTT
-//! sample, no loss detection, no backoff cleared (Appendix A.7).
+//! sample, no ECN counts, no loss detection, no backoff cleared (Appendix
+//! A.7).
 //!
-//! The ECN counts of a frame that increases the largest acknowledged packet
-//! number of the space are compared with those of the last such frame of
-//! the space, at the logical path, and the link path that has marked
-//! packets outstanding in the space validates them before its losses are
-//! detected, an increase of the CE count being a congestion event of its
+//! The ECN counts of a frame that newly acknowledges a packet and increases
+//! the largest acknowledged packet number of the space are compared with
+//! those last validated in the space, at the logical path, and the link path
+//! that has marked packets outstanding in the space validates them before its
+//! losses are detected, an increase of the CE count being a congestion event of its
 //! lent controller, as the [`ecn`](super::ecn) module says. Each link path
 //! then counts its newly acknowledged marked packets, by the packets its
 //! own loss detection state had, and, once they go back to the send

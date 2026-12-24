@@ -16,7 +16,7 @@ use sakuya_recovery_v1::{
 };
 use sakuya_wire_v1::packet_number::PacketNumber;
 
-use super::{EcnAck, EcnAckCounts, LinkPathEcnState, ack_counts};
+use super::{EcnAck, EcnAckCounts, LinkPathEcnState};
 
 const APP: PacketNumberSpaceKind = PacketNumberSpaceKind::ApplicationData;
 const PTO: Duration = Duration::from_millis(100);
@@ -144,14 +144,29 @@ fn ack(increase: Option<ReceivedEcnCounts>, ect0: u64) -> EcnAck {
         },
         newly_ect0: ect0,
         newly_ect1: 0,
+        newly_marked: ect0,
     }
+}
+
+/// What the counts of an ACK frame come to, which a link path then validates.
+fn ack_counts(
+    numbers: &mut PacketNumberSpaceState,
+    largest: PacketNumber,
+    counts: Option<ReceivedEcnCounts>,
+) -> Option<EcnAckCounts> {
+    let come_to = super::ack_counts(numbers, largest, counts)?;
+    if let Some(counts) = counts {
+        let increase = numbers.on_ecn_counts(counts);
+        assert_eq!(come_to.increase, Some(increase));
+    }
+    Some(come_to)
 }
 
 /// `state` gets `ack`, the largest acknowledged packet sent at 12 ms: the
 /// congestion events it gave.
 fn receive(state: &mut LinkPathEcnState<Duration>, ack: &EcnAck) -> Vec<(u64, Duration)> {
     let mut events = CeEvents::default();
-    state.on_ack(ack, &mut events, Some(ms(12)), &context());
+    state.on_ack(ack, &mut events, ms(12), &context());
     events.0
 }
 
@@ -276,6 +291,7 @@ fn an_increase_short_of_the_newly_acknowledged_marked_packets_fails_it() {
         },
         newly_ect0: 0,
         newly_ect1: 3,
+        newly_marked: 3,
     };
     let _ = receive(&mut state, &frame);
     assert_eq!(state.outcome(), EcnValidationOutcome::Failed);
@@ -301,6 +317,7 @@ fn a_count_beyond_the_packets_sent_fails_it() {
         },
         newly_ect0: 2,
         newly_ect1: 0,
+        newly_marked: 2,
     };
     let _ = receive(&mut state, &frame);
     assert_eq!(state.outcome(), EcnValidationOutcome::Failed);
@@ -401,6 +418,7 @@ fn a_ce_count_beyond_the_marked_packets_sent_fails_it() {
         counts: beyond,
         newly_ect0: 1,
         newly_ect1: 0,
+        newly_marked: 1,
     };
     assert!(receive(&mut state, &ack).is_empty(), "no congestion event");
     assert_eq!(state.outcome(), EcnValidationOutcome::Failed);
@@ -430,6 +448,7 @@ fn a_decreased_ecn_count_fails_validation_when_largest_acknowledged_increases() 
                 counts: first,
                 newly_ect0: 2,
                 newly_ect1: 1,
+                newly_marked: 3,
             },
         );
         assert_eq!(events, [(1, ms(12))]);
@@ -447,6 +466,7 @@ fn a_decreased_ecn_count_fails_validation_when_largest_acknowledged_increases() 
                 counts: same,
                 newly_ect0: 0,
                 newly_ect1: 0,
+                newly_marked: 0,
             },
         );
         assert!(events.is_empty());
@@ -479,6 +499,7 @@ fn a_decreased_ecn_count_fails_validation_when_largest_acknowledged_increases() 
                 counts: decreased,
                 newly_ect0: 0,
                 newly_ect1: 0,
+                newly_marked: 0,
             },
         );
         assert!(events.is_empty(), "{label}: no congestion event on failure");

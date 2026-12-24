@@ -130,6 +130,9 @@ pub enum SendOutcome {
     /// Keep the sender waiting until [`release_held_send`], then accept
     /// the first datagrams, at most this many.
     Hold(usize),
+    /// Keep the sender waiting until [`release_held_send`], then give the
+    /// first datagram up.
+    HoldThenGiveUp,
 }
 
 /// How many sends a test link refuses under [`refuse_every_send`] before it
@@ -321,7 +324,7 @@ impl Future for TestSend<'_> {
                 });
                 return Poll::Ready(Err(()));
             }
-            SendOutcome::Hold(count) => {
+            SendOutcome::Hold(_) | SendOutcome::HoldThenGiveUp => {
                 if !RELEASED.with(|r| r.replace(false)) {
                     WATCHED_BATCH.with(|slot| {
                         if let Some(bytes) = slot.borrow_mut().as_mut()
@@ -335,6 +338,10 @@ impl Future for TestSend<'_> {
                     HELD.with(|h| *h.borrow_mut() = Some(cx.waker().clone()));
                     return Poll::Pending;
                 }
+                let SendOutcome::Hold(count) = outcome else {
+                    self.outcome = Some(SendOutcome::GiveUp);
+                    return self.poll(cx);
+                };
                 count.min(self.batch.len())
             }
         };

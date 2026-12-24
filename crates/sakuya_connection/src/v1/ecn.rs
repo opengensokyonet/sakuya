@@ -35,13 +35,15 @@
 //!   link path, or, when it is not ack-eliciting, until loss detection
 //!   forgets it for newer ones: the packets the loss detection state of
 //!   the layer keeps whose records the send journals still have.
-//! - Validation. An ACK frame that increases the largest acknowledged
-//!   packet number of a space is checked against the link path that has
-//!   marked packets outstanding in the space, the one marking for it; an
-//!   ACK frame that does not increase it is not looked at, and leaves the
-//!   base its counts are compared with as it was (RFC 9000 §13.4.2.1,
-//!   MUST NOT fail). The validation fails when the frame newly
-//!   acknowledges a marked packet of the link path and has no ECN counts,
+//! - Validation. An ACK frame that newly acknowledges a packet and
+//!   increases the largest acknowledged packet number of a space is checked
+//!   against the link path that has marked packets outstanding in the space,
+//!   the one marking for it. The counts of any other frame are not looked at
+//!   (RFC 9002 Appendix A.7; RFC 9000 §13.4.2.1, MUST NOT fail), and neither
+//!   are those of a frame that no link path has marked packets outstanding
+//!   for; they do not become the base later counts are compared with, so a
+//!   later frame shows what they had. The validation fails when the frame
+//!   newly acknowledges a marked packet of the link path and has no ECN counts,
 //!   when the increase of the ECT(0) or ECT(1) count with the CE count is
 //!   less than the newly acknowledged packets sent with that codepoint, or
 //!   when a reported count is lower than a count reported before in the
@@ -62,7 +64,9 @@
 //! - CE. An increase of the CE count is one congestion event of the link
 //!   path marking for the space, at the send time of the largest
 //!   acknowledged packet (RFC 9002 §7.1, Appendix B.7), unless its
-//!   validation failed.
+//!   validation failed. When that time is not known, as the link has
+//!   not reported the send or its result is unknown, the time the frame
+//!   arrived stands for it.
 
 use core::time::Duration;
 
@@ -195,8 +199,8 @@ impl<I> Default for LinkPathEcnState<I> {
 /// acknowledged packet number of a space come to in the space.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct EcnAckCounts {
-    /// The increase of the counts over those of the last such frame of the
-    /// space; `None` when the frame has no ECN counts.
+    /// The increase of the counts over those a link path last validated in
+    /// the space; `None` when the frame has no ECN counts.
     pub(crate) increase: Option<ReceivedEcnCounts>,
     /// Whether a count the frame reports exceeds the packets the space sent
     /// with that codepoint, or the CE count exceeds the packets it sent
@@ -211,10 +215,11 @@ pub(crate) struct EcnAckCounts {
 /// packet number is `largest`, in the space whose state `numbers` has not
 /// taken the frame yet: `None` when the frame does not increase the
 /// largest acknowledged packet number, and is not validated (RFC 9000
-/// §13.4.2.1, MUST NOT fail); otherwise what they come to, and they are
-/// the base the next such frame is compared with.
+/// §13.4.2.1, MUST NOT fail); otherwise what they come to. Once a link path
+/// validated them, they are the base later counts are compared with
+/// ([`on_ecn_counts`](PacketNumberSpaceState::on_ecn_counts)).
 pub(crate) fn ack_counts(
-    numbers: &mut PacketNumberSpaceState,
+    numbers: &PacketNumberSpaceState,
     largest: PacketNumber,
     counts: Option<ReceivedEcnCounts>,
 ) -> Option<EcnAckCounts> {
@@ -236,7 +241,11 @@ pub(crate) fn ack_counts(
         counts.ect0 < previous.ect0 || counts.ect1 < previous.ect1 || counts.ce < previous.ce
     });
     Some(EcnAckCounts {
-        increase: counts.map(|counts| numbers.on_ecn_counts(counts)),
+        increase: counts.map(|counts| ReceivedEcnCounts {
+            ect0: counts.ect0.saturating_sub(previous.ect0),
+            ect1: counts.ect1.saturating_sub(previous.ect1),
+            ce: counts.ce.saturating_sub(previous.ce),
+        }),
         exceeds_sent,
         decreased,
     })
@@ -254,6 +263,8 @@ pub(crate) struct EcnAck {
     pub(crate) newly_ect0: u64,
     /// Those that were sent with ECT(1), counted the same way.
     pub(crate) newly_ect1: u64,
+    /// All the marked packets of the link path the frame newly acknowledges.
+    pub(crate) newly_marked: u64,
 }
 
 impl<I: Copy> LinkPathEcnState<I> {
@@ -312,8 +323,8 @@ impl<I: Copy> LinkPathEcnState<I> {
             if !policy.wants_revalidation(&self.context(now, rtt, pto)) {
                 return EcnMarking::NotEct;
             }
-            // the counts at this moment are the base already: each space
-            // compares the next frame's counts with its last frame's
+            // the base of the next counts stays: while it was failed, the
+            // counts for its marked packets were taken as the base too
             self.outcome = EcnValidationOutcome::Unvalidated;
             self.test = EcnTest::NotStarted;
         }
@@ -386,15 +397,15 @@ impl<I: Copy> LinkPathEcnState<I> {
 
     /// Validate `ack`, an ACK frame of a space this link path marks for, as
     /// the [module documentation](self) says; an increase of the CE count
-    /// is then a congestion event of `controller`, with the send time of
-    /// the largest acknowledged packet, `largest_sent_at`, and `context`,
-    /// unless the validation failed. A link path whose validation failed
-    /// looks at nothing.
+    /// is then a congestion event of `controller`, with the time that stands
+    /// for the send of the largest acknowledged packet, `largest_sent_at`,
+    /// and `context`, unless the validation failed. A link path whose
+    /// validation failed looks at nothing.
     pub(crate) fn on_ack<C: CongestionController<I>>(
         &mut self,
         ack: &EcnAck,
         controller: &mut C,
-        largest_sent_at: Option<I>,
+        largest_sent_at: I,
         context: &CongestionContext<I>,
     ) {
         if self.outcome == EcnValidationOutcome::Failed {
@@ -402,7 +413,7 @@ impl<I: Copy> LinkPathEcnState<I> {
         }
         let newly = ack.newly_ect0.saturating_add(ack.newly_ect1);
         let Some(increase) = ack.counts.increase else {
-            if newly > 0 {
+            if ack.newly_marked > 0 {
                 self.outcome = EcnValidationOutcome::Failed;
             }
             return;
@@ -422,10 +433,8 @@ impl<I: Copy> LinkPathEcnState<I> {
         if newly > 0 {
             self.outcome = EcnValidationOutcome::Capable;
         }
-        if increase.ce > 0
-            && let Some(sent_at) = largest_sent_at
-        {
-            controller.on_ce(increase.ce, sent_at, context);
+        if increase.ce > 0 {
+            controller.on_ce(increase.ce, largest_sent_at, context);
         }
     }
 

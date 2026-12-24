@@ -18,7 +18,7 @@ pub(super) struct AcknowledgedPackets<I, S, P> {
     pub(super) any_newly: bool,
     pub(super) eliciting: bool,
     pub(super) largest_sent: Option<(P, I)>,
-    pub(super) largest_sent_at: Option<I>,
+    pub(super) largest_sent_at: I,
     pub(super) newly_marked: Vec<(PacketNumber, EcnMarking)>,
     pub(super) ecn_counts: Option<EcnAckCounts>,
     pub(super) numbers: Option<PacketNumberSpaceState>,
@@ -50,15 +50,19 @@ impl<I: Copy, S, P: Clone> AcknowledgedPackets<I, S, P> {
             }
             _ => None,
         });
-        // An ECN congestion event can use the send time of a late ACK.
-        let largest_sent_at = acknowledged.iter().find_map(|record| match record.state {
-            SentPacketState::Sent(sent_at)
-            | SentPacketState::Lost {
-                sent_at: Some(sent_at),
-                ..
-            } if record.number == largest => Some(sent_at),
-            _ => None,
-        });
+        // An ECN congestion event can use the send time of a late ACK. Of a
+        // packet without one, as the link has not reported the send, its
+        // result is unknown, or the record is gone, only that it went out
+        // before the ACK came is known.
+        let largest_sent_at = acknowledged
+            .iter()
+            .find(|record| record.number == largest)
+            .and_then(|record| match record.state {
+                SentPacketState::Sent(sent_at) => Some(sent_at),
+                SentPacketState::Lost { sent_at, .. } => sent_at,
+                SentPacketState::Sealed => None,
+            })
+            .unwrap_or(at);
         let mut newly_marked: Vec<_> = acknowledged
             .iter()
             .filter(|record| newly(&record.state) && record.ecn != EcnMarking::NotEct)
@@ -68,7 +72,10 @@ impl<I: Copy, S, P: Clone> AcknowledgedPackets<I, S, P> {
         let smallest = ranges.last().map_or(largest, |range| *range.start());
         let mut ecn_counts = None;
         let numbers = numbers.map(|numbers| {
-            ecn_counts = ack_counts(numbers, largest, frame.ecn_counts().map(reported_counts));
+            // without a newly acknowledged packet, see Appendix A.7
+            if any_newly {
+                ecn_counts = ack_counts(numbers, largest, frame.ecn_counts().map(reported_counts));
+            }
             numbers.on_ack(smallest, largest);
             *numbers
         });

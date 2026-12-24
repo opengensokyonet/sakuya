@@ -38,7 +38,7 @@ pub(super) struct RecoveryAck<'a, I, S, Ls> {
 pub(super) struct AckCongestionFacts<I> {
     pub(super) space: PacketNumberSpaceKind,
     pub(super) largest: PacketNumber,
-    pub(super) largest_sent_at: Option<I>,
+    pub(super) largest_sent_at: I,
     pub(super) any_newly: bool,
     pub(super) numbers: Option<PacketNumberSpaceState>,
     pub(super) report_metrics: bool,
@@ -136,6 +136,7 @@ where
             max_datagram_size,
         };
         let newly_ect = self.newly_ect(ecn.accepted_after_ack(ack.space));
+        let newly_marked = self.newly_marked();
         if !self.spurious.is_empty() {
             let context = context(state.bytes_in_flight());
             for (loss, packets) in self.spurious {
@@ -149,6 +150,7 @@ where
                 counts,
                 newly_ect0,
                 newly_ect1,
+                newly_marked,
             };
             let context = context(state.bytes_in_flight());
             ecn.on_ack(&ecn_ack, access, ack.largest_sent_at, &context);

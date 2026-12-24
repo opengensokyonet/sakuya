@@ -59,6 +59,7 @@ use super::{
     packets::AcknowledgedPackets,
     peer_ack_delay_exponent,
     recovery_driver::{AckRecoveryPhases, RecoveryFacts, SettledRecovery, settle_recovery},
+    reported_counts,
 };
 
 /// The journals, early-data boundary and key phase of the acknowledging path.
@@ -325,6 +326,13 @@ where
             deferred.extend(loss);
         }
     });
+    if ecn_attributed && let Some(counts) = frame.ecn_counts() {
+        needs.with_records(|::nitori_driver::nitori_hetero::list_pat![_, numbers]| {
+            if let Some(numbers) = numbers.0.get_mut(space) {
+                let _increase = numbers.on_ecn_counts(reported_counts(counts));
+            }
+        });
+    }
     if let Some(window) = needs.stream_congestion_window() {
         needs.update_congestion_window(window);
     }
