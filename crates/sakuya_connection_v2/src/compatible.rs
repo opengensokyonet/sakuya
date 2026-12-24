@@ -63,10 +63,22 @@ pub struct CompatibleV1V2ClientArgs {
     version_preference: Option<Vec<Version>>,
 }
 
+/// Starts with QUIC v1, the version most servers can read, and prefers to
+/// negotiate v2: with a server that speaks both, the connection moves to v2
+/// without another round trip.
+///
+/// A server that speaks only v2 ends the attempt with Version Negotiation,
+/// which the application has to react to. And a connection that starts with v1
+/// cannot use a session ticket or a token from one that negotiated v2
+/// ([RFC 9369 §5]): with a server that speaks v2, these arguments never resume a
+/// session or send 0-RTT data. For a server known to speak v2, start with v2:
+/// [`CompatibleV1V2ClientArgs::new`] with [`V1OrV2::V2`] as `original`.
+///
+/// [RFC 9369 §5]: https://www.rfc-editor.org/rfc/rfc9369.html#section-5
 impl Default for CompatibleV1V2ClientArgs {
     fn default() -> Self {
         Self {
-            original: V1OrV2::V2,
+            original: V1OrV2::V1,
             acceptable: vec![V1OrV2::V2, V1OrV2::V1],
             version_preference: None,
         }

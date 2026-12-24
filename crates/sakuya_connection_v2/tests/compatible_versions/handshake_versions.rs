@@ -13,6 +13,55 @@ use crate::common::{
 use crate::vn_pair::{VnPair, exchange_bidi_streams, spawn_vn_pair, spawn_vn_pair_with_flight};
 use crate::{CompatibleClientHost, CompatibleProtocol, CompatibleServerHost, complete_pair_with};
 
+/// The default arguments start with v1: a server of v1 alone answers at once,
+/// and one of both versions moves the connection to v2.
+#[test]
+fn default_client_connects_to_v1_servers_and_moves_to_v2_with_others() {
+    for (server_versions, version) in [
+        (vec![V1OrV2::V1], V1_VERSION),
+        (vec![V1OrV2::V2, V1OrV2::V1], V2_VERSION),
+    ] {
+        let client_args = CompatibleV1V2ClientArgs::default();
+        let original = client_args.original();
+        let VnPair {
+            mut client,
+            mut server,
+            first_flight: mut c2s,
+        } = spawn_vn_pair::<CompatibleClientHost, CompatibleServerHost, CompatibleV1V2>(
+            client_args,
+            original,
+            CompatibleV1V2ServerArgs::new(server_versions).unwrap(),
+        );
+        assert!(
+            inspect_datagram(&c2s[0], V1OrV2Recognizer)
+                .iter()
+                .all(|header| header.version == Some(V1_VERSION))
+        );
+        let mut s2c = Vec::new();
+        complete_pair_with!(
+            &mut client,
+            &mut server,
+            &mut c2s,
+            &mut s2c,
+            ClientChoices,
+            ServerChoices,
+            CompatibleProtocol,
+            CompatibleProtocol
+        );
+        let handshakes: Vec<_> = s2c
+            .iter()
+            .flat_map(|datagram| inspect_datagram(datagram, V1OrV2Recognizer))
+            .filter(|header| header.kind == WirePacketKind::Handshake)
+            .collect();
+        assert!(!handshakes.is_empty());
+        assert!(
+            handshakes
+                .iter()
+                .all(|header| header.version == Some(version))
+        );
+    }
+}
+
 #[test]
 fn compatible_v1_to_v2_upgrades_without_extra_rtt_and_exchanges_streams() {
     let client_args =
