@@ -167,32 +167,34 @@ where
 
 /// The input and its eventual disposition belong to this loan. Only the
 /// call can take the reply or carry a stopped datagram across a settle.
+///
+/// A datagram is received where it lies and stays there once it is answered:
+/// it is large, and most are done with in one step.
 #[doc(hidden)]
 pub struct ReceiveExchange<T: Choices, P: ProtocolList> {
     at: InstantOf<T>,
-    step: ReceiveStep<T, P>,
+    input: ReceiveOwnedInput<T, P>,
+    step: ReceiveStep,
 }
 
-enum ReceiveStep<T: Choices, P: ProtocolList> {
-    Submitted(ReceiveOwnedInput<T, P>),
-    // Only present while process owns the input with exclusive access.
+enum ReceiveStep {
+    Submitted,
+    // Only present while process has exclusive access to the input.
     Processing,
-    Answered {
-        next: Next,
-        datagram: Option<DatagramOf<T, P>>,
-    },
+    Answered(Next),
 }
 
 impl<T: Choices, P: ProtocolList> ReceiveExchange<T, P> {
     fn request(at: InstantOf<T>, input: ReceiveOwnedInput<T, P>) -> Self {
         Self {
             at,
-            step: ReceiveStep::Submitted(input),
+            input,
+            step: ReceiveStep::Submitted,
         }
     }
 
     fn pending(&self) -> bool {
-        matches!(self.step, ReceiveStep::Submitted(_))
+        matches!(self.step, ReceiveStep::Submitted)
     }
 }
 
@@ -234,17 +236,20 @@ where
         if !self.pending() {
             return;
         }
-        let ReceiveStep::Submitted(input) =
-            core::mem::replace(&mut self.step, ReceiveStep::Processing)
-        else {
-            unreachable!("pending checked under this exclusive borrow")
-        };
-        let mut stopped = None;
-        let next = match input {
+        self.step = ReceiveStep::Processing;
+        let next = match &mut self.input {
             NextOwnedInput::Validation => {
                 apply_current_validation::<T, P, Ie>(phases, self.at, true)
             }
-            NextOwnedInput::Packet(packet) => {
+            NextOwnedInput::Datagram(datagram) => {
+                receive_datagram::<T, P, Ie, Ik, A>(phases, application, datagram)
+            }
+            input @ NextOwnedInput::Packet(_) => {
+                let NextOwnedInput::Packet(packet) =
+                    core::mem::replace(input, NextOwnedInput::Validation)
+                else {
+                    unreachable!("matched under this exclusive borrow")
+                };
                 let arrival = arrival_of_packet::<T, VersionOf<P>>(&packet);
                 let outcome =
                     receive_packet_with::<T, P, Ie, Ik, _, A>(phases, application, packet, |_| {
@@ -252,16 +257,8 @@ where
                     });
                 apply_packet::<T, P, Ie>(phases, outcome, &arrival, None)
             }
-            NextOwnedInput::Datagram(mut datagram) => {
-                let next = receive_datagram::<T, P, Ie, Ik, A>(phases, application, &mut datagram);
-                stopped = Some(datagram);
-                next
-            }
         };
-        self.step = ReceiveStep::Answered {
-            next,
-            datagram: stopped,
-        };
+        self.step = ReceiveStep::Answered(next);
     }
 }
 
@@ -313,8 +310,10 @@ where
     <P as ConnectionErrorsOf>::ConnectionErrors: Alternative<V1ConnectionErrorOf<P>, Ie>,
 {
     loop {
-        let mut datagram: Option<DatagramOf<T, P>> = None;
-        let mut request = host
+        // The datagram that stopped for the validation conclusions, while they
+        // are applied in its place.
+        let mut stopped: Option<DatagramOf<T, P>> = None;
+        let mut exchange = host
             .receive_owned_with(|phases, input| {
                 let at = match &input {
                     NextOwnedInput::Validation => phases.receive_now(),
@@ -325,64 +324,65 @@ where
             })
             .await;
         loop {
-            let mut reply =
-                if <<<W as CallFamily>::Q as Composition>::Service as PacketMode>::EXTERNAL {
-                    host.with(|mut driver| *driver.exchange() = Some(request));
-                    wait_for_response().await;
-                    // The service only borrows the entry, never the slot.
-                    host.with(|mut driver| {
-                        driver
-                            .exchange()
-                            .take()
-                            .expect("the call owns its exchange")
-                    })
-                } else {
-                    request
-                };
-            if reply.pending() {
+            if <<<W as CallFamily>::Q as Composition>::Service as PacketMode>::EXTERNAL {
+                host.with(|mut driver| *driver.exchange() = Some(exchange));
+                wait_for_response().await;
+                // The service only borrows the entry, never the slot.
+                exchange = host.with(|mut driver| {
+                    driver
+                        .exchange()
+                        .take()
+                        .expect("the call owns its exchange")
+                });
+            }
+            if exchange.pending() {
                 // Also handles a declined request or a responder that returned
                 // without processing the input. Never ask twice for it.
-                host.with(|mut driver| reply.process::<Ie, Ik>(driver.needs()));
+                host.with(|mut driver| exchange.process::<Ie, Ik>(driver.needs()));
             }
-            let at = reply.at;
-            let ReceiveStep::Answered {
-                next,
-                datagram: stopped,
-            } = reply.step
-            else {
+            let ReceiveStep::Answered(next) = &exchange.step else {
                 unreachable!("the call completed any work left by the responder")
             };
-            if let Some(stopped) = stopped {
-                datagram = Some(stopped);
-            }
             if matches!(next, Next::SettleThenValidate | Next::Settle | Next::Stop) {
                 host.with(|mut driver| driver.settle(ConnectionPriority::Receive))
                     .await;
-                if let Some(datagram) = datagram.as_mut() {
+                if let NextOwnedInput::Datagram(datagram) = &mut exchange.input {
+                    datagram.seen_open = false;
+                }
+                if let Some(datagram) = stopped.as_mut() {
                     datagram.seen_open = false;
                 }
             }
-            let input = match next {
-                Next::SettleThenValidate => NextOwnedInput::Validation,
+            match next {
+                Next::SettleThenValidate => {
+                    if let NextOwnedInput::Datagram(datagram) =
+                        core::mem::replace(&mut exchange.input, NextOwnedInput::Validation)
+                    {
+                        stopped = Some(datagram);
+                    }
+                }
                 Next::Wire | Next::Settle => {
-                    let Some(stopped) = datagram.take() else {
+                    if let Some(datagram) = stopped.take() {
+                        exchange.input = NextOwnedInput::Datagram(datagram);
+                    } else if !matches!(exchange.input, NextOwnedInput::Datagram(_)) {
                         break;
-                    };
-                    NextOwnedInput::Datagram(stopped)
+                    }
                 }
                 Next::Done | Next::Stop => break,
-            };
-            request = ReceiveExchange::request(at, input);
+            }
+            exchange.step = ReceiveStep::Submitted;
         }
         // A datagram left before its end, for a close the validation
         // conclusions wrote, lets its record go here.
-        if datagram.as_ref().is_some_and(StoppedDatagram::holds_record) {
+        let datagram = match &mut exchange.input {
+            NextOwnedInput::Datagram(datagram) => Some(datagram),
+            NextOwnedInput::Validation | NextOwnedInput::Packet(_) => stopped.as_mut(),
+        };
+        if let Some(datagram) = datagram.filter(|datagram| datagram.holds_record()) {
             let removed = host.with(|mut driver| {
-                driver.needs().receive_queue(|queue| {
-                    datagram
-                        .as_mut()
-                        .and_then(|datagram| datagram.release(queue.taken.as_mut()))
-                })
+                driver
+                    .needs()
+                    .receive_queue(|queue| datagram.release(queue.taken.as_mut()))
             });
             drop(removed);
         }
