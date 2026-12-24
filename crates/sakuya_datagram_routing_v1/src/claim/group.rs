@@ -1,21 +1,23 @@
 //! Preparing and dispatching the candidate set of one datagram
 //!
 //! Routing completes every lookup that needs the datagram while the link
-//! still lends it, freezes the matched entries, and then calls
-//! [`prepare_claim`] with its finish policy and the frozen entries.
-//! Preparation builds only light objects: one candidate per entry and, under
-//! the on-unclaimed policy, the shared core with its reflow copy; it calls no
-//! author code. Routing then leaves the accesses of its index and calls
-//! [`PreparedClaim::dispatch`], which commits the set and delivers the
-//! borrowed datagram with each candidate to its deliverer in order.
+//! still lends it, freezes the matched entries, leaves the accesses of its
+//! index, and then calls [`dispatch_claim`] with its finish policy and the
+//! frozen entries.
+//!
+//! Under the last-takes policy the candidates share nothing, so each is built
+//! where it is delivered. Under the on-unclaimed policy [`prepare_claim`]
+//! first builds the complete set: one candidate per entry and the shared core
+//! with its reflow copy. [`PreparedClaim::dispatch`] then commits the set and
+//! delivers the borrowed datagram with each candidate to its deliverer in
+//! order.
 //!
 //! | Frozen entries | Last takes | On unclaimed |
 //! | --- | --- | --- |
 //! | none | nothing is copied | a reflow copy, if the handoff admits it, is handed off at dispatch |
 //! | one or more | one candidate each, no core | one candidate each, sharing a core with the reflow copy |
 //!
-//! A group of one is delivered as a group of several: there is no direct
-//! path for a single candidate.
+//! A group of one is delivered as a group of several.
 //!
 //! Dropping a prepared set without dispatching it, for example while
 //! unwinding, delivers nothing, calls no author code and never hands off: the
@@ -47,36 +49,61 @@ type Candidates<Inner, L, Handoff, Target> = SmallVec<
 >;
 
 enum Prepared<Inner, L: Link, Handoff: UnclaimedHandoff<Inner>, Target: ?Sized> {
-    /// No entry, and nothing to hand off.
-    Release,
     /// No entry: the reflow copy goes to the handoff at once, or the handoff
     /// is told that it declined one.
     Unclaimed {
         reflow: ReflowCopy<Inner>,
         handoff: Handoff,
     },
-    /// One candidate per entry, and the core they share under the
-    /// on-unclaimed policy.
+    /// One candidate per entry, and the core they share.
     Candidates {
-        core: Option<CoreArc<ClaimCore<Inner, Handoff>>>,
+        core: CoreArc<ClaimCore<Inner, Handoff>>,
         candidates: Candidates<Inner, L, Handoff, Target>,
     },
 }
 
-/// Builds the candidate set for one datagram and its frozen route entries.
+/// Delivers `datagram` to the deliverers of its frozen route entries, in
+/// order, each with its candidate under `finish`.
 ///
 /// Each entry pairs the deliverer bound to a route entry with the match
 /// information routing recorded for it. The same deliverer may appear more than
 /// once, for example under two interpretations; each appearance is its own
-/// candidate. `reflow` makes the copy a handoff would take, of a datagram of
-/// `len` bytes; it is called only under the on-unclaimed policy, and only if
-/// the handoff admits a copy of that length
-/// ([`UnclaimedHandoff::admit_copy`]). Because this may call external
-/// `handoff.admit_copy` and `reflow` callbacks, routing must call it after
-/// leaving any access of its index, just as for
-/// [`dispatch`](PreparedClaim::dispatch).
-pub(crate) fn prepare_claim<Inner, L, Handoff, Target, Entries>(
+/// candidate. `reflow` makes the copy a handoff would take; it is called only
+/// under the on-unclaimed policy, and only if the handoff admits a copy of that
+/// length ([`UnclaimedHandoff::admit_copy`]). Because this calls the
+/// deliverers and may call external `handoff.admit_copy` and `reflow`
+/// callbacks, routing must call it after leaving any access of its index.
+///
+/// Deliverers run on this call stack. If a delivery panics, the entries after
+/// it are not delivered, and none of them wants the datagram.
+pub(crate) fn dispatch_claim<Inner, L, Handoff, Target, Entries>(
+    datagram: &ReceivedDatagram<&[u8], L>,
     finish: DatagramFinishPolicy<Handoff>,
+    reflow: impl FnOnce() -> Inner,
+    entries: Entries,
+) where
+    L: Link,
+    Handoff: UnclaimedHandoff<Inner>,
+    Target: ?Sized + ErasedDatagramDeliverer<Inner, L, Handoff>,
+    Entries: IntoIterator<Item = (Arc<Target>, DatagramRouteMatchInfo<L::Local>)>,
+{
+    match finish {
+        DatagramFinishPolicy::LastTakes => {
+            for (target, route) in entries {
+                target.dispatch_delivery(datagram, DatagramClaimCandidate::new(None, route));
+            }
+        }
+        DatagramFinishPolicy::OnUnclaimed(handoff) => {
+            prepare_claim(handoff, datagram.payload().len(), reflow, entries).dispatch(datagram);
+        }
+    }
+}
+
+/// Builds the candidate set for one datagram of `len` bytes and its frozen
+/// route entries under the on-unclaimed policy, as [`dispatch_claim`] delivers
+/// it. It calls no deliverer.
+pub(crate) fn prepare_claim<Inner, L, Handoff, Target, Entries>(
+    mut handoff: Handoff,
     len: usize,
     reflow: impl FnOnce() -> Inner,
     entries: Entries,
@@ -88,30 +115,20 @@ where
     Entries: IntoIterator<Item = (Arc<Target>, DatagramRouteMatchInfo<L::Local>)>,
 {
     let mut entries = entries.into_iter().peekable();
-    let prepared = match (finish, entries.peek().is_some()) {
-        (DatagramFinishPolicy::LastTakes, false) => Prepared::Release,
-        (DatagramFinishPolicy::OnUnclaimed(mut handoff), false) => Prepared::Unclaimed {
-            reflow: copy_if_admitted(&mut handoff, len, reflow),
-            handoff,
-        },
-        (finish, true) => {
-            let core = match finish {
-                DatagramFinishPolicy::LastTakes => None,
-                DatagramFinishPolicy::OnUnclaimed(mut handoff) => {
-                    let copy = copy_if_admitted(&mut handoff, len, reflow);
-                    Some(ClaimCore::new(copy, handoff))
-                }
-            };
-            let candidates = entries
-                .map(|(target, route)| {
-                    (
-                        target,
-                        DatagramClaimCandidate::new(core.as_ref().map(CoreArc::clone), route),
-                    )
-                })
-                .collect();
-            Prepared::Candidates { core, candidates }
-        }
+    let reflow = copy_if_admitted(&mut handoff, len, reflow);
+    let prepared = if entries.peek().is_none() {
+        Prepared::Unclaimed { reflow, handoff }
+    } else {
+        let core = ClaimCore::new(reflow, handoff);
+        let candidates = entries
+            .map(|(target, route)| {
+                (
+                    target,
+                    DatagramClaimCandidate::new(Some(CoreArc::clone(&core)), route),
+                )
+            })
+            .collect();
+        Prepared::Candidates { core, candidates }
     };
     PreparedClaim { prepared }
 }
@@ -144,15 +161,12 @@ where
     /// delivered decide not to want the datagram while unwinding.
     pub(crate) fn dispatch(self, datagram: &ReceivedDatagram<&[u8], L>) {
         match self.prepared {
-            Prepared::Release => {}
             Prepared::Unclaimed { reflow, handoff } => match reflow {
                 ReflowCopy::Made(datagram) => handoff.hand_off(datagram),
                 ReflowCopy::Refused => handoff.copy_refused(),
             },
             Prepared::Candidates { core, candidates } => {
-                if let Some(core) = core {
-                    core.commit();
-                }
+                core.commit();
                 for (target, candidate) in candidates {
                     target.dispatch_delivery(datagram, candidate);
                 }

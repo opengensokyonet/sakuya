@@ -138,12 +138,7 @@ fn a_set_dropped_before_dispatch_hands_nothing_off() {
     let probes = [Probe::new(), Probe::new()];
     let sink = UnclaimedSink::default();
     let datagram = arrived(b"never sent");
-    let prepared = prepare(
-        &datagram,
-        sink.policy(),
-        &sink,
-        &probes.iter().collect::<Vec<_>>(),
-    );
+    let prepared = prepare(&datagram, &sink, &probes.iter().collect::<Vec<_>>());
     drop(prepared);
     assert_eq!(
         probes.iter().map(|probe| probe.delivered()).sum::<usize>(),
@@ -232,6 +227,6 @@ fn a_dropped_prepared_set_reports_nothing_refused() {
     let sink = UnclaimedSink::default();
     sink.decline_copies(true);
     let datagram = arrived(b"never dispatched");
-    drop(prepare(&datagram, sink.policy(), &sink, &[&probe]));
+    drop(prepare(&datagram, &sink, &[&probe]));
     assert_eq!((sink.handed(), sink.refused()), (0, 0));
 }

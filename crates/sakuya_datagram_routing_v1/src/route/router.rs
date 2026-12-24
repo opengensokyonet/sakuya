@@ -27,7 +27,7 @@ use super::recognizer::ConnectionIdRecognizer;
 use super::reset::{StatelessResetDetector, StatelessResetTarget};
 use crate::claim::erased::ErasedDatagramDeliverer;
 use crate::claim::finish::{ReleaseUnclaimed, UnclaimedHandoff};
-use crate::claim::group::prepare_claim;
+use crate::claim::group::dispatch_claim;
 use crate::claim::route_match::DatagramRouteMatchInfo;
 use crate::claim::shared::DatagramFinishPolicy;
 use classify::{Classification, Queries, classify};
@@ -637,7 +637,7 @@ impl<
     }
 }
 
-/// Builds the candidate set of one round and delivers `datagram` with it;
+/// Delivers `datagram` to the entries of one round, each with its candidate;
 /// the reflow copy is made only when `finish` may hand it off.
 fn dispatch<Payload, Link, Handoff, Target>(
     datagram: &ReceivedDatagram<&[u8], Link>,
@@ -657,13 +657,7 @@ fn dispatch<Payload, Link, Handoff, Target>(
                 DatagramRouteMatchInfo::new(association, interpretation),
             )
         });
-    prepare_claim(
-        finish,
-        datagram.payload().len(),
-        || owned(datagram),
-        entries,
-    )
-    .dispatch(datagram);
+    dispatch_claim(datagram, finish, || owned(datagram), entries);
 }
 
 /// A copy of `datagram` that owns its bytes, in an allocation of their

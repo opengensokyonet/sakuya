@@ -9,7 +9,8 @@ use super::support::{
     Candidate, Probe, Reflowed, Target, TestLink, UnclaimedSink, arrived, route_info,
 };
 use crate::claim::deliverer::DatagramDeliverer;
-use crate::claim::group::prepare_claim;
+use crate::claim::group::{dispatch_claim, prepare_claim};
+use crate::claim::shared::DatagramFinishPolicy;
 
 /// A deliverer that panics as it is given a datagram.
 struct Panicking;
@@ -34,7 +35,7 @@ fn a_panicking_deliverer_drops_the_candidates_not_yet_delivered() {
         (Arc::clone(&after) as _, route_info()),
     ];
     let prepared = prepare_claim(
-        sink.policy(),
+        sink.clone(),
         datagram.payload().len(),
         || sink.reflow(&datagram),
         entries,
@@ -46,6 +47,33 @@ fn a_panicking_deliverer_drops_the_candidates_not_yet_delivered() {
     assert_eq!(sink.handed(), 0);
     drop(before.candidate());
     assert_eq!(sink.handed(), 1);
+}
+
+#[test]
+fn a_panicking_deliverer_ends_the_deliveries_under_last_takes() {
+    let before = Probe::new();
+    let after = Probe::new();
+    let sink = UnclaimedSink::default();
+    let datagram = arrived(b"panic");
+    let entries: Vec<(Arc<Target>, _)> = vec![
+        (Arc::clone(&before) as _, route_info()),
+        (Arc::new(Panicking) as _, route_info()),
+        (Arc::clone(&after) as _, route_info()),
+    ];
+    let unwound = catch_unwind(AssertUnwindSafe(|| {
+        dispatch_claim(
+            &datagram,
+            DatagramFinishPolicy::LastTakes,
+            || sink.reflow(&datagram),
+            entries,
+        );
+    }));
+    assert!(unwound.is_err());
+    assert_eq!((before.delivered(), after.delivered()), (1, 0));
+    // Nothing keeps the deliverer that was not reached.
+    assert_eq!(Arc::strong_count(&after), 1);
+    drop(before.candidate());
+    assert_eq!((sink.made(), sink.handed()), (0, 0));
 }
 
 #[test]

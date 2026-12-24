@@ -12,7 +12,7 @@ use super::support::{
 };
 use crate::claim::deliverer::DatagramDeliverer;
 use crate::claim::erased::ErasedDatagramDeliverer;
-use crate::claim::group::prepare_claim;
+use crate::claim::group::dispatch_claim;
 use crate::claim::queue::{
     DatagramDeliveryPoster, DatagramDeliveryQueue, MAX_QUEUE_BYTE_CAPACITY,
     RefCellDatagramDeliveryPoster, RefCellDatagramDeliveryQueue,
@@ -59,13 +59,7 @@ fn route(
         .iter()
         .map(|deliverer| (Arc::clone(deliverer), route_info()))
         .collect::<Vec<_>>();
-    prepare_claim(
-        finish,
-        datagram.payload().len(),
-        || sink.reflow(&datagram),
-        entries,
-    )
-    .dispatch(&datagram);
+    dispatch_claim(&datagram, finish, || sink.reflow(&datagram), entries);
 }
 
 #[test]

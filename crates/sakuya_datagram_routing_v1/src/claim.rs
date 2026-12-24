@@ -64,7 +64,7 @@
 //!
 //! | Panic | What happens |
 //! | --- | --- |
-//! | Preparing the candidate set | nothing was delivered; the reflow copy and the prepared candidates are released, nothing is handed off |
+//! | Preparing the candidate set, under the on-unclaimed policy | nothing was delivered; the reflow copy and the prepared candidates are released, nothing is handed off |
 //! | A deliverer's `deliver` | the candidates not yet delivered are dropped while unwinding |
 //! | A receiver while it judges | its candidate is dropped with its storage; the others are unaffected |
 //!

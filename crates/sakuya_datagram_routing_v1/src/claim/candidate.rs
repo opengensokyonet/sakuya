@@ -12,9 +12,9 @@ use super::shared::{ClaimCore, CoreArc};
 /// entry, and, when the datagram's finish policy is on-unclaimed, a share of
 /// the core of the datagram's group. It refers to no deliverer, holds no
 /// bytes and stores no judgment state: whoever holds it judges with its own
-/// state, on its own copy of the datagram. The mechanism builds every
-/// candidate of a datagram before delivering any of them; nothing else can
-/// create one, and it cannot be cloned. Its decision can be [taken
+/// state, on its own copy of the datagram. Which entries get a candidate is
+/// settled before the first is delivered; only the mechanism can create one,
+/// and it cannot be cloned. Its decision can be [taken
 /// out](Self::take_decision) as a candidate of its own, which leaves this
 /// one without a say.
 ///

@@ -16,7 +16,7 @@ use crate::claim::candidate::DatagramClaimCandidate;
 use crate::claim::deliverer::DatagramDeliverer;
 use crate::claim::erased::SendDatagramDeliverer;
 use crate::claim::finish::UnclaimedHandoff;
-use crate::claim::group::{PreparedClaim, prepare_claim};
+use crate::claim::group::{PreparedClaim, dispatch_claim, prepare_claim};
 use crate::claim::route_match::DatagramRouteMatchInfo;
 use crate::claim::shared::{ClaimCore, DatagramFinishPolicy};
 use crate::route::association::MatchAssociation;
@@ -270,26 +270,28 @@ pub(super) type Target = dyn SendDatagramDeliverer<Reflowed, TestLink, Unclaimed
 /// reflow copy counted by `sink`.
 pub(super) fn prepare(
     datagram: &ReceivedDatagram<&[u8], TestLink>,
-    finish: DatagramFinishPolicy<UnclaimedSink>,
     sink: &UnclaimedSink,
     probes: &[&Arc<Probe>],
 ) -> PreparedClaim<Reflowed, TestLink, UnclaimedSink, Target> {
-    let entries = probes
+    prepare_claim(
+        sink.clone(),
+        datagram.payload().len(),
+        || sink.reflow(datagram),
+        entries(probes),
+    )
+}
+
+fn entries(probes: &[&Arc<Probe>]) -> Vec<(Arc<Target>, DatagramRouteMatchInfo<Local>)> {
+    probes
         .iter()
         .map(|probe| {
             let erased: Arc<Target> = Arc::clone(probe) as _;
             (erased, route_info())
         })
-        .collect::<Vec<_>>();
-    prepare_claim(
-        finish,
-        datagram.payload().len(),
-        || sink.reflow(datagram),
-        entries,
-    )
+        .collect()
 }
 
-/// Prepares and dispatches `bytes` to `probes`, in order.
+/// Dispatches `bytes` to `probes`, in order.
 pub(super) fn route(
     bytes: &[u8],
     finish: DatagramFinishPolicy<UnclaimedSink>,
@@ -297,5 +299,10 @@ pub(super) fn route(
     probes: &[&Arc<Probe>],
 ) {
     let datagram = arrived(bytes);
-    prepare(&datagram, finish, sink, probes).dispatch(&datagram);
+    dispatch_claim(
+        &datagram,
+        finish,
+        || sink.reflow(&datagram),
+        entries(probes),
+    );
 }
