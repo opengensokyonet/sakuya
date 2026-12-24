@@ -264,6 +264,8 @@ mod early_ids;
 mod initial_destination;
 #[path = "handshake/path_status.rs"]
 mod path_status;
+#[path = "handshake/shared_link.rs"]
+mod shared_link;
 
 type DriverTask<C> = RefCell<driving::Shared<Rc<RefCell<ConnectionDriver<C>>>>>;
 

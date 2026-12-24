@@ -124,8 +124,15 @@ where
     RecoveryFactoryOf<T, P>:
         LendCongestion<InstantOf<T>, OthersOf<'static, T, P>, Part = CongestionPartOf<T, P>>,
 {
+    // The end borrows the first step alone: when the whole tree ends, the
+    // link entry can be gone before a recovery layer over its link, whose
+    // path was added later.
     type Needs = SequentialNeeds<
         ::nitori_hetero::List![
+            ::nitori_hetero::List![
+                Mut<TimerTable<<T as ConnectionChoices>::Clock, ConnectionPriority>>,
+                WakerOf<Self>,
+            ],
             ::nitori_hetero::List![
                 At<PendingProbePings, OwnKey<LinkIdOf<T>>>,
                 Under<
@@ -164,7 +171,7 @@ where
     >;
     fn wake<I: Pos>(steps: View<'_, Self::Needs, I>) {
         use nitori_hetero::{list, list_pat};
-        let (path_probe, mut steps) = steps.next(|list_pat![link, sides]| {
+        let (path_probe, mut steps) = steps.skip().next(|list_pat![link, sides]| {
             sides
                 .iter()
                 .next()
@@ -283,9 +290,7 @@ where
     }
     fn end<I: Pos>(steps: View<'_, Self::Needs, I>, _: EndCause<'_, ()>) {
         use nitori_hetero::list_pat;
-        steps
-            .skip()
-            .next(|list_pat![_, list_pat![table, waker, _], _]| table.clear(&waker));
+        steps.next(|list_pat![table, waker]| table.clear(&waker));
     }
 }
 

@@ -103,7 +103,7 @@ pub(super) struct Sent {
 
 // What the network loses.
 #[derive(Clone, Copy, Default)]
-struct Cuts {
+pub(super) struct Cuts {
     // Everything the client sends.
     client_to_server: bool,
     // Everything over path one's links, both ways.
@@ -120,7 +120,7 @@ pub(super) struct Net {
 
 impl Net {
     // The connection with path one prepared at both ends.
-    fn prepared() -> Self {
+    pub(super) fn prepared() -> Self {
         let pair = connect_with_ext(
             multipath_args(Some(ADDITIONAL_PATH)),
             multipath_args(Some(ADDITIONAL_PATH)),
@@ -254,7 +254,7 @@ impl Net {
         }
     }
 
-    fn run(&self, milliseconds: u32, cuts: Cuts) {
+    pub(super) fn run(&self, milliseconds: u32, cuts: Cuts) {
         for _ in 0..milliseconds {
             self.step(cuts);
         }

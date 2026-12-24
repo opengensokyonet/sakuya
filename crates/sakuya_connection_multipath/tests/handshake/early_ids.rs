@@ -881,6 +881,8 @@ mod send_buffer_limit;
 #[path = "scheduling.rs"]
 mod scheduling;
 
+#[path = "early_ids/shared_link.rs"]
+mod shared_link;
 #[path = "early_ids/symmetric_nat.rs"]
 mod symmetric_nat;
 
