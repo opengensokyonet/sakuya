@@ -149,3 +149,60 @@ fn server_splits_initial_versions_from_handshake_and_path_receiver() {
     );
     assert!(parameters.get::<VersionInformation, _>().is_none());
 }
+
+#[test]
+fn malformed_version_information_maps_to_transport_parameter_error() {
+    use core::marker::PhantomData;
+    use sakuya_connection::v1::{
+        advancing::read_transport_parameters_error, close::TransportClose as _,
+    };
+    use sakuya_wire_v1::{
+        parameters::codec::ReadParametersError, role::Role, transport_error::TransportErrorCode,
+        transport_parameters::codec::read_transport_parameters,
+    };
+
+    type Parts = List![Part<OnlyV1>];
+    let version_info_id = VarInt::from_u32(0x11);
+
+    // Too short (< 4 bytes), length not divisible by 4 (6 bytes),
+    // chosen_version = 0x00000000, and available_versions containing 0x00000000.
+    let malformed: [&[u8]; 4] = [
+        &[0x11, 0x02, 0x00, 0x01],
+        &[0x11, 0x06, 0x00, 0x00, 0x00, 0x01, 0x00, 0x01],
+        &[0x11, 0x04, 0x00, 0x00, 0x00, 0x00],
+        &[0x11, 0x08, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00],
+    ];
+    for encoding in malformed {
+        let mut source = encoding;
+        let err =
+            read_transport_parameters(&mut source, Role::Server, PhantomData::<Parts>).unwrap_err();
+        let conn_err = read_transport_parameters_error::<Parts, In<0>>(err);
+        let v1_err: V1ConnectionErrorOf<Parts> = sakuya_wire::parts::take(conn_err.0)
+            .expect("version 1 connection error sits at the head of the sum");
+        assert_eq!(v1_err.code(), TransportErrorCode::TRANSPORT_PARAMETER_ERROR);
+        assert!(
+            matches!(
+                v1_err,
+                V1ConnectionError::ReadTransportParameters {
+                    source: ReadParametersError::Value { id, .. },
+                } if id == version_info_id
+            ),
+            "unexpected error for {encoding:02x?}: {v1_err:?}"
+        );
+    }
+
+    // A malformed v1 parameter still takes the InvalidValue path through Part::value_error.
+    let mut bad_ack_exponent: &[u8] = &[0x0a, 0x01, 21];
+    let err = read_transport_parameters(&mut bad_ack_exponent, Role::Server, PhantomData::<Parts>)
+        .unwrap_err();
+    let conn_err = read_transport_parameters_error::<Parts, In<0>>(err);
+    let v1_err: V1ConnectionErrorOf<Parts> = sakuya_wire::parts::take(conn_err.0)
+        .expect("version 1 connection error sits at the head of the sum");
+    assert_eq!(v1_err.code(), TransportErrorCode::TRANSPORT_PARAMETER_ERROR);
+    assert!(matches!(
+        v1_err,
+        V1ConnectionError::ReadTransportParameters {
+            source: ReadParametersError::InvalidValue { id, .. },
+        } if id == VarInt::from_u32(0x0a)
+    ));
+}
