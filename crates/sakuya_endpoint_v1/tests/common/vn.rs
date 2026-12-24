@@ -81,7 +81,7 @@ pub use sakuya_connection::{
 };
 pub use sakuya_connection_v2::{
     CompatibleV1V2, CompatibleV1V2ClientArgs, CompatibleV1V2Part, CompatibleV1V2ServerArgs, OnlyV2,
-    OnlyV2ClientArgs, OnlyV2Part, OnlyV2ServerArgs, select_vn_version,
+    OnlyV2Part, OnlyV2ServerArgs, select_vn_version,
 };
 pub use sakuya_connection_version_negotiation::{
     self as vn, OnlyV1, OnlyV1ClientArgs, OnlyV1ServerArgs,
@@ -183,8 +183,6 @@ pub type ServerChoicesCompat =
     ServerConnectionChoices<UdpV1V2, ObservedHost, AeadNewTokenIssuer<AwsLcBackend>>;
 pub type ClientChoicesV1 =
     ClientConnectionChoices<UdpV1, ObservedHost, WatchedAddressTokens, ContinueOnRetry>;
-pub type ClientChoicesV2 =
-    ClientConnectionChoices<UdpV2, ObservedHost, WatchedAddressTokens, ContinueOnRetry>;
 pub type ClientChoicesCompat =
     ClientConnectionChoices<UdpV1V2, ObservedHost, WatchedAddressTokens, ContinueOnRetry>;
 

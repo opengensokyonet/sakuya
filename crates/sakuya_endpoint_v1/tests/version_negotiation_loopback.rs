@@ -13,7 +13,6 @@ use common::vn::*;
 struct ServerPureV1Comp;
 struct ServerOnlyV2Comp;
 struct ServerCompatComp;
-struct ClientOnlyV2Comp;
 struct ClientCompatComp;
 
 sakuya_connection::composition!(impl Send for ServerPureV1Comp: ServerChoicesV1 => sakuya_v1_test_server);
@@ -23,7 +22,6 @@ sakuya_connection::composition!(
     [CompatibleV1V2Part]
 );
 
-sakuya_connection::composition!(impl Send for ClientOnlyV2Comp: client ClientChoicesV2, [OnlyV2Part]);
 sakuya_connection::composition!(
     impl Send for ClientCompatComp: client ClientChoicesCompat,
     [CompatibleV1V2Part]
@@ -33,10 +31,15 @@ type ServerPureV1 = AcceptingServer<ServerPureV1Comp, PartsPureV1, AeadAddressTo
 type ServerOnlyV2 = AcceptingServer<ServerOnlyV2Comp, PartsOnlyV2, AeadAddressTokens<AwsLcBackend>>;
 type ServerCompat = AcceptingServer<ServerCompatComp, PartsCompat, AeadAddressTokens<AwsLcBackend>>;
 
-type ClientOnlyV2 =
-    ConnectingClient<ClientOnlyV2Comp, PartsOnlyV2, WatchedAddressTokens, ContinueOnRetry>;
 type ClientCompat =
     ConnectingClient<ClientCompatComp, PartsCompat, WatchedAddressTokens, ContinueOnRetry>;
+
+/// Arguments of a compatible client that starts with v2 and accepts only v2.
+/// The cases about a v2-only server use it, so that this binary expands one
+/// client composition for each kind of endpoint it needs.
+fn v2_only_client_args() -> CompatibleV1V2ClientArgs {
+    CompatibleV1V2ClientArgs::new(V1OrV2::V2, vec![V1OrV2::V2]).unwrap()
+}
 
 #[path = "version_negotiation_loopback/basic_and_compatible.rs"]
 mod basic_and_compatible;

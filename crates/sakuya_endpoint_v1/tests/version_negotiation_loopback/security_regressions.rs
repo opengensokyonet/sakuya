@@ -252,7 +252,7 @@ fn only_v2_server_config_new_defaults_to_empty_route_versions_and_does_not_regis
                 thresholds(),
                 list![VersionNegotiationClientConfig::new(
                     base_v1_config!(None),
-                    OnlyV2ClientArgs::new(),
+                    v2_only_client_args(),
                 )],
                 WatchedAddressTokens::new(),
                 ContinueOnRetry,
@@ -260,11 +260,11 @@ fn only_v2_server_config_new_defaults_to_empty_route_versions_and_does_not_regis
             .unwrap(),
         );
         let (client, client_handle, client_config, client_driver) =
-            spawn_client::<UdpV2, ClientOnlyV2>(c_cfg);
+            spawn_client::<UdpV1V2, ClientCompat>(c_cfg);
         let outgoing = within("connect v2", client_handle.connect_link(server.address))
             .await
             .unwrap()
-            .configure::<ClientOnlyV2>(
+            .configure::<ClientCompat>(
                 client_config.clone(),
                 ServerTarget::from_host_name("example.com").unwrap(),
             );

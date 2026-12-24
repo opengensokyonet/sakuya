@@ -166,7 +166,7 @@ fn stateless_retry_works_for_pure_v2_and_compatible_v1_to_v2() {
                 thresholds(),
                 list![VersionNegotiationClientConfig::new(
                     base_v1_config!(None),
-                    OnlyV2ClientArgs::new(),
+                    v2_only_client_args(),
                 )],
                 WatchedAddressTokens::new(),
                 ContinueOnRetry,
@@ -174,11 +174,11 @@ fn stateless_retry_works_for_pure_v2_and_compatible_v1_to_v2() {
             .unwrap(),
         );
         let (client_v2, h_v2, c_v2_config, c_v2_drv) =
-            spawn_client::<UdpV2, ClientOnlyV2>(c_v2_cfg);
+            spawn_client::<UdpV1V2, ClientCompat>(c_v2_cfg);
         let out_v2 = within("v2 connect", h_v2.connect_link(server_v2.address))
             .await
             .unwrap()
-            .configure::<ClientOnlyV2>(
+            .configure::<ClientCompat>(
                 c_v2_config.clone(),
                 ServerTarget::from_host_name("example.com").unwrap(),
             );
@@ -540,7 +540,7 @@ fn pure_v2_read_client_hello_and_refuse_returns_v2_connection_refused() {
                 thresholds(),
                 list![VersionNegotiationClientConfig::new(
                     base_v1_config!(Some(Arc::clone(&c_log))),
-                    OnlyV2ClientArgs::new(),
+                    v2_only_client_args(),
                 )],
                 WatchedAddressTokens::new(),
                 ContinueOnRetry,
@@ -548,11 +548,11 @@ fn pure_v2_read_client_hello_and_refuse_returns_v2_connection_refused() {
             .unwrap(),
         );
         let (client, h_client, client_config, client_driver) =
-            spawn_client::<UdpV2, ClientOnlyV2>(c_cfg);
+            spawn_client::<UdpV1V2, ClientCompat>(c_cfg);
         let outgoing = within("v2 connect", h_client.connect_link(server.address))
             .await
             .unwrap()
-            .configure::<ClientOnlyV2>(
+            .configure::<ClientCompat>(
                 client_config.clone(),
                 ServerTarget::from_host_name("example.com").unwrap(),
             );

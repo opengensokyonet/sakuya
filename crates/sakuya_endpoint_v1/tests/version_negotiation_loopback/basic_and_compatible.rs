@@ -1,5 +1,6 @@
 //! Scenarios 1 & 2:
-//! - Pure v2 (`OnlyV2`) and `OnlyV1` <-> `v1::Part` UDP loopback handshakes + streams.
+//! - A v2-only (`OnlyV2`) server with a client limited to v2, and `OnlyV1` <->
+//!   `v1::Part`: UDP loopback handshakes + streams.
 //! - Zero-RTT compatible `v1 -> v2` and `v2 -> v1` negotiation over UDP loopback,
 //!   including distinct `offered_versions`, `RoutingConfig::fully_deployed_versions`,
 //!   `BindingDeclarations::fully_deployed_versions`, and `with_apply_fully_deployed`.
@@ -80,7 +81,7 @@ fn only_v2_server_and_client_handshake_and_exchange_streams_over_udp() {
                 thresholds(),
                 list![VersionNegotiationClientConfig::new(
                     base_v1_config!(Some(Arc::clone(&c_log))),
-                    OnlyV2ClientArgs::new(),
+                    v2_only_client_args(),
                 )],
                 WatchedAddressTokens::new(),
                 ContinueOnRetry,
@@ -88,7 +89,7 @@ fn only_v2_server_and_client_handshake_and_exchange_streams_over_udp() {
             .unwrap(),
         );
         let (client, client_handle, client_config, client_driver) =
-            spawn_client::<UdpV2, ClientOnlyV2>(c_cfg);
+            spawn_client::<UdpV1V2, ClientCompat>(c_cfg);
 
         let outgoing = within(
             "client takes link",
@@ -96,7 +97,7 @@ fn only_v2_server_and_client_handshake_and_exchange_streams_over_udp() {
         )
         .await
         .unwrap()
-        .configure::<ClientOnlyV2>(
+        .configure::<ClientCompat>(
             client_config.clone(),
             ServerTarget::from_host_name("example.com").unwrap(),
         );
