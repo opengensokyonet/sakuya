@@ -49,7 +49,13 @@ impl WakerRegistry {
     /// Wakes every registered waker once, in the order they were
     /// registered; none stays registered.
     pub fn wake_all(&self) {
-        let wakers = core::mem::take(&mut lock(&self.waiting).wakers);
+        let wakers = {
+            let mut waiting = lock(&self.waiting);
+            if waiting.wakers.is_empty() {
+                return;
+            }
+            core::mem::take(&mut waiting.wakers)
+        };
         for waker in wakers.into_values() {
             waker.wake();
         }

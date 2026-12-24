@@ -34,6 +34,10 @@ pub(super) fn keep_part_waiter(waiters: &mut PartWaiters, waker: &Waker) {
 
 /// Wake each of `waiters`, under no lock of the set.
 fn wake_part_waiters(waiters: PartWaiters) {
+    // most changes leave nobody to wake
+    if waiters.is_empty() {
+        return;
+    }
     for waker in waiters {
         waker.wake();
     }
