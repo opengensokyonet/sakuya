@@ -3,7 +3,7 @@
 
 use super::*;
 use crate::network::{
-    Attachment, Change, InterfaceFacts, Interfaces, Loss,
+    Attachment, Change, InterfaceFacts, Interfaces, Loss, Mtu,
     fixture::{comes, index},
 };
 
@@ -20,7 +20,7 @@ fn facts(number: u32) -> Update {
     let loopback = number == 1;
     let facts = InterfaceFacts {
         name: format!("{}{number}", if loopback { "lo" } else { "en" }),
-        mtu: 1500,
+        mtu: Mtu::of_both(1500),
         loopback,
         running: true,
         times_connected: None,

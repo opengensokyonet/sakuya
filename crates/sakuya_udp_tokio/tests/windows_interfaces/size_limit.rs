@@ -53,3 +53,19 @@ fn the_size_limit_follows_the_mtu_once_something_shows_the_change() {
         }
     });
 }
+
+#[test]
+#[ignore = "changes interfaces, which takes an administrator"]
+fn the_mtu_of_one_ip_version_does_not_limit_the_links_of_the_other() {
+    run(async {
+        let lan = Interface::first(&["10.98.1.1/24", "fd98:1::1/64"]);
+        lan.set_mtu(IpVersion::V4, 1200);
+        let whole = bind(&driver(), &UdpBindingRequest::host(IpVersions::Both, 0));
+        for (peer, limit) in [("10.98.1.9", 1200 - 28), ("fd98:1::9", 1500 - 48)] {
+            lan.add_neighbour(peer);
+            let link = connect(&whole, SocketAddr::new(parsed(peer), 9)).await;
+            assert_eq!(link.max_datagram_size(), Ok(limit), "{peer}");
+            assert!(takes(&link, limit).await, "{limit} bytes to {peer}");
+        }
+    });
+}

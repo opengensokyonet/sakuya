@@ -574,7 +574,8 @@ impl<C: MonotonicClock + 'static> Link for UdpLink<C> {
         self.shared.may_mark_ecn.load(Ordering::Relaxed)
     }
 
-    /// The MTU of the link's interface less the IP and UDP headers, at most
+    /// The MTU of the link's interface, on Windows that for the peer's IP
+    /// version, less the IP and UDP headers, at most
     /// what one UDP datagram carries, or [`MIN_DATAGRAM_SIZE`] when the
     /// socket could not be kept from fragmenting this peer's IP version.
     /// Once the link ends, it gives the reason.

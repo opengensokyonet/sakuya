@@ -1,6 +1,6 @@
 //! Interfaces made up for tests.
 
-use super::{InterfaceAddress, InterfaceFacts, Interfaces, Update};
+use super::{InterfaceAddress, InterfaceFacts, Interfaces, Mtu, Update};
 use crate::request::InterfaceIndex;
 
 pub(crate) fn index(number: u32) -> InterfaceIndex {
@@ -39,7 +39,7 @@ pub(crate) fn interfaces(all: &[(u32, &[&str])]) -> Interfaces {
     for (number, addresses) in all {
         let facts = InterfaceFacts {
             name: format!("if{number}"),
-            mtu: 1500,
+            mtu: Mtu::of_both(1500),
             loopback: *number == 1,
             running: true,
             times_connected: Some(1),

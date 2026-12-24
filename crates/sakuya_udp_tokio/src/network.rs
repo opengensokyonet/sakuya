@@ -27,7 +27,7 @@ use tokio::sync::Notify;
 #[cfg(any(test, not(target_os = "linux")))]
 pub(crate) use self::interfaces::LocalAddress;
 pub(crate) use self::interfaces::{
-    Attachment, Change, InterfaceAddress, InterfaceFacts, Interfaces, Loss, Tie, Update,
+    Attachment, Change, InterfaceAddress, InterfaceFacts, Interfaces, Loss, Mtu, Tie, Update,
 };
 use crate::{request::InterfaceIndex, shared::lock, sys::NetworkWatch};
 
@@ -59,8 +59,8 @@ pub(crate) struct Route {
     pub(crate) source: IpAddr,
 }
 
-/// The MTU of one interface, with the generation of the interfaces it was
-/// read from.
+/// The MTU of one interface for one version of IP, with the generation of the
+/// interfaces it was read from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct KnownMtu {
     pub(crate) generation: u64,
@@ -284,11 +284,14 @@ impl<L: NetworkListener> Network<L> {
         self.generation.load(Ordering::Acquire)
     }
 
-    pub(crate) fn mtu(&self, interface: InterfaceIndex) -> KnownMtu {
+    /// The MTU of `interface` for what it sends to `peer`.
+    pub(crate) fn mtu(&self, interface: InterfaceIndex, peer: IpAddr) -> KnownMtu {
         let interfaces = self.interfaces();
         KnownMtu {
             generation: self.generation(),
-            mtu: interfaces.get(interface).map(|facts| facts.mtu),
+            mtu: interfaces
+                .get(interface)
+                .map(|facts| facts.mtu.towards(peer)),
         }
     }
 

@@ -11,11 +11,12 @@ use std::{
 };
 
 use crate::{
-    network::{InterfaceAddress, InterfaceFacts, Update},
+    network::{InterfaceAddress, InterfaceFacts, Mtu, Update},
     request::InterfaceIndex,
 };
 
-/// The MTU of an adapter without IP: every one takes the least of IPv6.
+/// The MTU for a version of IP that an adapter does not have: every one takes the
+/// least of IPv6.
 const LEAST_MTU: usize = 1280;
 
 /// How long an adapter that lost its IP is watched for whether it is removed. It can
@@ -37,6 +38,8 @@ pub(super) struct Adapter<K> {
 /// One version of IP on an adapter. One that is disabled has none.
 pub(super) struct IpInterface<K> {
     pub(super) adapter: K,
+    /// Whether it is IPv6.
+    pub(super) v6: bool,
     pub(super) mtu: u32,
     pub(super) connected: bool,
 }
@@ -132,10 +135,12 @@ impl<K: Copy + Eq + Hash> KnownAdapters<K> {
                 continue;
             }
             indexes.insert(id, index);
-            // The two versions of IP can have different ones.
             let ip_interfaces = || tables.ip_interfaces.iter().filter(|ip| ip.adapter == id);
-            let mtu = ip_interfaces().map(|ip| ip.mtu).min();
-            let without_ip = match mtu {
+            let mtu_of = |v6| {
+                let mtu = ip_interfaces().find(|ip| ip.v6 == v6)?.mtu;
+                Some(usize::try_from(mtu).unwrap_or(usize::MAX))
+            };
+            let without_ip = match ip_interfaces().next() {
                 Some(_) => None,
                 None => Some(old.and_then(|old| old.without_ip).unwrap_or(now)),
             };
@@ -143,7 +148,10 @@ impl<K: Copy + Eq + Hash> KnownAdapters<K> {
                 .is_some_and(|since| now.saturating_duration_since(since) < LEAVES_WITHIN);
             let facts = InterfaceFacts {
                 name: adapter.name.clone(),
-                mtu: mtu.map_or(LEAST_MTU, |mtu| usize::try_from(mtu).unwrap_or(usize::MAX)),
+                mtu: Mtu {
+                    v4: mtu_of(false).unwrap_or(LEAST_MTU),
+                    v6: mtu_of(true).unwrap_or(LEAST_MTU),
+                },
                 loopback: adapter.loopback,
                 running: adapter.connected && ip_interfaces().any(|ip| ip.connected),
                 times_connected: Some(adapter.times_connected),

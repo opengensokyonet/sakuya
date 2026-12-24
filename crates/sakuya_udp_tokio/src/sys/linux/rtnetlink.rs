@@ -19,7 +19,7 @@ use nix::{
 use tokio::io::{Interest, unix::AsyncFd};
 
 use crate::{
-    network::{InterfaceAddress, InterfaceFacts, Report, Route, Update},
+    network::{InterfaceAddress, InterfaceFacts, Mtu, Report, Route, Update},
     request::InterfaceIndex,
     shared::lock,
 };
@@ -478,7 +478,7 @@ impl Message<'_> {
         }
         let facts = InterfaceFacts {
             name: name?,
-            mtu: usize::try_from(mtu?).ok()?,
+            mtu: Mtu::of_both(usize::try_from(mtu?).ok()?),
             loopback: has(libc::IFF_LOOPBACK),
             running: has(libc::IFF_RUNNING),
             times_connected,

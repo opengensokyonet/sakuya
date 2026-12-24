@@ -17,9 +17,11 @@ fn adapter(id: Id, number: u32) -> Adapter<Id> {
     }
 }
 
+/// IPv4 on `adapter`.
 fn ip_interface(adapter: Id, mtu: u32) -> IpInterface<Id> {
     IpInterface {
         adapter,
+        v6: false,
         mtu,
         connected: true,
     }
@@ -74,12 +76,15 @@ impl Host {
 }
 
 #[test]
-fn an_adapter_has_the_smaller_mtu_of_its_two_ip_versions() {
+fn an_adapter_has_an_mtu_for_each_ip_version() {
     let tables = tables(
         vec![
-            ip_interface("one", 1500),
+            ip_interface("one", 1200),
             ip_interface("two", 9000),
-            ip_interface("one", 1400),
+            IpInterface {
+                v6: true,
+                ..ip_interface("one", 1500)
+            },
         ],
         vec![address("one", true, 7)],
     );
@@ -92,7 +97,7 @@ fn an_adapter_has_the_smaller_mtu_of_its_two_ip_versions() {
             index(2),
             InterfaceFacts {
                 name: "one name".to_owned(),
-                mtu: 1400,
+                mtu: Mtu { v4: 1200, v6: 1500 },
                 loopback: false,
                 running: true,
                 times_connected: Some(1),
@@ -121,7 +126,7 @@ fn an_adapter_that_loses_ip_is_disconnected_and_not_gone() {
     assert!(host.interfaces.holds(&tie));
     let facts = host.interfaces.get(index(2)).unwrap();
     assert!(!facts.running);
-    assert_eq!(facts.mtu, LEAST_MTU);
+    assert_eq!(facts.mtu, Mtu::of_both(LEAST_MTU));
 
     // It is looked at again although no table names it.
     assert_eq!(host.read_with(vec![], vec![]), Change::Nothing);
@@ -160,14 +165,16 @@ fn an_adapter_without_a_connection_is_not_running() {
     let reading = KnownAdapters::default().take_in(vec![unplugged], &tables, Instant::now());
     assert!(matches!(
         &reading.updates[..],
-        [Update::Interface(_, facts)] if !facts.running && facts.mtu == 1500
+        [Update::Interface(_, facts)] if !facts.running && facts.mtu.v4 == 1500
     ));
 }
 
 #[test]
 fn an_adapter_is_running_while_one_of_its_ip_versions_is_connected() {
     for (connected, running) in [([true, false], true), ([false, false], false)] {
-        let ip = connected.map(|connected| IpInterface {
+        let [v4, v6] = connected;
+        let ip = [(false, v4), (true, v6)].map(|(v6, connected)| IpInterface {
+            v6,
             connected,
             ..ip_interface("one", 1500)
         });

@@ -9,8 +9,8 @@ use core::sync::atomic::{AtomicBool, Ordering};
 use std::{io, sync::Mutex, time::Instant};
 
 use sakuya_udp_windows::{
-    ChangeHandler, ChangeKind, ChangeSubscription, DadState, InterfaceLuid, NetworkChange, adapter,
-    ip_interfaces, unicast_addresses,
+    ChangeHandler, ChangeKind, ChangeSubscription, DadState, InterfaceLuid, IpVersion,
+    NetworkChange, adapter, ip_interfaces, unicast_addresses,
 };
 
 use super::{
@@ -166,6 +166,7 @@ impl NetworkWatch {
 fn read_tables() -> io::Result<Tables<InterfaceLuid>> {
     let ip_interfaces = ip_interfaces()?.into_iter().map(|ip| IpInterface {
         adapter: ip.luid,
+        v6: ip.version == IpVersion::V6,
         mtu: ip.mtu,
         connected: ip.connected,
     });
@@ -222,7 +223,8 @@ mod tests {
         assert!(facts.running, "{facts:?}");
         assert_eq!(facts.times_connected, Some(1), "{facts:?}");
         assert!(!facts.name.is_empty(), "{facts:?}");
-        assert!(facts.mtu >= 65_535, "{facts:?}");
+        assert!(facts.mtu.v4 >= 65_535, "{facts:?}");
+        assert!(facts.mtu.v6 >= 65_535, "{facts:?}");
         for (local, length) in [("127.0.0.1", 8), ("::1", 128)] {
             let local: IpAddr = local.parse().unwrap();
             let has_it = found.iter().any(|update| {

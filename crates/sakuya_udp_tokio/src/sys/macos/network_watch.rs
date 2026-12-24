@@ -35,7 +35,7 @@ use super::{
     routing_socket::{self, RouteMessage, without_scope},
 };
 use crate::{
-    network::{InterfaceAddress, InterfaceFacts, Report, Update},
+    network::{InterfaceAddress, InterfaceFacts, Mtu, Report, Update},
     request::InterfaceIndex,
     shared::lock,
 };
@@ -260,7 +260,7 @@ fn read_interfaces(hears_links: bool) -> io::Result<Vec<Update>> {
         let has = |flag| entry.flags.contains(flag);
         let mtu = mtus.get(&name).and_then(|mtu| usize::try_from(*mtu).ok());
         let facts = InterfaceFacts {
-            mtu: mtu.unwrap_or(LEAST_MTU),
+            mtu: Mtu::of_both(mtu.unwrap_or(LEAST_MTU)),
             loopback: has(InterfaceFlags::IFF_LOOPBACK),
             running: is_connected(
                 has(InterfaceFlags::IFF_UP),
@@ -344,7 +344,7 @@ mod tests {
             let (index, facts) = loopback.expect("there is lo0");
             assert!(facts.loopback && facts.running);
             assert_eq!(facts.times_connected, Some(0));
-            assert!(facts.mtu > LEAST_MTU, "{}", facts.mtu);
+            assert!(facts.mtu.v4 > LEAST_MTU, "{:?}", facts.mtu);
             for (address, length) in [("127.0.0.1", 8), ("::1", 128), ("fe80::1", 64)] {
                 let address = address.parse().unwrap();
                 let expected = Update::Address {

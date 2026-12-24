@@ -20,7 +20,7 @@ use crate::{
         GSO_INITIAL_RETRY_DELAY, GSO_MAX_RETRY_DELAY, GSO_MIN_SINGLE_SENDS_BEFORE_RETRY,
         LinkGsoState, gso_backoff_delay,
     },
-    network::{InterfaceFacts, Interfaces, Update},
+    network::{InterfaceFacts, Interfaces, Mtu, Update},
     shared::lock,
     sys::{Failure, MAX_GSO_SEGMENTS},
 };
@@ -115,7 +115,7 @@ fn test_entry(port: u16) -> Arc<LinkEntry<Duration>> {
         index,
         InterfaceFacts {
             name: "lo".to_owned(),
-            mtu: 65_536,
+            mtu: Mtu::of_both(65_536),
             loopback: true,
             running: true,
             times_connected: None,

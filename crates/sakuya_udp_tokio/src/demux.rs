@@ -126,7 +126,7 @@ impl<I> LinkEntry<I> {
             .is_none_or(|mtu| mtu.generation != network.generation())
         {
             *size = KnownSize {
-                mtu: Some(network.mtu(self.attachment.interface)),
+                mtu: Some(network.mtu(self.attachment.interface, self.id.peer.ip())),
                 lowered: None,
             };
         }

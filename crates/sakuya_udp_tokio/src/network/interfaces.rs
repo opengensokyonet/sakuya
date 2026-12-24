@@ -31,12 +31,34 @@ pub(crate) struct InterfaceAddress {
     pub(crate) prefix_length: u8,
 }
 
+/// The largest IP packets an interface sends, in bytes. Windows has a size for each
+/// version of IP, the other systems one for both.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Mtu {
+    pub(crate) v4: usize,
+    pub(crate) v6: usize,
+}
+
+impl Mtu {
+    #[cfg(any(test, not(windows)))]
+    pub(crate) fn of_both(size: usize) -> Self {
+        Self { v4: size, v6: size }
+    }
+
+    /// The largest packet to `peer`.
+    pub(crate) fn towards(self, peer: IpAddr) -> usize {
+        match peer {
+            IpAddr::V4(_) => self.v4,
+            IpAddr::V6(_) => self.v6,
+        }
+    }
+}
+
 /// What the system says of an interface itself.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct InterfaceFacts {
     pub(crate) name: String,
-    /// The largest IP packet it sends, in bytes.
-    pub(crate) mtu: usize,
+    pub(crate) mtu: Mtu,
     pub(crate) loopback: bool,
     /// Whether it is up and connected.
     pub(crate) running: bool,

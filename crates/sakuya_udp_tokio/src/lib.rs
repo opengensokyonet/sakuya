@@ -29,8 +29,8 @@
 //! again with exponential backoff after its cooldown and enough successful
 //! single-datagram sends.
 //!
-//! A link's datagram size limit is taken from the MTU of its interface, and
-//! follows it as it changes ([`UdpLink`]).
+//! A link's datagram size limit is taken from the MTU of its interface, on
+//! Windows that for the peer's IP version, and follows it as it changes ([`UdpLink`]).
 //!
 //! A binding also ends when a socket of it fails or when its holder calls
 //! [`end`](sakuya_link::LinkBinding::end); the reason is a

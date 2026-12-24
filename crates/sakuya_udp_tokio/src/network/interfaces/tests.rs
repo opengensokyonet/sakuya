@@ -13,7 +13,7 @@ fn ip(text: &str) -> IpAddr {
 fn facts(name: &str) -> InterfaceFacts {
     InterfaceFacts {
         name: name.to_owned(),
-        mtu: 1500,
+        mtu: Mtu::of_both(1500),
         loopback: false,
         running: true,
         times_connected: Some(1),
@@ -143,7 +143,7 @@ fn a_change_of_the_mtu_or_name_loses_nothing() {
     let link = interfaces.attach(index(2), ip("192.0.2.5")).unwrap();
     let tie = interfaces.tie_to_interface(index(2)).unwrap();
     let changed = InterfaceFacts {
-        mtu: 1420,
+        mtu: Mtu::of_both(1420),
         ..facts("wan0")
     };
     let update = Update::Interface(index(2), changed.clone());
@@ -281,7 +281,7 @@ fn a_new_read_keeps_what_stayed_and_finds_what_was_lost() {
         read[3] = Update::Interface(
             index(2),
             InterfaceFacts {
-                mtu: 1420,
+                mtu: Mtu::of_both(1420),
                 ..facts("eth0")
             },
         );

@@ -3,7 +3,7 @@
 use core::cell::{Cell, RefCell};
 
 use super::*;
-use crate::network::{InterfaceAddress, InterfaceFacts, Update};
+use crate::network::{InterfaceAddress, InterfaceFacts, Mtu, Update};
 
 fn ip(text: &str) -> IpAddr {
     text.parse().unwrap()
@@ -22,7 +22,7 @@ fn interfaces() -> Interfaces {
             index(number),
             InterfaceFacts {
                 name: format!("eth{number}"),
-                mtu: 1500,
+                mtu: Mtu::of_both(1500),
                 loopback: false,
                 running: true,
                 times_connected: Some(1),

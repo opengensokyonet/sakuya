@@ -85,7 +85,7 @@ fn links_and_addresses_are_read_from_a_batch_of_messages() {
 
     let facts = InterfaceFacts {
         name: "wg0".to_owned(),
-        mtu: 1420,
+        mtu: Mtu::of_both(1420),
         loopback: false,
         running: true,
         times_connected: Some(3),

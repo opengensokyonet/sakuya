@@ -31,7 +31,7 @@ fn a_size_refused_before_the_mtu_was_read_again_does_not_lower_the_limit() {
         let attachment = interfaces.attach(loopback, local.ip()).unwrap();
         // As if it had been this when it was last read.
         let mut facts = interfaces.get(loopback).unwrap().clone();
-        let real = core::mem::replace(&mut facts.mtu, 1400);
+        let real = core::mem::replace(&mut facts.mtu, crate::network::Mtu::of_both(1400));
         interfaces.apply(Update::Interface(loopback, facts));
         (loopback, attachment, real)
     };
@@ -41,7 +41,7 @@ fn a_size_refused_before_the_mtu_was_read_again_does_not_lower_the_limit() {
     };
     let (before, after) = (entry(), entry());
     let generation = network.generation();
-    assert_eq!(network.mtu(loopback).mtu, Some(1400));
+    assert_eq!(network.mtu(loopback, local.ip()).mtu, Some(1400));
 
     // Under the interfaces the send went by, it counts.
     before.size_refused(&network, generation, 1300);
@@ -53,7 +53,7 @@ fn a_size_refused_before_the_mtu_was_read_again_does_not_lower_the_limit() {
     network.read_again();
     after.size_refused(&network, generation, 1300);
     let known = after.known_size(&network);
-    assert_eq!(known.mtu.and_then(|known| known.mtu), Some(real));
+    assert_eq!(known.mtu.and_then(|known| known.mtu), Some(real.v4));
     assert_eq!(known.lowered, None);
     assert_eq!(after.lowered.times(), 0);
 }
