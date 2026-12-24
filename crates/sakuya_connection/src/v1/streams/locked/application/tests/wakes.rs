@@ -511,7 +511,10 @@ fn a_stream_is_not_reclaimed_for_a_driver_that_panicked_meanwhile() {
     intake.published();
 
     std::thread::scope(|scope| {
-        let locked = lock(&set.shared.set);
+        let mut locked = lock(&set.shared.set);
+        // the driver's change of the set that the panic cut short: its
+        // intent is not published yet
+        locked.connection.data_blocked_signal.on_write_blocked(v(0));
         scope.spawn(move || drop(reader));
         // Should the reader take longer, it finds the panic marked before it
         // changes anything, which passes too.
