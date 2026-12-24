@@ -107,8 +107,8 @@ choices!(
 pub(crate) type Parts = sakuya_wire::parts::List![v1::Part];
 pub(crate) struct HostClient;
 pub(crate) struct HostServer;
-sakuya_connection::composition!(impl for HostClient: client HostClientChoices, [v1::Part]);
-sakuya_connection::composition!(impl for HostServer: server HostServerChoices, [v1::Part]);
+sakuya_connection::composition!(impl for HostClient: HostClientChoices => sakuya_v1_test_client);
+sakuya_connection::composition!(impl for HostServer: HostServerChoices => sakuya_v1_test_server);
 
 pub(crate) type ClientAlert = SharedClientAlertError<Verifier>;
 pub(crate) type ServerAlert =

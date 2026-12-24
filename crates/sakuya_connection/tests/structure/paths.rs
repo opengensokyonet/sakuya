@@ -126,7 +126,7 @@ fn probe_for_part_covers_errors_and_prepayment_with_not_validated() {
     let (client_routing, client_receiver) = Routing::new(&[cid(&CLIENT_CID)]);
     let (server_routing, server_receiver) = Routing::new(&[cid(&CLIENT_DCID), cid(&SERVER_CID)]);
 
-    let client_args = args::<ClientChoices, KeptParts>(
+    let (client_start, client_args) = args::<ClientChoices, Parts>(
         ClientOnlyStart::new(Bytes::new(), common::TestTokenSink, ContinueOnRetry),
         AddressValidation::Validated,
         client_capacities(),
@@ -134,12 +134,14 @@ fn probe_for_part_covers_errors_and_prepayment_with_not_validated() {
         client_receiver,
         &client_routing,
         first_local(&CLIENT_CID, 0xc1),
-    );
+    )
+    .into_driver_inputs();
     let mut client = sakuya_test_support::driving::Direct::new(
-        <KeptClientComp as ConnectionComposition>::connection(
+        ConnectionDriver::<ClientDriver>::start(
             TestClock,
-            list![client_args, ()],
-            list![0],
+            list![client_start],
+            list![client_args, (), ()],
+            SoleLogicalPath,
             TestLink(client_link.clone()),
         ),
         client_configuration(&clock, 1),

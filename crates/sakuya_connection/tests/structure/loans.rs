@@ -511,12 +511,8 @@ macro_rules! __test_kept_part_entry {
     };
 }
 
-struct KeptClientComp;
 struct KeptServerComp;
 
-sakuya_connection::composition!(
-    impl for KeptClientComp: client ClientChoices, [v1::Part, test_kept::Part]
-);
 sakuya_connection::composition!(
     impl for KeptServerComp: server ServerChoices, [v1::Part, test_kept::Part]
 );
@@ -536,7 +532,7 @@ fn connected_kept_server() -> (SharedKeptServer, Outer, TestLinkId) {
     let (client_routing, client_receiver) = Routing::new(&[cid(&CLIENT_CID)]);
     let (server_routing, server_receiver) = Routing::new(&[cid(&CLIENT_DCID), cid(&SERVER_CID)]);
 
-    let client_args = args::<ClientChoices, KeptParts>(
+    let (client_start, client_args) = args::<ClientChoices, Parts>(
         ClientOnlyStart::new(Bytes::new(), common::TestTokenSink, ContinueOnRetry),
         AddressValidation::Validated,
         client_capacities(),
@@ -544,12 +540,14 @@ fn connected_kept_server() -> (SharedKeptServer, Outer, TestLinkId) {
         client_receiver,
         &client_routing,
         first_local(&CLIENT_CID, 0xc1),
-    );
+    )
+    .into_driver_inputs();
     let mut client = sakuya_test_support::driving::Direct::new(
-        <KeptClientComp as ConnectionComposition>::connection(
+        ConnectionDriver::<ClientDriver>::start(
             TestClock,
-            list![client_args, ()],
-            list![0],
+            list![client_start],
+            list![client_args, (), ()],
+            SoleLogicalPath,
             TestLink(client_link.clone()),
         ),
         client_configuration(&clock, 1),

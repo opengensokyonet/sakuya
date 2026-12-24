@@ -100,7 +100,7 @@ choices!(
 );
 type Parts = sakuya_wire::parts::List![v1::Part];
 struct HostClient;
-sakuya_connection::composition!(impl for HostClient: client HostChoices, [v1::Part]);
+sakuya_connection::composition!(impl for HostClient: HostChoices => sakuya_v1_test_client);
 
 type Family = ConnectionFamily<HostClient>;
 type ConnectionFailure = HandshakeConnectionErrorOf<HostClient>;

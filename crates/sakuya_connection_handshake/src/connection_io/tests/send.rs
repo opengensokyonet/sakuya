@@ -129,8 +129,8 @@ shared_choices!(
 );
 struct Client;
 struct Server;
-sakuya_connection::composition!(impl Send for Client: client ClientChoices, [v1::Part]);
-sakuya_connection::composition!(impl Send for Server: server ServerChoices, [v1::Part]);
+sakuya_connection::composition!(impl Send for Client: ClientChoices => sakuya_v1_test_client);
+sakuya_connection::composition!(impl Send for Server: ServerChoices => sakuya_v1_test_server);
 
 /// The connection of a host on several threads. A view erases the handle, and
 /// is not `Send`; the function's future holds no view while it waits.
