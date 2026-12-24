@@ -163,7 +163,8 @@ impl IoSocket {
 
     /// Receives once into `buffer`. With nothing to receive, the error is of the
     /// kind [`WouldBlock`](io::ErrorKind::WouldBlock), and
-    /// [`poll_recv_ready`](Self::poll_recv_ready) then waits for more.
+    /// [`poll_recv_ready`](Self::poll_recv_ready) then waits for more. What does
+    /// not fit into `buffer` is lost, with the error `WSAEMSGSIZE`.
     pub(crate) fn try_receive(
         &self,
         buffer: &mut [u8],

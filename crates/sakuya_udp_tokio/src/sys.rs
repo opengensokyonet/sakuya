@@ -154,7 +154,8 @@ pub(crate) enum Failure {
     Segmentation,
     /// What refusing an option of the send gives: segmentation or ECN.
     SendOption,
-    /// The datagram is larger than the interface takes.
+    /// The datagram is larger than the interface takes, or one that arrived is
+    /// larger than the space given for it, and lost.
     TooLarge,
     /// The local address may not be one of this host any more. A socket that is
     /// bound to it works again once it is back. Windows also gives this for a

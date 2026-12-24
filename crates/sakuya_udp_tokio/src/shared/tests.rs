@@ -24,7 +24,7 @@ use sakuya_link::{
     AcceptingLinkBinding, ConnectingLinkBinding, EcnMarking, Link, LinkBinding, OutgoingDatagram,
 };
 
-use super::{Charge, QueuedPayload, Shared, lock};
+use super::{Charge, QueuedPayload, Resting, Shared, lock};
 use crate::{
     BindingEndedError, ConnectError, LinkEndedError, SocketFailedError, UdpBinding,
     UdpBindingConfig, UdpBindingRequest, UdpLink, UdpLinkDriver, link::SystemError,
@@ -415,17 +415,21 @@ fn receiving_notifies_acceptors_and_receivers_after_releasing_locks() {
 }
 
 #[test]
-fn ending_interrupts_the_readers_backoff_and_wakes_each_wait_queue() {
+fn ending_interrupts_the_reader_while_a_socket_rests_and_wakes_each_wait_queue() {
     run(async {
         let server = bind();
         let client = bind();
         let link = server.connect(client.local_address()).await.unwrap();
         let shared = server.shared();
         let _permit = shared.reader.acquire().await.unwrap();
-        let mut backoff = pin!(shared.back_off(Duration::from_secs(60)));
+        lock(&shared.resting).push(Resting {
+            until: shared.clock.now() + Duration::from_secs(60),
+            socket: std::sync::Weak::new(),
+        });
+        let mut read = pin!(shared.read(None));
         let mut arrived = pin!(link.entry().arrived.notified());
         let mut turn = pin!(shared.reader.acquire());
-        let sleep_wake = pending(backoff.as_mut());
+        let sleep_wake = pending(read.as_mut());
         let arrival_wake = pending(arrived.as_mut());
         let turn_wake = pending(turn.as_mut());
 
@@ -434,9 +438,52 @@ fn ending_interrupts_the_readers_backoff_and_wakes_each_wait_queue() {
         assert!(sleep_wake.0.load(Ordering::Relaxed));
         assert!(arrival_wake.0.load(Ordering::Relaxed));
         assert!(turn_wake.0.load(Ordering::Relaxed));
-        assert_eq!(within(backoff).await, None);
+        within(read).await;
         within(arrived).await;
         assert!(within(turn).await.is_err());
+    });
+}
+
+#[test]
+fn a_socket_whose_receive_failed_is_read_again_after_a_rest() {
+    run(async {
+        let (server, client) = (bind(), bind());
+        let to_server = client.connect(server.local_address()).await.unwrap();
+        send(&to_server, b"one").await;
+        let shared = server.shared();
+        within(shared.sockets.ready.readable()).await;
+        let socket = shared.sockets.ready.take_ready().unwrap();
+        shared.rest(&socket);
+        assert!(shared.sockets.ready.take_ready().is_none());
+
+        let link = within(server.accept()).await.unwrap();
+        assert_eq!(&within(link.recv()).await.unwrap().payload()[..], b"one");
+        assert!(lock(&shared.resting).is_empty());
+    });
+}
+
+#[test]
+fn a_socket_rests_twice_as_long_after_each_failure_until_a_receive_works() {
+    run(async {
+        let (server, client) = (bind(), bind());
+        let shared = server.shared();
+        let socket = shared.sockets.only();
+        let rests_anew = || {
+            let rests: Vec<_> = (0..9).map(|_| socket.rest_after_failure()).collect();
+            let expected = [1, 2, 4, 8, 16, 32, 64, 100, 100].map(Duration::from_millis);
+            assert_eq!(rests, expected);
+        };
+        rests_anew();
+
+        // It is read and has nothing.
+        socket.put_back();
+        let _ = pending(pin!(shared.read(None)));
+        rests_anew();
+
+        let to_server = client.connect(server.local_address()).await.unwrap();
+        send(&to_server, b"one").await;
+        within(server.accept()).await.unwrap();
+        rests_anew();
     });
 }
 

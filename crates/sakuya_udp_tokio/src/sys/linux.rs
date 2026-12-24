@@ -253,7 +253,8 @@ impl IoSocket {
     /// Receives once into `buffer`; `control` is the space for control
     /// messages. With nothing to receive, the error is of the kind
     /// [`WouldBlock`](io::ErrorKind::WouldBlock), and
-    /// [`poll_recv_ready`](Self::poll_recv_ready) then waits for more.
+    /// [`poll_recv_ready`](Self::poll_recv_ready) then waits for more. What does
+    /// not fit into `buffer` is lost, with the error `EMSGSIZE`.
     pub(crate) fn try_receive(
         &self,
         buffer: &mut [u8],
@@ -321,6 +322,10 @@ fn receive(fd: BorrowedFd<'_>, buffer: &mut [u8], control: &mut [u8]) -> io::Res
         Some(control),
         MsgFlags::empty(),
     )?;
+    // Part of a datagram is of no use, and must not pass for a whole one.
+    if message.flags.contains(MsgFlags::MSG_TRUNC) {
+        return Err(Errno::EMSGSIZE.into());
+    }
     let peer = message
         .address
         .as_ref()
@@ -526,6 +531,26 @@ mod tests {
             let mut cx = Context::from_waker(Waker::noop());
             assert!(socket.poll_recv_ready(&mut cx).is_pending());
         });
+    }
+
+    #[test]
+    fn a_datagram_larger_than_the_buffer_is_lost_and_the_next_is_received() {
+        let opened = open(&SocketRequest {
+            address: SocketAddr::from(([127, 0, 0, 1], 0)),
+            dual_stack: false,
+            device: None,
+        })
+        .unwrap();
+        let peer = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        peer.send_to(b"larger", opened.local).unwrap();
+        peer.send_to(b"fits", opened.local).unwrap();
+
+        let mut buffer = [0; 4];
+        let mut control = ControlSpace::default();
+        let mut next = || receive(opened.socket.as_fd(), &mut buffer, &mut control.0);
+        let error = next().err().expect("it does not fit");
+        assert_eq!(failure(&error), Failure::TooLarge);
+        assert_eq!(next().unwrap().len, 4);
     }
 
     fn net_core(name: &str) -> Option<usize> {

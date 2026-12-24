@@ -225,3 +225,32 @@ fn each_datagram_has_its_own_mark_when_two_threads_send_through_one_socket() {
         }
     });
 }
+
+#[test]
+fn a_datagram_larger_than_the_buffer_is_lost_and_the_next_is_received() {
+    run(async {
+        for address in loopback() {
+            let (server, local, _) = open(address).await;
+            let (client, ..) = open(address).await;
+            send(&client, local, None, b"larger").unwrap();
+            send(&client, local, None, b"fits").unwrap();
+
+            let mut control = ControlSpace::default();
+            let next = async {
+                loop {
+                    poll_fn(|cx| server.poll_recv_ready(cx)).await.unwrap();
+                    match server.try_receive(&mut [0; 4], &mut control) {
+                        Err(error) if error.kind() == io::ErrorKind::WouldBlock => {}
+                        received => return received,
+                    }
+                }
+            };
+            let received = timeout(Duration::from_secs(10), next)
+                .await
+                .expect("a datagram arrives");
+            let error = received.err().expect("it does not fit");
+            assert_eq!(failure(&error), Failure::TooLarge);
+            assert_eq!(receive(&server).await.0, b"fits");
+        }
+    });
+}

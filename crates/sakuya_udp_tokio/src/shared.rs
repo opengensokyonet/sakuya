@@ -2,12 +2,11 @@
 //! and the reading of it by whichever of them holds the reader permit.
 
 use core::{
-    future::{Future, poll_fn},
+    future::{Future, pending, poll_fn},
     net::{IpAddr, SocketAddr},
     pin::{Pin, pin},
     sync::atomic::AtomicBool,
     task::{Context, Poll},
-    time::Duration,
 };
 use std::{
     collections::{HashMap, VecDeque},
@@ -15,7 +14,7 @@ use std::{
     sync::{Arc, Mutex, MutexGuard, Weak},
 };
 
-use futures_util::future::{Either, select};
+use futures_util::future::{Either, join, select};
 use nitori_buffer::reclaimable::{ReclaimableBuffer, ReclaimableBufferPool};
 use nitori_clock::MonotonicClock;
 use sakuya_link::BindingId;
@@ -38,11 +37,6 @@ use crate::{
 /// work.
 const RECEIVES_PER_TURN: usize = 32;
 
-/// The first wait after a transient receive error; each further one
-/// doubles, up to [`MAX_BACKOFF`].
-const FIRST_BACKOFF: Duration = Duration::from_millis(1);
-const MAX_BACKOFF: Duration = Duration::from_millis(100);
-
 /// The buffers of the reader, used only by the holder of the reader
 /// permit.
 struct ReadBuffers {
@@ -50,10 +44,19 @@ struct ReadBuffers {
     control: ControlSpace,
 }
 
+/// A socket that is not read before `until`.
+struct Resting<I> {
+    until: I,
+    socket: Weak<Socket>,
+}
+
 pub(crate) struct Shared<C: MonotonicClock + 'static> {
     pub(crate) sockets: Sockets,
     /// When the places without a socket are tried again, if there are any.
     reopen_at: Mutex<Option<C::Instant>>,
+    /// The sockets that are not read for a while because a receive failed, each with
+    /// when it is read again. The others go on. Only the reader uses it.
+    resting: Mutex<Vec<Resting<C::Instant>>>,
     pub(crate) clock: C,
     pub(crate) id: BindingId,
     pub(crate) config: UdpBindingConfig,
@@ -81,6 +84,7 @@ impl<C: MonotonicClock + 'static> Shared<C> {
         Self {
             sockets,
             reopen_at: Mutex::new(None),
+            resting: Mutex::default(),
             clock,
             id,
             config,
@@ -181,13 +185,48 @@ impl<C: MonotonicClock + 'static> Shared<C> {
         }
     }
 
+    /// A receive from `socket` failed for now: it is read again after a while.
+    fn rest(&self, socket: &Arc<Socket>) {
+        lock(&self.resting).push(Resting {
+            until: self.clock.now() + socket.rest_after_failure(),
+            socket: Arc::downgrade(socket),
+        });
+    }
+
+    /// Has the sockets that rest read again, each when it is time. The reader runs
+    /// it beside its wait for the sockets, so none begins to rest meanwhile.
+    async fn end_rests(&self) -> ! {
+        loop {
+            let next = lock(&self.resting)
+                .iter()
+                .map(|resting| resting.until)
+                .min();
+            let Some(next) = next else {
+                pending::<!>().await
+            };
+            // Looked at first, as the reader makes this wait anew for each receive.
+            if self.clock.now() < next {
+                self.clock.sleep_until(next).await;
+            }
+            lock(&self.resting).retain(|Resting { until, socket }| {
+                let rests = *until > next;
+                if !rests && let Some(socket) = socket.upgrade() {
+                    socket.put_back();
+                }
+                rests
+            });
+            self.sockets.ready.wake_reader();
+        }
+    }
+
     /// Waits until a socket may have something to read, and takes in the
     /// changes of the network meanwhile.
     async fn readable(&self) {
         let ready = self.sockets.ready.readable();
         let readable = self.network.during(&self.clock, ready);
-        match select(pin!(self.reopen()), pin!(readable)).await {
-            Either::Left((never, _)) => never,
+        let beside = join(self.end_rests(), self.reopen());
+        match select(pin!(beside), pin!(readable)).await {
+            Either::Left(((never, _), _)) => never,
             Either::Right(((), _)) => {}
         }
     }
@@ -420,17 +459,11 @@ impl<C: MonotonicClock + 'static> Shared<C> {
             .flatten()
     }
 
-    async fn back_off(&self, delay: Duration) -> Option<()> {
-        let slept = self.clock.sleep_until(self.clock.now() + delay);
-        self.unless_ended(None, slept).await
-    }
-
     /// Reads the sockets until `own` has a datagram queued (for a link's
     /// receive), until a link waits to be accepted (for `accept`, with
     /// `own` `None`), or until a socket fails. The caller holds the
     /// reader permit.
     pub(crate) async fn read(self: &Arc<Self>, own: Option<&LinkEntry<C::Instant>>) {
-        let mut backoff = FIRST_BACKOFF;
         let mut turn = 0;
         loop {
             let done = match own {
@@ -453,30 +486,26 @@ impl<C: MonotonicClock + 'static> Shared<C> {
             turn += 1;
             match self.receive_once(&socket.io) {
                 Ok(()) => {
+                    socket.receive_worked();
                     socket.put_back();
-                    backoff = FIRST_BACKOFF;
                 }
                 Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                    socket.receive_worked();
                     if let Err(error) = socket.wait_for_more() {
                         self.fail(&error);
                         return;
                     }
                 }
-                Err(error) => {
-                    socket.put_back();
-                    match sys::failure(&error) {
-                        Failure::Interrupted => continue,
-                        Failure::Fatal => {
-                            self.fail(&error);
-                            return;
-                        }
-                        _ => {}
-                    }
-                    if self.back_off(backoff).await.is_none() {
+                Err(error) => match sys::failure(&error) {
+                    // One datagram that was too large is lost, and the next can be
+                    // received at once.
+                    Failure::Interrupted | Failure::TooLarge => socket.put_back(),
+                    Failure::Fatal => {
+                        self.fail(&error);
                         return;
                     }
-                    backoff = (backoff * 2).min(MAX_BACKOFF);
-                }
+                    _ => self.rest(&socket),
+                },
             }
         }
     }

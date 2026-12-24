@@ -11,7 +11,7 @@ mod per_interface;
 use core::net::SocketAddr;
 use core::{
     future::poll_fn,
-    sync::atomic::{AtomicBool, Ordering},
+    sync::atomic::{AtomicBool, AtomicU32, Ordering},
     task::{Context, Poll, Waker},
     time::Duration,
 };
@@ -44,6 +44,11 @@ pub(crate) const PORT_ATTEMPTS: usize = 16;
 /// other files.
 const REOPEN_AFTER: Duration = Duration::from_secs(5);
 
+/// How long a socket rests after a receive failed for now. Each further failure
+/// doubles it, up to [`LONGEST_REST`].
+const FIRST_REST: Duration = Duration::from_millis(1);
+const LONGEST_REST: Duration = Duration::from_millis(100);
+
 /// A socket of a binding.
 pub(crate) struct Socket {
     pub(crate) io: IoSocket,
@@ -53,6 +58,8 @@ pub(crate) struct Socket {
     pub(crate) local: SocketAddr,
     pub(crate) limits: SendLimits,
     readiness: Arc<Readiness>,
+    /// How many receives in a row have failed for now. Only the reader counts.
+    failed_receives: AtomicU32,
 }
 
 impl Socket {
@@ -68,7 +75,20 @@ impl Socket {
                 queued: AtomicBool::new(false),
                 ready: Arc::clone(ready),
             }),
+            failed_receives: AtomicU32::new(0),
         }))
+    }
+
+    /// A receive gave something, or found that there is nothing.
+    pub(crate) fn receive_worked(&self) {
+        self.failed_receives.store(0, Ordering::Relaxed);
+    }
+
+    /// A receive failed for now: how long the socket rests before the next one.
+    pub(crate) fn rest_after_failure(&self) -> Duration {
+        let before = self.failed_receives.fetch_add(1, Ordering::Relaxed);
+        // Doubled seven times it is above the longest.
+        (FIRST_REST * (1 << before.min(7))).min(LONGEST_REST)
     }
 
     /// Puts the socket back at the end of those that may have something to
@@ -173,8 +193,9 @@ impl Ready {
         self.reader.wake();
     }
 
-    /// Takes the next socket that may have something to read. The caller then
-    /// calls [`Socket::put_back`] or [`Socket::wait_for_more`] on it.
+    /// Takes the next socket that may have something to read. It is not among them
+    /// again until the caller calls [`Socket::put_back`] or
+    /// [`Socket::wait_for_more`] on it.
     pub(crate) fn take_ready(&self) -> Option<Arc<Socket>> {
         let mut queue = lock(&self.queue);
         // One that is closed is dropped here.

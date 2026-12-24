@@ -168,7 +168,8 @@ impl IoSocket {
     /// Receives once into `buffer`; `control` is the space for control
     /// messages. With nothing to receive, the error is of the kind
     /// [`WouldBlock`](io::ErrorKind::WouldBlock), and
-    /// [`poll_recv_ready`](Self::poll_recv_ready) then waits for more.
+    /// [`poll_recv_ready`](Self::poll_recv_ready) then waits for more. What does
+    /// not fit into `buffer` is lost, with the error `EMSGSIZE`.
     pub(crate) fn try_receive(
         &self,
         buffer: &mut [u8],
@@ -215,6 +216,10 @@ impl IoSocket {
             Some(control),
             MsgFlags::empty(),
         )?;
+        // Part of a datagram is of no use, and must not pass for a whole one.
+        if message.flags.contains(MsgFlags::MSG_TRUNC) {
+            return Err(Errno::EMSGSIZE.into());
+        }
         let peer = message
             .address
             .as_ref()
