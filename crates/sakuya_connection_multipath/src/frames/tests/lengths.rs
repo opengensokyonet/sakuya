@@ -149,6 +149,34 @@ fn the_shortest_path_ack_includes_the_path_and_all_ecn_counts() {
 }
 
 #[test]
+fn a_path_ack_has_ecn_counts_from_the_first_marked_packet_on() {
+    let target = PathId::new(64);
+    let mut state = Received {
+        journals: ReceiveJournals::new(),
+        due: AckDue::Now,
+    };
+    for (number, ecn, frame_type, ce) in [
+        (0, None, 0x3e, None),
+        (1, Some(EcnCodepoint::NotEct), 0x3e, None),
+        (2, Some(EcnCodepoint::Ce), 0x3f, Some(1)),
+        (3, Some(EcnCodepoint::NotEct), 0x3f, Some(1)),
+        (4, None, 0x3f, Some(1)),
+    ] {
+        let number = PacketNumber::new(number).unwrap();
+        let admission = state.journals.admit(number).unwrap();
+        state.journals.record(admission, Duration::ZERO, ecn);
+        let mut packet = Packet::new(1200);
+        let _ = Ack::supply(target, &mut state, Duration::ZERO, packet.open());
+        assert_eq!(packet.bytes[0], frame_type, "{number:?}");
+        let Frame::PathAck(ack) = packet.frame() else {
+            panic!()
+        };
+        let counts = ack.ack().ecn_counts();
+        assert_eq!(counts.map(|counts| counts.ce.get().get()), ce);
+    }
+}
+
+#[test]
 fn a_path_ack_takes_up_the_bytes_padding_would() {
     let number = PacketNumber::new(7).unwrap();
     let target = PathId::new(64);

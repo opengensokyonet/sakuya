@@ -31,7 +31,7 @@ use sakuya_connection::{
         retry::ContinueOnRetry,
     },
 };
-use sakuya_link::EcnMarking;
+use sakuya_link::{ArrivalFacts, EcnCodepoint, EcnMarking, ReceivedDatagram};
 use sakuya_packet_protection_v1::initial::{INITIAL_AEAD, InitialSecrets};
 use sakuya_recovery_v1::rtt::RttEstimate;
 use sakuya_test_support::connection_driver::{
@@ -297,6 +297,18 @@ impl Peer {
             let datagram = self.packet(number, payload);
             self.deliver(datagram, link);
         }
+        self.pending();
+    }
+
+    /// As [`receive`](Self::receive), over a link that reads the ECN field.
+    pub fn receive_marked(&mut self, link: &TestLinkId, payload: &[u8], ecn: EcnCodepoint) {
+        let number = self.next;
+        self.next += 1;
+        let datagram = self.packet(number, payload);
+        self.routing.router.route(ReceivedDatagram::new(
+            &datagram[..],
+            ArrivalFacts::new(TestLink(link.clone()), common::now(), Some(ecn)),
+        ));
         self.pending();
     }
 

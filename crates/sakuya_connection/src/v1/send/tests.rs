@@ -1,6 +1,7 @@
 //! ACK frame encoding and how send intents map to packet kinds.
 
 use nitori_hetero::sum::{Alternative, Sum1};
+use sakuya_link::EcnCodepoint;
 use sakuya_wire_v1::frame::write::AckOnlyClass;
 
 use super::*;
@@ -60,6 +61,8 @@ fn ack_frame_written(received: Received, max_len: usize) -> (AckFrame, usize) {
 
 /// A 1-RTT packet that starts with an ACK frame.
 struct AckPacket {
+    /// The first byte of the packet's payload.
+    frame_type: u8,
     frame: AckFrame,
     /// How many ranges are still to report once it is acknowledged.
     unreported: usize,
@@ -133,6 +136,7 @@ fn ack_packet_written(received: Received, max_len: usize, local_id_length: usize
         panic!("the packet starts with an ACK frame: {payload:?}")
     };
     AckPacket {
+        frame_type: payload[0],
         frame,
         unreported: source.state.0.ranges().len(),
         room,
@@ -148,6 +152,66 @@ fn ranges_of(frame: &AckFrame) -> Vec<(u64, u64)> {
         .packet_ranges()
         .map(|range| (range.start().get(), range.end().get()))
         .collect()
+}
+
+/// Process packet `number`, which arrived with `ecn`.
+fn process(
+    journals: &mut ReceiveJournals<Instant>,
+    number: u64,
+    ecn: impl Into<Option<EcnCodepoint>>,
+) {
+    let admission = journals.admit(pn(number)).unwrap();
+    journals.record(admission, Instant::from_millis(10), ecn.into());
+}
+
+/// The type and the ECN counts, ECT(0), ECT(1) and CE, of the ACK frame
+/// written from `journals`.
+fn ecn_written(journals: &ReceiveJournals<Instant>) -> (u8, Option<[u64; 3]>) {
+    let written = ack_packet_written(Received(journals.clone()), 1200, 8);
+    let counts = written.frame.ecn_counts();
+    (
+        written.frame_type,
+        counts.map(|counts| [counts.ect0, counts.ect1, counts.ce].map(|count| count.get().get())),
+    )
+}
+
+#[test]
+fn an_ack_frame_has_no_ecn_counts_while_no_packet_was_marked() {
+    let mut journals = ReceiveJournals::new();
+    process(&mut journals, 0, None);
+    assert_eq!(ecn_written(&journals), (0x02, None));
+    for number in 1..4 {
+        process(&mut journals, number, EcnCodepoint::NotEct);
+        assert_eq!(ecn_written(&journals), (0x02, None));
+    }
+    // type, largest, delay, range count and first range, a byte each
+    assert_eq!(shortest_ack_frame(&journals), Some(5));
+}
+
+#[test]
+fn an_ack_frame_has_the_ecn_counts_from_the_first_marked_packet_on() {
+    for (codepoint, counts) in [
+        (EcnCodepoint::Ect0, [1, 0, 0]),
+        (EcnCodepoint::Ect1, [0, 1, 0]),
+        (EcnCodepoint::Ce, [0, 0, 1]),
+    ] {
+        let mut journals = ReceiveJournals::new();
+        process(&mut journals, 0, EcnCodepoint::NotEct);
+        process(&mut journals, 1, codepoint);
+        assert_eq!(ecn_written(&journals), (0x03, Some(counts)));
+        // three counts of a byte each
+        assert_eq!(shortest_ack_frame(&journals), Some(8));
+
+        // neither unmarked packets nor dropped ranges take them away
+        process(&mut journals, 3, EcnCodepoint::NotEct);
+        process(&mut journals, 4, None);
+        assert_eq!(ecn_written(&journals), (0x03, Some(counts)));
+        journals.on_ack_written(journals.ranges().len());
+        journals.acknowledged_up_to(pn(4));
+        assert!(journals.ranges().is_empty());
+        process(&mut journals, 5, None);
+        assert_eq!(ecn_written(&journals), (0x03, Some(counts)));
+    }
 }
 
 #[test]

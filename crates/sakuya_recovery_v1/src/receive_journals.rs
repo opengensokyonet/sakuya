@@ -210,7 +210,8 @@ impl<I: Copy> ReceiveJournals<I> {
     }
 
     /// The ECN counts; `None` until a packet arrived over a link that reads
-    /// ECN. When `Some`, an ACK frame carries them (RFC 9000 §13.4.1).
+    /// ECN. An ACK frame carries them once one of them is not zero (RFC
+    /// 9000 §13.4.1).
     pub fn ecn_counts(&self) -> Option<&ReceivedEcnCounts> {
         self.ecn.as_ref()
     }

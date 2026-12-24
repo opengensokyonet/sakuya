@@ -6,7 +6,7 @@ use sakuya_connection::{
     share::SoleLogicalPath,
     v1::{ecn::LinkPathEcnState, recovery::LinkPathCongestionState},
 };
-use sakuya_link::EcnMarking;
+use sakuya_link::{EcnCodepoint, EcnMarking};
 use sakuya_recovery_v1::{ecn::EcnValidationOutcome, packet_number_space::PacketNumberSpaceKind};
 use sakuya_var_int::{VarInt, VarIntField};
 use sakuya_wire_v1::{
@@ -482,6 +482,50 @@ fn a_ce_mark_beyond_those_of_the_link_path_before_is_a_congestion_event_of_the_n
         window_after_marks(LateAck::WithNewMarks, 1, 1)
             < window_after_marks(LateAck::WithNewMarks, 1, 0)
     );
+}
+
+/// The ECN counts, ECT(0), ECT(1) and CE, of the ACK frame for a packet
+/// that arrived over `link` with `ecn`.
+fn counts_acknowledged(peer: &mut Peer, link: &TestLinkId, ecn: EcnCodepoint) -> Option<[u64; 3]> {
+    peer.sent();
+    peer.receive_marked(link, &ping(), ecn);
+    // past the longest the server delays an ACK frame
+    advance_to(common::now() + ms(26));
+    peer.pending();
+    let sent = peer.sent();
+    let ack = sent
+        .iter()
+        .flat_map(|packet| &packet.frames)
+        .rev()
+        .find_map(|frame| match frame {
+            Frame::Ack(ack) => Some(ack),
+            _ => None,
+        })
+        .expect("the server acknowledged the packet");
+    ack.ecn_counts()
+        .map(|counts| [counts.ect0, counts.ect1, counts.ce].map(|count| count.get().get()))
+}
+
+// The packet number space, not the link path, holds the counts (RFC 9000
+// §13.4.1).
+#[test]
+fn an_ack_keeps_the_ecn_counts_after_a_switch_to_a_link_path_without_markings() {
+    let mut peer = Peer::connected();
+    let original = peer.original.clone();
+    let new = link();
+    assert_eq!(
+        counts_acknowledged(&mut peer, &original, EcnCodepoint::NotEct),
+        None
+    );
+    assert_eq!(
+        counts_acknowledged(&mut peer, &original, EcnCodepoint::Ect0),
+        Some([1, 0, 0])
+    );
+    assert_eq!(
+        counts_acknowledged(&mut peer, &new, EcnCodepoint::NotEct),
+        Some([1, 0, 0])
+    );
+    assert_eq!(peer.role(&new), Some(ObservedLinkPathRole::Active));
 }
 
 fn ecn_acknowledged(ect0: u8, ce: u8) -> (EcnValidationOutcome, usize) {

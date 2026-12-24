@@ -21,7 +21,7 @@ use sakuya_recovery_v1::{
     ack_obligation::AckDue,
     packet_number_space::PacketNumberSpaceKind,
     pto::{ProbeCount, SecondProbe},
-    receive_journals::ReceiveJournals,
+    receive_journals::{ReceiveJournals, ReceivedEcnCounts},
 };
 use sakuya_stream_v1::send_options::{destination::Unfulfilled, urgency::Urgency};
 use sakuya_var_int::{VarInt, VarIntField, VarIntWidth};
@@ -180,8 +180,8 @@ impl SendIntent for AckIntent {
 }
 
 /// The shortest ACK frame `journals` give: the first range only, with no
-/// ACK Delay, and the ECN counts if any were received; `None` when nothing
-/// was received.
+/// ACK Delay, and the ECN counts unless they are all zero; `None` when
+/// nothing was received.
 ///
 /// The ACK frame source writes no more than this when the packet has room
 /// for nothing longer, so an intent that needs this much is never planned
@@ -202,12 +202,24 @@ pub fn shortest_ack_frame<I: Copy>(journals: &ReceiveJournals<I>) -> Option<usiz
     )
 }
 
+/// The ECN counts an ACK frame carries: none until a packet arrived with
+/// an ECN codepoint other than Not-ECT.
+///
+/// Counts that are all zero report no marking: a peer that marked a packet
+/// the frame newly acknowledges fails ECN validation whether they are zero
+/// or absent (RFC 9000 §13.4.2.1). nginx (as of 1.29.4) closes the
+/// connection on an ACK frame with ECN counts, so they are left out until
+/// they tell the peer something. The counts only grow, so once an ACK frame
+/// of a packet number space carried them, every later one does.
 fn ecn_counts<I: Copy>(journals: &ReceiveJournals<I>) -> Option<EcnCounts> {
-    journals.ecn_counts().map(|counts| EcnCounts {
-        ect0: var_int(counts.ect0),
-        ect1: var_int(counts.ect1),
-        ce: var_int(counts.ce),
-    })
+    journals
+        .ecn_counts()
+        .filter(|counts| **counts != ReceivedEcnCounts::default())
+        .map(|counts| EcnCounts {
+            ect0: var_int(counts.ect0),
+            ect1: var_int(counts.ect1),
+            ce: var_int(counts.ce),
+        })
 }
 
 pub(in crate::v1) fn shortest_frame<I: Copy>(journals: &ReceiveJournals<I>) -> Option<AckFrame> {

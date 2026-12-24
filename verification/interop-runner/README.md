@@ -50,9 +50,10 @@ are not pinned; the summary lists the digests each run used.
 Left out of the defaults:
 
 - nginx (only a server): its image, from 2025-11, closes the connection
-  with INTERNAL_ERROR when sakuya's first ACK carries ECN counts (ACK frame
-  type 0x03; nginx logs "quic missing frame handler"), so both test cases
-  fail before the handshake ends.
+  with INTERNAL_ERROR on an ACK frame with ECN counts (type 0x03; nginx
+  logs "quic missing frame handler"). sakuya writes no counts until a packet
+  arrives marked, and nginx marks none, so both test cases pass
+  (2026-12-24); the workflow does not run it yet.
 - chrome (only a client): it speaks HTTP/3 only and ends `handshake` and
   `transfer` as unsupported.
 
