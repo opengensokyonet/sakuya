@@ -26,7 +26,7 @@ fn claim_cap_precheck_failures_never_leak_claimed_state_and_support_probe_only()
     assert!(matches!(
         single_c,
         Err(ClaimNextAndAddError::Claim {
-            source: OpenPathError::NotNegotiated,
+            source: OpenPathError::NotNegotiated { .. },
         })
     ));
     let single_s = s_server_handle
@@ -42,7 +42,7 @@ fn claim_cap_precheck_failures_never_leak_claimed_state_and_support_probe_only()
     assert!(matches!(
         single_s,
         Err(ClaimAndAddError::Claim {
-            source: ClaimPathError::NotNegotiated,
+            source: ClaimPathError::NotNegotiated { .. },
         })
     ));
 

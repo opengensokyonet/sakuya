@@ -21,7 +21,7 @@ fn peer_set(peer: PathStatus) -> PathStatuses {
 fn path_one_not_held(links: &TwoLinks) -> bool {
     matches!(
         links.handle().path_statuses(ADDITIONAL_PATH),
-        Err(ReadPathStatusesError::PathNotHeld { path }) if path == ADDITIONAL_PATH
+        Err(ReadPathStatusesError::PathNotHeld { source }) if source.path == ADDITIONAL_PATH
     )
 }
 

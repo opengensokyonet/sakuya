@@ -471,15 +471,15 @@ fn a_prepared_path_takes_a_status_before_it_opens_and_an_unprepared_one_does_not
     );
     assert!(matches!(
         net.client.set_path_status(unprepared, PathStatus::Backup),
-        Err(SetPathStatusError::PathNotHeld { path }) if path == unprepared
+        Err(SetPathStatusError::PathNotHeld { source }) if source.path == unprepared
     ));
     assert!(matches!(
         net.client_sets(unprepared, PathStatus::Backup),
-        Err(SetPathStatusError::PathNotHeld { path }) if path == unprepared
+        Err(SetPathStatusError::PathNotHeld { source }) if source.path == unprepared
     ));
     assert!(matches!(
         net.client.path_statuses(unprepared),
-        Err(ReadPathStatusesError::PathNotHeld { path }) if path == unprepared
+        Err(ReadPathStatusesError::PathNotHeld { source }) if source.path == unprepared
     ));
     assert!(matches!(
         net.server_sets(unprepared, PathStatus::Available),
@@ -523,11 +523,11 @@ fn an_abandoned_path_reads_no_status_takes_none_and_does_not_resend_its_lost_one
     net.run(5, CUT_CLIENT);
     assert!(matches!(
         net.client.path_statuses(ADDITIONAL_PATH),
-        Err(ReadPathStatusesError::PathNotHeld { path }) if path == ADDITIONAL_PATH
+        Err(ReadPathStatusesError::PathNotHeld { source }) if source.path == ADDITIONAL_PATH
     ));
     assert!(matches!(
         net.client.set_path_status(ADDITIONAL_PATH, PathStatus::Available),
-        Err(SetPathStatusError::PathNotHeld { path }) if path == ADDITIONAL_PATH
+        Err(SetPathStatusError::PathNotHeld { source }) if source.path == ADDITIONAL_PATH
     ));
     assert!(matches!(
         net.client_sets(ADDITIONAL_PATH, PathStatus::Available),
@@ -600,23 +600,23 @@ fn a_connection_without_multipath_refuses_to_set_and_to_read_statuses() {
     for end in [PathId::ZERO, ADDITIONAL_PATH] {
         assert!(matches!(
             net.client.set_path_status(end, PathStatus::Backup),
-            Err(SetPathStatusError::NotNegotiated)
+            Err(SetPathStatusError::NotNegotiated { .. })
         ));
         assert!(matches!(
             net.client_sets(end, PathStatus::Backup),
-            Err(SetPathStatusError::NotNegotiated)
+            Err(SetPathStatusError::NotNegotiated { .. })
         ));
         assert!(matches!(
             net.server.set_path_status(end, PathStatus::Backup),
-            Err(SetPathStatusError::NotNegotiated)
+            Err(SetPathStatusError::NotNegotiated { .. })
         ));
         assert!(matches!(
             net.client.path_statuses(end),
-            Err(ReadPathStatusesError::NotNegotiated)
+            Err(ReadPathStatusesError::NotNegotiated { .. })
         ));
         assert!(matches!(
             net.server.path_statuses(end),
-            Err(ReadPathStatusesError::NotNegotiated)
+            Err(ReadPathStatusesError::NotNegotiated { .. })
         ));
     }
 }

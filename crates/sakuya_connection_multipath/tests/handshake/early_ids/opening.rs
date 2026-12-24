@@ -217,12 +217,12 @@ fn without_multipath_no_path_opens_and_none_is_waited_for() {
     let handle = opening.handle();
     assert!(matches!(
         handle.try_open_path(TestLink(link())),
-        Err(TryOpenPathError::NotNegotiated)
+        Err(TryOpenPathError::NotNegotiated { .. })
     ));
     let open = pin!(handle.open_path(TestLink(link())));
     assert!(matches!(
         opening.poll_open(open),
-        Poll::Ready(Err(OpenPathWaitError::NotNegotiated))
+        Poll::Ready(Err(OpenPathWaitError::NotNegotiated { .. }))
     ));
     handle.abandon_path(
         PathId::ZERO,

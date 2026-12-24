@@ -145,7 +145,6 @@ pub trait AwaitPathValidation: ConnectionCloseCause {
 /// is this endpoint's reason for closing, which the connection's close
 /// reason carries.
 #[derive(Debug, Clone, PartialEq, Eq, Snafu)]
-#[snafu(module(path_validation_error))]
 pub enum PathValidationError<C> {
     /// The validation of the path's address gave up (RFC 9000 §8.2.4).
     #[snafu(display("the path's address was not validated"))]

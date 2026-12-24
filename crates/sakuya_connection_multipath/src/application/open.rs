@@ -35,6 +35,7 @@ use super::{
 };
 use crate::{
     MULTIPATH_AUTH, MultipathChoices,
+    error::MultipathNotNegotiatedError,
     paths::{
         PathAdmissions,
         claim::{OpenPathBlocked, OpenPathError},
@@ -121,7 +122,6 @@ pub trait OpenPaths: ConnectionCloseCause + Sized {
 /// [`OpenPaths::try_open_path`] opened no path; `C` is this endpoint's
 /// reason for closing, which the connection's close reason carries.
 #[derive(Debug, Clone, PartialEq, Eq, Snafu)]
-#[snafu(module(try_open_path_error))]
 pub enum TryOpenPathError<C> {
     /// The connection has no path to open now; a later change of the
     /// connection can remove the obstacle.
@@ -132,8 +132,11 @@ pub enum TryOpenPathError<C> {
     },
     /// The connection did not negotiate multipath, so it has no additional
     /// path (RFC 10069 §2).
-    #[snafu(display("multipath was not negotiated"))]
-    NotNegotiated,
+    #[snafu(transparent)]
+    NotNegotiated {
+        /// The failure.
+        source: MultipathNotNegotiatedError,
+    },
     /// The connection cannot issue a connection ID for the path to open,
     /// and the path cannot open without one.
     #[snafu(display("the connection ID generator cannot issue an ID for the path"))]
@@ -164,12 +167,14 @@ pub enum TryOpenPathError<C> {
 /// one; `C` is this endpoint's reason for closing, which the connection's
 /// close reason carries.
 #[derive(Debug, Clone, PartialEq, Eq, Snafu)]
-#[snafu(module(open_path_wait_error))]
 pub enum OpenPathWaitError<C> {
     /// The connection did not negotiate multipath, so it has no additional
     /// path (RFC 10069 §2).
-    #[snafu(display("multipath was not negotiated"))]
-    NotNegotiated,
+    #[snafu(transparent)]
+    NotNegotiated {
+        /// The failure.
+        source: MultipathNotNegotiatedError,
+    },
     /// The connection cannot issue a connection ID for the path to open,
     /// and the path cannot open without one.
     #[snafu(display("the connection ID generator cannot issue an ID for the path"))]
@@ -256,7 +261,7 @@ where
                 Err(TryOpenPathError::PreferredAddressRequiresMigration { source }) => {
                     Err(OpenPathWaitError::PreferredAddressRequiresMigration { source })
                 }
-                Err(TryOpenPathError::NotNegotiated) => Err(OpenPathWaitError::NotNegotiated),
+                Err(TryOpenPathError::NotNegotiated { source }) => Err(source.into()),
                 Err(TryOpenPathError::ConnectionIdsExhausted) => {
                     Err(OpenPathWaitError::ConnectionIdsExhausted)
                 }
@@ -322,7 +327,7 @@ where
                     let Some((_, list_pat![table, admissions, address, preferred])) =
                         tables.iter_mut().next()
                     else {
-                        return Err(TryOpenPathError::NotNegotiated);
+                        return Err(MultipathNotNegotiatedError.into());
                     };
                     // The link is taken only on success, which ends this open.
                     let target = link.as_ref().expect("the link of an open").id();
@@ -334,7 +339,7 @@ where
                             OpenPathError::Blocked { reason } => {
                                 TryOpenPathError::Blocked { reason }
                             }
-                            OpenPathError::NotNegotiated => TryOpenPathError::NotNegotiated,
+                            OpenPathError::NotNegotiated { source } => source.into(),
                             OpenPathError::ConnectionIdsExhausted => {
                                 TryOpenPathError::ConnectionIdsExhausted
                             }
@@ -386,7 +391,7 @@ where
                                 | AddLinkPathError::SendSideEnded
                                 | AddLinkPathError::LinkPathOccupied
                                 | AddLinkPathError::ActiveLinkPathExists,
-                            ) => Err(TryOpenPathError::NotNegotiated),
+                            ) => Err(MultipathNotNegotiatedError.into()),
                         }
                     }
                     Err(error) => Err(error),

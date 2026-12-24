@@ -22,7 +22,7 @@ use sakuya_wire_multipath::path_id::PathId;
 use snafu::Snafu;
 
 use super::{PathAdmissions, PathIdStatus, PathLimitPolicy, Paths, State};
-use crate::preparation::PathTable;
+use crate::{error::MultipathNotNegotiatedError, preparation::PathTable};
 
 /// Why no path can be opened now, though a later change of the connection
 /// can remove the obstacle. An open that waits for the change retries.
@@ -65,7 +65,6 @@ impl fmt::Display for OpenPathBlocked {
 
 /// Why [`PathTable::claim_next`] gave no path ID.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Snafu)]
-#[snafu(module(open_path_error))]
 pub enum OpenPathError {
     /// Opening a path has to wait for a change of the connection.
     #[snafu(display("a path cannot be opened now: {reason}"))]
@@ -75,8 +74,11 @@ pub enum OpenPathError {
     },
     /// The connection did not negotiate multipath, so it has no additional
     /// path (RFC 10069 §2).
-    #[snafu(display("multipath was not negotiated"))]
-    NotNegotiated,
+    #[snafu(transparent)]
+    NotNegotiated {
+        /// The failure.
+        source: MultipathNotNegotiatedError,
+    },
     /// The connection's ID generator cannot issue a connection ID for the
     /// prepared path, and a path cannot open without one that must be
     /// issued new. Waiting does not help.
@@ -86,7 +88,6 @@ pub enum OpenPathError {
 
 /// Why [`PathTable::claim`] did not claim the path ID.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Snafu)]
-#[snafu(module(claim_path_error))]
 pub enum ClaimPathError {
     /// The connection has not prepared this path ID yet, though it can
     /// later: the handshake is not done, or the path is not prepared yet.
@@ -100,8 +101,11 @@ pub enum ClaimPathError {
     ConnectionIdsExhausted,
     /// The connection did not negotiate multipath, so it has no additional
     /// path (RFC 10069 §2).
-    #[snafu(display("multipath was not negotiated"))]
-    NotNegotiated,
+    #[snafu(transparent)]
+    NotNegotiated {
+        /// The failure.
+        source: MultipathNotNegotiatedError,
+    },
 }
 
 impl<F: PathLimitPolicy> PathTable<F> {
@@ -139,7 +143,7 @@ impl<F: PathLimitPolicy> PathTable<F> {
         wake: impl FnOnce(),
     ) -> Result<PathId, OpenPathError> {
         if self.is_single_path() {
-            Err(OpenPathError::NotNegotiated)
+            Err(MultipathNotNegotiatedError.into())
         } else if let Some((paths, prepare_through)) = self.negotiated_state_mut() {
             paths.claim_next(confirmation, *prepare_through, admissions, wake)
         } else {
@@ -198,7 +202,7 @@ impl<F: PathLimitPolicy> PathTable<F> {
         admissions: &PathAdmissions,
     ) -> Result<(), ClaimPathError> {
         if self.is_single_path() {
-            Err(ClaimPathError::NotNegotiated)
+            Err(MultipathNotNegotiatedError.into())
         } else if let Some(paths) = self.paths_mut() {
             paths.claim(path, admissions)
         } else {

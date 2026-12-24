@@ -115,11 +115,11 @@ fn without_multipath_no_path_is_claimed() {
     let admissions = PathAdmissions::default();
     assert_eq!(
         single.claim_next(Confirmed, &admissions, || ()),
-        Err(OpenPathError::NotNegotiated)
+        Err(MultipathNotNegotiatedError.into())
     );
     assert_eq!(
         single.claim(id(1), &admissions),
-        Err(ClaimPathError::NotNegotiated)
+        Err(MultipathNotNegotiatedError.into())
     );
 }
 

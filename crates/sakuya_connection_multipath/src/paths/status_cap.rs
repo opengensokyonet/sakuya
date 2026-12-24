@@ -28,7 +28,9 @@ use super::{
     status::{LocalStatusOutcome, PathStatus},
 };
 use crate::{
-    MULTIPATH_AUTH, MultipathChoices, application::states::PathHandleStates,
+    MULTIPATH_AUTH, MultipathChoices,
+    application::states::PathHandleStates,
+    error::{MultipathNotNegotiatedError, PathNotHeldError},
     preparation::PathTableOf,
 };
 
@@ -37,21 +39,23 @@ use crate::{
 /// `C` is this endpoint's reason for closing, which the connection's close
 /// reason carries.
 #[derive(Clone, Debug, PartialEq, Eq, Snafu)]
-#[snafu(module(set_path_status_error))]
 pub enum SetPathStatusError<C> {
     /// The connection did not negotiate multipath, so it has no path
     /// status to set (RFC 10069 §2), or the handshake has not got far enough
     /// to tell: the same error is returned until the connection is open,
     /// and in that case a later attempt can succeed.
-    #[snafu(display("multipath was not negotiated"))]
-    NotNegotiated,
+    #[snafu(transparent)]
+    NotNegotiated {
+        /// The failure.
+        source: MultipathNotNegotiatedError,
+    },
     /// This endpoint does not hold the path ID as a prepared or open
     /// path: it was never prepared, or either endpoint abandoned it,
     /// or it ended (RFC 10069 §3.3).
-    #[snafu(display("the connection does not hold path {path}"))]
+    #[snafu(transparent)]
     PathNotHeld {
-        /// The path ID.
-        path: PathId,
+        /// The failure, with the path ID.
+        source: PathNotHeldError,
     },
     /// The path's status sequence numbers ran out, so no further status
     /// can be sent for it (RFC 10069 §4.3).
@@ -216,12 +220,12 @@ where
             .iter_mut()
             .next()
             .and_then(|(_, table)| table.paths_mut())
-            .ok_or(SetPathStatusError::<CloseCauseOf<T, P>>::NotNegotiated)?;
+            .ok_or(MultipathNotNegotiatedError)?;
         Ok::<_, SetPathStatusError<CloseCauseOf<T, P>>>(paths.set_local_status(path, status))
     });
     match outcome? {
         LocalStatusOutcome::Unchanged => Ok(()),
-        LocalStatusOutcome::NotHeld => Err(SetPathStatusError::PathNotHeld { path }),
+        LocalStatusOutcome::NotHeld => Err(PathNotHeldError { path }.into()),
         LocalStatusOutcome::SequenceExhausted => {
             Err(SetPathStatusError::SequenceExhausted { path })
         }

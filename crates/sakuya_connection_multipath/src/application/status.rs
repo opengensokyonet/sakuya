@@ -29,6 +29,7 @@ use snafu::Snafu;
 use super::{ChoicesOf, DriverOf, PathAccess, PathHandle, ProtocolOf, StatusSetPos};
 use crate::{
     MultipathChoices,
+    error::{MultipathNotNegotiatedError, PathNotHeldError},
     paths::{
         PathAdmissions, PathStatus, PathStatuses, SetPathStatusCap, SetPathStatusError,
         set_path_status,
@@ -91,21 +92,23 @@ pub trait ReadPathStatuses: ConnectionCloseCause {
 /// endpoint's reason for closing, which the connection's close reason
 /// carries.
 #[derive(Clone, Debug, PartialEq, Eq, Snafu)]
-#[snafu(module(read_path_statuses_error))]
 pub enum ReadPathStatusesError<C> {
     /// The connection did not negotiate multipath, so its paths have no
     /// status (RFC 10069 §2), or the handshake has not got far enough to
     /// tell: the same error is returned until the connection is open, and in
     /// that case a later attempt can succeed.
-    #[snafu(display("multipath was not negotiated"))]
-    NotNegotiated,
+    #[snafu(transparent)]
+    NotNegotiated {
+        /// The failure.
+        source: MultipathNotNegotiatedError,
+    },
     /// This endpoint does not hold the path ID as a prepared or open path:
     /// it was never prepared, or either endpoint abandoned it, or it ended
     /// (RFC 10069 §3.3).
-    #[snafu(display("the connection does not hold path {path}"))]
+    #[snafu(transparent)]
     PathNotHeld {
-        /// The path ID.
-        path: PathId,
+        /// The failure, with the path ID.
+        source: PathNotHeldError,
     },
     /// The connection is closed, or closing.
     #[snafu(transparent)]
@@ -191,10 +194,10 @@ where
                             .iter()
                             .next()
                             .and_then(|(_, table)| table.paths())
-                            .ok_or(ReadPathStatusesError::NotNegotiated)?;
+                            .ok_or(MultipathNotNegotiatedError)?;
                         paths
                             .statuses(path)
-                            .ok_or(ReadPathStatusesError::PathNotHeld { path })
+                            .ok_or_else(|| PathNotHeldError { path }.into())
                     })
                     .0
                 }

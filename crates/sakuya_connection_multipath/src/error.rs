@@ -24,6 +24,23 @@ use crate::Part;
 
 type ParameterError = <InitialMaxPathId as KeyedParameter>::ValueError;
 
+/// The connection did not negotiate multipath, so it has path zero only
+/// (RFC 10069 §2). Setting and reading the statuses of a path fail with it
+/// also while the handshake has not told yet, when a later call may succeed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Snafu)]
+#[snafu(display("multipath was not negotiated"))]
+pub struct MultipathNotNegotiatedError;
+
+/// This endpoint does not hold the path ID as a prepared or open path: it was
+/// never prepared, or either endpoint abandoned it, or it ended (RFC 10069
+/// §3.3).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Snafu)]
+#[snafu(display("the connection does not hold path {path}"))]
+pub struct PathNotHeldError {
+    /// The path ID.
+    pub path: PathId,
+}
+
 /// A connection-level failure of the multipath extension.
 #[derive(Debug, Snafu)]
 #[snafu(visibility(pub(crate)))]
