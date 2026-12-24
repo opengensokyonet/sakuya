@@ -1,6 +1,6 @@
 //! Fuzz action enum and deterministic byte-stream decoder.
 
-use unauthenticated_fuzz::Input;
+use hostile_input_fuzz::Input;
 
 /// Decoded action emitted by the fuzz byte stream.
 #[derive(Clone, Debug)]

@@ -1,12 +1,10 @@
-# unauthenticated-fuzz
+# hostile-input-fuzz
 
 Fuzz targets for `sakuya` covering two classes of adversarial network input:
 **pre-authentication** first-flight / stateless-check paths (`first_flight`,
 `stateless_check`) and **post-handshake** full-composition adversarial peer
-interaction (`hostile_peer`). The package directory name `unauthenticated-fuzz`
-is intentionally kept unchanged for now; this package is outside the root
-`sakuya` workspace and has its own dependency graph (no workspace crate depends
-on it).
+interaction (`hostile_peer`). This package is outside the root `sakuya`
+workspace and has its own dependency graph (no workspace crate depends on it).
 
 ## Pre-authentication targets
 

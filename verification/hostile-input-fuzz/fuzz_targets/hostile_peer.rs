@@ -29,6 +29,7 @@ mod hostile_peer {
     pub mod peer;
 }
 
+use hostile_input_fuzz::Input;
 use hostile_peer::{
     application::SutApplication,
     harness::{SessionConfig, establish},
@@ -37,7 +38,6 @@ use hostile_peer::{
     peer::{Action, HostilePeer, MAX_TOTAL_STEPS, decode_action},
 };
 use libfuzzer_sys::fuzz_target;
-use unauthenticated_fuzz::Input;
 
 #[global_allocator]
 static ALLOC: memory::Marking = memory::Marking;

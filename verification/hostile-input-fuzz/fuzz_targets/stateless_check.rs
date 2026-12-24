@@ -12,6 +12,7 @@
 
 use std::{cell::Cell, marker::PhantomData, net::SocketAddr, num::NonZeroUsize, time::Duration};
 
+use hostile_input_fuzz::{InitialKeys, InitialPacket, Input, opaque_initial, opaque_long_packet};
 use libfuzzer_sys::fuzz_target;
 use nitori_crypto_aws_lc::AwsLcBackend;
 use sakuya_datagram_routing_v1::route::recognizer::ConnectionIdGenerator;
@@ -48,7 +49,6 @@ use sakuya_wire_v1::{
     transport_error::TransportErrorCode,
 };
 use time::UtcDateTime;
-use unauthenticated_fuzz::{InitialKeys, InitialPacket, Input, opaque_initial, opaque_long_packet};
 
 const RETRY_LIFETIME: Duration = Duration::from_secs(10);
 const NEW_TOKEN_LIFETIME: Duration = Duration::from_secs(60);

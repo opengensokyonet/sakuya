@@ -34,6 +34,7 @@ use std::{
 };
 
 use bytes::Bytes;
+use hostile_input_fuzz::{InitialKeys, InitialPacket, Input, opaque_long_packet};
 use kasen_handshake::message::MessageLimits;
 use libfuzzer_sys::fuzz_target;
 use nitori_crypto_aws_lc::AwsLcBackend;
@@ -79,7 +80,6 @@ use sakuya_wire_v1::{
     protected_packet::{Packet as WirePacket, ProtectedPacket, into_packets},
     role::Role,
 };
-use unauthenticated_fuzz::{InitialKeys, InitialPacket, Input, opaque_long_packet};
 
 #[path = "../../../crates/sakuya_connection/tests/common/handshake_native.rs"]
 mod fixtures;

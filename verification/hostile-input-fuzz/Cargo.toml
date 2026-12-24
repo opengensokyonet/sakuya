@@ -1,10 +1,10 @@
 [package]
-name = "unauthenticated-fuzz"
+name = "hostile-input-fuzz"
 version = "0.0.0"
 edition = "2024"
 publish = false
 license = "Apache-2.0 OR MIT"
-description = "Fuzz targets for what a sakuya server does with a client's datagrams before it has authenticated anything"
+description = "Fuzz targets for what a sakuya endpoint does with hostile input, before and after the handshake"
 
 [package.metadata]
 cargo-fuzz = true

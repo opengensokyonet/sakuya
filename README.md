@@ -86,7 +86,7 @@ The package of an extension in the `stream` layer defines the extension's reset 
 None of these is a member of the workspace, and no package of the workspace depends on them; each has a README.
 
 - `verification/wire-differential`: differential, robustness and fuzz tests of `sakuya_wire`, `sakuya_wire_v1` and `sakuya_packet_protection_v1` against quinn-proto, s2n-quic-core and rustls.
-- `verification/unauthenticated-fuzz`: fuzz targets for reading a client's unauthenticated first flight (`first_flight`) and for `StatelessCheck` (`stateless_check`, address tokens, Retry and `INVALID_TOKEN` closes; Version Negotiation and Stateless Reset are not covered here yet).
+- `verification/hostile-input-fuzz`: fuzz targets for a hostile peer after the handshake (`hostile_peer`), for reading a client's unauthenticated first flight (`first_flight`) and for `StatelessCheck` (`stateless_check`, address tokens, Retry and `INVALID_TOKEN` closes; Version Negotiation and Stateless Reset are not covered here yet).
 - `verification/routing-shuttle`: Shuttle models of `sakuya_datagram_routing_v1` composed with the tables of `sakuya_sync_std`.
 - `verification/claim-loom`: loom models of the claim core of `sakuya_datagram_routing_v1`.
 - `verification/send-strategy-loom`: loom models of the ranked send strategy of `sakuya_connection`.
