@@ -207,6 +207,64 @@ fn a_late_initial_uses_its_new_token_only_when_the_incoming_connection_keeps_it(
 }
 
 #[cfg(feature = "test-util")]
+fn protected_initial_with_token(dcid: &[u8], scid: &[u8], token: &[u8], len: usize) -> Bytes {
+    use sakuya_packet_protection_v1::{
+        backend::AEAD_TAG_LEN,
+        header_protection::HeaderProtectionKey,
+        initial::{INITIAL_AEAD, InitialSecrets},
+        packet_key::PacketKey,
+        packet_number::TruncatedPacketNumber,
+    };
+    use sakuya_var_int::{VarInt, VarIntField, VarIntWidth};
+    use sakuya_wire_v1::{
+        header::{LongPacketHeader, codec::write_long_packet_header},
+        packet_number::PacketNumber,
+    };
+
+    let dcid = ConnectionId::new(dcid).unwrap();
+    let scid = ConnectionId::new(scid).unwrap();
+    let secrets = InitialSecrets::derive(&AwsLcBackend, &dcid).unwrap();
+    let packet_key = PacketKey::derive(&AwsLcBackend, INITIAL_AEAD, &secrets.client).unwrap();
+    let header_key =
+        HeaderProtectionKey::derive(&AwsLcBackend, INITIAL_AEAD, &secrets.client).unwrap();
+    let pn = PacketNumber::ZERO;
+    let truncated = TruncatedPacketNumber::encode(pn, None).unwrap();
+    let pn_length = truncated.encoded_len();
+    let token = Bytes::copy_from_slice(token);
+    let probe = LongPacketHeader::initial(
+        dcid,
+        scid,
+        VarIntWidth::Two,
+        token.clone(),
+        pn_length,
+        VarIntField::new(VarInt::ZERO, VarIntWidth::Two).unwrap(),
+    )
+    .unwrap();
+    let mut probe_bytes = Vec::new();
+    write_long_packet_header(&mut probe_bytes, probe);
+    let length = VarInt::try_from(len - probe_bytes.len()).unwrap();
+    let header = LongPacketHeader::initial(
+        dcid,
+        scid,
+        VarIntWidth::Two,
+        token,
+        pn_length,
+        VarIntField::new(length, VarIntWidth::Two).unwrap(),
+    )
+    .unwrap();
+    let pn_offset = header.packet_number_offset();
+    let mut packet = Vec::with_capacity(len);
+    write_long_packet_header(&mut packet, header);
+    packet.extend_from_slice(truncated.as_bytes());
+    let header_len = packet.len();
+    assert!(len >= header_len + AEAD_TAG_LEN);
+    packet.resize(len, 0);
+    packet_key.seal(pn, &mut packet, header_len).unwrap();
+    header_key.apply(&mut packet, pn_offset).unwrap();
+    Bytes::from(packet)
+}
+
+#[cfg(feature = "test-util")]
 #[test]
 fn a_late_invalid_retry_token_returns_a_close_without_first_flight_space() {
     use futures_util::FutureExt as _;
@@ -252,7 +310,11 @@ fn a_late_invalid_retry_token_returns_a_close_without_first_flight_space() {
         let input = registered(&mut incoming).await;
         let facts = input.facts().clone();
         assert!(facts.born_from_zero_rtt);
-        send_on(&link, initial_with_token(&dcid, &scid, &token, INITIAL)).await;
+        send_on(
+            &link,
+            protected_initial_with_token(&dcid, &scid, &token, INITIAL),
+        )
+        .await;
         within("the Initial is queued first", async {
             while server.endpoint.quota_used_bytes().incoming <= EARLY + BLOCK {
                 tokio::task::yield_now().await;

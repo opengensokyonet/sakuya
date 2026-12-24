@@ -65,7 +65,7 @@ fn an_invalid_retry_token_after_zero_rtt_closes_the_attempt() {
     let token = invalid_retry_token(&check);
     let datagram = coalesced(&[
         zero_rtt(server_cid(), 100),
-        initial(server_cid(), &token, 1100),
+        protected_initial(server_cid(), &token, 1100),
     ]);
     assert_eq!(datagram.len(), 1200);
     let outcome = check.first_datagram(&datagram, Some(&peer()), IDLE, now());
@@ -166,7 +166,7 @@ fn packets_of_other_attempts_in_the_datagram_are_ignored() {
     let datagram = coalesced(&[
         early(),
         initial(cid(&[9; 8]), &[], 100),
-        initial(client_dcid(), &token, 1040),
+        protected_initial(client_dcid(), &token, 1040),
     ]);
     assert!(matches!(
         check.first_datagram(&datagram, Some(&peer()), IDLE, now()),
@@ -181,7 +181,7 @@ fn a_late_initial_counts_wherever_it_is_in_its_datagram() {
     let after_early = |token: &[u8], len: usize| {
         coalesced(&[
             zero_rtt(client_dcid(), 60),
-            initial(client_dcid(), token, len - 60),
+            protected_initial(client_dcid(), token, len - 60),
         ])
     };
     assert_eq!(
@@ -214,7 +214,7 @@ fn an_initial_whose_fixed_bit_is_0_does_not_count() {
     let datagram = coalesced(&[
         early(),
         fixed_bit_cleared(initial(client_dcid(), &[], 100)),
-        initial(client_dcid(), &bad, 1040),
+        protected_initial(client_dcid(), &bad, 1040),
     ]);
     assert_eq!(datagram.len(), 1200);
     let outcome = check.first_datagram(&datagram, Some(&peer()), IDLE, now());
@@ -252,7 +252,7 @@ fn the_first_of_several_initials_gives_the_token() {
         (false, ReturnedToken::Absent)
     );
     let datagram = coalesced(&[
-        initial(client_dcid(), &bad, 200),
+        protected_initial(client_dcid(), &bad, 200),
         initial(client_dcid(), &[], 1000),
     ]);
     assert!(matches!(

@@ -1,6 +1,8 @@
 //! What the plaintext headers of a datagram say about the attempt to
 //! connect it belongs to.
 
+use core::ops::Range;
+
 use bytes::Bytes;
 use sakuya_link::MIN_DATAGRAM_SIZE;
 use sakuya_wire::header::codec::read_long_header;
@@ -35,6 +37,10 @@ pub(crate) struct AttemptInitial<V> {
     pub(crate) dcid: ConnectionId,
     pub(crate) scid: ConnectionId,
     pub(crate) token: Bytes,
+    /// Byte range of this Initial packet within the datagram it was read from.
+    pub(crate) packet: Range<usize>,
+    /// Offset of the Packet Number field from the start of `packet`.
+    pub(crate) pn_offset: usize,
 }
 
 impl<V: LongHeaderVersion> AttemptPackets<V> {
@@ -53,29 +59,33 @@ impl<V: LongHeaderVersion> AttemptPackets<V> {
         recognizer: &R,
     ) -> Option<Self> {
         let mut input = datagram;
-        let first = LongPacketFields::read(&mut input, recognizer)?;
+        let first = LongPacketFields::read(&mut input, datagram.len(), recognizer)?;
         let (version, dcid, scid) = (first.version, first.dcid, first.scid);
         let mut zero_rtt = false;
         let mut next = match first.kind {
-            PacketKind::Initial(_) | PacketKind::ZeroRtt => Some(first),
+            PacketKind::Initial { .. } | PacketKind::ZeroRtt => Some(first),
             PacketKind::Other => return None,
         };
         while let Some(packet) = next {
             if (packet.version, packet.dcid, packet.scid) == (version, dcid, scid) {
                 match packet.kind {
-                    PacketKind::Initial(token) if datagram.len() >= MIN_DATAGRAM_SIZE => {
+                    PacketKind::Initial { token, pn_offset }
+                        if datagram.len() >= MIN_DATAGRAM_SIZE =>
+                    {
                         return Some(Self::Initial(AttemptInitial {
                             version,
                             dcid,
                             scid,
                             token: Bytes::copy_from_slice(token),
+                            packet: packet.range,
+                            pn_offset,
                         }));
                     }
                     PacketKind::ZeroRtt => zero_rtt = true,
-                    PacketKind::Initial(_) | PacketKind::Other => {}
+                    PacketKind::Initial { .. } | PacketKind::Other => {}
                 }
             }
-            next = LongPacketFields::read(&mut input, recognizer);
+            next = LongPacketFields::read(&mut input, datagram.len(), recognizer);
         }
         Some(if zero_rtt {
             Self::ZeroRtt { version, dcid }
@@ -91,11 +101,15 @@ struct LongPacketFields<'a, V> {
     dcid: ConnectionId,
     scid: ConnectionId,
     kind: PacketKind<'a>,
+    range: Range<usize>,
 }
 
 enum PacketKind<'a> {
-    /// With its token.
-    Initial(&'a [u8]),
+    /// With its token and Packet Number offset relative to the packet start.
+    Initial {
+        token: &'a [u8],
+        pn_offset: usize,
+    },
     ZeroRtt,
     /// Another type, or not a valid packet: its Fixed Bit is 0.
     Other,
@@ -105,16 +119,22 @@ impl<'a, V: LongHeaderVersion> LongPacketFields<'a, V> {
     /// Reads the packet at the start of `input` and leaves what follows it.
     fn read<R: VersionRecognizer<Version = V>>(
         input: &mut &'a [u8],
+        datagram_len: usize,
         recognizer: &R,
     ) -> Option<Self> {
+        let start = datagram_len - input.len();
         let header = read_long_header(input).ok()?;
         let packet = read_long_packet_for(input, header, recognizer).ok()?;
+        let end = datagram_len - input.len();
         let version = packet.version_tag();
         let (dcid, scid) = (*packet.dcid(), *packet.scid());
         let fixed_bit = packet.fixed_bit();
         let kind = match packet.into_fields() {
             _ if !fixed_bit => PacketKind::Other,
-            TypeFields::Initial { token, .. } => PacketKind::Initial(token),
+            TypeFields::Initial { token, bounds, .. } => PacketKind::Initial {
+                token,
+                pn_offset: bounds.packet_number_offset(),
+            },
             TypeFields::ZeroRtt { .. } => PacketKind::ZeroRtt,
             TypeFields::Handshake { .. } | TypeFields::Retry { .. } => PacketKind::Other,
         };
@@ -123,6 +143,7 @@ impl<'a, V: LongHeaderVersion> LongPacketFields<'a, V> {
             dcid,
             scid,
             kind,
+            range: start..end,
         })
     }
 }

@@ -116,10 +116,13 @@ impl<E: EndpointChoices, Tk: AddressTokens<PeerOf<E>>> InitialArrival<'_, E, Tk>
             &self.domain.connection_ids,
             self.recognizer,
         );
-        let CheckedDatagram { outcome, new_token } =
-            check.late_initial_unrecorded(initial, peer, now, |valid| {
-                self.used_new_tokens.with(|used| used.available(valid, now))
-            });
+        let CheckedDatagram { outcome, new_token } = check.late_initial_unrecorded(
+            datagram.payload().as_ref(),
+            initial,
+            peer,
+            now,
+            |valid| self.used_new_tokens.with(|used| used.available(valid, now)),
+        );
         match outcome {
             LateInitialOutcome::Admit(mut token) => {
                 // Only an admitted datagram is retained in the first flight.

@@ -149,6 +149,60 @@ fn initial(dcid: ConnectionId, token: &[u8], len: usize) -> Vec<u8> {
     )
 }
 
+/// A validly Initial-protected packet of `len` bytes whose payload is PADDING
+/// frames, sealed with the client Initial keys derived from `dcid`.
+fn protected_initial(dcid: ConnectionId, token: &[u8], len: usize) -> Vec<u8> {
+    use sakuya_packet_protection_v1::{
+        backend::AEAD_TAG_LEN,
+        header_protection::HeaderProtectionKey,
+        initial::{INITIAL_AEAD, InitialSecrets},
+        packet_key::PacketKey,
+        packet_number::TruncatedPacketNumber,
+    };
+    use sakuya_wire_v1::packet_number::PacketNumber;
+
+    let secrets = InitialSecrets::derive(&AwsLcBackend, &dcid).unwrap();
+    let packet_key = PacketKey::derive(&AwsLcBackend, INITIAL_AEAD, &secrets.client).unwrap();
+    let header_key =
+        HeaderProtectionKey::derive(&AwsLcBackend, INITIAL_AEAD, &secrets.client).unwrap();
+
+    let pn = PacketNumber::ZERO;
+    let truncated = TruncatedPacketNumber::encode(pn, None).unwrap();
+    let pn_length = truncated.encoded_len();
+    let token = Bytes::copy_from_slice(token);
+    let probe = LongPacketHeader::initial(
+        dcid,
+        cid(&[0xc1; 4]),
+        VarIntWidth::Two,
+        token.clone(),
+        pn_length,
+        VarIntField::new(VarInt::ZERO, VarIntWidth::Two).unwrap(),
+    )
+    .unwrap();
+    let mut probe_bytes = Vec::new();
+    write_long_packet_header(&mut probe_bytes, probe);
+    let length = VarInt::try_from(len - probe_bytes.len()).unwrap();
+    let header = LongPacketHeader::initial(
+        dcid,
+        cid(&[0xc1; 4]),
+        VarIntWidth::Two,
+        token,
+        pn_length,
+        VarIntField::new(length, VarIntWidth::Two).unwrap(),
+    )
+    .unwrap();
+    let pn_offset = header.packet_number_offset();
+    let mut packet = Vec::with_capacity(len);
+    write_long_packet_header(&mut packet, header);
+    packet.extend_from_slice(truncated.as_bytes());
+    let header_len = packet.len();
+    assert!(len >= header_len + AEAD_TAG_LEN);
+    packet.resize(len, 0);
+    packet_key.seal(pn, &mut packet, header_len).unwrap();
+    header_key.apply(&mut packet, pn_offset).unwrap();
+    packet
+}
+
 fn zero_rtt(dcid: ConnectionId, len: usize) -> Vec<u8> {
     datagram(
         |length| LongPacketHeader::zero_rtt(dcid, cid(&[0xc1; 4]), PacketNumberLength::One, length),
@@ -252,7 +306,7 @@ fn an_invalid_retry_token_closes_the_attempt() {
     let last = token.len() - 1;
     token[last] ^= 1;
     let outcome = check.first_datagram(
-        &initial(server_cid(), &token, 1200),
+        &protected_initial(server_cid(), &token, 1200),
         Some(&peer()),
         IDLE,
         now(),
@@ -638,7 +692,11 @@ fn a_late_initial_is_checked_without_a_retry() {
         .unwrap()
         .to_vec();
     token[5] ^= 1;
-    let outcome = check.late_initial(&initial(server_cid(), &token, 1200), Some(&peer()), now());
+    let outcome = check.late_initial(
+        &protected_initial(server_cid(), &token, 1200),
+        Some(&peer()),
+        now(),
+    );
     assert!(matches!(
         outcome,
         LateInitialOutcome::SendInvalidTokenClose(_)
@@ -652,4 +710,52 @@ fn a_late_initial_is_checked_without_a_retry() {
         check.late_initial(&initial(client_dcid(), &[], 1100), Some(&peer()), now()),
         LateInitialOutcome::Release(ReleaseReason::TooSmall)
     );
+}
+
+#[test]
+fn an_unreadable_initial_with_an_invalid_retry_token_is_released() {
+    let mut check = check();
+    let mut token = check
+        .tokens()
+        .issue_retry(&peer(), &client_dcid(), VERSION, now())
+        .unwrap()
+        .to_vec();
+    *token.last_mut().unwrap() ^= 1;
+
+    let valid = protected_initial(server_cid(), &token, 1200);
+    let mut tampered = valid.clone();
+    *tampered.last_mut().unwrap() ^= 1;
+    let unprotected = initial(server_cid(), &token, 1200);
+
+    let mut coalesced_tampered = zero_rtt(server_cid(), 100);
+    let mut second = protected_initial(server_cid(), &token, 1100);
+    *second.last_mut().unwrap() ^= 1;
+    coalesced_tampered.extend_from_slice(&second);
+    assert_eq!(coalesced_tampered.len(), 1200);
+
+    for (label, datagram) in [
+        ("unprotected", &unprotected),
+        ("tampered tag", &tampered),
+        ("coalesced tampered", &coalesced_tampered),
+    ] {
+        assert_eq!(
+            check.first_datagram(datagram, Some(&peer()), IDLE, now()),
+            FirstDatagramOutcome::Release(ReleaseReason::Unreadable),
+            "first datagram ({label}) must be released as unreadable"
+        );
+        assert_eq!(
+            check.late_initial(datagram, Some(&peer()), now()),
+            LateInitialOutcome::Release(ReleaseReason::Unreadable),
+            "late Initial ({label}) must be released as unreadable"
+        );
+    }
+
+    assert!(matches!(
+        check.first_datagram(&valid, Some(&peer()), IDLE, now()),
+        FirstDatagramOutcome::SendInvalidTokenClose(_)
+    ));
+    assert!(matches!(
+        check.late_initial(&valid, Some(&peer()), now()),
+        LateInitialOutcome::SendInvalidTokenClose(_)
+    ));
 }

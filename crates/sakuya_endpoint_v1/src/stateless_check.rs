@@ -6,8 +6,10 @@
 //! - It ignores an Initial in a datagram smaller than 1200 bytes
 //!   ([RFC 9000 §14.1]).
 //! - It validates the address validation token the Initial carries. A Retry
-//!   token that does not validate closes the attempt with INVALID_TOKEN
-//!   ([RFC 9000 §8.1.2]); a NEW_TOKEN token is accepted once.
+//!   token that does not validate closes the attempt with INVALID_TOKEN once
+//!   the Initial packet opens under its derived Initial keys
+//!   ([RFC 9000 §8.1.2]); one that does not open is released as unreadable.
+//!   A NEW_TOKEN token is accepted once.
 //! - It drops an Initial without a valid Retry token whose destination
 //!   connection ID is shorter than 8 bytes ([RFC 9000 §7.2]).
 //! - It asks the [`StatelessRetryPolicy`] whether to answer with a stateless
@@ -34,7 +36,10 @@ use std::{fmt, marker::PhantomData, num::NonZeroUsize};
 
 use bytes::Bytes;
 use sakuya_datagram_routing_v1::route::recognizer::ConnectionIdGenerator;
-use sakuya_packet_protection_v1::{backend::CryptoBackend, version::VersionProtection};
+use sakuya_packet_protection_v1::{
+    backend::CryptoBackend, header_protection::HeaderProtection as _, initial::INITIAL_AEAD,
+    packet_key::SingleSpacePacketKey as _, version::VersionProtection,
+};
 use sakuya_wire_v1::connection_id::ConnectionId;
 use sakuya_wire_v1::header::{LongHeaderVersion as _, V1, VersionRecognizer};
 use time::UtcDateTime;
@@ -278,13 +283,15 @@ where
                 ReleaseReason::Unreadable,
             ));
         };
-        self.check_packets(tokens, packets, peer, load, now, available)
+        self.check_packets(tokens, datagram, packets, peer, load, now, available)
     }
 
     /// The admission service keeps the version from this same parse.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn check_packets<Peer, T>(
         &self,
         tokens: &T,
+        datagram: &[u8],
         packets: AttemptPackets<R::Version>,
         peer: Option<&Peer>,
         load: IncomingLoad,
@@ -308,13 +315,18 @@ where
         };
         let checked = match self
             .token_check(tokens)
-            .unrecorded_returned_token(&initial, peer, now, available)
+            .unrecorded_returned_token(datagram, &initial, peer, now, available)
         {
             Ok(token) => token,
-            Err(close) => {
+            Err(InvalidRetryToken::Close(close)) => {
                 return CheckedDatagram::without_new_token(
                     FirstDatagramOutcome::SendInvalidTokenClose(close),
                 );
+            }
+            Err(InvalidRetryToken::Unreadable) => {
+                return CheckedDatagram::without_new_token(FirstDatagramOutcome::Release(
+                    ReleaseReason::Unreadable,
+                ));
             }
         };
         let presented = match checked.outcome {
@@ -440,7 +452,7 @@ where
             |reason| CheckedDatagram::without_new_token(LateInitialOutcome::Release(reason));
         match AttemptPackets::read(datagram, &self.version_recognizer) {
             Some(AttemptPackets::Initial(initial)) => {
-                self.late_initial_unrecorded(&initial, peer, now, available)
+                self.late_initial_unrecorded(datagram, &initial, peer, now, available)
             }
             Some(AttemptPackets::SmallInitial { .. }) => release(ReleaseReason::TooSmall),
             Some(AttemptPackets::ZeroRtt { .. }) | None => release(ReleaseReason::Unreadable),
@@ -449,6 +461,7 @@ where
 
     pub(crate) fn late_initial_unrecorded<Peer>(
         &self,
+        datagram: &[u8],
         initial: &AttemptInitial<R::Version>,
         peer: Option<&Peer>,
         now: UtcDateTime,
@@ -457,24 +470,30 @@ where
     where
         T: AddressTokens<Peer>,
     {
-        match self.unrecorded_returned_token(initial, peer, now, available) {
+        match self.unrecorded_returned_token(datagram, initial, peer, now, available) {
             Ok(checked) => checked.map(LateInitialOutcome::Admit),
-            Err(close) => {
+            Err(InvalidRetryToken::Close(close)) => {
                 CheckedDatagram::without_new_token(LateInitialOutcome::SendInvalidTokenClose(close))
             }
+            Err(InvalidRetryToken::Unreadable) => CheckedDatagram::without_new_token(
+                LateInitialOutcome::Release(ReleaseReason::Unreadable),
+            ),
         }
     }
 
-    /// The token the Initial returned, or the INVALID_TOKEN close to send
-    /// when it is a Retry token that does not validate. A NEW_TOKEN token
-    /// still available in the shared record accompanies the result until admission.
+    /// The token the Initial returned, or the invalid Retry token outcome:
+    /// an INVALID_TOKEN close when the Initial opens under its derived
+    /// client Initial keys, or unreadable when it does not (RFC 9000 §8.1.2).
+    /// A NEW_TOKEN token still available in the shared record accompanies the
+    /// result until admission.
     fn unrecorded_returned_token<Peer>(
         &self,
+        datagram: &[u8],
         initial: &AttemptInitial<R::Version>,
         peer: Option<&Peer>,
         now: UtcDateTime,
         available: impl FnOnce(&ValidNewToken) -> bool,
-    ) -> Result<CheckedDatagram<ReturnedToken>, Bytes>
+    ) -> Result<CheckedDatagram<ReturnedToken>, InvalidRetryToken>
     where
         T: AddressTokens<Peer>,
     {
@@ -511,17 +530,66 @@ where
                 ReturnedToken::InvalidNewToken,
             )),
             TokenOutcome::InvalidRetry => {
+                if datagram.get(initial.packet.clone()).is_none_or(|packet| {
+                    !initial_opens(
+                        initial.version,
+                        self.backend,
+                        &initial.dcid,
+                        packet,
+                        initial.pn_offset,
+                    )
+                }) {
+                    return Err(InvalidRetryToken::Unreadable);
+                }
                 let scid = generate_stateless_scid::<G>(self.generator);
-                Err(encode_invalid_token_close_for(
+                Err(InvalidRetryToken::Close(encode_invalid_token_close_for(
                     initial.version,
                     self.backend,
                     &initial.dcid,
                     &initial.scid,
                     &scid,
-                ))
+                )))
             }
         }
     }
+}
+
+/// What a Retry token that failed validation yields once the Initial packet
+/// itself is checked.
+enum InvalidRetryToken {
+    /// The Initial packet opened; send this INVALID_TOKEN close.
+    Close(Bytes),
+    /// The Initial packet did not open; release it as unreadable.
+    Unreadable,
+}
+
+/// Whether `packet` opens under the client Initial keys derived from
+/// `version` and `dcid` (RFC 9001 §5.2, §5.4.2, §5.5).
+fn initial_opens<B: CryptoBackend, V: VersionProtection<B>>(
+    version: V,
+    backend: &B,
+    dcid: &ConnectionId,
+    packet: &[u8],
+    pn_offset: usize,
+) -> bool {
+    let Ok(secrets) = version.initial_secrets(backend, dcid) else {
+        return false;
+    };
+    let Ok(header_key) = V::HeaderKey::derive(version, backend, INITIAL_AEAD, &secrets.client)
+    else {
+        return false;
+    };
+    let Ok(packet_key) = V::PacketKey::derive(version, backend, INITIAL_AEAD, &secrets.client)
+    else {
+        return false;
+    };
+    let mut buf = packet.to_vec();
+    let Ok(truncated) = header_key.remove(&mut buf, pn_offset) else {
+        return false;
+    };
+    let pn = truncated.decode(None);
+    let header_len = pn_offset + truncated.encoded_len().get();
+    packet_key.open(pn, &mut buf, header_len).is_ok()
 }
 
 impl<T, P, B, G: ConnectionIdGenerator, R> fmt::Debug for StatelessCheck<T, P, B, G, R> {
@@ -705,8 +773,11 @@ pub enum ReturnedToken {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ReleaseReason {
     /// The first packet is not a readable Initial or 0-RTT packet of a
-    /// recognized version, or a datagram that should bring a late Initial
-    /// carries 0-RTT only.
+    /// recognized version, a datagram that should bring a late Initial
+    /// carries 0-RTT only, or an Initial carrying an invalid Retry token
+    /// fails packet protection verification ([RFC 9000 §8.1.2]).
+    ///
+    /// [RFC 9000 §8.1.2]: https://www.rfc-editor.org/rfc/rfc9000.html#section-8.1.2
     Unreadable,
     /// The datagram carries an Initial without 0-RTT and is smaller than
     /// 1200 bytes ([RFC 9000 §14.1]).

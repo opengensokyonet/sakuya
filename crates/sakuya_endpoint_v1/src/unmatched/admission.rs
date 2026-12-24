@@ -200,6 +200,7 @@ impl<E: EndpointChoices, Tk: AddressTokens<PeerOf<E>>> Admission<E, Tk> {
         );
         let CheckedDatagram { outcome, new_token } = check.check_packets(
             self.tokens.as_ref(),
+            datagram.as_ref(),
             packets,
             peer,
             IncomingLoad {
