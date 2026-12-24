@@ -301,7 +301,7 @@ where
     if state.one_rtt.send().is_some_and(|keys| {
         state
             .usage
-            .only_closing_packet_left(keys.generation().aead())
+            .only_closing_packets_left(keys.generation().aead())
     }) {
         overheads.one_rtt = None;
     }
@@ -347,7 +347,7 @@ where
             };
             if state
                 .usage
-                .only_closing_packet_left(keys.generation().aead())
+                .only_closing_packets_left(keys.generation().aead())
             {
                 result.blocked = true;
                 break;

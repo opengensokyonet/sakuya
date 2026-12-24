@@ -210,7 +210,7 @@ where
         }
         _ => UpdatePermission::Forbidden,
     };
-    if usage.only_closing_packet_left(aead) {
+    if usage.only_closing_packets_left(aead) {
         return match permission {
             UpdatePermission::Forbidden => Err(AeadLimitReachedError::ConfidentialityLimitReached),
             UpdatePermission::Now | UpdatePermission::AfterAcknowledgment(_) => Ok(true),

@@ -145,7 +145,7 @@ impl AeadUsage {
     /// closing the connection when no key update may be initiated: each link
     /// path seals a close packet of its own, once, and sends it again as it
     /// is (RFC 9001 §6.6). Never for ChaCha20-Poly1305.
-    pub fn only_closing_packet_left(&self, aead: AeadAlgorithm) -> bool {
+    pub fn only_closing_packets_left(&self, aead: AeadAlgorithm) -> bool {
         confidentiality_limit(aead)
             .is_some_and(|limit| self.sealed_with_current >= limit - KEPT_FOR_CLOSING)
     }
@@ -307,15 +307,15 @@ mod tests {
             ..AeadUsage::new()
         };
         assert!(usage.update_due(AeadAlgorithm::Aes128Gcm));
-        assert!(!usage.only_closing_packet_left(AeadAlgorithm::Aes128Gcm));
+        assert!(!usage.only_closing_packets_left(AeadAlgorithm::Aes128Gcm));
         assert!(!usage.update_due(AeadAlgorithm::ChaCha20Poly1305));
         usage.sealed_with_current = (3 << 21) - 1;
         assert!(!usage.update_due(AeadAlgorithm::Aes256Gcm));
         usage.sealed_with_current = (1 << 23) - (1 << 10) - 1;
-        assert!(!usage.only_closing_packet_left(AeadAlgorithm::Aes256Gcm));
+        assert!(!usage.only_closing_packets_left(AeadAlgorithm::Aes256Gcm));
         usage.sealed();
-        assert!(usage.only_closing_packet_left(AeadAlgorithm::Aes256Gcm));
-        assert!(!usage.only_closing_packet_left(AeadAlgorithm::ChaCha20Poly1305));
+        assert!(usage.only_closing_packets_left(AeadAlgorithm::Aes256Gcm));
+        assert!(!usage.only_closing_packets_left(AeadAlgorithm::ChaCha20Poly1305));
         usage.send_keys_updated();
         assert_eq!(usage.sealed_with_current(), 0);
     }
