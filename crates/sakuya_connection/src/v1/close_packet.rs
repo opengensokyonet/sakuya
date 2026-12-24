@@ -30,7 +30,9 @@
 //! at once, and no link path closes for it.
 //!
 //! The destination connection ID is the first the link path is offered,
-//! chosen once. Each packet takes the next packet number of its space, past
+//! chosen once, even when it is the only one left for the active link path:
+//! one close that arrives is enough, and the active link path may lack the
+//! credit to send any. Each packet takes the next packet number of its space, past
 //! those the close packets of the other link paths of the logical path
 //! took, so that no packet number protects two packets; the close packet
 //! does not enter the send journals, and counts nothing in flight. Once it

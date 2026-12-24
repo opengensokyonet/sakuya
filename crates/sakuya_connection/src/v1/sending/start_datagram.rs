@@ -5,7 +5,7 @@ use sakuya_wire_v1::frame::write::FlightClass;
 
 use crate::{
     clock::{InstantOf, LinkIdOf},
-    connection_id::datagram::DatagramConnectionId,
+    connection_id::datagram::{DatagramConnectionId, kept_for_active},
     send_strategy::{DatagramLimits, LeadingContent, PacketOverheads, PlannedPacketKind},
     v1::{
         DestinationConnectionIdStrategyOf, connection_ids::ResetTokenRegistrarOf,
@@ -33,7 +33,9 @@ pub(super) struct DatagramStart<T: StateChoices> {
 /// Choose the destination connection ID of the next datagram, and the room
 /// its plan has: the plan starts with `leading`, and goes in the window of a
 /// PATH_CHALLENGE, without a probe permit, if `as_path_challenge`. `None`
-/// when no offered ID leaves room for it.
+/// when no offered ID leaves room for it. The one
+/// [kept for the active link path](kept_for_active), `active`, is not taken
+/// for another.
 #[allow(
     clippy::too_many_arguments,
     reason = "each is a separate fact read elsewhere"
@@ -41,6 +43,7 @@ pub(super) struct DatagramStart<T: StateChoices> {
 pub(super) fn choose_datagram_start<T: StateChoices, Id>(
     destination: &DestinationConnectionIdStrategyOf<T>,
     link: &LinkIdOf<T>,
+    active: Option<&LinkIdOf<T>>,
     limits: DatagramLimits,
     overheads: PacketOverheads,
     shortest: Option<usize>,
@@ -78,7 +81,12 @@ pub(super) fn choose_datagram_start<T: StateChoices, Id>(
         FlightClass::AckOnly => max_len,
         FlightClass::InFlight => in_flight_room,
     };
+    let kept =
+        kept_for_active::<_, ResetTokenRegistrarOf<T>, _, InstantOf<T>>(destination, link, active);
     let chosen = Chosen::<T>::choose_first(destination, link, |offered| {
+        if kept == Some(offered.sequence) {
+            return false;
+        }
         let overhead = leading_overhead + offered.id.len().saturating_sub(shortest);
         (!padded || in_flight_room >= MIN_DATAGRAM_SIZE)
             && capacity >= overhead + leading.min.as_last

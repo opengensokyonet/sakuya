@@ -72,6 +72,37 @@ where
     }
 }
 
+/// The sequence number of the only connection ID `strategy` offers for the
+/// active link path of the logical path, `active`, which `link_path`,
+/// another one, therefore does not send with even if it is offered it too. A
+/// link path binds a connection ID by using it (RFC 9000 §9.5), so that the
+/// active link path could send nothing any more, not even the
+/// RETIRE_CONNECTION_ID frames, which only it sends and after which the peer
+/// is to issue others (§5.1.1). The other link path waits for one of those.
+///
+/// This does not depend on whether what the active link path sends arrives:
+/// when it does not, the other link path is left without a connection ID
+/// until the peer issues one unasked.
+///
+/// `None` when the active link path is offered several, or none, and for a
+/// zero-length connection ID, which every link path uses.
+pub(crate) fn kept_for_active<D, R, Id, I>(
+    strategy: &D,
+    link_path: &Id,
+    active: Option<&Id>,
+) -> Option<u64>
+where
+    D: DestinationConnectionIdStrategy<Id, I, R>,
+    R: ResetTokenRegistrar,
+    Id: PartialEq,
+{
+    let mut offered = strategy.offer(active.filter(|active| *active != link_path)?);
+    let only = offered.next().filter(|only| !only.id.is_empty())?;
+    offered
+        .all(|other| other.sequence == only.sequence)
+        .then_some(only.sequence)
+}
+
 impl<D, R, Id, I> fmt::Debug for DatagramConnectionId<D, R, Id, I> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("DatagramConnectionId")

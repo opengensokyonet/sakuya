@@ -119,6 +119,7 @@ pub fn prepare_datagram<T: Choices, Id>(
     own: &<T::Side as Side>::Own,
     pending: &PendingPmtuProbe,
     over: LinkIdOf<T>,
+    active: Option<&LinkIdOf<T>>,
     role: LinkPathRoleKind,
     leading: crate::send_strategy::LeadingContent<Id>,
     as_path_challenge: bool,
@@ -127,6 +128,7 @@ pub fn prepare_datagram<T: Choices, Id>(
     let start = choose_datagram_start::<T, _>(
         ids.destination(),
         &over,
+        active,
         room.limits,
         room.overheads,
         room.shortest,

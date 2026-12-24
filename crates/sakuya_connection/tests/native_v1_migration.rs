@@ -34,6 +34,8 @@ mod ended_recovery;
 mod failing_random;
 #[path = "native_v1_migration/fallback.rs"]
 mod fallback;
+#[path = "native_v1_migration/last_connection_id.rs"]
+mod last_connection_id;
 #[path = "native_v1_migration/minimum.rs"]
 mod minimum;
 #[path = "native_v1_migration/moved_recovery.rs"]

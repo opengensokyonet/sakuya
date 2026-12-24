@@ -230,9 +230,10 @@ pub type PathOverheadNeeds<T, P> = ::nitori_driver::nitori_hetero::List![
 
 /// Measure the packet overheads at the current keys, numbers, path IDs and
 /// Initial token. No key or packet number is consumed in the calculation.
-/// Without a send side, no connection ID is offered.
+/// Without a send side, no connection ID is offered; with one, `side` has
+/// its connection IDs and its active link path.
 pub fn path_packet_overheads<T, P, I: Pos>(
-    ids: Option<&PathDestinationConnectionIdsOf<T>>,
+    side: Option<(&PathDestinationConnectionIdsOf<T>, Option<&LinkIdOf<T>>)>,
     ::nitori_driver::nitori_hetero::list_pat![
         numbers, journals, initial, handshake, early, one_rtt, own, local, link
     ]: View<'_, PathOverheadNeeds<T, P>, I>,
@@ -244,7 +245,7 @@ where
     VersionOf<P>: sakuya_packet_protection_v1::version::VersionProtection<T::Crypto>,
 {
     link_path_packet_overheads::<T, P>(
-        ids,
+        side,
         local.get(),
         &link,
         &numbers.0,

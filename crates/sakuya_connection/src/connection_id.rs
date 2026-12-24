@@ -9,8 +9,14 @@
 //! destination connection ID ([RFC 9000 §12.2]); asking does not change the
 //! strategy. The sending call picks the first offered connection ID that
 //! fits what the datagram leads with ([`DatagramConnectionId::choose_first`](datagram::DatagramConnectionId::choose_first)),
-//! which only reads the strategy, and once the datagram is sealed with
-//! content it gives the choice back with the datagram's size
+//! which only reads the strategy. It passes over the only connection ID,
+//! unless zero-length, that the strategy offers for the active link path
+//! when it sends over another link path of the logical path: the active one
+//! would be left without any. A strategy that offers one connection ID for
+//! both, as [RFC 9000 §9.5] permits after a change of the peer's address
+//! alone, has the other link path send only once it offers a second one.
+//! Once the datagram is sealed with content, the sending call gives the
+//! choice back with the datagram's size
 //! ([`DatagramConnectionId::used`](datagram::DatagramConnectionId::used)),
 //! which tells the strategy of the use ([`DestinationConnectionIdStrategy::on_used`]).
 //! Every offered connection ID carries its sequence number, which the

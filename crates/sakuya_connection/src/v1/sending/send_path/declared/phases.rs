@@ -1098,7 +1098,10 @@ batch_impl! {
     fn overheads(&mut self, max_len: usize) -> (Option<usize>, PacketOverheads) {
         self.read_overheads(|list_pat![sides, numbers, journals, initial, handshake, early, one_rtt, own, local, link]| {
             path_packet_overheads::<T, P, EmptyPos>(
-                sides.iter().next().map(|(_, ids)| *ids),
+                sides
+                    .iter()
+                    .next()
+                    .map(|(_, list_pat![ids, active])| (&**ids, active.link())),
                 list![numbers, journals, initial, handshake, early, one_rtt, own, local, link],
                 max_len,
             )
@@ -1363,6 +1366,7 @@ batch_impl! {
                             writer.own,
                             writer.pmtu_probe,
                             over.clone(),
+                            writer.active_link.link(),
                             writer.role,
                             leading,
                             plan.goes_as_path_challenge(),
@@ -1475,7 +1479,7 @@ batch_impl! {
                     return done();
                 }
                 (shortest, overheads) = path_packet_overheads::<T, P, EmptyPos>(
-                    Some(&*ids),
+                    Some((&*ids, active_link.link())),
                     list![
                         &*numbers,
                         &*sent,

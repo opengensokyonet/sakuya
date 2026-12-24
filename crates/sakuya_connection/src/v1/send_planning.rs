@@ -37,7 +37,7 @@ use crate::v1::HostOf;
 use crate::{
     clock::{InstantOf, LinkIdOf},
     component_event::Happened,
-    connection_id::DestinationConnectionIdStrategy,
+    connection_id::{DestinationConnectionIdStrategy, datagram::kept_for_active},
     feedback::FeedbackSummariesOf,
     send_strategy::{
         AnyActiveLinkPath, DatagramLimits, DriverContent, EmptyDatagramNeed, FrameSourceSet,
@@ -826,16 +826,18 @@ pub(super) struct SendKeyLevels {
 /// What each kind of packet takes beyond its frames on the link path over
 /// `link` now, and the length of the shortest connection ID offered for
 /// it, `None` when none is: from the destination connection IDs offered
-/// for the link path in `ids`, absent with the path's send side, this
-/// side's handshake connection ID `local`, which the packets of a path
-/// without a send side do not count, the next
-/// packet numbers of the spaces whose levels have keys in `keys`, as
+/// for the link path, but for the one
+/// [kept for the active link path](kept_for_active), as the connection IDs
+/// and the active link path in `side` give them, `None` once the path has no
+/// send side, this side's handshake connection ID `local`, which the
+/// packets of a path without a send side do not count, the next packet
+/// numbers of the spaces whose levels have keys in `keys`, as
 /// `journals` and `numbers` give them, the length `initial_token_len` of
 /// the token of this side's Initial packets, and `max_len`, the largest
 /// datagram the link path can send now.
 #[allow(clippy::too_many_arguments)] // each is a separate fact read elsewhere
 pub(super) fn link_path_packet_overheads<T, L>(
-    ids: Option<&PathDestinationConnectionIdsOf<T>>,
+    side: Option<(&PathDestinationConnectionIdsOf<T>, Option<&LinkIdOf<T>>)>,
     local: ConnectionId,
     link: &LinkIdOf<T>,
     numbers: &PacketNumberSpaces<PacketNumberSpaceState>,
@@ -848,14 +850,20 @@ where
     T: Choices,
     L: crate::share::LogicalPathKeys + FeedbackSummariesOf,
 {
-    let shortest = ids
+    let shortest = side
         .into_iter()
-        .flat_map(|ids| {
+        .flat_map(|(ids, active)| {
+            let kept = kept_for_active::<_, ResetTokenRegistrarOf<T>, _, InstantOf<T>>(
+                ids.destination(),
+                link,
+                active,
+            );
             DestinationConnectionIdStrategy::<
                 LinkIdOf<T>,
                 InstantOf<T>,
                 ResetTokenRegistrarOf<T>,
             >::offer(ids.destination(), link)
+            .filter(move |offered| kept != Some(offered.sequence))
         })
         .map(|offered| offered.id.len())
         .min();
@@ -870,7 +878,7 @@ where
     };
     let overheads = packet_overheads(
         shortest,
-        ids.map_or(0, |_| local.len()),
+        side.map_or(0, |_| local.len()),
         initial_token_len,
         max_len,
         next(PacketNumberSpaceKind::Initial, keys.initial),

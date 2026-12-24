@@ -135,3 +135,35 @@ fn a_connection_id_dropped_unused_leaves_no_trace() {
     assert!(Chosen::choose_first(&strategy, &1, |_| true).is_some());
     assert_eq!(offered(&strategy, 2), [0, 1]);
 }
+
+fn kept(strategy: &Strategy, link_path: u8, active: Option<u8>) -> Option<u64> {
+    kept_for_active::<_, Registrar, _, Instant>(strategy, &link_path, active.as_ref())
+}
+
+#[test]
+fn only_the_last_connection_id_is_kept_for_the_active_link_path() {
+    let mut strategy = strategy();
+    let mut registrar = Registrar::default();
+    assert_eq!(kept(&strategy, 2, Some(1)), None, "there are two");
+
+    let first = Chosen::choose_first(&strategy, &3, |_| true).unwrap();
+    first.used(&mut strategy, &mut registrar, &3, 1200);
+    assert_eq!(kept(&strategy, 2, Some(1)), Some(1));
+    assert_eq!(kept(&strategy, 1, Some(1)), None, "it is the active one");
+    assert_eq!(kept(&strategy, 2, None), None, "none is active");
+
+    let last = Chosen::choose_first(&strategy, &2, |_| true).unwrap();
+    last.used(&mut strategy, &mut registrar, &2, 1200);
+    assert_eq!(kept(&strategy, 2, Some(1)), None, "none is left to keep");
+}
+
+#[test]
+fn a_zero_length_connection_id_is_kept_for_no_link_path() {
+    let strategy: Strategy = crate::connection_id::sequence_map::started(
+        ConnectionId::EMPTY,
+        None,
+        ActiveConnectionIdLimit::new(VarInt::from(4u8)).unwrap(),
+        8,
+    );
+    assert_eq!(kept(&strategy, 2, Some(1)), None);
+}

@@ -414,7 +414,9 @@ crate::v1::input::driver::__v1_branch_tree! {
             ],
         ]>];
         read_overheads => [List![
-            Under<PathEntryKey<P>, Ref<PathDestinationConnectionIdsOf<T>>>,
+            Under<PathEntryKey<P>, List![
+                Ref<PathDestinationConnectionIdsOf<T>>, Ref<ActiveLinkPath<LinkIdOf<T>>>,
+            ]>,
             Ref<PacketNumbers>, Ref<PathSendJournalsOf<T, P>>,
             Ref<InitialKeySlot<InitialKeysOf<<T as StateMakerChoices>::Crypto, P>>>,
             Ref<HandshakeKeys<<T as StateMakerChoices>::Crypto, VersionOf<P>>>,
