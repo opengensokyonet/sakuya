@@ -214,6 +214,29 @@ fn what_a_write_that_panicked_held_is_released_as_the_budget_is_reconciled() {
     assert_eq!(budget.used(), 0);
 }
 
+/// What a write that panicked held and what the buffer keeps more by now are
+/// settled as one change: only what is left over is released.
+#[test]
+fn a_reconciliation_releases_only_what_the_stream_holds_less() {
+    for (retained, released) in [(20, 40 + OVERHEAD), (60 + OVERHEAD, 0), (90 + OVERHEAD, 0)] {
+        let budget = SharedSendBufferBudget::new(Some(NonZeroUsize::new(100 + OVERHEAD).unwrap()));
+        let mut policy = BudgetedSendAdmission::new(budget.clone());
+        let ctx = context(v(1000));
+        let attempt = WriteAttempt::new(v(0), v(60), v(1000), None, v(1000), v(60));
+        let _unsettled = policy.admit_write(&attempt, &ctx).unwrap();
+        let waker_counter = Arc::new(CountWaker(AtomicUsize::new(0)));
+        let _registration = budget.register_waker(&Waker::from(Arc::clone(&waker_counter)));
+
+        assert_eq!(policy.sync_retained_bytes(retained), released);
+        assert_eq!((policy.charged(), policy.pending_grant()), (retained, 0));
+        assert_eq!(budget.used(), retained);
+        assert_eq!(
+            waker_counter.0.load(Ordering::SeqCst),
+            usize::from(released > 0)
+        );
+    }
+}
+
 /// An admission used only after a reconciliation gave back what it held is
 /// charged again, so that what it keeps is given back once.
 #[test]
