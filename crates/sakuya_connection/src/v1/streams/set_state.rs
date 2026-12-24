@@ -199,13 +199,10 @@ pub(super) fn sync_ticket<K, P, H>(
     P: Clone + PartialEq,
     H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K>,
 {
-    *slot = match (slot.take(), wanted) {
-        (None, None) => None,
-        (Some(kept), None) => {
-            publish.withdraw(kept.ticket);
-            None
-        }
-        (Some(mut kept), Some(wanted)) if same_but_for_room(&kept.intent, &wanted) => {
+    let wanted = match (&mut *slot, wanted) {
+        (None, None) => return,
+        // most often: changed where it is, as an intent is large to move
+        (Some(kept), Some(wanted)) if same_but_for_room(&kept.intent, &wanted) => {
             if kept.intent.min_lengths() != wanted.min_lengths() {
                 publish.resize(&mut kept.ticket, wanted.min_lengths());
             }
@@ -214,18 +211,17 @@ pub(super) fn sync_ticket<K, P, H>(
                 publish.set_ready_len(&mut kept.ticket, ready_len);
             }
             kept.intent = wanted;
-            Some(kept)
+            return;
         }
-        (kept, Some(wanted)) => {
-            if let Some(kept) = kept {
-                publish.withdraw(kept.ticket);
-            }
-            Some(Ticketed {
-                ticket: publish.publish_to(wanted.clone(), AnyActiveLinkPath),
-                intent: wanted,
-            })
-        }
+        (_, wanted) => wanted,
     };
+    if let Some(kept) = slot.take() {
+        publish.withdraw(kept.ticket);
+    }
+    *slot = wanted.map(|wanted| Ticketed {
+        ticket: publish.publish_to(wanted.clone(), AnyActiveLinkPath),
+        intent: wanted,
+    });
 }
 
 /// Whether `kept` and `wanted` are the same intent but for the room they

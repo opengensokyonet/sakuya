@@ -2227,5 +2227,34 @@ mod extension_resets {
     }
 }
 
+/// Data with other parameters is no part of the intent of what goes before
+/// it: once that was sent, the intent is withdrawn, and one with the
+/// parameters of what is next is published.
+#[test]
+fn the_next_data_with_other_parameters_gets_an_intent_of_its_own() {
+    let mut set = set_with_wide_flow_control();
+    let key = StreamIntentKey::Stream(id(1));
+    let later = Urgency::new(7).unwrap();
+    write(&set, 1, 500);
+    write_with(&set, 1, 700, &SendOptions::new(later, AnyActiveLinkPath));
+    assert_eq!(events(), [published_stream(500)]);
+    assert_eq!(written(&mut set, key, 1000, true).len(), 1);
+    let sent = events();
+    assert!(
+        matches!(
+            sent.as_slice(),
+            [
+                Event::Withdrawn(withdrawn),
+                Event::Published(StreamIntent::Stream {
+                    parameters,
+                    ready_len: 700,
+                    ..
+                }),
+            ] if *withdrawn == key && *parameters == later
+        ),
+        "{sent:?}"
+    );
+}
+
 pub(super) mod share_lender;
 mod stream_waiters;

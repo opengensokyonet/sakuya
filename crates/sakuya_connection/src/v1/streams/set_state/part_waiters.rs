@@ -142,26 +142,18 @@ impl WriterWakes {
         budget: &SharedSendBufferBudget,
         connection: &AtomicConnectionSendFlowController,
     ) {
-        let Self {
-            woken,
-            dropped,
-            ended,
-            released,
-            registered,
-            budget_released,
-        } = self;
         // before anything is woken, so that nothing wakes the same writer
         // again through them
-        drop(released);
-        wake_part_waiters(woken);
-        for waits in registered {
+        drop(self.released);
+        wake_part_waiters(self.woken);
+        for waits in &self.registered {
             waits.wake_all();
         }
-        for wait in ended {
+        for wait in self.ended {
             wait.end();
         }
-        drop(dropped);
-        if budget_released {
+        drop(self.dropped);
+        if self.budget_released {
             budget.wake_all();
         }
         connection.settle_release_wakes();
@@ -249,3 +241,6 @@ impl Wake for SharedWaitWaker {
         self.task.wake_by_ref();
     }
 }
+
+#[cfg(test)]
+mod tests;
