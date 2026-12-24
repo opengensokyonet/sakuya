@@ -56,9 +56,13 @@ pub struct SendKeyUpdateFields<
     pub peer: &'a RecoveryPeerLimits,
 }
 
-/// The generation and acknowledgement delay to publish after releasing the key fields.
+/// What to publish of a key update after releasing the key fields.
 pub struct UpdatedSendKey {
+    /// The new sending generation.
     pub generation: u64,
+    /// The previous receiving generation, when the update discarded it.
+    pub discarded: Option<u64>,
+    /// The peer's maximum acknowledgement delay.
     pub peer_delay: Option<Duration>,
 }
 
@@ -97,6 +101,7 @@ where
             check_keys_without_update(space.next_packet_number())?;
         }
         let next = spaces.application_data.next_packet_number();
+        let previous = keys.previous_generation();
         let changed = prepare_send_generation_for::<_, _, _, PathKey<P>, _, _>(
             keys,
             usage,
@@ -119,6 +124,7 @@ where
         )?;
         Ok(changed.map(|generation| UpdatedSendKey {
             generation,
+            discarded: previous,
             peer_delay: peer.max_ack_delay,
         }))
     }
@@ -143,7 +149,7 @@ type PrepareSendingKey<T, P> = List![
 pub fn prepare_sending_key<T, P, I: Pos, Source: BranchSource>(
     steps: Sequential<'_, PrepareSendingKey<T, P>, I, Source>,
     now: InstantOf<T>,
-) -> Result<Option<u64>, AeadLimitReachedError>
+) -> Result<Option<UpdatedSendKey>, AeadLimitReachedError>
 where
     T: Choices,
     P: ProtocolList + LogicalPathKeys + FeedbackSummariesOf + 'static,
@@ -176,14 +182,14 @@ where
         return Ok(None);
     };
     steps.next(|mut firing| firing.fire(updated.peer_delay));
-    Ok(Some(updated.generation))
+    Ok(Some(updated))
 }
 
 /// Report a sending key change after the generation reaction has run.
 pub fn report_send_key_update<T, P>(
     events: &mut ConnectionEventSink<EventsOf<T, P>>,
     now: InstantOf<T>,
-    generation: u64,
+    updated: &UpdatedSendKey,
 ) where
     T: Choices,
     P: 'static,
@@ -192,9 +198,13 @@ pub fn report_send_key_update<T, P>(
     if let Some(events) = events.active() {
         let key = KeyChange::updated(
             <T::Side as CommonSide>::ROLE,
-            generation,
+            updated.generation,
             EventInitiator::Local,
         );
         events.key_updated(now, key);
+        if let Some(previous) = updated.discarded {
+            let peer = <T::Side as CommonSide>::ROLE.peer();
+            events.key_discarded(now, KeyChange::generation(peer, previous));
+        }
     }
 }

@@ -831,9 +831,9 @@ with_send_path_pos! {
     }
 
     fn prepare_keys(&mut self, now: Instant<T>) -> Result<(), AeadLimitReachedError> {
-        let generation = self.prepare_key(|steps| prepare_sending_key::<T, P, _, _>(steps, now))?;
-        if let Some(generation) = generation {
-            self.reports(|events| report_send_key_update::<T, P>(events, now, generation));
+        let updated = self.prepare_key(|steps| prepare_sending_key::<T, P, _, _>(steps, now))?;
+        if let Some(updated) = updated {
+            self.reports(|events| report_send_key_update::<T, P>(events, now, &updated));
         }
         Ok(())
     }

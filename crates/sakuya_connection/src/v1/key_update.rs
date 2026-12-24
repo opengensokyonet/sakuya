@@ -11,10 +11,16 @@
 //! initiated once the handshake is confirmed and, unless the sending
 //! generation is the first, once the peer has acknowledged a packet sealed
 //! with it (§6.1); from that acknowledgment three current probe timeouts
-//! are waited, the largest among the link paths (§6.5). The wait is not
-//! kept where the keys may seal only the packets kept for closing the
-//! connection within the limit (§6.6), one for each link path; an update
-//! §6.1 still forbids there closes the connection with AEAD_LIMIT_REACHED.
+//! are waited, the largest among the link paths (§6.5), and until the
+//! previous receiving generation is discarded. That one can be kept for
+//! longer than the three probe timeouts of now, and while it is, a logical
+//! path that has received nothing of the current generation could not tell
+//! the peer's answer from a packet of the previous one: both have the same
+//! Key Phase. Neither wait is kept where the keys may seal only the packets
+//! kept for closing the connection within the limit (§6.6), one for each link
+//! path: the update then discards the previous receiving generation itself.
+//! An update §6.1 still forbids there closes the connection with
+//! AEAD_LIMIT_REACHED.
 //!
 //! The sending call of a link path makes the check before each filling
 //! (`prepare_send_generation`), which also notes the number of the next
@@ -170,7 +176,8 @@ enum UpdatePermission<I> {
     /// At once: the sending generation is the first.
     Now,
     /// Three probe timeouts after the peer acknowledged a packet of the
-    /// current sending generation at the instant.
+    /// current sending generation at the instant, once the previous
+    /// receiving generation is discarded.
     AfterAcknowledgment(I),
 }
 
@@ -222,7 +229,8 @@ where
         // a wait past what the instant type represents never ends: the
         // packets kept for closing are not waited for
         UpdatePermission::AfterAcknowledgment(at) => {
-            checked_add(at, probe_timeout().saturating_mul(3)).is_some_and(|end| now >= end)
+            keys.previous_generation().is_none()
+                && checked_add(at, probe_timeout().saturating_mul(3)).is_some_and(|end| now >= end)
         }
     })
 }

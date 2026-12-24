@@ -273,6 +273,7 @@ fn a_second_update_waits_for_an_acknowledgment_then_three_probe_timeouts() {
     sending.ack(1, 11, ms(45)).unwrap();
     assert_eq!(sending.confirmed_at(), Some(ms(40)));
     // three probe timeouts from the acknowledgment
+    sending.keys.discard_previous();
     let (result, asked) = sending.prepare(12, ms(339));
     assert!(result.is_ok());
     assert!(asked);
@@ -282,6 +283,47 @@ fn a_second_update_waits_for_an_acknowledgment_then_three_probe_timeouts() {
     assert_eq!(sending.send_generation(), 2);
     assert_eq!(sending.numbers.lowest_sent(2), Some(pn(13)));
     assert_eq!(sending.confirmed_at(), None);
+}
+
+// Another logical path can have received nothing of the current generation. It
+// could not tell the peer's answer from a packet of the previous generation,
+// which has the same Key Phase.
+#[test]
+fn no_update_is_initiated_while_the_previous_receiving_keys_are_kept() {
+    let mut sending = Sending::new(AEAD, DUE, HandshakeConfirmation::Confirmed);
+    sending.prepare(10, ms(10)).0.unwrap();
+    sending.usage = AeadUsage::having_sealed(DUE);
+    drop(sending.keys.promote_next().unwrap());
+    // set while the probe timeout was longer
+    sending.keys.set_previous_deadline(ms(4000));
+    sending.ack(1, 10, ms(40)).unwrap();
+    assert!(matches!(sending.prepare(11, ms(3999)).0, Ok(None)));
+    assert_eq!(sending.keys.previous_generation(), Some(0));
+    sending.keys.discard_previous();
+    assert!(matches!(sending.prepare(12, ms(4000)).0, Ok(Some(2))));
+}
+
+#[test]
+fn with_only_the_closing_packet_left_the_update_drops_the_previous_receiving_keys() {
+    let mut peer = peer();
+    let mut sending = Sending::new(AEAD, DUE, HandshakeConfirmation::Confirmed);
+    sending.prepare(10, ms(10)).0.unwrap();
+    drop(peer.promote_next().unwrap());
+    drop(sending.keys.promote_next().unwrap());
+    sending.keys.set_previous_deadline(ms(4000));
+    sending.ack(1, 10, ms(40)).unwrap();
+    sending.usage = AeadUsage::having_sealed(CLOSING_LEFT);
+    assert!(matches!(sending.prepare(11, ms(50)).0, Ok(Some(2))));
+    assert_eq!(sending.keys.previous_generation(), None);
+    assert_eq!(sending.keys.previous_deadline(), None);
+    // the peer answers over a logical path that has received nothing of
+    // generation 1
+    drop(peer.promote_next().unwrap());
+    let mut packet = sealed(peer.send().unwrap(), 3);
+    let receive = sending.keys.receive().unwrap();
+    let (_, generation) =
+        open_one_rtt(receive, &SoleLogicalPath, None, &mut packet, 2, None).unwrap();
+    assert_eq!(generation, ReceiveGeneration::Next);
 }
 
 #[test]

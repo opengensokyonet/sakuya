@@ -1,16 +1,19 @@
-//! A key update whose first packets reach the server on both paths at once,
-//! that of path one from an address the server has no link path for yet.
+//! Key updates over two paths: one whose first packets reach the server on
+//! both at once, that of path one from an address the server has no link path
+//! for yet, and one that is answered on a path that was idle.
 
 use core::num::NonZeroU64;
 
 use bytes::Bytes;
 use sakuya_connection::v1::aead_usage::KeyUpdateThreshold;
 use sakuya_connection_datagram::application::{DatagramReader as _, Datagrams as _};
+use sakuya_connection_multipath::{application::SetPathStatuses as _, paths::PathStatus};
+use sakuya_wire_multipath::path_id::PathId;
 use sakuya_wire_v1::role::Role;
 
 use super::{
     Layers,
-    fixture::{Sent, Wire},
+    fixture::{PATH_ONE, Sent, Wire},
 };
 use crate::{
     advance_to,
@@ -161,4 +164,109 @@ fn one_update_of_the_client_that_arrives_on_both_paths_promotes_once() {
 #[test]
 fn one_update_of_the_server_answered_on_both_paths_promotes_once() {
     one_update_promotes_once(Role::Server);
+}
+
+/// Whether the server discarded the keys of generation 0 it received with.
+fn first_receiving_keys_discarded() -> bool {
+    common::events::recorded(Role::Server).iter().any(|event| {
+        matches!(event, Recorded::KeyDiscarded(change)
+            if change.sender == Role::Client && change.key_phase == Some(0))
+    })
+}
+
+/// How many 1-RTT packets no key of the server opened.
+fn not_opened() -> usize {
+    common::events::recorded(Role::Server)
+        .iter()
+        .filter(|event| {
+            matches!(event, Recorded::Dropped { reason, .. }
+                if reason.contains("PayloadNotOpened"))
+        })
+        .count()
+}
+
+/// `idle` becomes the backup path of both sides, `used` the available one.
+fn prefer(wire: &Wire, used: PathId, idle: PathId) {
+    let (client, server) = (&wire.net.client, &wire.net.server);
+    for (path, status) in [(used, PathStatus::Available), (idle, PathStatus::Backup)] {
+        client.set_path_status(path, status).unwrap();
+        server.set_path_status(path, status).unwrap();
+    }
+}
+
+// Path zero is slow when the client updates the keys, so the server keeps the
+// keys before for long. Then it is fast again, and three probe timeouts are
+// short.
+#[test]
+fn an_update_waits_until_an_idle_path_can_tell_its_answer_from_the_generation_before() {
+    let wire = Wire::open_updating(
+        8,
+        KeyUpdateThreshold {
+            after_packets: NonZeroU64::new(60),
+        },
+    );
+    let layers = Layers::of(&wire);
+    prefer(&wire, PathId::ZERO, PATH_ONE);
+    run(&wire, &layers, 30);
+
+    // two datagrams are acknowledged at once
+    layers.server_send([0xf0, 0xf1], LEN);
+    advance_to(common::now() + ms(1));
+    poll_server(&wire);
+    advance_to(common::now() + ms(1));
+    let late = wire.net.poll_client();
+    assert!(!late.is_empty(), "the client acknowledges the datagram");
+    advance_to(common::now() + ms(800));
+    deliver_to_server(&wire, late);
+    poll_server(&wire);
+    for _ in 0..400 {
+        if generation(Role::Server, Role::Client) == 1 {
+            break;
+        }
+        layers.send(1..=4, LEN);
+        run(&wire, &layers, 2);
+    }
+    assert_eq!(generation(Role::Server, Role::Client), 1);
+    for mark in 0..25 {
+        layers.server_send([mark], LEN);
+        run(&wire, &layers, 4);
+    }
+    advance_to(common::now() + ms(600));
+    assert!(!first_receiving_keys_discarded(), "they are kept for long");
+
+    // The server seals enough to update, and does once it can. Nothing the
+    // client sends from then on over path zero arrives.
+    for _ in 0..400 {
+        advance_to(common::now() + ms(50));
+        layers.server_send(100..=103, LEN);
+        poll_server(&wire);
+        if generation(Role::Server, Role::Server) == 2 {
+            break;
+        }
+        deliver_to_server(&wire, wire.net.poll_client());
+        while poll_now(layers.client.datagram_reader().recv()).is_ready() {}
+    }
+    assert_eq!(generation(Role::Server, Role::Server), 2);
+    assert_eq!(generation(Role::Server, Role::Client), 1);
+
+    // the client answers on path one alone, which carried nothing since the
+    // first update
+    prefer(&wire, PATH_ONE, PathId::ZERO);
+    let before = not_opened();
+    let mut received = 0;
+    for _ in 0..50 {
+        advance_to(common::now() + ms(1));
+        layers.send([0xc1], LEN);
+        let sent = wire.net.poll_client();
+        if generation(Role::Client, Role::Client) == 2 {
+            deliver_to_server(&wire, sent.into_iter().filter(|sent| sent.on_path_one));
+        }
+        poll_server(&wire);
+        while poll_now(layers.server.datagram_reader().recv()).is_ready() {
+            received += 1;
+        }
+    }
+    assert_eq!(generation(Role::Server, Role::Client), 2);
+    assert!(received > 0);
+    assert_eq!(not_opened(), before);
 }

@@ -1207,6 +1207,11 @@ impl<B: CryptoBackend, I: Copy, V: VersionProtection<B>, K> OneRttKeys<B, I, V, 
 
     /// Initiate a key update: seal with the next sending generation from
     /// now on (RFC 9001 §6.1).
+    ///
+    /// The previous receiving generation, if it is still kept, is dropped: it
+    /// has the Key Phase of the peer's answer, and a logical path that has
+    /// received nothing of the current generation would take the answer for a
+    /// packet of the previous one.
     #[must_use = "what happened is to be published in the lend"]
     pub(crate) fn initiate_update_for<PathKey>(&mut self) -> Option<Happened<KeyPhaseChanged>>
     where
@@ -1219,6 +1224,7 @@ impl<B: CryptoBackend, I: Copy, V: VersionProtection<B>, K> OneRttKeys<B, I, V, 
             );
             return None;
         };
+        keys.receive.discard_previous();
         keys.update_send();
         Some(Happened::new())
     }
