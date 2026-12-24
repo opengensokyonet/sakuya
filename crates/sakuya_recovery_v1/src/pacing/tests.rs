@@ -217,3 +217,42 @@ fn a_refill_reports_whether_the_bucket_changed() {
         "an earlier instant earns nothing"
     );
 }
+
+/// The burst limit follows each part of the input, also when it alone changes
+/// between two refills.
+#[test]
+fn the_burst_limit_follows_each_part_of_the_input() {
+    // 1.25 × 120000 bytes per 1 ms: 300000 in 2 ms.
+    let fast = PacingInput {
+        window: 120_000,
+        smoothed_rtt: ms(1),
+        max_datagram_size: 1200,
+    };
+    let half_the_window = PacingInput {
+        window: 60_000,
+        ..fast
+    };
+    let twice_the_rtt = PacingInput {
+        smoothed_rtt: ms(2),
+        ..fast
+    };
+    // limited to 256 datagrams
+    let smaller_datagrams = PacingInput {
+        max_datagram_size: 1000,
+        ..fast
+    };
+    for (changed, limit) in [
+        (half_the_window, 150_000),
+        (twice_the_rtt, 150_000),
+        (smaller_datagrams, 256_000),
+    ] {
+        let mut pacer = pacer();
+        pacer.refill(ms(0), fast);
+        assert_eq!(pacer.allowance(), 300_000);
+        // no time passes: only the limit takes tokens away
+        pacer.refill(ms(0), changed);
+        assert_eq!(pacer.allowance(), limit, "{changed:?}");
+        pacer.refill(ms(100), fast);
+        assert_eq!(pacer.allowance(), 300_000, "back from {changed:?}");
+    }
+}

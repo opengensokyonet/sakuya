@@ -346,9 +346,18 @@ pub enum TokenBucketPacerConfigError {
 pub struct TokenBucketPacer<I> {
     config: TokenBucketPacerConfig,
     tokens: usize,
-    /// The instant the tokens are counted up to, and the input of that
-    /// refill; `None` before the first.
-    refilled: Option<(I, PacingInput)>,
+    /// The last refill; `None` before the first.
+    refilled: Option<Refill<I>>,
+}
+
+/// What the tokens of a [`TokenBucketPacer`] are counted from.
+#[derive(Clone, Copy, Debug)]
+struct Refill<I> {
+    /// The instant the tokens are counted up to.
+    at: I,
+    input: PacingInput,
+    /// The burst limit for `input`.
+    burst_limit: usize,
 }
 
 impl<I> TokenBucketPacer<I> {
@@ -367,7 +376,11 @@ where
     I: Ord + Copy + Add<Duration, Output = I> + Sub<Output = Duration>,
 {
     fn next_release(&self) -> Option<I> {
-        let (refilled_at, input) = self.refilled?;
+        let Refill {
+            at: refilled_at,
+            input,
+            ..
+        } = self.refilled?;
         // the burst limit is at least this
         let missing = input
             .max_datagram_size
@@ -403,10 +416,25 @@ where
     I: Ord + Copy + Add<Duration, Output = I> + Sub<Output = Duration>,
 {
     fn refill_inner(&mut self, at: I, input: PacingInput) {
-        let capacity = self.config.burst_limit(&input);
-        let Some((refilled_at, _)) = self.refilled else {
+        // the input stays the same from one acknowledgment to the next, for
+        // most datagrams
+        let capacity = match self.refilled {
+            Some(last) if last.input == input => last.burst_limit,
+            _ => self.config.burst_limit(&input),
+        };
+        let refilled_to = |at| {
+            Some(Refill {
+                at,
+                input,
+                burst_limit: capacity,
+            })
+        };
+        let Some(Refill {
+            at: refilled_at, ..
+        }) = self.refilled
+        else {
             self.tokens = capacity;
-            self.refilled = Some((at, input));
+            self.refilled = refilled_to(at);
             return;
         };
         let elapsed = checked_duration_since(at, refilled_at).unwrap_or(Duration::ZERO);
@@ -420,11 +448,11 @@ where
             // refill; so does an instant before it, such as the arrival of
             // an ACK read after a later poll.
             self.tokens = self.tokens.min(capacity);
-            self.refilled = Some((refilled_at, input));
+            self.refilled = refilled_to(refilled_at);
             return;
         }
         self.tokens = self.tokens.saturating_add(earned).min(capacity);
-        self.refilled = Some((at, input));
+        self.refilled = refilled_to(at);
     }
 }
 
