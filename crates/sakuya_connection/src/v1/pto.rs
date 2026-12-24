@@ -9,12 +9,16 @@ pub(super) mod driver;
 
 use core::{ops::Add, time::Duration};
 
+use sakuya_link::MIN_DATAGRAM_SIZE;
+use sakuya_packet_protection_v1::backend::AEAD_TAG_LEN;
 use sakuya_recovery_v1::{
     loss_detection::LossDetectionState,
     packet_number_space::{PacketNumberSpaceKind, PacketNumberSpaceSet, PacketNumberSpaces},
     pto::probe_timeout,
     rtt::RttEstimate,
 };
+use sakuya_var_int::{VarInt, VarIntWidth};
+use sakuya_wire_v1::header::SAMPLE_DISTANCE;
 
 use super::confirmation::HandshakeConfirmation;
 
@@ -168,6 +172,69 @@ where
         .filter(|(_, detection)| detection.has_ack_eliciting_outstanding())
         .map(|(space, _)| space)
         .collect()
+}
+
+/// Minimum datagram length (in bytes) required to send an ack-eliciting probe
+/// packet in `space`, matching the packet-overhead rules of the sending path
+/// (RFC 9000 §14.1, §17.2, §17.3; RFC 9001 §5.4.2; RFC 9002 §6.2.2.1).
+pub(super) fn minimum_probe_datagram_size(
+    space: PacketNumberSpaceKind,
+    dcid_len: usize,
+    scid_len: usize,
+    credit: u64,
+) -> usize {
+    const VERSION_LEN: usize = 4;
+    const PING_LEN: usize = 1;
+    match space {
+        PacketNumberSpaceKind::Initial => MIN_DATAGRAM_SIZE,
+        PacketNumberSpaceKind::Handshake => {
+            let length_width =
+                VarIntWidth::shortest(VarInt::try_from(credit).unwrap_or(VarInt::MAX))
+                    .encoded_len();
+            1 + VERSION_LEN
+                + 1
+                + dcid_len
+                + 1
+                + scid_len
+                + length_width
+                + SAMPLE_DISTANCE
+                + AEAD_TAG_LEN
+                + PING_LEN
+        }
+        PacketNumberSpaceKind::ApplicationData => {
+            1 + dcid_len + SAMPLE_DISTANCE + AEAD_TAG_LEN + PING_LEN
+        }
+    }
+}
+
+/// Whether `credit` bytes of anti-amplification budget can fit a probe
+/// datagram for every space that may be probed on a PTO expiry.
+///
+/// The ranked sending plan visits spaces in order (Initial before Handshake
+/// before Application Data) and stops packing as soon as the leading intent
+/// does not fit, so a later space cannot be sent on its own while an earlier
+/// in-flight space exceeds `credit`.
+pub(super) fn credit_fits_probe(
+    credit: u64,
+    anti_deadlock: bool,
+    anti_deadlock_space: PacketNumberSpaceKind,
+    in_flight_spaces: PacketNumberSpaceSet,
+    confirmation: HandshakeConfirmation,
+    dcid_len: usize,
+    scid_len: usize,
+) -> bool {
+    let fits =
+        |space| credit >= minimum_probe_datagram_size(space, dcid_len, scid_len, credit) as u64;
+    if anti_deadlock {
+        return fits(anti_deadlock_space);
+    }
+    in_flight_spaces
+        .iter()
+        .filter(|space| {
+            *space != PacketNumberSpaceKind::ApplicationData
+                || confirmation == HandshakeConfirmation::Confirmed
+        })
+        .all(fits)
 }
 
 #[cfg(test)]

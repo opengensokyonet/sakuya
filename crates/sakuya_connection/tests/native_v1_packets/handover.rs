@@ -1,5 +1,7 @@
 //! Native datagram handover, loss of unsent frames, and acceptance times.
 
+#[path = "handover/amplification_pto.rs"]
+mod amplification_pto;
 #[path = "handover/owner.rs"]
 mod owner;
 #[path = "handover/refused.rs"]

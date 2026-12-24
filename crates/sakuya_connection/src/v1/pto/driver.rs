@@ -23,6 +23,7 @@ use sakuya_recovery_v1::{
 
 use crate::{
     clock::{InstantOf, LinkIdOf},
+    connection_id::DestinationConnectionIdStrategy,
     kind::{self, ConnectionPriority, PathEntryKey},
     part::DriverPart,
     protocol::{ProtocolList, VersionOf},
@@ -35,6 +36,9 @@ use crate::{
         close_request::DatagramAcceptance,
         component_events::HandshakeConfirmed,
         confirmation::{HandshakeConfirmation, HandshakePhase},
+        connection_ids::{
+            LocalHandshakeConnectionId, PathDestinationConnectionIdsOf, ResetTokenRegistrarOf,
+        },
         key_phase::KeyPhaseNumbers,
         keys::HandshakeKeys,
         link::{LinkClone, LinkFacts},
@@ -47,7 +51,7 @@ use crate::{
     },
 };
 
-use super::{ProbeTimeout, in_flight_spaces};
+use super::{ProbeTimeout, credit_fits_probe, in_flight_spaces};
 
 struct ProbeRearm<I> {
     now: I,
@@ -124,7 +128,13 @@ where
         ::nitori_hetero::List![
             ::nitori_hetero::List![
                 At<PendingProbePings, OwnKey<LinkIdOf<T>>>,
-                Under<PathEntryKey<P>, Ref<ActiveLinkPath<LinkIdOf<T>>>>,
+                Under<
+                    PathEntryKey<P>,
+                    ::nitori_hetero::List![
+                        Ref<ActiveLinkPath<LinkIdOf<T>>>,
+                        Ref<PathDestinationConnectionIdsOf<T>>,
+                    ],
+                >,
             ],
             ::nitori_hetero::List![
                 Mut<Self>,
@@ -141,6 +151,7 @@ where
                     Cap<HandshakePhase>,
                     Ref<PacketNumbers>,
                     Ref<HandshakeKeys<<T as StateMakerChoices>::Crypto, VersionOf<P>>>,
+                    Ref<LocalHandshakeConnectionId>,
                     At<
                         LinkClone<<T as ConnectionChoices>::Link>,
                         ::nitori_hetero::List![Ref<AntiAmplification>, Ref<LinkFacts>],
@@ -153,11 +164,13 @@ where
     >;
     fn wake<I: Pos>(steps: View<'_, Self::Needs, I>) {
         use nitori_hetero::{list, list_pat};
-        let (is_active, mut steps) = steps.next(|list_pat![link, sides]| {
+        let (path_probe, mut steps) = steps.next(|list_pat![link, sides]| {
             sides
                 .iter()
                 .next()
-                .is_some_and(|(_, active)| active.is_active(&link))
+                .map_or(PathProbeState::INACTIVE, |(_, list_pat![active, ids])| {
+                    path_probe_state::<T>(&link, active, ids)
+                })
         });
         let (rearm, next) = steps.reborrow().next(
             |list_pat![
@@ -171,6 +184,7 @@ where
                     confirmation,
                     pn,
                     hs,
+                    local_id,
                     list_pat![credit, facts],
                     peer
                 ]
@@ -183,6 +197,7 @@ where
                     confirmation,
                     pn,
                     hs,
+                    local_id,
                     credit,
                     facts
                 ];
@@ -202,7 +217,7 @@ where
                 // A timer can end before the clock's reading reaches its instant.
                 let now = clock.now().max(armed.at);
                 let delay = armed.peer.max_ack_delay.unwrap_or(DEFAULT_MAX_ACK_DELAY);
-                let expired = deadline::<T, P>(timeout, inputs, is_active, now, delay)
+                let expired = deadline::<T, P>(timeout, inputs, path_probe, now, delay)
                     .filter(|due| due.at <= now)
                     .map(|mut expiry| {
                         timeout.expired(now);
@@ -240,6 +255,7 @@ where
                     confirmation,
                     pn,
                     hs,
+                    local_id,
                     list_pat![credit, facts],
                     _
                 ]
@@ -252,12 +268,13 @@ where
                     confirmation,
                     pn,
                     hs,
+                    local_id,
                     credit,
                     facts
                 ];
                 rearm_probe::<T, P>(
                     list![timeout, timer, inputs],
-                    is_active,
+                    path_probe,
                     rearm.now,
                     rearm.peer,
                 );
@@ -412,9 +429,43 @@ type DeadlineReads<T, P> = ::nitori_driver::nitori_hetero::List![
     Cap<HandshakePhase>,
     Ref<PacketNumbers>,
     Ref<HandshakeKeys<<T as crate::v1::state_choices::StateMakerChoices>::Crypto, VersionOf<P>>>,
+    Ref<LocalHandshakeConnectionId>,
     Ref<AntiAmplification>,
     Ref<LinkFacts>,
 ];
+
+/// Whether this link path is active and the shortest destination CID length
+/// currently offered for it (0 if none is offered).
+#[derive(Clone, Copy)]
+struct PathProbeState {
+    is_active: bool,
+    dcid_len: usize,
+}
+
+impl PathProbeState {
+    const INACTIVE: Self = Self {
+        is_active: false,
+        dcid_len: 0,
+    };
+}
+
+fn path_probe_state<T: Choices>(
+    link: &LinkIdOf<T>,
+    active: &ActiveLinkPath<LinkIdOf<T>>,
+    ids: &PathDestinationConnectionIdsOf<T>,
+) -> PathProbeState {
+    PathProbeState {
+        is_active: active.is_active(link),
+        dcid_len: DestinationConnectionIdStrategy::<
+            LinkIdOf<T>,
+            InstantOf<T>,
+            ResetTokenRegistrarOf<T>,
+        >::offer(ids.destination(), link)
+        .map(|offered| offered.id.len())
+        .min()
+        .unwrap_or(0),
+    }
+}
 
 /// The timer and recovery fields used to recompute the probe deadline.
 type RefreshNeeds<T, P> = ::nitori_driver::nitori_hetero::List![
@@ -447,7 +498,13 @@ macro_rules! probe_refresh_needs {
                 ::nitori_driver::nitori_hetero::List![
                     ::nitori_driver::nitori_hetero::List![
                         At<PendingProbePings, OwnKey<LinkIdOf<T>>>,
-                        Under<PathEntryKey<P>, Ref<ActiveLinkPath<LinkIdOf<T>>>>,
+                        Under<
+                            PathEntryKey<P>,
+                            ::nitori_driver::nitori_hetero::List![
+                                Ref<ActiveLinkPath<LinkIdOf<T>>>,
+                                Ref<PathDestinationConnectionIdsOf<T>>,
+                            ],
+                        >,
                     ],
                     ::nitori_driver::nitori_hetero::List![
                         ::nitori_driver::nitori_hetero::List![$($field)+],
@@ -457,11 +514,13 @@ macro_rules! probe_refresh_needs {
             >;
 
             fn run<I: Pos>(steps: View<'_, Self::Needs, I>, _: ()) {
-                let (is_active, next) = steps.next(|::nitori_driver::nitori_hetero::list_pat![link, sides]| {
+                let (path_probe, next) = steps.next(|::nitori_driver::nitori_hetero::list_pat![link, sides]| {
                     sides
                         .iter()
                         .next()
-                        .is_some_and(|(_, active)| active.is_active(&link))
+                        .map_or(PathProbeState::INACTIVE, |(_, ::nitori_driver::nitori_hetero::list_pat![active, ids])| {
+                            path_probe_state::<T>(&link, active, ids)
+                        })
                 });
                 next.next(|::nitori_driver::nitori_hetero::list_pat![view, peer]| {
                     refresh_with_entry::<
@@ -470,7 +529,7 @@ macro_rules! probe_refresh_needs {
                         Q,
                         K,
                         <<<<I as Pos>::Inner as Pos>::Tail as Pos>::Head as Pos>::Head,
-                    >(view, *peer, is_active);
+                    >(view, *peer, path_probe);
                 });
             }
         }
@@ -492,7 +551,13 @@ macro_rules! probe_refresh_needs {
                 ::nitori_driver::nitori_hetero::List![
                     ::nitori_driver::nitori_hetero::List![
                         At<PendingProbePings, OwnKey<LinkIdOf<T>>>,
-                        Under<PathEntryKey<P>, Ref<ActiveLinkPath<LinkIdOf<T>>>>,
+                        Under<
+                            PathEntryKey<P>,
+                            ::nitori_driver::nitori_hetero::List![
+                                Ref<ActiveLinkPath<LinkIdOf<T>>>,
+                                Ref<PathDestinationConnectionIdsOf<T>>,
+                            ],
+                        >,
                     ],
                     ::nitori_driver::nitori_hetero::List![
                         ::nitori_driver::nitori_hetero::List![$($field)+],
@@ -502,11 +567,13 @@ macro_rules! probe_refresh_needs {
             >;
 
             fn run<I: Pos>(steps: View<'_, Self::Needs, I>, _: ()) {
-                let (is_active, next) = steps.next(|::nitori_driver::nitori_hetero::list_pat![link, sides]| {
+                let (path_probe, next) = steps.next(|::nitori_driver::nitori_hetero::list_pat![link, sides]| {
                     sides
                         .iter()
                         .next()
-                        .is_some_and(|(_, active)| active.is_active(&link))
+                        .map_or(PathProbeState::INACTIVE, |(_, ::nitori_driver::nitori_hetero::list_pat![active, ids])| {
+                            path_probe_state::<T>(&link, active, ids)
+                        })
                 });
                 next.next(|::nitori_driver::nitori_hetero::list_pat![view, peer]| {
                     refresh_with_entry::<
@@ -515,7 +582,7 @@ macro_rules! probe_refresh_needs {
                         Q,
                         K,
                         <<<<I as Pos>::Inner as Pos>::Tail as Pos>::Head as Pos>::Head,
-                    >(view, *peer, is_active);
+                    >(view, *peer, path_probe);
                 });
             }
         }
@@ -537,6 +604,7 @@ probe_refresh_needs! { [
             Cap<HandshakePhase>,
             Ref<PacketNumbers>,
             Ref<HandshakeKeys<<T as StateMakerChoices>::Crypto, VersionOf<P>>>,
+            Ref<LocalHandshakeConnectionId>,
             At<
                 LinkClone<K>,
                 ::nitori_driver::nitori_hetero::List![Ref<AntiAmplification>, Ref<LinkFacts>],
@@ -547,7 +615,7 @@ probe_refresh_needs! { [
 fn refresh_with_entry<T, P, Q, K, I: Pos>(
     view: View<'_, ProbeRefreshNeeds<T, P, Q, K>, I>,
     peer: RecoveryPeerLimits,
-    is_active: bool,
+    path_probe: PathProbeState,
 ) where
     T: Choices<Clock: 'static, Link = K>,
     P: LogicalPathKeys + ProtocolList + 'static,
@@ -569,6 +637,7 @@ fn refresh_with_entry<T, P, Q, K, I: Pos>(
             confirmation,
             numbers,
             keys,
+            local_id,
             list_pat![credit, facts]
         ],
     ] = view;
@@ -589,18 +658,19 @@ fn refresh_with_entry<T, P, Q, K, I: Pos>(
                 confirmation,
                 numbers,
                 keys,
+                local_id,
                 credit,
                 facts
             ],
         ],
-        is_active,
+        path_probe,
         peer,
     );
 }
 
 fn refresh<T, P>(
     view: View<'_, RefreshNeeds<T, P>, EmptyPos>,
-    is_active: bool,
+    path_probe: PathProbeState,
     peer: RecoveryPeerLimits,
 ) where
     T: Choices<Clock: 'static>,
@@ -610,13 +680,13 @@ fn refresh<T, P>(
         LendCongestion<InstantOf<T>, OthersOf<'static, T, P>, Part = CongestionPartOf<T, P>>,
 {
     let now = view.2.0.now();
-    rearm_probe::<T, P>(view, is_active, now, peer);
+    rearm_probe::<T, P>(view, path_probe, now, peer);
 }
 
 /// Computes the next deadline from the fields after the expiry reactions.
 fn rearm_probe<T, P>(
     view: View<'_, RefreshNeeds<T, P>, EmptyPos>,
-    is_active: bool,
+    path_probe: PathProbeState,
     now: InstantOf<T>,
     peer: RecoveryPeerLimits,
 ) where
@@ -628,7 +698,7 @@ fn rearm_probe<T, P>(
 {
     let nitori_hetero::list_pat![timeout, timer, inputs] = view;
     let delay = peer.max_ack_delay.unwrap_or(DEFAULT_MAX_ACK_DELAY);
-    let expiry = deadline::<T, P>(timeout, inputs, is_active, now, delay);
+    let expiry = deadline::<T, P>(timeout, inputs, path_probe, now, delay);
     update_timer::<T>(timeout, timer, expiry, peer);
 }
 
@@ -656,7 +726,7 @@ fn update_timer<T: Choices<Clock: 'static>>(
 fn deadline<T, P>(
     timeout: &mut ProbeTimeout<InstantOf<T>>,
     view: View<'_, DeadlineReads<T, P>, EmptyPos>,
-    is_active: bool,
+    path_probe: PathProbeState,
     now: InstantOf<T>,
     peer_max_ack_delay: Duration,
 ) -> Option<PtoExpiry<InstantOf<T>>>
@@ -675,6 +745,7 @@ where
         confirmation,
         numbers,
         handshake_keys,
+        local_id,
         amplification,
         facts
     ] = view;
@@ -696,15 +767,31 @@ where
     let since = anti_deadlock.then(|| timeout.anti_deadlock_since().unwrap_or(now));
     timeout.set_anti_deadlock_since(since);
 
-    if !is_active || amplification.credit(facts.validation) == Some(0) {
+    if !path_probe.is_active {
         return None;
     }
-    let rtt = sakuya_recovery_v1::rtt::RttEstimator::estimate(&rtt.0);
     let anti_deadlock_space = if handshake_keys.send().is_some() {
         PacketNumberSpaceKind::Handshake
     } else {
         PacketNumberSpaceKind::Initial
     };
+    if amplification
+        .credit(facts.validation)
+        .is_some_and(|credit| {
+            !credit_fits_probe(
+                credit,
+                anti_deadlock,
+                anti_deadlock_space,
+                in_flight_spaces,
+                confirmation,
+                path_probe.dcid_len,
+                local_id.get().len(),
+            )
+        })
+    {
+        return None;
+    }
+    let rtt = sakuya_recovery_v1::rtt::RttEstimator::estimate(&rtt.0);
     let (at, expired_space) = timeout.earliest_with(
         &detection.0,
         &rtt,
