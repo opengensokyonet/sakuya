@@ -32,9 +32,35 @@ impl SendDestination for Nowhere {
     }
 }
 
-/// A strategy whose tickets panic as they are withdrawn, once it is told.
+/// A destination that tells whether the queues it is sent through are locked
+/// as it is asked.
+#[derive(Clone)]
+struct Looking {
+    queues: Weak<SharedOf<StrategyTicket, Strategy, Looking>>,
+    locked: Arc<AtomicBool>,
+}
+
+impl SendDestination for Looking {
+    type Current = Self;
+
+    fn current(&self) -> Self {
+        let queues = self.queues.upgrade().expect("they are sent through");
+        if matches!(queues.state.try_lock(), Err(TryLockError::WouldBlock)) {
+            self.locked.store(true, Ordering::SeqCst);
+        }
+        self.clone()
+    }
+
+    fn on_unfulfilled(&mut self, _: Unfulfilled) -> DestinationFallback {
+        DestinationFallback::Exhausted
+    }
+}
+
+/// A strategy that panics as an intent is published, or whose tickets do as
+/// they are withdrawn, once it is told.
 #[derive(Clone, Default)]
 struct Strategy {
+    publishing_panics: Arc<AtomicBool>,
     withdrawing_panics: Arc<AtomicBool>,
 }
 
@@ -44,10 +70,13 @@ impl HoldWakes for Strategy {
     fn hold_wakes(&self) {}
 }
 
-impl SendIntentHandle<DatagramIntent<Urgency>, Nowhere> for Strategy {
+impl<D> SendIntentHandle<DatagramIntent<Urgency>, D> for Strategy {
     type Outcome = StrategyTicket;
 
-    fn publish_to(&self, _: DatagramIntent<Urgency>, _: Nowhere) -> StrategyTicket {
+    fn publish_to(&self, _: DatagramIntent<Urgency>, _: D) -> StrategyTicket {
+        if self.publishing_panics.load(Ordering::SeqCst) {
+            panic!("the strategy panics while publishing");
+        }
         StrategyTicket(self.clone())
     }
 }
@@ -79,7 +108,7 @@ type Shared = SharedOf<StrategyTicket, Strategy, Nowhere>;
 type Ticket = DatagramTicket<StrategyTicket, Nowhere, Urgency>;
 
 /// Queues whose send queue holds one datagram.
-fn shared(strategy: Strategy) -> Arc<Shared> {
+fn shared<D>(strategy: Strategy) -> Arc<SharedOf<StrategyTicket, Strategy, D>> {
     let (peer_limit, peer_frame_limit) =
         peer_limits(MaxDatagramFrameSize::new(VarInt::from_u32(1200)));
     let config = LockedDatagramQueuesConfig {
@@ -288,6 +317,52 @@ fn a_datagram_dropped_for_a_new_one_wakes_its_ticket_outside_the_locks() {
         ))
     );
     assert_eq!(new.state(), DatagramState::Waiting);
+}
+
+/// The strategy panics for the new datagram, after the oldest was withdrawn for
+/// it: who waits on that one is woken all the same.
+#[test]
+fn a_datagram_dropped_for_one_the_strategy_panics_for_wakes_its_ticket() {
+    let strategy = Strategy::default();
+    let queues = shared(strategy.clone());
+    let (seen, mut ticket, _) = waiting_ticket(&queues);
+    strategy.publishing_panics.store(true, Ordering::SeqCst);
+    let sent = catch_unwind(AssertUnwindSafe(|| {
+        queues.send(Bytes::from_static(b"new"), Urgency::default(), Nowhere)
+    }));
+    assert!(sent.is_err());
+    seen.assert_woken_outside();
+    assert_eq!(
+        poll_now(ticket.settled()),
+        Poll::Ready(DatagramSettlement::Withdrawn(
+            DatagramWithdrawCause::DroppedOldest
+        ))
+    );
+
+    strategy.publishing_panics.store(false, Ordering::SeqCst);
+    let new = queues
+        .send(Bytes::from_static(b"new"), Urgency::default(), Nowhere)
+        .expect("the queue goes on");
+    let state = lock(&queues.state);
+    assert_eq!((state.waiting.len(), state.waiting_bytes), (1, 3));
+    drop(state);
+    assert_eq!(new.state(), DatagramState::Waiting);
+}
+
+/// A destination is asked where it sends now with the queues free.
+#[test]
+fn a_destination_is_asked_outside_the_locks() {
+    let queues = shared(Strategy::default());
+    let locked = Arc::new(AtomicBool::new(false));
+    let destination = Looking {
+        queues: Arc::downgrade(&queues),
+        locked: Arc::clone(&locked),
+    };
+    let ticket = queues
+        .send(Bytes::from_static(b"new"), Urgency::default(), destination)
+        .expect("taken");
+    assert!(!locked.load(Ordering::SeqCst));
+    ticket.release();
 }
 
 #[test]

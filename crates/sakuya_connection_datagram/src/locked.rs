@@ -171,6 +171,19 @@ impl<Lc, K, S: DatagramSide, H, E, D> Drop for LockedDatagramQueues<Lc, K, S, H,
 /// A datagram to send, as the send queue holds it.
 type SendCell<K, D> = DatagramCell<K, D, Urgency>;
 
+/// Datagrams that left the send queue (`WakesIfMoved`): dropping it wakes who
+/// waits for each that moved, also while a panic unwinds. Dropped once the
+/// queues' lock is let go.
+struct WakesIfMoved<K, D>(Vec<Arc<SendCell<K, D>>>);
+
+impl<K, D> Drop for WakesIfMoved<K, D> {
+    fn drop(&mut self) {
+        for cell in self.0.drain(..) {
+            cell.wake_if_moved();
+        }
+    }
+}
+
 /// What the queues and their handles share.
 struct QueuesShare<Lc, K, S: DatagramSide, H, E, D> {
     config: LockedDatagramQueuesConfig,
@@ -453,8 +466,10 @@ where
         taken: impl FnOnce(&mut QueuesState<Lc, K, D>, &Arc<SendCell<K, D>>),
     ) -> Result<Arc<SendCell<K, D>>, SendDatagramError<Lc>> {
         let _hold = self.intake.hold_wakes();
-        // dropped once the lock is let go
-        let mut let_go = Vec::new();
+        // the application's code, which may use the queues
+        let current = destination.current();
+        // Dropped once the lock is let go, also when the strategy panics.
+        let mut let_go = WakesIfMoved(Vec::new());
         let mut guard = lock(&self.state);
         let state = &mut *guard;
         let Some(limit) = state.peer_limit else {
@@ -472,10 +487,10 @@ where
             // larger than the whole queue: no room can be made for it
             return Err(SendDatagramError::QueueFull);
         }
-        Self::resolve_waiting(state, &mut let_go);
+        Self::resolve_waiting(state, &mut let_go.0);
         // The oldest that make room stay in the queue until the new one is
-        // published, so that who waits on them is still found if the strategy
-        // panics.
+        // published. If the strategy panics, who waits on them is woken by
+        // `let_go`, and the next datagram sent takes them out.
         let mut dropped = 0;
         let mut waiting_bytes = state.waiting_bytes;
         let mut waiting = state.waiting.values();
@@ -494,14 +509,14 @@ where
             self.dropped(oldest.len(), DatagramDropped::SendQueueFull);
             // withdrawn by its holder meanwhile, it leaves the queue all
             // the same
+            let_go.0.push(Arc::clone(oldest));
             oldest.withdraw(DatagramWithdrawCause::DroppedOldest);
         }
         let key = state.next_key;
         state.next_key = key.next();
-        let ticket = self.intake.publish_to(
-            DatagramIntent::new(key, len, parameters),
-            destination.current(),
-        );
+        let ticket = self
+            .intake
+            .publish_to(DatagramIntent::new(key, len, parameters), current);
         let cell = DatagramCell::new(
             key,
             payload,
@@ -510,7 +525,10 @@ where
             destination,
             Arc::clone(&self.panicked),
         );
-        let_go.extend((0..dropped).filter_map(|_| Some(state.waiting.pop_first()?.1)));
+        for _ in 0..dropped {
+            // `let_go` holds it too
+            state.waiting.pop_first();
+        }
         state.waiting_bytes = waiting_bytes + len;
         state.waiting.insert(key, Arc::clone(&cell));
         taken(state, &cell);
@@ -522,9 +540,7 @@ where
             });
         }
         drop(guard);
-        for cell in let_go {
-            cell.wake_if_moved();
-        }
+        drop(let_go);
         Ok(cell)
     }
 
