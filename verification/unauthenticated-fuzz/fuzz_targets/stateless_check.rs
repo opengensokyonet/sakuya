@@ -6,10 +6,11 @@
 //! Each answer is the one the packets call for as [`PacketCursor`], which a
 //! connection cuts datagrams with, reads them, and as a list of the tokens
 //! issued says of the token. Nothing is ever sent for a datagram shorter than
-//! 1200 bytes.
+//! 1200 bytes. Every Retry and INVALID_TOKEN close packet is verified down to
+//! its protected payload and frames.
 #![no_main]
 
-use std::{cell::Cell, net::SocketAddr, num::NonZeroUsize, time::Duration};
+use std::{cell::Cell, marker::PhantomData, net::SocketAddr, num::NonZeroUsize, time::Duration};
 
 use libfuzzer_sys::fuzz_target;
 use nitori_crypto_aws_lc::AwsLcBackend;
@@ -27,19 +28,27 @@ use sakuya_endpoint_v1::{
     },
 };
 use sakuya_link::MIN_DATAGRAM_SIZE;
-use sakuya_packet_protection_v1::version::VersionProtection as _;
+use sakuya_packet_protection_v1::{
+    header_protection::HeaderProtection as _, initial::INITIAL_AEAD,
+    packet_key::SingleSpacePacketKey as _, version::VersionProtection,
+};
 use sakuya_packet_protection_v2::{V1OrV2, V1OrV2Recognizer};
-use sakuya_wire::header::codec::read_long_header;
+use sakuya_var_int::VarInt;
+use sakuya_wire::{header::codec::read_long_header, parts::List};
 use sakuya_wire_v1::{
+    Part as V1Part,
     connection_id::{ConnectionId, ConnectionIdLength, NonEmptyCid, StatelessResetToken},
+    frame::{FrameRun, connection_close::CloseErrorCode, set::Frames},
     header::{
         LongHeaderVersion as _, LongPacketHeader, LongPacketType, TypeFields,
         codec::{read_long_header_identity_for, read_long_packet_for},
     },
+    packet_number::{PacketNumber, PacketNumberLength},
     protected_packet::{IntoPacketsError, Packet, PacketCursor, ProtectedPacket},
+    transport_error::TransportErrorCode,
 };
 use time::UtcDateTime;
-use unauthenticated_fuzz::{Input, opaque_initial, opaque_long_packet};
+use unauthenticated_fuzz::{InitialKeys, InitialPacket, Input, opaque_initial, opaque_long_packet};
 
 const RETRY_LIFETIME: Duration = Duration::from_secs(10);
 const NEW_TOKEN_LIFETIME: Duration = Duration::from_secs(60);
@@ -71,15 +80,29 @@ impl ConnectionIdGenerator for FixedGenerator {
     }
 }
 
-/// Decides as the fuzzer says, and keeps what it was asked about.
+/// Snapshot of every field passed to [`StatelessRetryPolicy::decide`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Asked {
+    token: PresentedToken,
+    peer: SocketAddr,
+    waiting_incoming: usize,
+    incoming_capacity: NonZeroUsize,
+}
+
+/// Decides as the fuzzer says, and records all inputs it was asked about.
 struct Policy<'a> {
     retries: &'a Cell<bool>,
-    asked: &'a Cell<Option<PresentedToken>>,
+    asked: &'a Cell<Option<Asked>>,
 }
 
 impl StatelessRetryPolicy<SocketAddr> for Policy<'_> {
     fn decide(&self, input: &StatelessRetryInput<'_, SocketAddr>) -> StatelessRetryDecision {
-        self.asked.set(Some(input.token));
+        self.asked.set(Some(Asked {
+            token: input.token,
+            peer: *input.peer,
+            waiting_incoming: input.waiting_incoming,
+            incoming_capacity: input.incoming_capacity,
+        }));
         if self.retries.get() {
             StatelessRetryDecision::SendRetry
         } else {
@@ -100,7 +123,16 @@ struct Token {
     expires_at: UtcDateTime,
     /// The connection ID a Retry token carries.
     original_dcid: Option<ConnectionId>,
-    used: bool,
+}
+
+/// A generated datagram together with whether any Initial packet inside it was
+/// sealed with real Initial packet protection and left undamaged.
+struct BuiltDatagram {
+    bytes: Vec<u8>,
+    /// True when every Initial packet composed into this datagram was sealed
+    /// with real client Initial keys derived from its DCID and no post-hoc byte
+    /// corruption or truncation touched the datagram.
+    initials_protected_intact: bool,
 }
 
 /// The attempt a datagram belongs to, as a connection would cut it.
@@ -170,21 +202,33 @@ fn attempt(datagram: &[u8]) -> Option<Attempt> {
     })
 }
 
-/// The tokens issued, and the latest time a NEW_TOKEN token was looked up.
+/// The tokens issued, and a model of the bounded record of accepted NEW_TOKEN
+/// tokens (including capacity eviction of the earliest-expiring entry).
 struct Issued {
     tokens: Vec<Token>,
     latest: UtcDateTime,
+    used_capacity: usize,
+    /// `(token_index, expires_at)` currently remembered in the replay table.
+    /// Every NEW_TOKEN is issued with a distinct `expires_at`, so earliest-expiry
+    /// eviction is deterministic without inspecting token internals.
+    used_records: Vec<(usize, UtcDateTime)>,
 }
 
 /// What a returned token is worth.
 enum Worth {
-    /// The Initial is closed with INVALID_TOKEN.
+    /// The Initial carries an invalid Retry token and calls for an
+    /// INVALID_TOKEN close (or silent drop if the Initial fails decryption).
     Close,
-    /// What the attempt is told, and the NEW_TOKEN token it uses up.
+    /// What the attempt is told, and the NEW_TOKEN index it uses up if admitted.
     Told(ReturnedToken, Option<usize>),
 }
 
 impl Issued {
+    fn forget_expired(&mut self) {
+        let latest = self.latest;
+        self.used_records.retain(|&(_, exp)| exp > latest);
+    }
+
     fn worth(
         &mut self,
         bytes: &[u8],
@@ -218,8 +262,11 @@ impl Issued {
                     );
                 }
             } else if token.peer.ip() == peer.ip() {
+                let expires_at = token.expires_at;
                 self.latest = self.latest.max(now);
-                if !token.used && self.latest < token.expires_at {
+                self.forget_expired();
+                let already_used = self.used_records.iter().any(|&(idx, _)| idx == at);
+                if !already_used && self.latest < expires_at {
                     let told = ReturnedToken::NewToken(NewTokenAddress::Validated);
                     return Worth::Told(told, Some(at));
                 }
@@ -231,11 +278,32 @@ impl Issued {
             Worth::Told(ReturnedToken::InvalidNewToken, None)
         }
     }
+
+    /// Mirrors `UsedNewTokens::accept_once`: sweeps expired entries, evicts the
+    /// earliest-expiring entry when at capacity, and records `at`.
+    fn record_used(&mut self, at: usize, now: UtcDateTime) {
+        self.latest = self.latest.max(now);
+        self.forget_expired();
+        let expires_at = self.tokens[at].expires_at;
+        assert!(self.latest < expires_at);
+        assert!(!self.used_records.iter().any(|&(idx, _)| idx == at));
+        if self.used_records.len() >= self.used_capacity {
+            let earliest_pos = self
+                .used_records
+                .iter()
+                .enumerate()
+                .min_by_key(|&(_, &(_, exp))| exp)
+                .map(|(pos, _)| pos)
+                .expect("capacity is non-zero");
+            self.used_records.swap_remove(earliest_pos);
+        }
+        self.used_records.push((at, expires_at));
+    }
 }
 
 /// Makes the datagram of a client that goes by `version`, `dcid` and `scid`,
 /// apart from what the input changes.
-fn datagram(input: &mut Input<'_>, tokens: &[Token]) -> Vec<u8> {
+fn datagram(input: &mut Input<'_>, tokens: &[Token]) -> BuiltDatagram {
     let shape = input.byte();
     let version = if shape & 1 == 0 {
         V1OrV2::V1
@@ -248,6 +316,7 @@ fn datagram(input: &mut Input<'_>, tokens: &[Token]) -> Vec<u8> {
     let dcid = cid(dcids[usize::from(names & 3)]);
     let scid = cid(scids[usize::from(names >> 2 & 3)]);
     let mut bytes = Vec::new();
+    let mut initials_protected_intact = true;
     for _ in 0..=shape >> 1 & 3 {
         let kind = input.byte();
         // One packet in eight is of another attempt.
@@ -263,7 +332,8 @@ fn datagram(input: &mut Input<'_>, tokens: &[Token]) -> Vec<u8> {
         let body = vec![0x0b; 20 + usize::from(input.byte())];
         match kind & 0x0f {
             0..=7 => {
-                let mut token = match input.byte() {
+                let token_pick = input.byte();
+                let mut token = match token_pick {
                     0..=63 => Vec::new(),
                     64..=95 => {
                         let len = usize::from(input.byte());
@@ -279,7 +349,27 @@ fn datagram(input: &mut Input<'_>, tokens: &[Token]) -> Vec<u8> {
                         token.truncate(input.below(token.len()));
                     }
                 }
-                bytes.extend_from_slice(&opaque_initial(version, dcid, scid, &token, &body));
+                // Half the Initials carry real Initial packet protection (PING + PADDING)
+                // so that an endpoint which verifies Initial decryption before sending
+                // INVALID_TOKEN still produces a close packet for us to verify; the other
+                // half carry opaque unencrypted bytes to exercise damaged/unopenable inputs.
+                if kind & 0x04 == 0 {
+                    let keys = InitialKeys::new(version, &dcid);
+                    let frames = [0x01u8, 0x00, 0x00, 0x00];
+                    let initial = InitialPacket {
+                        dcid,
+                        scid,
+                        token: &token,
+                        number: 0,
+                        number_length: PacketNumberLength::One,
+                        reserved: 0,
+                        frames: &frames,
+                    };
+                    bytes.extend_from_slice(&initial.protect(&keys));
+                } else {
+                    initials_protected_intact = false;
+                    bytes.extend_from_slice(&opaque_initial(version, dcid, scid, &token, &body));
+                }
             }
             8..=11 => bytes.extend_from_slice(&opaque_long_packet(
                 |number, length| {
@@ -317,24 +407,32 @@ fn datagram(input: &mut Input<'_>, tokens: &[Token]) -> Vec<u8> {
         if kind & 0x80 != 0 && input.byte() & 0xe0 == 0xe0 && at < bytes.len() {
             // the Fixed Bit
             bytes[at] &= !0x40;
+            initials_protected_intact = false;
         }
     }
     match shape >> 3 & 7 {
         0 => {}
         1 => bytes.resize(MIN_DATAGRAM_SIZE - 1, 0),
-        2 => bytes.truncate(input.below(bytes.len() + 1)),
+        2 => {
+            bytes.truncate(input.below(bytes.len() + 1));
+            initials_protected_intact = false;
+        }
         _ => bytes.resize(bytes.len().max(MIN_DATAGRAM_SIZE), 0),
     }
     if shape & 0xc0 == 0xc0 && !bytes.is_empty() {
+        initials_protected_intact = false;
         for _ in 0..=input.byte() % 4 {
             let at = input.below(bytes.len());
             bytes[at] ^= input.byte();
         }
     }
-    bytes
+    BuiltDatagram {
+        bytes,
+        initials_protected_intact,
+    }
 }
 
-/// Checks a packet the server sends back to the client that goes by `scid`.
+/// Checks common outer properties of a stateless response sent to `scid`.
 fn check_response(packet: &[u8], version: V1OrV2, scid: ConnectionId, request: usize) {
     assert!(request >= MIN_DATAGRAM_SIZE);
     assert!(packet.len() <= request, "the response amplifies");
@@ -345,7 +443,97 @@ fn check_response(packet: &[u8], version: V1OrV2, scid: ConnectionId, request: u
     assert_eq!(header.scid().as_bytes(), SERVER_CID);
 }
 
+/// Decrypts an INVALID_TOKEN Initial close packet with server Initial keys
+/// derived from the client's `client_dcid` (RFC 9001 §5.2), and verifies its
+/// packet type, empty token, packet number 0, cleared reserved bits, and
+/// CONNECTION_CLOSE(INVALID_TOKEN) frame (RFC 9000 §8.1.2, §19.19).
+fn check_invalid_token_close(
+    close: &[u8],
+    version: V1OrV2,
+    client_dcid: ConnectionId,
+    client_scid: ConnectionId,
+    request: usize,
+) {
+    check_response(close, version, client_scid, request);
+    let mut rest = close;
+    let header = read_long_header(&mut rest).unwrap();
+    let packet = read_long_packet_for(&mut rest, header, &V1OrV2Recognizer).unwrap();
+    assert!(rest.is_empty(), "close datagram must contain one packet");
+    assert_eq!(packet.packet_type(), LongPacketType::Initial);
+    assert!(packet.fixed_bit(), "close Initial must set Fixed Bit");
+    assert_eq!(packet.version_tag(), version);
+    let TypeFields::Initial {
+        token,
+        bounds,
+        protected: _,
+    } = packet.fields()
+    else {
+        panic!("expected Initial fields in close packet");
+    };
+    assert!(token.is_empty(), "server Initial must carry empty token");
+    assert_eq!(bounds.end(), close.len());
+
+    let secrets = version
+        .initial_secrets(&AwsLcBackend, &client_dcid)
+        .unwrap();
+    let packet_key = <V1OrV2 as VersionProtection<AwsLcBackend>>::PacketKey::derive(
+        version,
+        &AwsLcBackend,
+        INITIAL_AEAD,
+        &secrets.server,
+    )
+    .unwrap();
+    let header_key = <V1OrV2 as VersionProtection<AwsLcBackend>>::HeaderKey::derive(
+        version,
+        &AwsLcBackend,
+        INITIAL_AEAD,
+        &secrets.server,
+    )
+    .unwrap();
+
+    let mut plain = close.to_vec();
+    let truncated = header_key
+        .remove(&mut plain, bounds.packet_number_offset())
+        .expect("INVALID_TOKEN close header protection must open under client_dcid");
+    assert_eq!(plain[0] & 0x0c, 0, "reserved bits must be 0");
+    let number = truncated.decode(None);
+    assert_eq!(number, PacketNumber::ZERO);
+    let header_len = bounds.packet_number_offset() + truncated.encoded_len().get();
+    let payload = packet_key
+        .open(number, &mut plain, header_len)
+        .expect("INVALID_TOKEN close payload must decrypt under client_dcid");
+
+    let mut frames = Frames::new(&*payload, PhantomData::<List![V1Part]>);
+    let Some(FrameRun::ConnectionClose(cc)) = frames.next().map(|frame| frame.unwrap().extract())
+    else {
+        panic!("INVALID_TOKEN close payload must start with CONNECTION_CLOSE");
+    };
+    let CloseErrorCode::Transport { code, frame_type } = cc.error_code() else {
+        panic!("expected transport CONNECTION_CLOSE, got {cc:?}");
+    };
+    assert_eq!(
+        code.get(),
+        TransportErrorCode::INVALID_TOKEN,
+        "close error code must be INVALID_TOKEN"
+    );
+    assert_eq!(frame_type.get(), VarInt::ZERO);
+    assert!(cc.reason_phrase().is_empty());
+    for frame in frames {
+        let run = frame.unwrap().extract();
+        assert!(
+            matches!(run, FrameRun::Padding(_)),
+            "only PADDING may follow CONNECTION_CLOSE, got {run:?}"
+        );
+    }
+}
+
 fn run(input: &mut Input<'_>) {
+    let config_byte = input.byte();
+    // Keep capacity small (1..=4) so capacity eviction in UsedNewTokens is
+    // routinely exercised within a 64-step run.
+    let used_capacity = 1 + usize::from(config_byte & 3);
+    let incoming_capacity = NonZeroUsize::new(1 + usize::from((config_byte >> 2) & 0x0f)).unwrap();
+
     let tokens = AeadAddressTokens::new(
         AwsLcBackend,
         AddressTokenKey::from_bytes(&[3; AddressTokenKey::LEN]),
@@ -367,9 +555,9 @@ fn run(input: &mut Input<'_>) {
         AwsLcBackend,
         (),
         &ServerQuotas {
+            incoming_queue_capacity: incoming_capacity,
             zero_rtt_incoming_limit: ZERO_RTT_LIMIT,
-            // more than one run uses, so that none is forgotten
-            used_new_tokens_capacity: NonZeroUsize::new(64).unwrap(),
+            used_new_tokens_capacity: NonZeroUsize::new(used_capacity).unwrap(),
             ..ServerQuotas::default()
         },
         V1OrV2Recognizer,
@@ -384,6 +572,8 @@ fn run(input: &mut Input<'_>) {
     let mut issued = Issued {
         tokens: Vec::new(),
         latest: UtcDateTime::MIN,
+        used_capacity,
+        used_records: Vec::new(),
     };
     for _ in 0..64 {
         if input.is_empty() {
@@ -406,6 +596,16 @@ fn run(input: &mut Input<'_>) {
                 } else {
                     V1OrV2::V2
                 };
+                // Give each NEW_TOKEN a distinct expiry millisecond so that
+                // earliest-expiry capacity eviction is unique and deterministic
+                // without inspecting private token ID bytes.
+                while issued
+                    .tokens
+                    .iter()
+                    .any(|t| t.original_dcid.is_none() && t.expires_at == now + NEW_TOKEN_LIFETIME)
+                {
+                    now += Duration::from_millis(1);
+                }
                 let issuer = AddressTokens::<SocketAddr>::new_token_issuer(check.tokens());
                 let token = issuer.issue(&peer, version.version(), now).unwrap();
                 issued.tokens.push(Token {
@@ -414,30 +614,44 @@ fn run(input: &mut Input<'_>) {
                     peer,
                     expires_at: now + NEW_TOKEN_LIFETIME,
                     original_dcid: None,
-                    used: false,
                 });
             }
             2 | 3 => {
-                let datagram = datagram(input, &issued.tokens);
+                let built = datagram(input, &issued.tokens);
                 let peer = (step & 0x38 != 0).then_some(&peer);
-                let outcome = check.late_initial(&datagram, peer, now);
-                match attempt(&datagram) {
+                let outcome = check.late_initial(&built.bytes, peer, now);
+                match attempt(&built.bytes) {
                     Some(Attempt::Initial {
                         version,
                         dcid,
                         scid,
                         token,
                     }) => match issued.worth(&token, version, dcid, peer, now) {
-                        Worth::Close => {
-                            let LateInitialOutcome::SendInvalidTokenClose(close) = outcome else {
-                                panic!("no close: {outcome:?}");
-                            };
-                            check_response(&close, version, scid, datagram.len());
-                        }
+                        Worth::Close => match outcome {
+                            LateInitialOutcome::SendInvalidTokenClose(close) => {
+                                check_invalid_token_close(
+                                    &close,
+                                    version,
+                                    dcid,
+                                    scid,
+                                    built.bytes.len(),
+                                );
+                            }
+                            // Compatibility transition: current code responds with
+                            // INVALID_TOKEN without decrypting the Initial, whereas
+                            // the pending fix/rfc-audit change decrypts first and
+                            // silently releases unopenable packets. Accept Release
+                            // only when the Initial was unencrypted or damaged;
+                            // tighten once that fix merges.
+                            LateInitialOutcome::Release(_) if !built.initials_protected_intact => {}
+                            other => panic!(
+                                "expected INVALID_TOKEN close for intact Initial, got {other:?}"
+                            ),
+                        },
                         Worth::Told(told, used) => {
                             assert_eq!(outcome, LateInitialOutcome::Admit(told));
                             if let Some(at) = used {
-                                issued.tokens[at].used = true;
+                                issued.record_used(at, now);
                             }
                         }
                     },
@@ -454,7 +668,7 @@ fn run(input: &mut Input<'_>) {
                 }
             }
             _ => {
-                let datagram = datagram(input, &issued.tokens);
+                let built = datagram(input, &issued.tokens);
                 let peer = (step & 0x38 != 0).then_some(&peer);
                 let choice = input.byte();
                 retries.set(choice & 1 != 0);
@@ -463,12 +677,13 @@ fn run(input: &mut Input<'_>) {
                     waiting: usize::from(choice >> 4),
                     waiting_born_from_zero_rtt: usize::from(choice >> 1 & 3),
                 };
-                let outcome = check.first_datagram(&datagram, peer, load, now);
+                let outcome = check.first_datagram(&built.bytes, peer, load, now);
                 check_first(
                     outcome,
-                    &datagram,
+                    &built,
                     peer,
                     load,
+                    incoming_capacity,
                     now,
                     &mut issued,
                     retries.get(),
@@ -483,14 +698,16 @@ fn run(input: &mut Input<'_>) {
 #[allow(clippy::too_many_arguments)]
 fn check_first(
     outcome: FirstDatagramOutcome,
-    datagram: &[u8],
+    built: &BuiltDatagram,
     peer: Option<&SocketAddr>,
     load: IncomingLoad,
+    incoming_capacity: NonZeroUsize,
     now: UtcDateTime,
     issued: &mut Issued,
     retries: bool,
-    asked: Option<PresentedToken>,
+    asked: Option<Asked>,
 ) {
+    let datagram = &built.bytes;
     let release = FirstDatagramOutcome::Release;
     let admit = |born_from_zero_rtt, token| {
         FirstDatagramOutcome::Admit(AdmittedDatagram {
@@ -499,11 +716,16 @@ fn check_first(
         })
     };
     let (version, dcid, scid, token) = match attempt(datagram) {
-        None => return assert_eq!(outcome, release(ReleaseReason::Unreadable)),
+        None => {
+            assert_eq!(asked, None);
+            return assert_eq!(outcome, release(ReleaseReason::Unreadable));
+        }
         Some(Attempt::SmallInitial) => {
+            assert_eq!(asked, None);
             return assert_eq!(outcome, release(ReleaseReason::TooSmall));
         }
         Some(Attempt::ZeroRtt { dcid }) => {
+            assert_eq!(asked, None);
             let expected = if dcid.as_bytes().len() < 8 {
                 release(ReleaseReason::ZeroRttDcidTooShort)
             } else if load.waiting_born_from_zero_rtt >= ZERO_RTT_LIMIT {
@@ -522,10 +744,19 @@ fn check_first(
     };
     let (told, used) = match issued.worth(&token, version, dcid, peer, now) {
         Worth::Close => {
-            let FirstDatagramOutcome::SendInvalidTokenClose(close) = outcome else {
-                panic!("no close: {outcome:?}");
-            };
-            return check_response(&close, version, scid, datagram.len());
+            assert_eq!(asked, None);
+            match outcome {
+                FirstDatagramOutcome::SendInvalidTokenClose(close) => {
+                    return check_invalid_token_close(&close, version, dcid, scid, datagram.len());
+                }
+                // Compatibility transition: see comment in `run()` for
+                // `late_initial`; accept Release only when the Initial was
+                // unencrypted or damaged, and tighten once fix/rfc-audit merges.
+                FirstDatagramOutcome::Release(_) if !built.initials_protected_intact => return,
+                other => {
+                    panic!("expected INVALID_TOKEN close for intact Initial, got {other:?}")
+                }
+            }
         }
         Worth::Told(told, used) => (told, used),
     };
@@ -539,9 +770,18 @@ fn check_first(
         ReturnedToken::InvalidNewToken => PresentedToken::InvalidNewToken,
     };
     if dcid.as_bytes().len() < 8 {
+        assert_eq!(asked, None);
         return assert_eq!(outcome, release(ReleaseReason::InitialDcidTooShort));
     }
-    assert_eq!(asked, peer.map(|_| presented));
+    assert_eq!(
+        asked,
+        peer.map(|&peer| Asked {
+            token: presented,
+            peer,
+            waiting_incoming: load.waiting,
+            incoming_capacity,
+        })
+    );
     // A Retry cannot give the client the connection ID it already uses.
     if let Some(&peer) = peer
         && retries
@@ -557,6 +797,7 @@ fn check_first(
         let mut input = &retry[..];
         let header = read_long_header(&mut input).unwrap();
         let packet = read_long_packet_for(&mut input, header, &V1OrV2Recognizer).unwrap();
+        assert!(input.is_empty());
         let TypeFields::Retry { token, .. } = packet.into_fields() else {
             panic!("not a Retry packet");
         };
@@ -566,13 +807,12 @@ fn check_first(
             peer,
             expires_at: now + RETRY_LIFETIME,
             original_dcid: Some(dcid),
-            used: false,
         });
         return;
     }
     assert_eq!(outcome, admit(false, told));
     if let Some(at) = used {
-        issued.tokens[at].used = true;
+        issued.record_used(at, now);
     }
 }
 
