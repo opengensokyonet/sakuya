@@ -15,7 +15,7 @@ cargo-fuzz = true
 [dependencies]
 bytes = "1.12.1"
 libfuzzer-sys = "0.4.13"
-kasen_handshake = { git = "https://github.com/opengensokyonet/kasen", rev = "9feb931c46339f617aa415c7094265b23911580e" }
+kasen_handshake = { git = "https://github.com/opengensokyonet/kasen", rev = "7c953f4f1d22fc6723b7dc9b87aa663576931638" }
 rustls = { version = "0.23.46", default-features = false, features = ["ring", "std"] }
 sakuya_packet_protection_v1 = { path = "../../../crates/sakuya_packet_protection_v1" }
 sakuya_wire = { path = "../../../crates/sakuya_wire" }
