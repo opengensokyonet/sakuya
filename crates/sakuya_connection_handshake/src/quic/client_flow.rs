@@ -145,12 +145,12 @@ where
         limits: &MessageLimits,
     ) -> Result<ClientData, Failure<C>> {
         let handshake = raised(
-            transport,
+            transport.window_state(CryptoLevel::Handshake),
             CryptoLevel::Handshake,
             settings.as_ref().map(|w| w.handshake.capacity()),
         )?;
         let tickets = raised(
-            transport,
+            transport.window_state(CryptoLevel::OneRtt),
             CryptoLevel::OneRtt,
             settings.as_ref().map(|w| w.tickets.capacity()),
         )?;

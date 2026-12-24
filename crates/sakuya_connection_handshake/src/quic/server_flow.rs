@@ -168,7 +168,7 @@ where
         limits: &MessageLimits,
     ) -> Result<ServerData, Failure<C>> {
         let handshake = raised(
-            transport,
+            transport.window_state(CryptoLevel::Handshake),
             CryptoLevel::Handshake,
             settings.as_ref().map(|w| w.handshake.capacity()),
         )?;

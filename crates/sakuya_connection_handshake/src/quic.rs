@@ -121,8 +121,7 @@ pub enum HandshakeRunError<E> {
     },
     /// A receive window cannot hold the messages the engine reads within its
     /// limits. Nothing was read or written. `set_windows` can still
-    /// [raise it](self#receive-windows), unless the host already read past
-    /// its level.
+    /// [raise it](self#receive-windows).
     #[snafu(display("a CRYPTO receive window is too small for the handshake"))]
     Capacity {
         /// The level with its window and what it needs.
@@ -145,17 +144,21 @@ pub enum HandshakeRunError<E> {
     Reported,
 }
 
-/// The window the level `level` will have: the larger of the one it is open
-/// with and `grant`.
+/// The window the level `level`, now in `state`, will have: the larger of the
+/// one it is open with and `grant`. No grant helps a level the reader left or
+/// the role never reads.
 fn raised<E>(
-    transport: &mut impl Transport,
+    state: CryptoWindowState,
     level: CryptoLevel,
     grant: Option<usize>,
 ) -> Result<usize, HandshakeRunError<E>> {
-    match (transport.window_state(level), grant) {
-        (CryptoWindowState::Open { capacity }, grant) => Ok(capacity.max(grant.unwrap_or(0))),
-        (_, Some(grant)) => Ok(grant),
-        (state, None) => Err(HandshakeRunError::MissingWindow { level, state }),
+    match state {
+        CryptoWindowState::Open { capacity } => Ok(capacity.max(grant.unwrap_or(0))),
+        CryptoWindowState::Pending => {
+            grant.ok_or(HandshakeRunError::MissingWindow { level, state })
+        }
+        CryptoWindowState::Left => Err(window_error(CryptoWindowError::Left { level })),
+        CryptoWindowState::Refused => Err(window_error(CryptoWindowError::Refused)),
     }
 }
 
@@ -173,7 +176,11 @@ fn initial<E>(
     minimum: usize,
 ) -> Result<(), HandshakeRunError<E>> {
     let granted = grant.map(InitialWindow::capacity);
-    let window = raised(transport, CryptoLevel::Initial, granted)?;
+    let window = raised(
+        transport.window_state(CryptoLevel::Initial),
+        CryptoLevel::Initial,
+        granted,
+    )?;
     InitialWindow::check(window, minimum).context(run_error::CapacitySnafu)?;
     if let Some(window) = grant {
         transport
@@ -457,3 +464,60 @@ mod server_flow;
 
 pub use client_flow::ClientHandshake;
 pub use server_flow::ServerHandshake;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    type Raised = Result<usize, HandshakeRunError<()>>;
+
+    /// Whatever is granted, a level that cannot be opened any more is told as
+    /// such, not as one that a larger window would do for.
+    #[test]
+    fn no_window_is_asked_for_a_level_that_is_not_read_any_more() {
+        let level = CryptoLevel::Handshake;
+        for grant in [None, Some(1), Some(1 << 20)] {
+            let left: Raised = raised(CryptoWindowState::Left, level, grant);
+            assert!(matches!(
+                left,
+                Err(HandshakeRunError::Operation {
+                    source: HandshakeOperationError::Window {
+                        source: CryptoWindowError::Left {
+                            level: CryptoLevel::Handshake
+                        }
+                    }
+                })
+            ));
+            let refused: Raised = raised(CryptoWindowState::Refused, CryptoLevel::OneRtt, grant);
+            assert!(matches!(
+                refused,
+                Err(HandshakeRunError::Operation {
+                    source: HandshakeOperationError::Window {
+                        source: CryptoWindowError::Refused
+                    }
+                })
+            ));
+        }
+    }
+
+    #[test]
+    fn a_window_is_only_raised_and_a_missing_one_asked_for() {
+        let level = CryptoLevel::Handshake;
+        let open = CryptoWindowState::Open { capacity: 10 };
+        for (grant, window) in [(None, 10), (Some(5), 10), (Some(20), 20)] {
+            let raised: Raised = raised(open, level, grant);
+            assert!(matches!(raised, Ok(capacity) if capacity == window));
+        }
+        let pending = CryptoWindowState::Pending;
+        let granted: Raised = raised(pending, level, Some(5));
+        assert!(matches!(granted, Ok(5)));
+        let missing: Raised = raised(pending, level, None);
+        assert!(matches!(
+            missing,
+            Err(HandshakeRunError::MissingWindow {
+                level: CryptoLevel::Handshake,
+                state: CryptoWindowState::Pending
+            })
+        ));
+    }
+}
