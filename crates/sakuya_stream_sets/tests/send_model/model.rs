@@ -1,6 +1,8 @@
 use super::dialect;
-use bytes::{Buf, Bytes};
+use bytes::{Buf, BufMut, Bytes};
+use core::num::NonZeroUsize;
 use proptest::prelude::*;
+use sakuya_stream_sets::send::lending::LendOutcome;
 use sakuya_stream_sets::send::termination::ResetOnAbandonTermination;
 use sakuya_stream_sets::send::{EnterTerminalStateError, SenderExposeUsageError, StreamSender};
 use sakuya_stream_v1::connection::{CloseReason, LayerEnd, LayerEndedError};
@@ -140,6 +142,8 @@ enum Op {
     Write {
         stream: usize,
         len: u64,
+        /// Into storage the sender lends.
+        lent: bool,
     },
     Flush {
         stream: usize,
@@ -194,7 +198,8 @@ enum Op {
 fn op() -> impl Strategy<Value = Op> {
     let stream = 0..STREAMS;
     prop_oneof![
-        8 => (stream.clone(), 0u64..120).prop_map(|(stream, len)| Op::Write { stream, len }),
+        8 => (stream.clone(), 0u64..120, any::<bool>())
+            .prop_map(|(stream, len, lent)| Op::Write { stream, len, lent }),
         1 => stream.clone().prop_map(|stream| Op::Flush { stream }),
         2 => (stream.clone(), 0u64..600)
             .prop_map(|(stream, limit)| Op::MaxStreamData { stream, limit }),
@@ -520,6 +525,7 @@ impl<P: PolicyModel> Model<P> {
 
 /// A sender as the driver sees it.
 trait Sender {
+    fn write_lent(&mut self, source: &mut Bytes) -> Result<WriteOutcome, WriteFailure>;
     fn write_len(&mut self, source: &mut Bytes) -> Result<WriteOutcome, WriteFailure>;
     fn sender_flush(&self) -> Result<(), FlushError<TestCloseCause>>;
     fn on_max(&mut self, limit: VarInt);
@@ -571,24 +577,50 @@ struct Snapshot {
     exposed_final: Option<VarInt>,
 }
 
+/// The failure `error` tells, with the reason of a write limit as `reason`
+/// tells it.
+fn write_failure<R>(
+    error: WriteError<R, TestCloseCause>,
+    reason_of: impl FnOnce(&R) -> u64,
+) -> WriteFailure {
+    match error {
+        WriteError::LayerEnded { .. } => WriteFailure::ConnectionClosed,
+        WriteError::Reset { source } => WriteFailure::Reset(source),
+        WriteError::Closed => WriteFailure::Closed,
+        WriteError::WriteLimitReached {
+            write_limit_end,
+            reason,
+        } => WriteFailure::Limit {
+            end: write_limit_end,
+            reason: reason_of(&reason),
+        },
+        WriteError::StreamSizeExhausted => WriteFailure::Exhausted,
+    }
+}
+
 macro_rules! impl_sender {
     ($composition:ty, $reason:expr) => {
         impl Sender for SenderOf<$composition> {
             fn write_len(&mut self, source: &mut Bytes) -> Result<WriteOutcome, WriteFailure> {
-                #[allow(clippy::redundant_closure_call)]
-                self.write(source, &options()).map_err(|error| match error {
-                    WriteError::LayerEnded { .. } => WriteFailure::ConnectionClosed,
-                    WriteError::Reset { source } => WriteFailure::Reset(source),
-                    WriteError::Closed => WriteFailure::Closed,
-                    WriteError::WriteLimitReached {
-                        write_limit_end,
-                        reason,
-                    } => WriteFailure::Limit {
-                        end: write_limit_end,
-                        reason: ($reason)(&*reason),
-                    },
-                    WriteError::StreamSizeExhausted => WriteFailure::Exhausted,
-                })
+                self.write(source, &options())
+                    .map_err(|error| write_failure(error, $reason))
+            }
+
+            fn write_lent(&mut self, source: &mut Bytes) -> Result<WriteOutcome, WriteFailure> {
+                let wanted = NonZeroUsize::new(source.remaining()).expect("data");
+                let mut loan = match self
+                    .lend(wanted)
+                    .map_err(|error| write_failure(error, $reason))?
+                {
+                    LendOutcome::Lent(loan) => loan,
+                    LendOutcome::Wait(wait) => return Ok(WriteOutcome::Wait(wait)),
+                };
+                let part = source.split_to(loan.granted().get());
+                loan.storage_mut().put_slice(&part);
+                let report = self
+                    .append_loan(loan, &options())
+                    .expect("the stream is open");
+                Ok(WriteOutcome::Written(report))
             }
 
             fn sender_flush(&self) -> Result<(), FlushError<TestCloseCause>> {
@@ -699,7 +731,7 @@ fn step<S: Sender, P: PolicyModel>(
     connection: &AtomicConnectionSendFlowController,
 ) {
     match *op {
-        Op::Write { stream, len } => write(stream, len, model, senders),
+        Op::Write { stream, len, lent } => write(stream, len, lent, model, senders),
         Op::Flush { stream } => {
             let s = &model.streams[stream];
             let expected = if s.connection_closed {
@@ -833,6 +865,7 @@ fn step<S: Sender, P: PolicyModel>(
 fn write<S: Sender, P: PolicyModel>(
     stream: usize,
     len: u64,
+    lent: bool,
     model: &mut Model<P>,
     senders: &mut [S; STREAMS],
 ) {
@@ -857,7 +890,14 @@ fn write<S: Sender, P: PolicyModel>(
     } else {
         let limit_room = s.write_limit.map(|(end, _)| end - s.written);
         let stream_room = s.limit - s.written;
-        let wanted = limit_room.map_or(len, |room| room.min(len));
+        // storage is lent for as much as there is room for: the stream is
+        // blocked only without any
+        let asked = if lent && stream_room > 0 {
+            len.min(stream_room)
+        } else {
+            len
+        };
+        let wanted = limit_room.map_or(asked, |room| room.min(asked));
         if signals && stream_room < wanted && s.signalled != Some(s.limit) {
             s.wants_signal = true;
         }
@@ -870,7 +910,11 @@ fn write<S: Sender, P: PolicyModel>(
             Ok(Ok(model.policy.grant(ceiling).min(available)))
         }
     };
-    let outcome = senders[stream].write_len(&mut input);
+    let outcome = if lent && len > 0 {
+        senders[stream].write_lent(&mut input)
+    } else {
+        senders[stream].write_len(&mut input)
+    };
     match (expected, outcome) {
         (Err(failure), Err(actual)) => {
             assert_eq!(failure, actual);

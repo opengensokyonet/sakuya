@@ -83,69 +83,15 @@ where
         B: Buf + TakePrefix,
         M: Clone,
     {
-        self.check_connection_open()?;
-        match self.end.committed() {
-            Some(CommittedEnd::Reset { error, .. }) => return Err(error.into()),
-            Some(CommittedEnd::Closed { .. }) => return write_error::ClosedSnafu.fail(),
-            None => {}
-        }
+        self.check_open()?;
         if !source.has_remaining() {
             return Ok(WriteOutcome::Written(WriteReport::new(VarInt::ZERO)));
         }
-
-        let offset = self.written_end();
-        let write_limit_remaining = match self.write_limit() {
-            Some(WriteLimit { end, reason }) => {
-                let remaining = end.saturating_sub(offset);
-                ensure!(
-                    remaining > VarInt::ZERO,
-                    write_error::WriteLimitReachedSnafu {
-                        write_limit_end: *end,
-                        reason: reason.clone(),
-                    }
-                );
-                Some(remaining)
-            }
-            None => None,
-        };
-        let size_remaining = VarInt::MAX.saturating_sub(offset);
-        ensure!(
-            size_remaining > VarInt::ZERO,
-            write_error::StreamSizeExhaustedSnafu
-        );
         let requested = VarInt::try_from(source.remaining()).unwrap_or(VarInt::MAX);
-        let stream_available = self.peer_stream_limit.saturating_sub(offset);
-        let ceiling = write_limit_remaining
-            .map_or(requested, |remaining| remaining.min(requested))
-            .min(stream_available)
-            .min(size_remaining);
-        let attempt = WriteAttempt::new(
-            offset,
-            requested,
-            stream_available,
-            write_limit_remaining,
-            self.connection.available(),
-            ceiling,
-        );
-
-        let context = self.flow_context();
-        let Some(guard) = self.composition.admit_write(&attempt, &context) else {
-            return Ok(WriteOutcome::Wait(if ceiling == VarInt::ZERO {
-                WriteWait::StreamCredit
-            } else {
-                WriteWait::Admission
-            }));
-        };
-        if let Err(violation) = check_grant(&guard, &attempt) {
-            panic!("{}", Report::from_error(violation));
-        }
-
-        let Some(reservation) = self
-            .connection
-            .reserve_up_to(self.stream_id, guard.granted())
-        else {
-            self.composition.on_admission_abandoned(guard, &context);
-            return Ok(WriteOutcome::Wait(WriteWait::ConnectionCredit));
+        let offset = self.written_end();
+        let (guard, reservation) = match self.admit(requested)? {
+            Ok(Admitted { guard, reservation }) => (guard, reservation),
+            Err(wait) => return Ok(WriteOutcome::Wait(wait)),
         };
         let used = reservation.amount();
         // invariant: `used <= granted <= ceiling <= requested`, and `requested`
@@ -177,6 +123,94 @@ where
         Ok(WriteOutcome::Written(WriteReport::new(used)))
     }
 
+    /// Checks that the stream takes data: the layer has not ended, and no
+    /// end is committed.
+    pub(super) fn check_open(&self) -> Result<(), WriteError<C::WriteLimitReason, Lc>> {
+        self.check_connection_open()?;
+        match self.end.committed() {
+            Some(CommittedEnd::Reset { error, .. }) => Err(error.into()),
+            Some(CommittedEnd::Closed { .. }) => write_error::ClosedSnafu.fail(),
+            None => Ok(()),
+        }
+    }
+
+    /// Asks for admission and connection credit for `requested` bytes, at
+    /// least one, at the written end of an open stream: what was admitted, or
+    /// what to wait for. What is lent already counts as used
+    /// ([`lend`](Self::lend)).
+    #[allow(clippy::type_complexity)] // admitted, waiting or failed
+    pub(super) fn admit(
+        &mut self,
+        requested: VarInt,
+    ) -> Result<Result<Admitted<K::Reservation>, WriteWait>, WriteError<C::WriteLimitReason, Lc>>
+    {
+        let offset = self.written_end();
+        let write_limit_remaining = match self.write_limit() {
+            Some(WriteLimit { end, reason }) => {
+                let remaining = end.saturating_sub(offset);
+                ensure!(
+                    remaining > VarInt::ZERO,
+                    write_error::WriteLimitReachedSnafu {
+                        write_limit_end: *end,
+                        reason: reason.clone(),
+                    }
+                );
+                Some(remaining.saturating_sub(self.lent))
+            }
+            None => None,
+        };
+        let size_remaining = VarInt::MAX.saturating_sub(offset);
+        ensure!(
+            size_remaining > VarInt::ZERO,
+            write_error::StreamSizeExhaustedSnafu
+        );
+        let peer_remaining = self.peer_stream_limit.saturating_sub(offset);
+        let stream_available = peer_remaining.saturating_sub(self.lent);
+        // What fits the peer's limit once the loans gave back what they do
+        // not use is not blocked by it: it waits, or takes what is not lent.
+        let requested = if requested <= peer_remaining {
+            requested.min(stream_available)
+        } else {
+            requested
+        };
+        if requested == VarInt::ZERO {
+            return Ok(Err(WriteWait::StreamCredit));
+        }
+        let ceiling = write_limit_remaining
+            .map_or(requested, |remaining| remaining.min(requested))
+            .min(stream_available)
+            .min(size_remaining.saturating_sub(self.lent));
+        let attempt = WriteAttempt::new(
+            offset,
+            requested,
+            stream_available,
+            write_limit_remaining,
+            self.connection.available(),
+            ceiling,
+        );
+
+        let context = self.flow_context();
+        let Some(guard) = self.composition.admit_write(&attempt, &context) else {
+            return Ok(Err(if ceiling == VarInt::ZERO {
+                WriteWait::StreamCredit
+            } else {
+                WriteWait::Admission
+            }));
+        };
+        if let Err(violation) = check_grant(&guard, &attempt) {
+            panic!("{}", Report::from_error(violation));
+        }
+
+        let Some(reservation) = self
+            .connection
+            .reserve_up_to(self.stream_id, guard.granted())
+        else {
+            self.composition.on_admission_abandoned(guard, &context);
+            return Ok(Err(WriteWait::ConnectionCredit));
+        };
+        Ok(Ok(Admitted { guard, reservation }))
+    }
+
     /// Flushes the stream sender.
     ///
     /// Data is handed over by each successful write, so nothing is pending:
@@ -194,6 +228,13 @@ where
         }
         Ok(())
     }
+}
+
+/// What a write was admitted (`Admitted`): the guard of the flow-control
+/// policy and the connection credit, at most what the guard grants.
+pub(super) struct Admitted<R> {
+    pub(super) guard: AdmissionGuard,
+    pub(super) reservation: R,
 }
 
 /// A guard that the flow-control policy did not build from the attempt it

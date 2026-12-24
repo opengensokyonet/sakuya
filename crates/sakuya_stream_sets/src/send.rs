@@ -63,6 +63,7 @@ use snafu::{IntoError, ResultExt, Snafu};
 use std::sync::Arc;
 
 pub mod finish;
+pub mod lending;
 pub mod termination;
 pub mod write;
 
@@ -80,6 +81,7 @@ pub mod write;
 /// types: the sender keeps no value of them.
 ///
 /// Operations are grouped by subject: writing and flushing in [`write`](mod@write),
+/// writing into lent storage in [`lending`],
 /// close and reset in [`finish`]; peer and feedback facts are applied by the
 /// `on_*` methods here.
 pub struct StreamSender<
@@ -101,6 +103,8 @@ pub struct StreamSender<
     end: EndPhase<T>,
     stop_sending: StopSending<C::WriteLimitReason>,
     layer_end: Option<LayerEnd<Lc>>,
+    /// The bytes that what is lent may still append.
+    lent: VarInt,
     buffered: PhantomData<fn() -> (B, M)>,
 }
 
@@ -251,6 +255,7 @@ where
             end: EndPhase::Open,
             stop_sending: StopSending::NotReceived,
             layer_end: None,
+            lent: VarInt::ZERO,
             buffered: PhantomData,
         }
     }

@@ -39,6 +39,7 @@ use sakuya_stream_v1::stream_end::{
 use sakuya_var_int::VarIntWidth;
 use std::sync::Arc;
 
+mod lending;
 mod reset_reason;
 
 const APPLICATION_RESET: StreamResetError = StreamResetError::Local {
