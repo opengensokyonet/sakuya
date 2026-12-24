@@ -18,7 +18,7 @@
 //! The journals are replaceable; [`DequeSendJournals`] keeps the records in
 //! a deque in the order of their packet numbers.
 use core::ops::RangeInclusive;
-use std::{collections::VecDeque, vec};
+use std::collections::{VecDeque, vec_deque};
 
 use sakuya_link::EcnMarking;
 use sakuya_wire_v1::packet_number::PacketNumber;
@@ -321,7 +321,7 @@ impl<I: Ord + Copy, S, P: PartialEq> SendJournals<S, I, P> for DequeSendJournals
         Self: 'a;
     type SealedPacket = DequeSealedPacket;
     type Acknowledged<'a>
-        = vec::IntoIter<SentPacketRecord<I, S, P>>
+        = vec_deque::Drain<'a, SentPacketRecord<I, S, P>>
     where
         Self: 'a;
     type LinkPathPackets<'a>
@@ -375,22 +375,26 @@ impl<I: Ord + Copy, S, P: PartialEq> SendJournals<S, I, P> for DequeSendJournals
     fn take_acknowledged(
         &mut self,
         range: &RangeInclusive<PacketNumber>,
-    ) -> vec::IntoIter<SentPacketRecord<I, S, P>> {
-        let indices = self.range(range);
-        let start = indices.start;
-        let mut taken = Vec::with_capacity(indices.len());
-        let mut sealed = Vec::new();
-        for record in self.records.drain(indices) {
-            match record.state {
-                SentPacketState::Sealed => sealed.push(record),
-                SentPacketState::Sent(_) | SentPacketState::Lost { .. } => taken.push(record),
+    ) -> vec_deque::Drain<'_, SentPacketRecord<I, S, P>> {
+        let mut taken = self.range(range);
+        let is_sealed =
+            |record: &SentPacketRecord<I, S, P>| matches!(record.state, SentPacketState::Sealed);
+        // The packets sealed last, most often the only sealed ones, stay
+        // where they are.
+        while !taken.is_empty() && is_sealed(&self.records[taken.end - 1]) {
+            taken.end -= 1;
+        }
+        // One between the others moves before them and stays: those that stay
+        // are in the order of their numbers, as the others go. It passes the
+        // records before it one by one; only a link that lags behind another
+        // has any there.
+        while let Some(sealed) = self.records.range(taken.clone()).position(is_sealed) {
+            for index in (taken.start..taken.start + sealed).rev() {
+                self.records.swap(index, index + 1);
             }
+            taken.start += 1;
         }
-        // still in order: they lay together in the range
-        for (offset, record) in sealed.into_iter().enumerate() {
-            self.records.insert(start + offset, record);
-        }
-        taken.into_iter()
+        self.records.drain(taken)
     }
 
     fn declare_lost(

@@ -166,6 +166,32 @@ fn a_sealed_packet_acknowledged_stays_until_it_is_handed_back() {
 }
 
 #[test]
+fn several_sealed_packets_acknowledged_stay_in_order() {
+    let mut journals = Journals::new();
+    let [_, b, _, d, _, f] = ["a", "b", "c", "d", "e", "f"].map(|summary| {
+        let sealed = seal(&mut journals, 1, summary);
+        let number = sealed.number.get();
+        if number % 2 == 0 {
+            journals.sent(sealed, ms(number));
+            return None;
+        }
+        Some(sealed)
+    });
+    assert_eq!(
+        numbers(journals.take_acknowledged(&(pn(0)..=pn(5)))),
+        [0, 2, 4]
+    );
+    for (sealed, summary) in [(d, "d"), (f, "f"), (b, "b")] {
+        let record = journals.sent(sealed.unwrap(), ms(9));
+        assert_eq!(record.summaries.as_slice(), [summary]);
+    }
+    assert_eq!(
+        numbers(journals.take_acknowledged(&(pn(0)..=pn(5)))),
+        [1, 3, 5]
+    );
+}
+
+#[test]
 fn acknowledging_a_range_without_records_takes_nothing() {
     let mut journals = Journals::new();
     let a = seal(&mut journals, 1, "a");
