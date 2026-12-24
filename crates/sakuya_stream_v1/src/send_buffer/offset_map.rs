@@ -19,7 +19,7 @@ use nitori_bytes::{SplitTo, SplitToError};
 use pieces::Pieces;
 use sakuya_var_int::VarInt;
 use snafu::{IntoError, ResultExt};
-use waiting::Waiting;
+use waiting::{RUN_PIECES, Waiting};
 
 mod pieces;
 mod waiting;
@@ -213,7 +213,7 @@ impl<B, R, M: SendMarker> OffsetMapStreamSendBuffer<B, R, M> {
     /// How many pieces [`ready_len`](StreamSendBuffer::ready_len) counts at
     /// most, so that one call looks at a bounded part of the order however
     /// small the writes were.
-    pub const READY_LEN_PIECES: usize = 64;
+    pub const READY_LEN_PIECES: usize = RUN_PIECES;
 
     /// The size of the first block whose room is lent.
     pub const FIRST_BLOCK: usize = 1024;
@@ -292,6 +292,19 @@ fn note_changed<C: Eq>(changed: &mut Vec<C>, destination: C) {
     }
 }
 
+/// Gives the parameters and the length of the piece of `pieces` at an offset;
+/// found at once if it is the one behind that asked for before.
+fn parameters_and_len<'a, B: Buf, P, D: StreamSendDestination>(
+    pieces: &'a Pieces<Piece<B, SendOptions<P, D>>>,
+) -> impl FnMut(VarInt) -> Option<(&'a P, usize)> {
+    let mut position = 0;
+    move |offset| {
+        position = pieces.find(offset, position)?;
+        let (_, piece) = pieces.get(position)?;
+        Some((piece.marker.parameters(), piece.bytes.len()))
+    }
+}
+
 /// Sorts `ranges` by start and joins adjacent ones.
 fn join_ranges(mut ranges: Vec<Range<VarInt>>) -> Vec<Range<VarInt>> {
     ranges.sort_by_key(|range| range.start);
@@ -309,7 +322,7 @@ impl<B, R, P, D> OffsetMapStreamSendBuffer<B, R, SendOptions<P, D>>
 where
     B: Buf + SplitTo + Clone,
     R: ConnectionCreditReservation,
-    P: SendUrgency + Clone,
+    P: SendUrgency + Clone + PartialEq,
     D: StreamSendDestination + Clone,
     D::Current: Clone + Eq,
 {
@@ -360,11 +373,9 @@ where
             return;
         }
         self.count_retained(len);
-        self.waiting.add(
-            marker.destination().current(),
-            marker.parameters().urgency(),
-            offset,
-        );
+        let destination = marker.destination().current();
+        self.waiting
+            .append(destination.clone(), marker.parameters().urgency(), offset);
         self.pieces.push(
             offset,
             Piece {
@@ -373,6 +384,8 @@ where
                 state: PieceState::Waiting,
             },
         );
+        self.waiting
+            .count_run(&destination, parameters_and_len(&self.pieces));
     }
 
     /// Counts `len` more bytes as kept.
@@ -542,27 +555,9 @@ where
     /// parameters equal those of the first, at most
     /// [`READY_LEN_PIECES`](Self::READY_LEN_PIECES) of them.
     fn ready_len(&self, destination: &D::Current, limit: usize) -> usize {
-        let mut position = 0;
-        let mut pieces = self
-            .waiting
-            .offsets(destination)
-            .take(Self::READY_LEN_PIECES)
-            .map_while(|offset| {
-                position = self.pieces.find(offset, position)?;
-                self.pieces.get(position).map(|(_, piece)| piece)
-            });
-        let Some(first) = pieces.next() else {
-            return 0;
-        };
-        let parameters = first.marker.parameters();
-        let mut len = first.bytes.len();
-        while len < limit
-            && let Some(piece) = pieces.next()
-            && piece.marker.parameters() == parameters
-        {
-            len = len.saturating_add(piece.bytes.len());
-        }
-        len.min(limit)
+        self.waiting
+            .run_len(destination, parameters_and_len(&self.pieces))
+            .min(limit)
     }
 
     fn select(&mut self, destination: &D::Current, max_len: usize) -> Option<SelectedData<B>> {
@@ -581,7 +576,10 @@ where
             self.pieces.insert_behind(position, rest, tail);
             rest
         });
-        self.waiting.take_first(destination, rest);
+        self.waiting
+            .take_first(destination, bytes.remaining(), rest);
+        self.waiting
+            .count_run(destination, parameters_and_len(&self.pieces));
         Some(SelectedData { offset, bytes })
     }
 
@@ -700,7 +698,17 @@ where
             _ => Err(bytes),
         };
         match joined {
-            Ok(len) => self.count_retained(len),
+            Ok(len) => {
+                self.count_retained(len);
+                if let Some((start, last)) = self.pieces.last_mut() {
+                    self.waiting.grown(
+                        &last.marker.destination().current(),
+                        last.marker.parameters().urgency(),
+                        start,
+                        len,
+                    );
+                }
+            }
             Err(bytes) => self.insert(offset, PieceBytes::Extendable(bytes), marker),
         }
         Ok(())

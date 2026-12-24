@@ -80,6 +80,31 @@ fn small_loans_that_wait_together_are_one_piece() {
 }
 
 #[test]
+fn data_that_joins_a_piece_counts_as_ready() {
+    let connection = AtomicConnectionSendFlowController::new(v(1000));
+    let mut buffer = Buffer::new();
+    lend_with(&mut buffer, &connection, 100, 10, any());
+    buffer.select(&Path::Any, 4).unwrap();
+    assert_eq!(buffer.ready_len(&Path::Any, 1200), 6);
+    lend_with(&mut buffer, &connection, 100, 20, any());
+    lend_with(&mut buffer, &connection, 100, 30, any());
+    assert_eq!(buffer.ready_len(&Path::Any, 1200), 56);
+}
+
+#[test]
+fn data_that_joins_a_piece_behind_those_counted_is_not_ready_with_them() {
+    let connection = AtomicConnectionSendFlowController::new(v(1000));
+    let mut buffer = Buffer::new();
+    lend_with(&mut buffer, &connection, 100, 10, any());
+    let later = || SendOptions::new(urgency(5), Route::ANY);
+    lend_with(&mut buffer, &connection, 100, 20, later());
+    assert_eq!(buffer.ready_len(&Path::Any, 1200), 10);
+    lend_with(&mut buffer, &connection, 100, 30, later());
+    assert_eq!(retained_ranges(&buffer), [(0, 10), (10, 50)]);
+    assert_eq!(buffer.ready_len(&Path::Any, 1200), 10);
+}
+
+#[test]
 fn a_loan_does_not_join_data_already_selected() {
     let connection = AtomicConnectionSendFlowController::new(v(1000));
     let mut buffer = Buffer::new();

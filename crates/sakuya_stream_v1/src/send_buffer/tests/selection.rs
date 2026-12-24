@@ -335,4 +335,35 @@ fn the_ready_length_counts_at_most_64_pieces() {
     assert_eq!(buffer.ready_len(&Path::Any, usize::MAX), 128);
     // a limit within them stops sooner
     assert_eq!(buffer.ready_len(&Path::Any, 11), 11);
+    // each piece that is taken lets the count reach one more
+    for left in (64..70).rev() {
+        select(&mut buffer, Path::Any, 1);
+        assert_eq!(buffer.ready_len(&Path::Any, usize::MAX), 127);
+        select(&mut buffer, Path::Any, 1);
+        assert_eq!(
+            buffer.ready_len(&Path::Any, usize::MAX),
+            128,
+            "{left} pieces wait"
+        );
+    }
+    select(&mut buffer, Path::Any, 2);
+    assert_eq!(buffer.ready_len(&Path::Any, usize::MAX), 126);
+    append(&mut buffer, &connection, 5);
+    assert_eq!(buffer.ready_len(&Path::Any, usize::MAX), 131);
+}
+
+/// A part of the last piece counted that is acknowledged while it waits
+/// again, and a piece appended behind it, change the count.
+#[test]
+fn the_ready_length_follows_the_last_piece_counted() {
+    let connection = AtomicConnectionSendFlowController::new(v(1000));
+    let mut buffer = Buffer::new();
+    append(&mut buffer, &connection, 100);
+    select(&mut buffer, Path::Any, 100);
+    buffer.on_lost(range(0, 100));
+    assert_eq!(buffer.ready_len(&Path::Any, usize::MAX), 100);
+    buffer.on_acknowledged(range(40, 60));
+    assert_eq!(buffer.ready_len(&Path::Any, usize::MAX), 80);
+    append(&mut buffer, &connection, 7);
+    assert_eq!(buffer.ready_len(&Path::Any, usize::MAX), 87);
 }

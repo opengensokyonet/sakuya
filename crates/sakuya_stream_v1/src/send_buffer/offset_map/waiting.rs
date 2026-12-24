@@ -1,8 +1,12 @@
 //! The order in which the pieces of a send buffer wait to be sent
 //! ([`Waiting`]).
 use crate::send_options::urgency::Urgency;
+use core::ops::Bound;
 use sakuya_var_int::VarInt;
 use std::collections::BTreeSet;
+
+/// The most pieces a [`Run`] counts.
+pub(super) const RUN_PIECES: usize = 64;
 
 /// The pieces waiting to be sent, by destination.
 #[derive(Debug)]
@@ -23,6 +27,68 @@ struct WaitingGroup<C> {
     first: Key,
     /// All behind `first`.
     others: BTreeSet<Key>,
+    /// The pieces from `first` on that are sent alike; `None` until they are
+    /// counted anew after a change among them.
+    run: Option<Run>,
+}
+
+/// The pieces from the first on that one supply can take in a row: up to
+/// [`RUN_PIECES`] with the same parameters.
+///
+/// It is kept as pieces are appended and taken, so that neither walks them
+/// all.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Run {
+    /// The bytes in the pieces.
+    len: usize,
+    pieces: usize,
+    last: Key,
+    /// Whether the piece behind `last` is known to have other parameters.
+    ended: bool,
+}
+
+impl<C> WaitingGroup<C> {
+    fn new(destination: C, first: Key) -> Self {
+        Self {
+            destination,
+            first,
+            others: BTreeSet::new(),
+            run: None,
+        }
+    }
+
+    /// The run, counted on from what is known of it. `piece` gives the
+    /// parameters and the length of the piece at an offset.
+    fn counted<'a, P: PartialEq + 'a>(
+        &self,
+        mut piece: impl FnMut(VarInt) -> Option<(&'a P, usize)>,
+    ) -> Option<Run> {
+        let mut run = match self.run {
+            Some(run) => run,
+            None => Run {
+                len: piece(self.first.1)?.1,
+                pieces: 1,
+                last: self.first,
+                ended: false,
+            },
+        };
+        if run.ended || run.pieces >= RUN_PIECES || run.pieces > self.others.len() {
+            return Some(run);
+        }
+        let (parameters, _) = piece(self.first.1)?;
+        let behind = (Bound::Excluded(run.last), Bound::Unbounded);
+        for &key in self.others.range(behind).take(RUN_PIECES - run.pieces) {
+            let (others, len) = piece(key.1)?;
+            if others != parameters {
+                run.ended = true;
+                break;
+            }
+            run.len += len;
+            run.pieces += 1;
+            run.last = key;
+        }
+        Some(run)
+    }
 }
 
 impl<C> Default for Waiting<C> {
@@ -54,17 +120,63 @@ impl<C: Eq> Waiting<C> {
             .map(|&(_, offset)| offset)
     }
 
-    /// Adds the piece at `offset` with `urgency` to the group of
-    /// `destination`.
+    /// How many bytes one supply for `destination` can take in a row, of
+    /// [`RUN_PIECES`] pieces at most; 0 when nothing waits. `piece` gives the
+    /// parameters and the length of the piece at an offset.
+    pub(super) fn run_len<'a, P: PartialEq + 'a>(
+        &self,
+        destination: &C,
+        piece: impl FnMut(VarInt) -> Option<(&'a P, usize)>,
+    ) -> usize {
+        self.index_of(destination)
+            .and_then(|index| self.groups[index].counted(piece))
+            .map_or(0, |run| run.len)
+    }
+
+    /// Keeps what [`run_len`](Self::run_len) counts for `destination`.
+    pub(super) fn count_run<'a, P: PartialEq + 'a>(
+        &mut self,
+        destination: &C,
+        piece: impl FnMut(VarInt) -> Option<(&'a P, usize)>,
+    ) {
+        if let Some(index) = self.index_of(destination) {
+            let group = &mut self.groups[index];
+            group.run = group.counted(piece);
+        }
+    }
+
+    /// The piece at `offset` with `urgency`, which waits for `destination`,
+    /// has `len` bytes more.
+    pub(super) fn grown(&mut self, destination: &C, urgency: Urgency, offset: VarInt, len: usize) {
+        if let Some(index) = self.index_of(destination)
+            && let Some(run) = &mut self.groups[index].run
+            && (urgency, offset) <= run.last
+        {
+            run.len += len;
+        }
+    }
+
+    /// Adds the piece at `offset` with `urgency`, which waited before as part
+    /// of another or not at all, to the group of `destination`.
     pub(super) fn add(&mut self, destination: C, urgency: Urgency, offset: VarInt) {
+        self.insert(destination, (urgency, offset)).run = None;
+    }
+
+    /// Adds the piece at `offset` with `urgency`, which was just written, to
+    /// the group of `destination`.
+    pub(super) fn append(&mut self, destination: C, urgency: Urgency, offset: VarInt) {
         let key = (urgency, offset);
+        let group = self.insert(destination, key);
+        // Behind the run, it may continue it.
+        group.run = group.run.filter(|run| key > run.last).map(|run| Run {
+            ended: false,
+            ..run
+        });
+    }
+
+    fn insert(&mut self, destination: C, key: Key) -> &mut WaitingGroup<C> {
         let Some(index) = self.index_of(&destination) else {
-            self.groups.push(WaitingGroup {
-                destination,
-                first: key,
-                others: BTreeSet::new(),
-            });
-            return;
+            return self.groups.push_mut(WaitingGroup::new(destination, key));
         };
         let group = &mut self.groups[index];
         if key < group.first {
@@ -73,6 +185,7 @@ impl<C: Eq> Waiting<C> {
         } else if key > group.first {
             group.others.insert(key);
         }
+        group
     }
 
     /// Removes the piece at `offset` with `urgency` from the group of
@@ -82,23 +195,47 @@ impl<C: Eq> Waiting<C> {
             return;
         };
         let key = (urgency, offset);
-        if self.groups[index].first == key {
+        let group = &mut self.groups[index];
+        group.run = None;
+        if group.first == key {
             self.remove_first(index);
         } else {
-            self.groups[index].others.remove(&key);
+            group.others.remove(&key);
         }
     }
 
-    /// The first piece waiting for `destination` was taken: whole, or up to
-    /// `rest`, where what is left of it waits in its place.
-    pub(super) fn take_first(&mut self, destination: &C, rest: Option<VarInt>) {
+    /// `taken` bytes of the first piece waiting for `destination` were taken:
+    /// the whole, or up to `rest`, where what is left of it waits in its place.
+    pub(super) fn take_first(&mut self, destination: &C, taken: usize, rest: Option<VarInt>) {
         let Some(index) = self.index_of(destination) else {
             return;
         };
+        let group = &mut self.groups[index];
+        let run = group.run.map(|run| Run {
+            len: run.len - taken,
+            ..run
+        });
         match rest {
             // The rest lies before the next piece of the same urgency.
-            Some(rest) => self.groups[index].first.1 = rest,
-            None => self.remove_first(index),
+            Some(rest) => {
+                let whole = group.first;
+                group.first.1 = rest;
+                group.run = run.map(|run| Run {
+                    last: if run.last == whole {
+                        group.first
+                    } else {
+                        run.last
+                    },
+                    ..run
+                });
+            }
+            None => {
+                group.run = run.filter(|run| run.pieces > 1).map(|run| Run {
+                    pieces: run.pieces - 1,
+                    ..run
+                });
+                self.remove_first(index);
+            }
         }
     }
 
@@ -113,6 +250,7 @@ impl<C: Eq> Waiting<C> {
             destination,
             first,
             others,
+            run: _,
         } = self.groups.remove(index);
         let offsets = core::iter::once(first)
             .chain(others)

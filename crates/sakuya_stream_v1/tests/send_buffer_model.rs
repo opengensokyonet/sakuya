@@ -143,9 +143,14 @@ enum Op {
     },
 }
 
+/// Often the same, so that pieces that follow one another are sent alike.
+fn urgency() -> impl Strategy<Value = u8> {
+    prop_oneof![2 => Just(3u8), 1 => 0..=7u8]
+}
+
 fn op() -> impl Strategy<Value = Op> {
     prop_oneof![
-        4 => (1..48usize, 0..=7u8, route())
+        4 => (1..48usize, urgency(), route())
             .prop_map(|(len, urgency, route)| Op::Append { len, urgency, route }),
         6 => (path(), 0..64usize).prop_map(|(path, max_len)| Op::Select { path, max_len }),
         2 => (0..SPAN, 0..80usize).prop_map(|(start, len)| Op::Acknowledge { start, len }),
@@ -220,6 +225,18 @@ impl Model {
             .count()
     }
 
+    /// How many bytes from the next one on are sent alike for `path`: in the
+    /// order they are sent in, those of the same urgency.
+    fn ready(&self, path: Path) -> usize {
+        let Some(next) = self.next(path) else {
+            return 0;
+        };
+        self.waiting(path)
+            .into_iter()
+            .filter(|&at| self.bytes[at].urgency == self.bytes[next].urgency)
+            .count()
+    }
+
     fn snapshot(&self) -> [BTreeSet<usize>; 3] {
         [Path::Direct, Path::Relay, Path::Any].map(|path| self.waiting(path))
     }
@@ -284,6 +301,12 @@ fn check(model: &Model, buffer: &Buffer) {
             next.as_ref().map(|segment| segment.offset.get() as usize),
             model.next(path)
         );
+        // it may count less once there are more pieces than it looks at
+        let ready = buffer.ready_len(&path, usize::MAX);
+        assert!(ready <= model.ready(path));
+        if buffer.retained_pieces() <= Buffer::READY_LEN_PIECES {
+            assert_eq!(ready, model.ready(path));
+        }
         if let Some(segment) = next {
             let start = segment.offset.get() as usize;
             assert!(segment.len >= 1 && segment.len <= model.run_from(start));
