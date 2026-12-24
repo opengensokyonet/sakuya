@@ -10,32 +10,64 @@ its own dependency graph; no package of the workspace depends on it.
   exists: coalesced datagrams protected with the client's real Initial keys,
   CRYPTO fragments reordered, repeated, damaged, from other links, with
   short (< 1200 B) Initial datagrams, mismatched coalesced Source Connection
-  IDs, 0-RTT packets, `FirstFlightLayout`, retained-byte limits, and
-  cancellation/restart. The model applies the RFC 9000 / RFC 9369 acceptance
-  rules directly and compares CRYPTO bytes, errors, held 0-RTT packets,
-  retained-byte enforcement and every field of `FirstFlightLayout`.
+  IDs, cross-version and Fixed-Bit-0 Initial and 0-RTT packets, both
+  `RecordingEvents` and `NoEvents`, `FirstFlightLayout`, retained-byte limits,
+  and cancellation/restart. Clean trajectories (selected by an entry bit) keep
+  all strict model assertions active across the entire run, comparing CRYPTO
+  bytes, errors, held 0-RTT packets, retained-byte bounds (including layout
+  accounting under `NoEvents` and 1-datagram grace in `poll_fn`), every field
+  of `FirstFlightLayout`, and (on QUIC v1 handoff runs via `FirstFlight::Read`
+  into `ServerDriver`) `handshake_connection_id`, `ReceiveJournals` ACK ranges,
+  `AckObligation` immediate Initial ACKs, recorded Initial packet events, and
+  anti-amplification credit. Dirty trajectories inject random byte damage,
+  truncation, trailing junk, and arbitrary frame bytes.
 - `stateless_check` gives `StatelessCheck` first datagrams and late Initials,
   with the server's own address validation tokens returned from other
-  addresses, in other versions (v1/v2), late, twice, altered, or evicted under
-  small `UsedNewTokens` capacities (1..=4). It verifies Retry packets,
-  decrypts and checks `CONNECTION_CLOSE(INVALID_TOKEN)` close packets under
-  the client's original Destination Connection ID, and checks every input
-  passed to `StatelessRetryPolicy`.
+  addresses (covering both `NewTokenAddress::Validated` and
+  `NewTokenAddress::LooselyMatched`), in other versions (v1/v2), late, twice,
+  altered, or evicted under small `UsedNewTokens` capacities (1..=4). It
+  verifies Retry packets (Fixed Bit, version, non-empty token, and integrity
+  tag), decrypts and checks `CONNECTION_CLOSE(INVALID_TOKEN)` close packets
+  under the client's original Destination Connection ID, and checks every
+  input passed to `StatelessRetryPolicy`.
 
-## Scope notes
+## Scope notes and not covered
 
 - Both targets reuse sakuya's own wire header codecs and packet protection
   (`sakuya_wire_v1`, `sakuya_packet_protection_v1`, `sakuya_packet_protection_v2`)
   to protect client Initial packets, cut coalesced headers in `attempt()`,
   verify Retry integrity tags, and open `INVALID_TOKEN` close packets; the
-  models independently verify state-machine and RFC decision rules rather than
-  reimplementing cryptographic primitives.
-- Version Negotiation (`version_negotiation`) and Stateless Reset are not
-  covered by this package yet.
-- For an Initial packet with an invalid Retry token whose packet protection is
-  unencrypted or damaged, `stateless_check` currently accepts either
-  `SendInvalidTokenClose` (verified in full) or `Release`, pending the change
-  that verifies Initial decryption before replying with `INVALID_TOKEN`.
+  models verify state-machine and RFC decision rules rather than
+  reimplementing cryptographic primitives or wire parsers.
+- **Not covered**:
+  - Version Negotiation (`version_negotiation`) and Stateless Reset.
+  - Full `ConnectionDriver` handoff for QUIC v2 (`first_flight` checks
+    `FirstFlight::Read` handoff through `ServerDriver` on QUIC v1, and checks
+    `into_parts()` across both v1 and v2).
+  - `stateless_check` hardcodes `AeadAddressTokens`'s Retry marker byte
+    (`0x01`), uses a fixed single-CID `ConnectionIdGenerator` (which exercises
+    both normal Retry and the `dcid == scid` fallback to `Admit`), matches
+    `AeadAddressTokens`'s `now < expires_at` expiry rule (clock rollback before
+    `issued_at` is accepted), and assigns each `NEW_TOKEN` a distinct expiry
+    millisecond so earliest-expiry eviction is deterministic without inspecting
+    private `NewTokenId` bytes (so equal-expiry `NewTokenId` tie-breaking is
+    not covered).
+  - On `first_flight` dirty trajectories (after random byte damage or arbitrary
+    frame bytes), strict exact-match assertions relax to safety invariants
+    (no panics, held-packet limits, and consistency checks); strict checks
+    remain active throughout all clean trajectories.
+- **Transition note (`stateless_check`)**: for the specific Initial packet
+  selected by `attempt()` carrying an invalid Retry token, if that packet
+  opens under its client Initial keys, `stateless_check` strictly requires
+  `SendInvalidTokenClose` (verified in full). If that packet itself fails to
+  open, it currently accepts either `SendInvalidTokenClose` or
+  `Release(ReleaseReason::Unreadable)` pending the merge of `fix/rfc-audit`
+  (`49146855`), at which point the `!opens` branch should require
+  `Release(ReleaseReason::Unreadable)` exclusively.
+- **Maintenance**: because this package is outside the root workspace and
+  `.gitignore` ignores `Cargo.lock`, its `Cargo.toml` pins `kasen` and `nitori`
+  revisions independently and must be kept in sync when the root workspace
+  updates those revisions.
 
 ## Running
 

@@ -17,8 +17,8 @@ use nitori_crypto_aws_lc::AwsLcBackend;
 use sakuya_datagram_routing_v1::route::recognizer::ConnectionIdGenerator;
 use sakuya_endpoint_v1::{
     address_token::{
-        AddressTokenKey, AddressTokenLifetimes, AddressTokens, AeadAddressTokens,
-        ExactTokenAddressPolicy, NewTokenAddress, NewTokenIssuer as _,
+        AddressTokenKey, AddressTokenLifetimes, AddressTokens, AeadAddressTokens, NewTokenAddress,
+        NewTokenIssuer as _, TokenAddressPolicy, TokenKind,
     },
     quota::ServerQuotas,
     retry::{PresentedToken, StatelessRetryDecision, StatelessRetryInput, StatelessRetryPolicy},
@@ -125,14 +125,29 @@ struct Token {
     original_dcid: Option<ConnectionId>,
 }
 
-/// A generated datagram together with whether any Initial packet inside it was
-/// sealed with real Initial packet protection and left undamaged.
-struct BuiltDatagram {
-    bytes: Vec<u8>,
-    /// True when every Initial packet composed into this datagram was sealed
-    /// with real client Initial keys derived from its DCID and no post-hoc byte
-    /// corruption or truncation touched the datagram.
-    initials_protected_intact: bool,
+/// Address policy that matches Retry tokens strictly by full peer address,
+/// and for NEW_TOKEN either requires the same IP (exact mode) or also accepts
+/// any two IPv4 peers (loose mode) so `NewTokenAddress::LooselyMatched` is
+/// exercised alongside `Validated`.
+#[derive(Clone, Copy)]
+struct FuzzAddressPolicy {
+    loose_ipv4: bool,
+}
+
+impl FuzzAddressPolicy {
+    fn matches_new_token(self, issued: &SocketAddr, current: &SocketAddr) -> bool {
+        issued.ip() == current.ip()
+            || (self.loose_ipv4 && issued.ip().is_ipv4() && current.ip().is_ipv4())
+    }
+}
+
+impl TokenAddressPolicy<SocketAddr> for FuzzAddressPolicy {
+    fn matches(&self, kind: TokenKind, issued: &SocketAddr, current: &SocketAddr) -> bool {
+        match kind {
+            TokenKind::Retry => issued == current,
+            TokenKind::NewToken => self.matches_new_token(issued, current),
+        }
+    }
 }
 
 /// The attempt a datagram belongs to, as a connection would cut it.
@@ -142,11 +157,50 @@ enum Attempt {
         dcid: ConnectionId,
         scid: ConnectionId,
         token: Vec<u8>,
+        /// Whether this exact selected Initial packet opens under the client
+        /// Initial keys derived from `(version, dcid)` (RFC 9001 §5.2).
+        opens: bool,
     },
     ZeroRtt {
         dcid: ConnectionId,
     },
     SmallInitial,
+}
+
+/// Whether `packet` opens under the client Initial keys derived from
+/// `(version, dcid)` (RFC 9001 §5.2, §5.4.2, §5.5).
+fn client_initial_opens(
+    version: V1OrV2,
+    dcid: ConnectionId,
+    packet: &[u8],
+    pn_offset: usize,
+) -> bool {
+    let Ok(secrets) = version.initial_secrets(&AwsLcBackend, &dcid) else {
+        return false;
+    };
+    let Ok(header_key) = <V1OrV2 as VersionProtection<AwsLcBackend>>::HeaderKey::derive(
+        version,
+        &AwsLcBackend,
+        INITIAL_AEAD,
+        &secrets.client,
+    ) else {
+        return false;
+    };
+    let Ok(packet_key) = <V1OrV2 as VersionProtection<AwsLcBackend>>::PacketKey::derive(
+        version,
+        &AwsLcBackend,
+        INITIAL_AEAD,
+        &secrets.client,
+    ) else {
+        return false;
+    };
+    let mut buf = packet.to_vec();
+    let Ok(truncated) = header_key.remove(&mut buf, pn_offset) else {
+        return false;
+    };
+    let pn = truncated.decode(None);
+    let header_len = pn_offset + truncated.encoded_len().get();
+    packet_key.open(pn, &mut buf, header_len).is_ok()
 }
 
 fn attempt(datagram: &[u8]) -> Option<Attempt> {
@@ -182,12 +236,15 @@ fn attempt(datagram: &[u8]) -> Option<Attempt> {
             continue;
         }
         match long.fields() {
-            TypeFields::Initial { token, .. } if datagram.len() >= MIN_DATAGRAM_SIZE => {
+            TypeFields::Initial { token, bounds, .. } if datagram.len() >= MIN_DATAGRAM_SIZE => {
+                let opens =
+                    client_initial_opens(names.0, names.1, bytes, bounds.packet_number_offset());
                 return Some(Attempt::Initial {
                     version: names.0,
                     dcid: names.1,
                     scid: names.2,
                     token: bytes[token.clone()].to_vec(),
+                    opens,
                 });
             }
             TypeFields::ZeroRtt { .. } => zero_rtt = true,
@@ -208,6 +265,7 @@ struct Issued {
     tokens: Vec<Token>,
     latest: UtcDateTime,
     used_capacity: usize,
+    address_policy: FuzzAddressPolicy,
     /// `(token_index, expires_at)` currently remembered in the replay table.
     /// Every NEW_TOKEN is issued with a distinct `expires_at`, so earliest-expiry
     /// eviction is deterministic without inspecting token internals.
@@ -261,13 +319,18 @@ impl Issued {
                         None,
                     );
                 }
-            } else if token.peer.ip() == peer.ip() {
+            } else if self.address_policy.matches_new_token(&token.peer, peer) {
                 let expires_at = token.expires_at;
+                let address = if token.peer.ip() == peer.ip() {
+                    NewTokenAddress::Validated
+                } else {
+                    NewTokenAddress::LooselyMatched
+                };
                 self.latest = self.latest.max(now);
                 self.forget_expired();
                 let already_used = self.used_records.iter().any(|&(idx, _)| idx == at);
                 if !already_used && self.latest < expires_at {
-                    let told = ReturnedToken::NewToken(NewTokenAddress::Validated);
+                    let told = ReturnedToken::NewToken(address);
                     return Worth::Told(told, Some(at));
                 }
             }
@@ -303,7 +366,7 @@ impl Issued {
 
 /// Makes the datagram of a client that goes by `version`, `dcid` and `scid`,
 /// apart from what the input changes.
-fn datagram(input: &mut Input<'_>, tokens: &[Token]) -> BuiltDatagram {
+fn datagram(input: &mut Input<'_>, tokens: &[Token]) -> Vec<u8> {
     let shape = input.byte();
     let version = if shape & 1 == 0 {
         V1OrV2::V1
@@ -316,7 +379,6 @@ fn datagram(input: &mut Input<'_>, tokens: &[Token]) -> BuiltDatagram {
     let dcid = cid(dcids[usize::from(names & 3)]);
     let scid = cid(scids[usize::from(names >> 2 & 3)]);
     let mut bytes = Vec::new();
-    let mut initials_protected_intact = true;
     for _ in 0..=shape >> 1 & 3 {
         let kind = input.byte();
         // One packet in eight is of another attempt.
@@ -367,7 +429,6 @@ fn datagram(input: &mut Input<'_>, tokens: &[Token]) -> BuiltDatagram {
                     };
                     bytes.extend_from_slice(&initial.protect(&keys));
                 } else {
-                    initials_protected_intact = false;
                     bytes.extend_from_slice(&opaque_initial(version, dcid, scid, &token, &body));
                 }
             }
@@ -407,7 +468,6 @@ fn datagram(input: &mut Input<'_>, tokens: &[Token]) -> BuiltDatagram {
         if kind & 0x80 != 0 && input.byte() & 0xe0 == 0xe0 && at < bytes.len() {
             // the Fixed Bit
             bytes[at] &= !0x40;
-            initials_protected_intact = false;
         }
     }
     match shape >> 3 & 7 {
@@ -415,21 +475,16 @@ fn datagram(input: &mut Input<'_>, tokens: &[Token]) -> BuiltDatagram {
         1 => bytes.resize(MIN_DATAGRAM_SIZE - 1, 0),
         2 => {
             bytes.truncate(input.below(bytes.len() + 1));
-            initials_protected_intact = false;
         }
         _ => bytes.resize(bytes.len().max(MIN_DATAGRAM_SIZE), 0),
     }
     if shape & 0xc0 == 0xc0 && !bytes.is_empty() {
-        initials_protected_intact = false;
         for _ in 0..=input.byte() % 4 {
             let at = input.below(bytes.len());
             bytes[at] ^= input.byte();
         }
     }
-    BuiltDatagram {
-        bytes,
-        initials_protected_intact,
-    }
+    bytes
 }
 
 /// Checks common outer properties of a stateless response sent to `scid`.
@@ -533,6 +588,9 @@ fn run(input: &mut Input<'_>) {
     // routinely exercised within a 64-step run.
     let used_capacity = 1 + usize::from(config_byte & 3);
     let incoming_capacity = NonZeroUsize::new(1 + usize::from((config_byte >> 2) & 0x0f)).unwrap();
+    let address_policy = FuzzAddressPolicy {
+        loose_ipv4: config_byte & 0x40 != 0,
+    };
 
     let tokens = AeadAddressTokens::new(
         AwsLcBackend,
@@ -541,7 +599,7 @@ fn run(input: &mut Input<'_>) {
             retry: RETRY_LIFETIME,
             new_token: NEW_TOKEN_LIFETIME,
         },
-        ExactTokenAddressPolicy,
+        address_policy,
     )
     .unwrap();
     let (retries, asked) = (Cell::new(false), Cell::new(None));
@@ -573,6 +631,7 @@ fn run(input: &mut Input<'_>) {
         tokens: Vec::new(),
         latest: UtcDateTime::MIN,
         used_capacity,
+        address_policy,
         used_records: Vec::new(),
     };
     for _ in 0..64 {
@@ -617,35 +676,34 @@ fn run(input: &mut Input<'_>) {
                 });
             }
             2 | 3 => {
-                let built = datagram(input, &issued.tokens);
+                let bytes = datagram(input, &issued.tokens);
                 let peer = (step & 0x38 != 0).then_some(&peer);
-                let outcome = check.late_initial(&built.bytes, peer, now);
-                match attempt(&built.bytes) {
+                let outcome = check.late_initial(&bytes, peer, now);
+                match attempt(&bytes) {
                     Some(Attempt::Initial {
                         version,
                         dcid,
                         scid,
                         token,
+                        opens,
                     }) => match issued.worth(&token, version, dcid, peer, now) {
                         Worth::Close => match outcome {
                             LateInitialOutcome::SendInvalidTokenClose(close) => {
-                                check_invalid_token_close(
-                                    &close,
-                                    version,
-                                    dcid,
-                                    scid,
-                                    built.bytes.len(),
-                                );
+                                check_invalid_token_close(&close, version, dcid, scid, bytes.len());
                             }
-                            // Compatibility transition: current code responds with
-                            // INVALID_TOKEN without decrypting the Initial, whereas
-                            // the pending fix/rfc-audit change decrypts first and
-                            // silently releases unopenable packets. Accept Release
-                            // only when the Initial was unencrypted or damaged;
-                            // tighten once that fix merges.
-                            LateInitialOutcome::Release(_) if !built.initials_protected_intact => {}
+                            // Transition until `fix/rfc-audit` (49146855) merges:
+                            // `main` sends INVALID_TOKEN without opening the
+                            // selected Initial, whereas `fix/rfc-audit` opens
+                            // that single Initial first and releases it with
+                            // `ReleaseReason::Unreadable` if opening fails.
+                            // Once `fix/rfc-audit` merges, tighten this arm to:
+                            // - `if opens`: require `SendInvalidTokenClose`
+                            //   (verified via `check_invalid_token_close`);
+                            // - `if !opens`: require `Release(ReleaseReason::Unreadable)`
+                            //   exclusively (reject `SendInvalidTokenClose`).
+                            LateInitialOutcome::Release(ReleaseReason::Unreadable) if !opens => {}
                             other => panic!(
-                                "expected INVALID_TOKEN close for intact Initial, got {other:?}"
+                                "unexpected outcome for invalid Retry token (opens={opens}): {other:?}"
                             ),
                         },
                         Worth::Told(told, used) => {
@@ -668,7 +726,7 @@ fn run(input: &mut Input<'_>) {
                 }
             }
             _ => {
-                let built = datagram(input, &issued.tokens);
+                let bytes = datagram(input, &issued.tokens);
                 let peer = (step & 0x38 != 0).then_some(&peer);
                 let choice = input.byte();
                 retries.set(choice & 1 != 0);
@@ -677,10 +735,10 @@ fn run(input: &mut Input<'_>) {
                     waiting: usize::from(choice >> 4),
                     waiting_born_from_zero_rtt: usize::from(choice >> 1 & 3),
                 };
-                let outcome = check.first_datagram(&built.bytes, peer, load, now);
+                let outcome = check.first_datagram(&bytes, peer, load, now);
                 check_first(
                     outcome,
-                    &built,
+                    &bytes,
                     peer,
                     load,
                     incoming_capacity,
@@ -698,7 +756,7 @@ fn run(input: &mut Input<'_>) {
 #[allow(clippy::too_many_arguments)]
 fn check_first(
     outcome: FirstDatagramOutcome,
-    built: &BuiltDatagram,
+    datagram: &[u8],
     peer: Option<&SocketAddr>,
     load: IncomingLoad,
     incoming_capacity: NonZeroUsize,
@@ -707,7 +765,6 @@ fn check_first(
     retries: bool,
     asked: Option<Asked>,
 ) {
-    let datagram = &built.bytes;
     let release = FirstDatagramOutcome::Release;
     let admit = |born_from_zero_rtt, token| {
         FirstDatagramOutcome::Admit(AdmittedDatagram {
@@ -715,7 +772,7 @@ fn check_first(
             token,
         })
     };
-    let (version, dcid, scid, token) = match attempt(datagram) {
+    let (version, dcid, scid, token, opens) = match attempt(datagram) {
         None => {
             assert_eq!(asked, None);
             return assert_eq!(outcome, release(ReleaseReason::Unreadable));
@@ -740,7 +797,8 @@ fn check_first(
             dcid,
             scid,
             token,
-        }) => (version, dcid, scid, token),
+            opens,
+        }) => (version, dcid, scid, token, opens),
     };
     let (told, used) = match issued.worth(&token, version, dcid, peer, now) {
         Worth::Close => {
@@ -749,12 +807,13 @@ fn check_first(
                 FirstDatagramOutcome::SendInvalidTokenClose(close) => {
                     return check_invalid_token_close(&close, version, dcid, scid, datagram.len());
                 }
-                // Compatibility transition: see comment in `run()` for
-                // `late_initial`; accept Release only when the Initial was
-                // unencrypted or damaged, and tighten once fix/rfc-audit merges.
-                FirstDatagramOutcome::Release(_) if !built.initials_protected_intact => return,
+                // Transition until `fix/rfc-audit` (49146855) merges: see
+                // `run()` for `late_initial`. Once `fix/rfc-audit` merges,
+                // require `SendInvalidTokenClose` iff `opens`, and require
+                // `Release(ReleaseReason::Unreadable)` exclusively when `!opens`.
+                FirstDatagramOutcome::Release(ReleaseReason::Unreadable) if !opens => return,
                 other => {
-                    panic!("expected INVALID_TOKEN close for intact Initial, got {other:?}")
+                    panic!("unexpected outcome for invalid Retry token (opens={opens}): {other:?}")
                 }
             }
         }
@@ -798,9 +857,12 @@ fn check_first(
         let header = read_long_header(&mut input).unwrap();
         let packet = read_long_packet_for(&mut input, header, &V1OrV2Recognizer).unwrap();
         assert!(input.is_empty());
+        assert!(packet.fixed_bit(), "Retry must set Fixed Bit");
+        assert_eq!(packet.version_tag(), version);
         let TypeFields::Retry { token, .. } = packet.into_fields() else {
             panic!("not a Retry packet");
         };
+        assert!(!token.is_empty(), "Retry token must be non-empty");
         issued.tokens.push(Token {
             bytes: token.to_vec(),
             version,

@@ -17,9 +17,11 @@ cargo-fuzz = true
 [dependencies]
 bytes = "1.12.1"
 libfuzzer-sys = "0.4.13"
-kasen_handshake = { git = "https://github.com/opengensokyonet/kasen", rev = "3e848a61d1e33f74e71ac0a002d2bbcc2ac7782e", features = ["std"] }
+kasen_handshake = { git = "https://github.com/opengensokyonet/kasen", rev = "af1925bdaa42e87a9124c008763ab29fcc6acab0", features = ["std"] }
 nitori_call = { git = "https://github.com/opengensokyonet/nitori", rev = "eb99597c6170c825531f54c0dcca5c64ef17e676", features = ["std"] }
 nitori_crypto_aws_lc = { git = "https://github.com/opengensokyonet/nitori", rev = "eb99597c6170c825531f54c0dcca5c64ef17e676" }
+nitori_driver = { git = "https://github.com/opengensokyonet/nitori", rev = "eb99597c6170c825531f54c0dcca5c64ef17e676" }
+nitori_hetero = { git = "https://github.com/opengensokyonet/nitori", rev = "eb99597c6170c825531f54c0dcca5c64ef17e676" }
 sakuya_connection = { path = "../../crates/sakuya_connection" }
 sakuya_connection_handshake = { path = "../../crates/sakuya_connection_handshake" }
 sakuya_datagram_routing_v1 = { path = "../../crates/sakuya_datagram_routing_v1" }
@@ -29,7 +31,7 @@ sakuya_packet_protection_v1 = { path = "../../crates/sakuya_packet_protection_v1
 sakuya_packet_protection_v2 = { path = "../../crates/sakuya_packet_protection_v2" }
 sakuya_recovery_v1 = { path = "../../crates/sakuya_recovery_v1" }
 sakuya_stream_v1 = { path = "../../crates/sakuya_stream_v1" }
-sakuya_test_support = { path = "../../crates/sakuya_test_support", features = ["driving"] }
+sakuya_test_support = { path = "../../crates/sakuya_test_support", features = ["native-driver"] }
 sakuya_var_int = { path = "../../crates/sakuya_var_int" }
 sakuya_wire = { path = "../../crates/sakuya_wire" }
 sakuya_wire_v1 = { path = "../../crates/sakuya_wire_v1" }

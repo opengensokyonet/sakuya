@@ -9,10 +9,13 @@
 //! consumed—ignoring Initial packets in datagrams smaller than 1200 bytes
 //! (RFC 9000 §14.1), filtering coalesced packets whose Source Connection ID
 //! differs from the attempt's (§12.2), ignoring Fixed-Bit-0 and wrong-version
-//! packets (§17.2), and tracking duplicate packet numbers (§13.2.3). The
-//! reading must match the model's CRYPTO stream prefix, error conditions,
-//! retained-byte budget, held 0-RTT packets, and every field of
-//! [`FirstFlightLayout`].
+//! Initial and 0-RTT packets (§17.2, §12.2), and tracking duplicate packet
+//! numbers (§13.2.3). The reading is exercised with both `RecordingEvents`
+//! and `NoEvents`, with and without `FirstFlightLayout`, and both passthrough
+//! (`into_parts`) and connection handoff (`FirstFlight::Read` into
+//! `ServerDriver`, checking `handshake_connection_id`, `ReceiveJournals`,
+//! `AckObligation`, recorded Initial events, anti-amplification credit, and
+//! held 0-RTT packets).
 #![no_main]
 #![recursion_limit = "512"]
 #![allow(
@@ -23,51 +26,70 @@
 use std::{
     cell::{Cell, RefCell},
     collections::VecDeque,
-    ops::Range,
+    marker::PhantomData,
+    mem::size_of,
+    ops::{Range, RangeInclusive},
     pin::Pin,
     task::Poll,
 };
 
 use bytes::Bytes;
-use common::{TestClock, TestLink, TestReceiver};
 use kasen_handshake::message::MessageLimits;
 use libfuzzer_sys::fuzz_target;
 use nitori_crypto_aws_lc::AwsLcBackend;
+use nitori_driver::{driver::ViewField, structure::KeyAddress};
+use nitori_hetero::list;
 use sakuya_connection::{
     clock::ConnectionChoices,
+    connection_driver::ConnectionDriver,
     error::ConnectionErrorOf,
+    kind::{Connection, LinkEntry, LogicalPath, Open},
+    share::SoleLogicalPath,
     v1::{
         self,
+        advancing::cancel_driver::HandshakeCancellation,
+        amplification::{AddressValidation, AntiAmplification},
+        events::{ConnectionEvents, NoEvents},
         first_flight::{
-            FirstFlightReadState, PacketLayout, ReadFirstFlightError, read_initial_with_for,
+            DatagramLayout, FirstFlight, FirstFlightLayout, FirstFlightReadState, PacketLayout,
+            ReadFirstFlightError, read_initial_with_for,
         },
-        input::HeldInput,
+        input::{HeldInput, driver::PathInput},
+        link::LinkFacts,
+        new_token::ServerOnlyStart,
     },
 };
 use sakuya_connection_handshake::first_flight::read_first_flight_for;
 use sakuya_link::MIN_DATAGRAM_SIZE;
+use sakuya_packet_protection_v1::{initial::INITIAL_AEAD, version::VersionProtection};
 use sakuya_packet_protection_v2::{V1OrV2, V1OrV2Recognizer};
 use sakuya_recovery_v1::receive_journals::MaxAckRanges;
-use sakuya_test_support::tls::ServerEngine;
+use sakuya_test_support::{
+    common::{self, TestClock, TestLink, TestReceiver},
+    connection_driver::{ServerChoices, ServerDriver},
+    tls::ServerConfiguration,
+};
+use sakuya_wire::parts::get;
 use sakuya_wire_v1::{
     connection_id::ConnectionId,
-    header::{LongHeaderVersion as _, LongPacketHeader},
+    encryption_level::EncryptionLevel,
+    frame::{FrameRun, set::Frames},
+    header::{LongHeaderVersion as _, LongPacketHeader, TypeFields, V1, VersionRecognizer},
     packet_number::PacketNumberLength,
+    protected_packet::{Packet as WirePacket, ProtectedPacket, into_packets},
+    role::Role,
 };
 use unauthenticated_fuzz::{InitialKeys, InitialPacket, Input, opaque_long_packet};
 
-#[path = "../../../crates/sakuya_connection/tests/common/mod.rs"]
-#[allow(missing_docs)]
-mod common;
 #[path = "../../../crates/sakuya_connection/tests/common/handshake_native.rs"]
 mod fixtures;
 
 include!("../../../crates/sakuya_connection/tests/common/choices.rs");
 
 choices!(
-    ServerChoices,
-    v1::Server<ServerEngine, common::TestNewTokenIssuer>,
-    common::events::RecordingEvents
+    ServerNoEventsChoices,
+    v1::Server<ServerConfiguration, common::TestNewTokenIssuer>,
+    NoEvents
 );
 
 type Parts = sakuya_wire::parts::List![v1::Part];
@@ -232,14 +254,20 @@ struct Model {
     stream: Vec<u8>,
     /// Bytes of `stream` carried by RFC-accepted Initial packets consumed so far.
     received: Vec<bool>,
-    /// Upper bound on bytes of `stream` that could have arrived in RFC-accepted
-    /// packets (distinct from `received` only after damage/foreign frames).
-    sent: Vec<bool>,
     /// Datagrams delivered to `taken` or `routing` but not yet known to be
     /// consumed by `FirstFlightReadState`.
     pending: VecDeque<(Datagram, usize)>,
     /// The link and first-packet Source Connection ID of the attempt.
     attempt: Option<(usize, ConnectionId)>,
+    /// Source Connection ID of the first Initial packet that opened (RFC 9000 §7.2).
+    expected_handshake_cid: Option<ConnectionId>,
+    /// Full packet numbers of admitted Initial packets in arrival order
+    /// (for verifying `RecordingEvents` handoff).
+    expected_opened_pns: Vec<u64>,
+    /// Whether any non-fatal admitted Initial packet carried an ack-eliciting
+    /// frame (CRYPTO or PING), creating an immediate Initial ACK obligation
+    /// (RFC 9000 §13.2.1).
+    expected_ack_eliciting: bool,
     /// A damaged datagram may have started the attempt.
     attempt_unknown: bool,
     /// Exact byte count of attempt datagrams consumed so far (`None` after damage).
@@ -259,10 +287,15 @@ struct Model {
     layout_exact: bool,
     expected_token: Option<Vec<u8>>,
     expected_layout: Vec<ExpectedDatagram>,
-    /// Strict lower bound on `FirstFlightReadState::retained_bytes`:
-    /// with `RecordingEvents::ENABLED`, every opened non-duplicate non-fatal
-    /// Initial packet retains at least `wire_len - INITIAL_TAG_LEN` bytes of
-    /// plaintext plus fixed metadata.
+    /// Whether `RecordingEvents` and `FirstFlightLayout` are enabled for this run.
+    record_events: bool,
+    keep_layout: bool,
+    /// Whether the version recognizer understands the other QUIC version (v2 vs v1)
+    /// and can skip past its Length boundary in coalesced datagrams.
+    recognizes_other_version: bool,
+    /// Strict lower bound on `FirstFlightReadState::retained_bytes`, accounting
+    /// for event plaintext (when `record_events`) and layout records, token,
+    /// and CRYPTO frame ranges (when `keep_layout`).
     min_retained_bytes: usize,
     /// Error causes actually observed in RFC-accepted packets consumed so far.
     may_peer_close: bool,
@@ -296,22 +329,14 @@ impl Model {
     /// Consumes the exact prefix of queued datagrams needed to reach
     /// `actual_received` attempt bytes (valid after `Poll::Ready`).
     fn sync_to_received(&mut self, actual_received: usize) {
-        while let Some((dg, link)) = self.pending.front() {
+        while self.pending.front().is_some() {
             if self.any_damaged {
                 // Once damage occurred, byte sums are no longer exact, so we
                 // cannot tell which queued datagrams were consumed vs left
                 // unread in the receiver.
                 break;
             }
-            let current = self.size.unwrap();
-            if current >= actual_received {
-                // Stop before consuming any unread attempt datagram (a leading
-                // damaged datagram or unread datagram stays in `pending`).
-                if dg.damaged || self.is_attempt_datagram(dg, *link) {
-                    break;
-                }
-                // Non-attempt datagrams contribute 0 bytes; leave or discard
-                // makes no difference to model state, so stop cleanly.
+            if self.size.unwrap() >= actual_received {
                 break;
             }
             let (dg, link) = self.pending.pop_front().unwrap();
@@ -323,22 +348,6 @@ impl Model {
                 Some(actual_received),
                 "received_bytes does not match any valid prefix of attempt datagrams"
             );
-        }
-    }
-
-    fn is_attempt_datagram(&self, datagram: &Datagram, link: usize) -> bool {
-        let Some(first) = datagram.packets.first() else {
-            return false;
-        };
-        if !first.same_version
-            || !first.fixed_bit
-            || !matches!(first.kind, Kind::Initial | Kind::ZeroRtt)
-        {
-            return false;
-        }
-        match self.attempt {
-            Some(attempt) => attempt == (link, first.scid),
-            None => true,
         }
     }
 
@@ -372,6 +381,9 @@ impl Model {
         if let Some(size) = &mut self.size {
             *size += datagram.bytes.len();
         }
+        if self.keep_layout {
+            self.min_retained_bytes += size_of::<DatagramLayout>();
+        }
         if let Some(junk) = &datagram.junk {
             self.junk.push(junk.clone());
             self.layout_exact = false;
@@ -387,6 +399,11 @@ impl Model {
 
         let mut after_foreign = false;
         for packet in &datagram.packets {
+            // RFC 9000 §12.2 / §17.2: an unrecognized QUIC version has no
+            // known Length boundary, so the rest of the datagram cannot be cut.
+            if !packet.same_version && !self.recognizes_other_version {
+                break;
+            }
             // RFC 9000 §17.2: discard packets with Fixed Bit = 0.
             if !packet.fixed_bit {
                 continue;
@@ -399,6 +416,11 @@ impl Model {
             match packet.kind {
                 Kind::Other => continue,
                 Kind::ZeroRtt => {
+                    // RFC 9000 §12.2 / RFC 9369: coalesced 0-RTT packets of
+                    // another QUIC version do not belong to this attempt.
+                    if !packet.same_version {
+                        continue;
+                    }
                     self.zero_rtt_seen.push(packet.wire.clone());
                     if !after_foreign
                         && self.expected_held.len() < self.max_held
@@ -408,6 +430,9 @@ impl Model {
                         self.expected_held_bytes += packet.wire.len();
                         self.expected_held.push(packet.wire.clone());
                         dg_layout.packets.push(ExpectedPacket::ZeroRtt(idx));
+                        if self.keep_layout {
+                            self.min_retained_bytes += size_of::<PacketLayout>();
+                        }
                     }
                 }
                 Kind::Initial => {
@@ -417,6 +442,9 @@ impl Model {
                     if !pn_decodes_to(self.pn_window.largest, packet.number, packet.number_length) {
                         continue;
                     }
+                    // RFC 9000 §7.2: the first Initial packet that opens sets
+                    // the peer's handshake connection ID.
+                    self.expected_handshake_cid.get_or_insert(packet.scid);
                     // RFC 9000 §17.2: non-zero reserved bits cause a connection
                     // error immediately after header protection removal.
                     if packet.reserved != 0 {
@@ -456,15 +484,28 @@ impl Model {
                     if after_foreign {
                         continue;
                     }
+                    self.expected_opened_pns.push(u64::from(packet.number));
+                    if !packet.crypto_frames.is_empty() || packet.ping {
+                        self.expected_ack_eliciting = true;
+                    }
                     for &(from, to) in &packet.crypto_frames {
                         if from < to {
-                            self.sent[from..to].fill(true);
                             self.received[from..to].fill(true);
                         }
                     }
-                    self.min_retained_bytes += packet.wire_len.saturating_sub(INITIAL_TAG_LEN);
-                    if self.expected_token.is_none() {
+                    if self.record_events {
+                        self.min_retained_bytes += packet.wire_len.saturating_sub(INITIAL_TAG_LEN);
+                    }
+                    let first_token = self.expected_token.is_none();
+                    if first_token {
                         self.expected_token = Some(packet.token.clone());
+                    }
+                    if self.keep_layout {
+                        if first_token {
+                            self.min_retained_bytes += packet.token.len();
+                        }
+                        self.min_retained_bytes += size_of::<PacketLayout>()
+                            + packet.crypto_frames.len() * size_of::<Range<u64>>();
                     }
                     dg_layout
                         .packets
@@ -488,7 +529,7 @@ impl Model {
     /// Checks the bytes the server read so far.
     fn check_read(&self, read: &[u8]) {
         if !self.foreign_data && !self.any_damaged {
-            assert!(read.len() <= contiguous(&self.sent), "bytes never sent");
+            assert!(read.len() <= contiguous(&self.received), "bytes never sent");
             assert!(self.stream.starts_with(read), "bytes out of place");
         }
     }
@@ -498,6 +539,9 @@ struct Client {
     keys: InitialKeys,
     dcid: ConnectionId,
     number: u32,
+    /// When true, avoid random byte damage, foreign frame bytes, and trailing
+    /// junk so strict end-to-end model checks remain active for the entire run.
+    clean_run: bool,
     /// Separate stream-generation progress so `Client` can prefer unsent chunks
     /// without polluting `Model`'s RFC acceptance tracking.
     generated: Vec<bool>,
@@ -585,7 +629,7 @@ impl Client {
                     frames.extend_from_slice(illegal);
                     packet.illegal = true;
                 }
-                13 => {
+                13 if !self.clean_run => {
                     let count = usize::from(input.byte() % 32);
                     let raw = input.bytes(count);
                     if !raw.is_empty() {
@@ -693,12 +737,30 @@ impl Client {
                 12 | 13 => {
                     packet.kind = Kind::ZeroRtt;
                     let body = vec![0x0a; 21 + input.below(1200)];
-                    let wire = opaque_long_packet(
+                    let variant = kind >> 4;
+                    let pkt_version = if variant & 0x07 == 0x01 {
+                        packet.same_version = false;
+                        other_version
+                    } else {
+                        version
+                    };
+                    let mut wire = opaque_long_packet(
                         |number, length| {
-                            LongPacketHeader::zero_rtt_for(version, self.dcid, scid, number, length)
+                            LongPacketHeader::zero_rtt_for(
+                                pkt_version,
+                                self.dcid,
+                                scid,
+                                number,
+                                length,
+                            )
                         },
                         &body,
                     );
+                    if variant & 0x07 == 0x02 {
+                        // RFC 9000 §17.2: Fixed Bit = 0 on 0-RTT packet.
+                        wire[0] &= !0x40;
+                        packet.fixed_bit = false;
+                    }
                     packet.wire_len = wire.len();
                     packet.wire = wire.clone();
                     bytes.extend_from_slice(&wire);
@@ -716,11 +778,13 @@ impl Client {
                     bytes.extend_from_slice(&wire);
                 }
                 _ if index > 0 => {
-                    let count = usize::from(input.byte());
-                    let junk = input.bytes(count);
-                    bytes.extend_from_slice(junk);
-                    if !junk.is_empty() {
-                        trailing_junk = Some(junk.to_vec());
+                    if !self.clean_run {
+                        let count = usize::from(input.byte());
+                        let junk = input.bytes(count);
+                        bytes.extend_from_slice(junk);
+                        if !junk.is_empty() {
+                            trailing_junk = Some(junk.to_vec());
+                        }
                     }
                     // Nothing after it is surely found.
                     break;
@@ -740,7 +804,7 @@ impl Client {
             packets.push(packet);
         }
         let mut damaged = false;
-        if shape & 0xe0 == 0xe0 {
+        if !self.clean_run && shape & 0xe0 == 0xe0 {
             damaged = true;
             if shape & 0x10 == 0 {
                 let at = input.below(bytes.len());
@@ -773,14 +837,112 @@ fn client_hello(padding: usize) -> Vec<u8> {
     message
 }
 
-fn run(input: &mut Input<'_>) {
-    let shape = input.byte();
-    let version = if shape & 1 == 0 {
-        V1OrV2::V1
-    } else {
-        V1OrV2::V2
-    };
+fn check_layout(
+    kept: &FirstFlightLayout,
+    received: usize,
+    actual_held_wires: Option<&[Vec<u8>]>,
+    model: &Model,
+) {
+    let sizes = kept.datagrams().iter().map(|datagram| datagram.size());
+    assert_eq!(sizes.sum::<usize>(), received);
+    let mut next_held = 0;
+    for datagram in kept.datagrams() {
+        let mut size = 0;
+        for packet in datagram.packets() {
+            match packet {
+                PacketLayout::Initial(initial) => size += initial.length(),
+                PacketLayout::ZeroRtt(at) => {
+                    assert_eq!(*at, next_held);
+                    if let Some(wires) = actual_held_wires {
+                        size += wires[*at].len();
+                    }
+                    next_held += 1;
+                }
+            }
+        }
+        assert!(size <= datagram.size());
+    }
+    if let Some(wires) = actual_held_wires {
+        assert_eq!(next_held, wires.len());
+    }
+
+    if model.layout_exact {
+        assert_eq!(
+            kept.token().map(|b| b.as_ref()),
+            model.expected_token.as_deref(),
+            "FirstFlightLayout token mismatch"
+        );
+        assert_eq!(
+            kept.datagrams().len(),
+            model.expected_layout.len(),
+            "FirstFlightLayout datagram count mismatch"
+        );
+        for (actual_dg, expected_dg) in kept.datagrams().iter().zip(&model.expected_layout) {
+            assert_eq!(actual_dg.size(), expected_dg.size);
+            assert_eq!(
+                actual_dg.packets().len(),
+                expected_dg.packets.len(),
+                "FirstFlightLayout packet count mismatch"
+            );
+            for (actual_pkt, expected_pkt) in actual_dg.packets().iter().zip(&expected_dg.packets) {
+                match (actual_pkt, expected_pkt) {
+                    (PacketLayout::Initial(act), ExpectedPacket::Initial(exp)) => {
+                        assert_eq!(act.packet_number().get(), u64::from(exp.number));
+                        assert_eq!(act.packet_number_length(), exp.number_length);
+                        assert_eq!(act.length(), exp.length);
+                        assert_eq!(act.crypto(), exp.crypto.as_slice());
+                        assert_eq!(act.ping(), exp.ping);
+                    }
+                    (PacketLayout::ZeroRtt(act_idx), ExpectedPacket::ZeroRtt(exp_idx)) => {
+                        assert_eq!(act_idx, exp_idx);
+                    }
+                    (act, exp) => {
+                        panic!("FirstFlightLayout packet mismatch: got {act:?}, expected {exp:?}")
+                    }
+                }
+            }
+        }
+    }
+}
+
+struct RunOutcome<C: v1::Choices<Crypto = AwsLcBackend>, V: VersionProtection<AwsLcBackend>> {
+    state: FirstFlightReadState<C, V>,
+    model: Model,
+    dcid: ConnectionId,
+    links: [common::TestLinkId; 2],
+    layout: bool,
+    max_held: usize,
+    max_held_bytes: usize,
+    client_hello_recorded: bool,
+    ended_with_error: bool,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn execute_flight<C, V, R>(
+    input: &mut Input<'_>,
+    shape: u8,
+    mode_byte: u8,
+    wire_version: V1OrV2,
+    state_version: V,
+    recognizer: R,
+    routing_versions: Vec<sakuya_wire::version::Version>,
+    record_events: bool,
+    recognizes_other_version: bool,
+) -> RunOutcome<C, V>
+where
+    C: v1::Choices<
+            Crypto = AwsLcBackend,
+            Link = TestLink,
+            Receiver = TestReceiver,
+            Side: v1::ServerSide,
+        >,
+    v1::CryptoReceiveBufferOf<C>: Unpin,
+    v1::EventsOf<C, Parts>: ConnectionEvents<std::time::Duration>,
+    V: VersionProtection<AwsLcBackend>,
+    R: VersionRecognizer<Version = V> + Copy,
+{
     let parses = shape & 2 != 0;
+    let clean_run = mode_byte & 1 != 0;
     let mut whole = true;
     let stream = if parses {
         let mut hello = client_hello(4 + input.below(8000));
@@ -797,13 +959,20 @@ fn run(input: &mut Input<'_>) {
     };
     let len = stream.len();
     let (max_held, max_held_bytes) = (usize::from(input.byte() % 5), input.below(4096));
-    let mut max_retained = input.below(1 << 15);
+    let mut max_retained = if mode_byte & 8 != 0 {
+        input.below(1024)
+    } else {
+        input.below(1 << 15)
+    };
+    let layout = shape & 0x20 != 0;
     let mut model = Model {
         stream: stream.clone(),
         received: vec![false; len],
-        sent: vec![false; len],
         pending: VecDeque::new(),
         attempt: None,
+        expected_handshake_cid: None,
+        expected_opened_pns: Vec::new(),
+        expected_ack_eliciting: false,
         attempt_unknown: false,
         size: Some(0),
         pn_window: PnWindow::new(MaxAckRanges::DEFAULT.get().get()),
@@ -816,6 +985,9 @@ fn run(input: &mut Input<'_>) {
         layout_exact: true,
         expected_token: None,
         expected_layout: Vec::new(),
+        record_events,
+        keep_layout: layout,
+        recognizes_other_version,
         min_retained_bytes: 0,
         may_peer_close: false,
         may_connection_err: false,
@@ -826,13 +998,14 @@ fn run(input: &mut Input<'_>) {
     };
     let dcid = fixtures::cid(&fixtures::CLIENT_DCID);
     let mut client = Client {
-        keys: InitialKeys::new(version, &dcid),
+        keys: InitialKeys::new(wire_version, &dcid),
         dcid,
         number: 0,
+        clean_run,
         generated: vec![false; len],
     };
-    let mut state = FirstFlightReadState::<ServerChoices, V1OrV2>::new_for(
-        version,
+    let mut state = FirstFlightReadState::<C, V>::new_for(
+        state_version,
         &AwsLcBackend,
         &dcid,
         &fixtures::server_capacities(),
@@ -840,17 +1013,12 @@ fn run(input: &mut Input<'_>) {
         max_held,
         max_held_bytes,
     );
-    let layout = shape & 0x20 != 0;
     if layout {
         state.keep_layout();
     }
     state.set_max_retained_bytes(max_retained);
-    let (routing, mut receiver) = fixtures::Routing::with_recognizer(
-        &[dcid],
-        &[8],
-        V1OrV2Recognizer,
-        [V1OrV2::V1.version(), V1OrV2::V2.version()],
-    );
+    let (routing, mut receiver) =
+        fixtures::Routing::with_recognizer(&[dcid], &[8], recognizer, routing_versions);
     let links = [fixtures::link(), fixtures::link()];
     let outer = common::Outer::new();
     let read = RefCell::new(Vec::new());
@@ -864,14 +1032,18 @@ fn run(input: &mut Input<'_>) {
         model.enqueue(datagram, 0);
     }
 
+    let initial_taken_count = taken.len();
+    let mut budget_checked = initial_taken_count == 0;
+    let mut last_exceeded_retained: Option<usize> = None;
     let mut rounds = 0;
     let mut waiting = 0;
     let mut client_hello_recorded = false;
+    let mut ended_with_error = false;
     'attempt: while rounds < MAX_ROUNDS {
         let mut reading: Reading<'_> = if parses {
             Box::pin(read_first_flight_for::<_, Parts, _, _, _, _>(
                 &mut state,
-                V1OrV2Recognizer,
+                recognizer,
                 std::mem::take(&mut taken),
                 &mut receiver,
                 MessageLimits::default(),
@@ -879,7 +1051,7 @@ fn run(input: &mut Input<'_>) {
         } else {
             Box::pin(read_initial_with_for::<_, Parts, _, _, _, _, _>(
                 &mut state,
-                V1OrV2Recognizer,
+                recognizer,
                 std::mem::take(&mut taken),
                 &mut receiver,
                 |mut bytes, cx| {
@@ -926,6 +1098,10 @@ fn run(input: &mut Input<'_>) {
                 Poll::Ready(result) => break Some(result),
                 Poll::Pending => {
                     waiting = 0;
+                    // Reaching `Poll::Pending` proves `taken` is done and the
+                    // `poll_fn` budget check saw `retained_bytes <= max_retained`.
+                    budget_checked = true;
+                    last_exceeded_retained = None;
                     model.drain_all_pending();
                     if !model.attempt_unknown && !model.any_damaged {
                         assert!(!model.must_fail, "a fatal packet was passed over");
@@ -949,8 +1125,11 @@ fn run(input: &mut Input<'_>) {
                             }
                         }
                     }
+                    // Break with `None` instead of `break 'attempt` so `reading`
+                    // drops and the post-Pending `received_bytes` / `check_read`
+                    // assertions still execute before exiting `'attempt`.
                     if input.is_empty() || rounds >= MAX_ROUNDS {
-                        break 'attempt;
+                        break None;
                     }
                     // The parser's progress would go with the reading.
                     if step & 0x20 != 0
@@ -982,11 +1161,14 @@ fn run(input: &mut Input<'_>) {
                 let hello = state.first_client_hello().unwrap().encoded().encoded();
                 client_hello_recorded = true;
                 if !model.foreign_data && !model.any_damaged {
-                    assert!(hello.len() <= contiguous(&model.sent), "bytes never sent");
+                    assert!(
+                        hello.len() <= contiguous(&model.received),
+                        "bytes never sent"
+                    );
                     assert!(model.stream.starts_with(hello));
                     assert!(!whole || hello.len() == len);
                 }
-                break;
+                break 'attempt;
             }
             Some(Ok(())) => {
                 model.sync_to_received(state.received_bytes());
@@ -1003,21 +1185,50 @@ fn run(input: &mut Input<'_>) {
             })) => {
                 model.sync_to_received(state.received_bytes());
                 model.check_read(&read.borrow());
+                assert!(
+                    record_events || layout,
+                    "RetainedBytesExceeded with neither events nor layout"
+                );
                 assert_eq!(max_retained_bytes, max_retained);
                 assert!(retained_bytes > max_retained);
-                // Three datagrams at most are read past the limit, the two
-                // taken and one more. Each leaves its plaintext, 16 bytes for
-                // each CRYPTO frame of three bytes or more, and a record of a
-                // fixed size for each packet.
-                let bound = 3 * (8 * model.largest_datagram + 2048);
-                assert!(retained_bytes <= max_retained + bound, "{retained_bytes}");
+                if let Some(prev_retained) = last_exceeded_retained {
+                    // `state.retained_bytes` was already above `max_retained`
+                    // before this call; `poll_fn` must reject without reading
+                    // another datagram.
+                    assert_eq!(
+                        retained_bytes, prev_retained,
+                        "retained_bytes grew from {prev_retained} to {retained_bytes} while already above max {max_retained}"
+                    );
+                } else {
+                    // Once `budget_checked` holds, `poll_fn` checks the budget
+                    // before reading each datagram, so at most 1 datagram can
+                    // cross the limit; only the initial `taken` batch (<= 2)
+                    // can cross it in bulk before the first `poll_fn` check.
+                    let grace_datagrams = if budget_checked {
+                        1
+                    } else {
+                        initial_taken_count.max(1)
+                    };
+                    let bound = grace_datagrams * (7 * model.largest_datagram + 512);
+                    assert!(
+                        retained_bytes <= max_retained + bound,
+                        "retained_bytes {retained_bytes} exceeded max {max_retained} + bound {bound} (grace={grace_datagrams}, largest_dg={})",
+                        model.largest_datagram
+                    );
+                }
                 if parses
                     && (contiguous(&model.received) > 0 || model.foreign_data || model.any_damaged)
                 {
-                    break;
+                    break 'attempt;
                 }
                 max_retained += input.below(1 << 14);
                 state.set_max_retained_bytes(max_retained);
+                if retained_bytes > max_retained {
+                    last_exceeded_retained = Some(retained_bytes);
+                } else {
+                    last_exceeded_retained = None;
+                    budget_checked = true;
+                }
             }
             Some(Err(ReadFirstFlightError::PeerClosed { .. })) => {
                 model.sync_to_received(state.received_bytes());
@@ -1026,7 +1237,8 @@ fn run(input: &mut Input<'_>) {
                     model.may_peer_close || model.any_damaged,
                     "PeerClosed without an RFC-accepted CONNECTION_CLOSE"
                 );
-                break;
+                ended_with_error = true;
+                break 'attempt;
             }
             Some(Err(ReadFirstFlightError::Connection { .. })) => {
                 model.sync_to_received(state.received_bytes());
@@ -1035,22 +1247,51 @@ fn run(input: &mut Input<'_>) {
                     model.may_connection_err || model.any_damaged,
                     "Connection error without an RFC-accepted illegal packet"
                 );
-                break;
+                ended_with_error = true;
+                break 'attempt;
             }
             Some(Err(ReadFirstFlightError::ClientHello { .. })) => {
                 model.sync_to_received(state.received_bytes());
                 assert!(!whole || model.foreign_data || model.any_damaged);
-                break;
+                ended_with_error = true;
+                break 'attempt;
             }
             Some(Err(ReadFirstFlightError::ExtensionFrame)) => {
                 unreachable!("the composition has no extension")
             }
         }
         if input.is_empty() {
-            break;
+            break 'attempt;
         }
     }
 
+    RunOutcome {
+        state,
+        model,
+        dcid,
+        links,
+        layout,
+        max_held,
+        max_held_bytes,
+        client_hello_recorded,
+        ended_with_error,
+    }
+}
+
+fn check_into_parts<C, V>(outcome: RunOutcome<C, V>)
+where
+    C: v1::Choices<Crypto = AwsLcBackend, Link = TestLink, Receiver = TestReceiver>,
+    V: VersionProtection<AwsLcBackend>,
+{
+    let RunOutcome {
+        state,
+        model,
+        layout,
+        max_held,
+        max_held_bytes,
+        client_hello_recorded,
+        ..
+    } = outcome;
     let received = state.received_bytes();
     let (first_hello, held, kept) = state.into_parts();
     assert_eq!(
@@ -1088,65 +1329,274 @@ fn run(input: &mut Input<'_>) {
     }
 
     if let Some(kept) = kept {
-        let sizes = kept.datagrams().iter().map(|datagram| datagram.size());
-        assert_eq!(sizes.sum::<usize>(), received);
-        let mut next_held = 0;
-        for datagram in kept.datagrams() {
-            let mut size = 0;
-            for packet in datagram.packets() {
-                match packet {
-                    PacketLayout::Initial(initial) => size += initial.length(),
-                    PacketLayout::ZeroRtt(at) => {
-                        assert_eq!(*at, next_held);
-                        size += actual_held_wires[*at].len();
-                        next_held += 1;
-                    }
-                }
-            }
-            assert!(size <= datagram.size());
-        }
-        assert_eq!(next_held, held.len());
+        check_layout(&kept, received, Some(&actual_held_wires), &model);
+    }
+}
 
-        if model.layout_exact {
-            assert_eq!(
-                kept.token().map(|b| b.as_ref()),
-                model.expected_token.as_deref(),
-                "FirstFlightLayout token mismatch"
+/// Hands a pre-read QUIC v1 first flight into `ServerDriver` via
+/// `FirstFlight::Read` to verify the connection-handoff fields that
+/// `into_parts()` discards: `handshake_connection_id`, `ReceiveJournals`,
+/// `AckObligation` (immediate Initial ACK), `RecordingEvents` plaintext
+/// packets, anti-amplification credit, and transferred held 0-RTT inputs.
+fn check_driver_handoff(outcome: RunOutcome<ServerChoices, V1>) {
+    let RunOutcome {
+        state,
+        model,
+        dcid,
+        links,
+        layout,
+        max_held,
+        max_held_bytes,
+        client_hello_recorded,
+        ..
+    } = outcome;
+    let received = state.received_bytes();
+    assert_eq!(
+        state.first_client_hello().is_some(),
+        client_hello_recorded,
+        "FirstClientHello presence does not match completion state"
+    );
+    assert_eq!(state.layout().is_some(), layout);
+    if let Some(kept) = state.layout() {
+        check_layout(kept, received, None, &model);
+    }
+
+    common::reset_links();
+    common::events::reset();
+    let (fresh_routing, fresh_receiver) =
+        fixtures::Routing::new(&[dcid, fixtures::cid(&fixtures::SERVER_CID)]);
+    let attempt_link = &links[model.attempt.map_or(0, |(idx, _)| idx)];
+    let mut args = fixtures::args::<ServerChoices, Parts>(
+        ServerOnlyStart::new(common::TestNewTokenIssuer),
+        AddressValidation::NotValidated,
+        fixtures::server_capacities(),
+        FirstFlight::Read(state),
+        fresh_receiver,
+        &fresh_routing,
+        fixtures::first_local(&fixtures::SERVER_CID, 0x5e),
+    );
+    // An acceptance setting cannot retroactively evict 0-RTT already held.
+    args.max_held_inputs = 0;
+    let (start, driver_args) = args.into_driver_inputs();
+    if !model.any_damaged {
+        assert_eq!(
+            start.initial_send_side, model.expected_handshake_cid,
+            "FirstFlightStart handshake_connection_id mismatch"
+        );
+    }
+
+    let mut started = ConnectionDriver::<ServerDriver>::start(
+        TestClock,
+        list![start],
+        list![driver_args, false, ()],
+        SoleLogicalPath,
+        TestLink(attempt_link.clone()),
+    );
+    let open = Open::<ServerChoices, Parts>::at();
+    started
+        .driver
+        .operate(&open, |view| {
+            ViewField::<HandshakeCancellation>::field(&view).cancel();
+        })
+        .unwrap()
+        .unwrap();
+
+    let outer = common::Outer::new();
+    assert!(outer.poll(&mut started.driver).is_pending());
+
+    let path = LogicalPath::<ServerChoices, Parts>::at(SoleLogicalPath);
+    let (actual_held_len, actual_held_bytes) = started
+        .driver
+        .operate(&path, |view| {
+            let input = ViewField::<PathInput<ServerChoices>>::field(&view);
+            (input.held_len(), input.held_bytes())
+        })
+        .unwrap()
+        .unwrap();
+    assert!(actual_held_len <= max_held);
+    assert!(actual_held_bytes <= max_held_bytes);
+    if model.layout_exact {
+        assert_eq!(actual_held_len, model.expected_held.len());
+        assert_eq!(actual_held_bytes, model.expected_held_bytes);
+    }
+
+    let sent = common::take_sent();
+    let sent_bytes: u64 = sent.iter().map(|(_, bytes)| bytes.len() as u64).sum();
+    if !model.any_damaged && !model.foreign_data {
+        let recorded_pns: Vec<u64> = common::events::recorded(Role::Server)
+            .into_iter()
+            .filter_map(|event| match event {
+                common::events::Recorded::Received {
+                    level: EncryptionLevel::Initial,
+                    number,
+                    whole: true,
+                } => Some(number),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            recorded_pns, model.expected_opened_pns,
+            "FirstFlight recorded Initial packet events mismatch"
+        );
+
+        type Root = Connection<ServerChoices, Parts>;
+        type Entry = LinkEntry<ServerChoices, Parts>;
+        let entry = KeyAddress::<Root, Root>::child::<Entry, _>(attempt_link.clone());
+        let remaining = started
+            .driver
+            .operate(&entry, |view| {
+                let limit = ViewField::<AntiAmplification>::field(&view);
+                let facts = ViewField::<LinkFacts>::field(&view);
+                limit.credit(facts.validation)
+            })
+            .unwrap()
+            .unwrap()
+            .expect("the link is still unvalidated");
+        assert_eq!(
+            remaining + sent_bytes,
+            3 * received as u64,
+            "anti-amplification credit mismatch after first-flight handoff"
+        );
+
+        if model.expected_ack_eliciting {
+            let expected_scid = model
+                .expected_handshake_cid
+                .expect("ack-eliciting Initial sets handshake_connection_id");
+            assert!(
+                !sent.is_empty(),
+                "server did not emit immediate Initial ACK after first-flight handoff"
             );
-            assert_eq!(
-                kept.datagrams().len(),
-                model.expected_layout.len(),
-                "FirstFlightLayout datagram count mismatch"
-            );
-            for (actual_dg, expected_dg) in kept.datagrams().iter().zip(&model.expected_layout) {
-                assert_eq!(actual_dg.size(), expected_dg.size);
+            let secrets = V1.initial_secrets(&AwsLcBackend, &dcid).unwrap();
+            let server_packet_key = <V1 as VersionProtection<AwsLcBackend>>::PacketKey::derive(
+                &AwsLcBackend,
+                INITIAL_AEAD,
+                &secrets.server,
+            )
+            .unwrap();
+            let server_header_key = <V1 as VersionProtection<AwsLcBackend>>::HeaderKey::derive(
+                &AwsLcBackend,
+                INITIAL_AEAD,
+                &secrets.server,
+            )
+            .unwrap();
+            let mut ack_ranges_seen = Vec::new();
+            for (sent_at, datagram) in sent {
                 assert_eq!(
-                    actual_dg.packets().len(),
-                    expected_dg.packets.len(),
-                    "FirstFlightLayout packet count mismatch"
+                    sent_at,
+                    common::now(),
+                    "Initial ACK must be sent immediately"
                 );
-                for (actual_pkt, expected_pkt) in
-                    actual_dg.packets().iter().zip(&expected_dg.packets)
-                {
-                    match (actual_pkt, expected_pkt) {
-                        (PacketLayout::Initial(act), ExpectedPacket::Initial(exp)) => {
-                            assert_eq!(act.packet_number().get(), u64::from(exp.number));
-                            assert_eq!(act.packet_number_length(), exp.number_length);
-                            assert_eq!(act.length(), exp.length);
-                            assert_eq!(act.crypto(), exp.crypto.as_slice());
-                            assert_eq!(act.ping(), exp.ping);
-                        }
-                        (PacketLayout::ZeroRtt(act_idx), ExpectedPacket::ZeroRtt(exp_idx)) => {
-                            assert_eq!(act_idx, exp_idx);
-                        }
-                        (act, exp) => {
-                            panic!(
-                                "FirstFlightLayout packet mismatch: got {act:?}, expected {exp:?}"
-                            )
+                for packet in into_packets(datagram, expected_scid.length()) {
+                    let WirePacket::Protected(ProtectedPacket::Initial(header, packet)) =
+                        packet.unwrap()
+                    else {
+                        continue;
+                    };
+                    assert_eq!(
+                        *header.dcid(),
+                        expected_scid,
+                        "server Initial ACK DCID must equal handshake_connection_id"
+                    );
+                    assert_eq!(header.scid().as_bytes(), fixtures::SERVER_CID);
+                    let TypeFields::Initial { bounds, .. } = header.fields() else {
+                        panic!("Initial packet must have Initial fields");
+                    };
+                    let pn_offset = bounds.packet_number_offset();
+                    let mut buf = packet.to_vec();
+                    let truncated = server_header_key.remove(&mut buf, pn_offset).unwrap();
+                    let pn = truncated.decode(None);
+                    let payload: &[u8] = server_packet_key
+                        .open(pn, &mut buf, pn_offset + truncated.encoded_len().get())
+                        .unwrap();
+                    for frame in Frames::new(payload, PhantomData::<Parts>) {
+                        let frame = frame.unwrap();
+                        if let Some(FrameRun::Ack(ack)) = get::<FrameRun<&[u8]>, _, _>(&frame) {
+                            ack_ranges_seen.push(
+                                ack.packet_ranges()
+                                    .map(|r| r.start().get()..=r.end().get())
+                                    .collect::<Vec<_>>(),
+                            );
                         }
                     }
                 }
             }
+            let expected_ranges: Vec<RangeInclusive<u64>> = model
+                .pn_window
+                .ranges
+                .iter()
+                .rev()
+                .map(|&(s, e)| u64::from(s)..=u64::from(e))
+                .collect();
+            assert_eq!(
+                ack_ranges_seen,
+                [expected_ranges],
+                "Initial ACK ranges must match ReceiveJournals after first-flight handoff"
+            );
+        } else {
+            assert!(
+                sent.is_empty(),
+                "server emitted unexpected Initial packet without ack-eliciting first flight"
+            );
+        }
+    }
+}
+
+fn run(input: &mut Input<'_>) {
+    common::advance_to(common::ms(0));
+    let shape = input.byte();
+    let mode_byte = input.byte();
+    let v1_or_v2 = if shape & 1 == 0 {
+        V1OrV2::V1
+    } else {
+        V1OrV2::V2
+    };
+    let both_versions = vec![V1OrV2::V1.version(), V1OrV2::V2.version()];
+    match (mode_byte >> 1) & 3 {
+        0 => {
+            let outcome = execute_flight::<ServerChoices, V1, V1>(
+                input,
+                shape,
+                mode_byte,
+                V1OrV2::V1,
+                V1,
+                V1,
+                vec![V1OrV2::V1.version()],
+                true,
+                false,
+            );
+            if !outcome.ended_with_error {
+                check_driver_handoff(outcome);
+            } else {
+                check_into_parts(outcome);
+            }
+        }
+        1 | 3 => {
+            let outcome = execute_flight::<ServerNoEventsChoices, V1OrV2, V1OrV2Recognizer>(
+                input,
+                shape,
+                mode_byte,
+                v1_or_v2,
+                v1_or_v2,
+                V1OrV2Recognizer,
+                both_versions,
+                false,
+                true,
+            );
+            check_into_parts(outcome);
+        }
+        _ => {
+            let outcome = execute_flight::<ServerChoices, V1OrV2, V1OrV2Recognizer>(
+                input,
+                shape,
+                mode_byte,
+                v1_or_v2,
+                v1_or_v2,
+                V1OrV2Recognizer,
+                both_versions,
+                true,
+                true,
+            );
+            check_into_parts(outcome);
         }
     }
 }
