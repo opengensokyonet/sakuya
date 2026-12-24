@@ -35,13 +35,17 @@ mod admitted_version;
 #[test]
 fn only_v1_interoperates_with_pure_v1_part_over_udp_both_directions() {
     run(async {
+        let s1_log = ObservedEventsLog::new_handle();
+        let c1_log = ObservedEventsLog::new_handle();
+        let s2_log = ObservedEventsLog::new_handle();
+        let c2_log = ObservedEventsLog::new_handle();
         // Direction A: Pure v1::Part client -> server with OnlyV1's rules.
         let s_cfg = server_plan!(
             ServerStarts::new(false),
             server_conn_capacities(),
             thresholds(),
             list![VersionNegotiationServerConfig::new(
-                base_v1_config!(None),
+                base_v1_config!(Some(Arc::clone(&s1_log))),
                 OnlyV1ServerArgs,
             )],
             aead_tokens(),
@@ -58,7 +62,7 @@ fn only_v1_interoperates_with_pure_v1_part_over_udp_both_directions() {
             ClientConfig::new(
                 client_conn_capacities(),
                 thresholds(),
-                list![base_v1_config!(None)],
+                list![base_v1_config!(Some(Arc::clone(&c1_log)))],
                 WatchedAddressTokens::new(),
                 ContinueOnRetry,
             )
@@ -107,13 +111,21 @@ fn only_v1_interoperates_with_pure_v1_part_over_udp_both_directions() {
         within("s service", server.service).await.unwrap();
         within("s driver", server.driver).await.unwrap();
         within("c driver", client_driver).await.unwrap();
+        assert_eq!(
+            client_versions(&c1_log.lock().unwrap().versions),
+            [(vec![V1_VERSION], V1_VERSION)]
+        );
+        assert_eq!(
+            server_versions(&s1_log.lock().unwrap().versions),
+            [(vec![V1_VERSION], V1_VERSION)]
+        );
 
         // Direction B: OnlyV1 client -> Pure v1::Part server.
         let s2_cfg = server_plan!(
             ServerStarts::new(false),
             server_conn_capacities(),
             thresholds(),
-            list![base_v1_config!(None)],
+            list![base_v1_config!(Some(Arc::clone(&s2_log)))],
             aead_tokens(),
             TestRetryPolicy::Never,
         );
@@ -126,7 +138,7 @@ fn only_v1_interoperates_with_pure_v1_part_over_udp_both_directions() {
                 client_conn_capacities(),
                 thresholds(),
                 list![VersionNegotiationClientConfig::new(
-                    base_v1_config!(None),
+                    base_v1_config!(Some(Arc::clone(&c2_log))),
                     OnlyV1ClientArgs::new(),
                 )],
                 WatchedAddressTokens::new(),
@@ -177,5 +189,13 @@ fn only_v1_interoperates_with_pure_v1_part_over_udp_both_directions() {
         within("s2 service", server2.service).await.unwrap();
         within("s2 driver", server2.driver).await.unwrap();
         within("c2 driver", client2_driver).await.unwrap();
+        assert_eq!(
+            client_versions(&c2_log.lock().unwrap().versions),
+            [(vec![V1_VERSION], V1_VERSION)]
+        );
+        assert_eq!(
+            server_versions(&s2_log.lock().unwrap().versions),
+            [(vec![V1_VERSION], V1_VERSION)]
+        );
     });
 }

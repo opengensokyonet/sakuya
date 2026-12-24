@@ -5,8 +5,9 @@ use core::num::NonZeroUsize;
 use kasen_handshake::server::handshake::FirstMessage;
 use nitori_hetero::list::{At, FullList, NonEmpty};
 use sakuya_packet_protection_v1::version::VersionProtection;
-use sakuya_wire::parts::for_list_shapes;
+use sakuya_wire::{parts::for_list_shapes, version::Version};
 use sakuya_wire_v1::{connection_id::ConnectionId, header::V1};
+use smallvec::SmallVec;
 
 use crate::{
     connection_id::local::ConnectionIdIssuer,
@@ -78,10 +79,27 @@ impl<T: Choices, P: LogicalPathKeys> PartStart<T, P> for Part {
     type DriverArgs = DriverConnectionArgs<T, P>;
 }
 
+/// What a connection knows of its QUIC versions as it starts, for
+/// [`version_information`](super::events::ConnectionEvents::version_information).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum StartVersions {
+    /// The composition has one version, that of the client's first Initial
+    /// packet: the connection gives it at its first poll.
+    Fixed,
+    /// A client that negotiates its version: the versions it offers, given at
+    /// its first poll with the version of its first Initial packet.
+    Offered(SmallVec<[Version; 4]>),
+    /// A server that negotiates its version: nothing is given at the first
+    /// poll, and its [version exchange](super::handshake::version) gives it.
+    AtExchange,
+}
+
 /// The version 1 construction arguments that the driver keeps.
 pub struct DriverConnectionArgs<T: Choices, P: LogicalPathKeys> {
     /// Configuration shared by version 1's components.
     pub common: CommonConnectionArgs<T, P>,
+    /// What the connection's events hear of its versions as it starts.
+    pub start_versions: StartVersions,
     /// Configuration of the connection's state and recovery.
     pub state: StateConnectionConfig<T, P>,
     /// The maximum number of inputs handled in one receiving poll.
@@ -162,6 +180,7 @@ impl<T: Choices, P: LogicalPathKeys, V: VersionProtection<T::Crypto>> Connection
         };
         let args = DriverConnectionArgs {
             common,
+            start_versions: StartVersions::Fixed,
             state: StateConnectionConfig {
                 crypto,
                 recovery,

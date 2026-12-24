@@ -35,6 +35,7 @@ use sakuya_connection::{
     start::{IntoDriverInputs, NodeStarts, PartStart, PartStarts},
     v1::{
         self, Choices, ClientSide, ConnectionArgs, DriverConnectionArgs, HasBaseStart, ServerSide,
+        StartVersions,
         application_handles::connection::{
             ConnectionHandleRemainsOf, RetainHandleNeeds, retain_handle_records,
         },
@@ -52,9 +53,13 @@ use sakuya_connection::{
 use sakuya_packet_protection_v1::{backend::CryptoBackend, version::VersionProtection};
 use sakuya_stream_sets::resets::Rfc9000StreamResets;
 use sakuya_var_int::VarInt;
-use sakuya_wire::parts::{In, Next, PartsError, Sum, Uninject};
+use sakuya_wire::{
+    parts::{In, Next, PartsError, Sum, Uninject},
+    version::Version,
+};
 use sakuya_wire_v1::{
     frame::set::FrameSetPart,
+    header::LongHeaderVersion as _,
     parameters::{ParameterOffset, ParametersPart, ReadValueError, codec::ReadParametersError},
     role::Role,
     transport_parameters::{TransportParameterSpace, TransportParameterValueErrors},
@@ -430,6 +435,14 @@ where
     }
 }
 
+/// The versions a client offers: those its first flight is compatible with.
+pub(crate) fn offered_versions<VS: VersionSuite>(args: &VS::ClientArgs) -> SmallVec<[Version; 4]> {
+    VS::compatible_targets(VS::original_version(args), args)
+        .into_iter()
+        .map(|version| version.version())
+        .collect()
+}
+
 enum InitialVersions<V> {
     Client {
         original: V,
@@ -500,7 +513,11 @@ where
     VS::Version: VersionProtection<T::Crypto>,
 {
     fn into_driver_inputs(self) -> (VnConnectionStart<T, VS>, DriverConnectionArgs<T, P>) {
-        let (base_start, driver_args) = self.base.into_driver_inputs();
+        let (base_start, mut driver_args) = self.base.into_driver_inputs();
+        driver_args.start_versions = match &self.negotiation {
+            VnNegotiationArgs::Client(args) => StartVersions::Offered(offered_versions::<VS>(args)),
+            VnNegotiationArgs::Server { .. } => StartVersions::AtExchange,
+        };
         (
             NodeStarts {
                 root: VnRootStart {

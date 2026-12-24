@@ -15,26 +15,76 @@ use sakuya_connection::{
     v1::{
         Choices,
         advancing::HandshakeInputs,
+        events::ConnectionEvents,
         handshake::version::{VersionExchange, VersionExchangeError},
         keys::InitialKeyStore,
     },
 };
 use sakuya_packet_protection_v1::version::VersionProtection;
-use sakuya_wire::parts::{Alternative, Lookup, PartsError};
+use sakuya_wire::{
+    parts::{Alternative, Lookup, PartsError},
+    version::Version,
+};
 use sakuya_wire_v1::{
+    header::{LongHeaderVersion as _, VersionRecognizer as _},
     parameters::ParametersOf,
     role::Role,
     transport_parameters::{TransportParameterSlots, TransportParameterSpace},
 };
 use sakuya_wire_version_negotiation::VersionInformation;
+use smallvec::SmallVec;
 
 use crate::{
-    part::{Negotiation, Part, VnNegotiationArgs, VnVersionSpec},
+    part::{Negotiation, Part, VnNegotiationArgs, VnVersionSpec, offered_versions},
     suite::{ServerNegotiation, VersionNegotiationError, VersionSuite},
 };
 
 type VersionInformationIndex<P, VS> =
     <P as TransportParameterPosition<Part<VS>, VersionInformation>>::Index;
+
+/// Gives the connection's events the version it now uses. `local` is called
+/// only when they are recorded.
+fn report_version<T, P>(
+    fields: &mut impl HandshakeInputs<T, P>,
+    local: impl FnOnce() -> SmallVec<[Version; 4]>,
+    chosen: Version,
+) where
+    T: Choices,
+    P: ProtocolList
+        + LogicalPathKeys
+        + PartStarts<T, P>
+        + ConnectionErrorsOf
+        + ParametersOf<TransportParameterSpace>
+        + 'static,
+    VersionOf<P>: VersionProtection<T::Crypto>,
+{
+    fields.with_events(|fields| {
+        if let Some(events) = fields.events.active() {
+            events.version_information(fields.clock.now(), &local(), chosen);
+        }
+    });
+}
+
+/// The versions of a server's version information: those it advertises that
+/// `VS` reads, then those the connection used that are not among them.
+fn server_versions<VS: VersionSuite>(
+    advertised: Option<&VersionInformation>,
+    used: [Version; 2],
+) -> SmallVec<[Version; 4]> {
+    let recognizer = VS::Recognizer::default();
+    let mut versions: SmallVec<[Version; 4]> = advertised
+        .into_iter()
+        .flat_map(VersionInformation::available_versions)
+        .copied()
+        .filter(|&version| recognizer.recognize(version).is_some())
+        .collect();
+    for version in used {
+        if !versions.contains(&version) {
+            versions.push(version);
+        }
+    }
+    versions
+}
 
 fn vn_error<P, VS>(error: VS::Error) -> VersionExchangeError<ConnectionErrorOf<P>>
 where
@@ -87,15 +137,22 @@ where
         &self,
         fields: &mut impl HandshakeInputs<T, P>,
     ) -> Result<(), VersionExchangeError<ConnectionErrorOf<P>>> {
-        if !matches!(self.0.as_ref(), VnNegotiationArgs::Client(_)) {
+        let VnNegotiationArgs::Client(args) = self.0.as_ref() else {
             return Err(VersionExchangeError::WrongRole);
-        }
-        fields
+        };
+        let changed = fields
             .with_initial_keys_mut(|mut initial| {
+                let original = initial.keys().original_version();
                 let negotiated = initial.keys().active_version();
                 initial.keys_mut().lock_negotiated(negotiated);
+                (negotiated != original).then(|| negotiated.version())
             })
-            .ok_or(VersionExchangeError::Ended)
+            .ok_or(VersionExchangeError::Ended)?;
+        // The connection gave the first Initial packet's version as it started.
+        if let Some(chosen) = changed {
+            report_version(fields, || offered_versions::<VS>(args), chosen);
+        }
+        Ok(())
     }
 
     fn client_peer(
@@ -128,15 +185,23 @@ where
             return Err(VersionExchangeError::WrongRole);
         };
         let info = Lookup::<Option<VersionInformation>, VersionInformationIndex<P, VS>>::get(peer);
-        if let Some(info) = info {
-            info.validate_for_sender(Role::Client)
-                .map_err(|error| vn_error::<P, VS>(VersionNegotiationError::from(error).into()))?;
-        }
         let original = fields.with_initial_keys(|keys| keys.original_version());
+        let negotiation = info
+            .as_ref()
+            .map_or(Ok(()), |info| info.validate_for_sender(Role::Client))
+            .map_err(|error| VS::Error::from(VersionNegotiationError::from(error)))
+            .and_then(|()| VS::negotiate_server(args, original, info.as_ref()));
         let ServerNegotiation {
             negotiated,
             local_info,
-        } = VS::negotiate_server(args, original, info.as_ref()).map_err(vn_error::<P, VS>)?;
+        } = match negotiation {
+            Ok(negotiation) => negotiation,
+            Err(error) => {
+                let used = original.version();
+                report_version(fields, || server_versions::<VS>(None, [used; 2]), used);
+                return Err(vn_error::<P, VS>(error));
+            }
+        };
         let changed = fields
             .with_initial_keys_mut(|mut initial| {
                 initial.with_store_and_backend(|keys, backend, dcid| {
@@ -147,6 +212,9 @@ where
         if changed {
             fields.notify_send_keys();
         }
+        let chosen = negotiated.version();
+        let local = || server_versions::<VS>(local_info.as_ref(), [original.version(), chosen]);
+        report_version(fields, local, chosen);
         Ok(local_info)
     }
 

@@ -126,7 +126,7 @@ use self::state_choices::{StateChoices, StateHostChoices, StateMakerChoices, Sta
 
 pub use connection_start::{
     BaseConnectionStart, ConnectionStart, DriverConnectionArgs, HasBaseStart, InitialPathStart,
-    OpenStart, RootStart,
+    OpenStart, RootStart, StartVersions,
 };
 use core::{num::NonZeroUsize, time::Duration};
 use sakuya_packet_protection_v1::backend::CryptoBackend;

@@ -44,7 +44,6 @@ use sakuya_stream_v1::{
     connection::ImmediateClose, receive::ReceiveStreamState, send::SendStreamState,
 };
 use sakuya_wire::version::Version;
-use sakuya_wire_v1::header::VERSION;
 use sakuya_wire_v1::packet_number::PacketNumber;
 use sakuya_wire_v1::{connection_id::ConnectionId, parameters::ParametersOf};
 use sakuya_wire_v1::{
@@ -58,7 +57,7 @@ use crate::{clock::InstantOf, connection_id::local::ConnectionIdGenerationError}
 use sakuya_recovery_v1::packet_number_space::PacketNumberSpaceKind;
 
 use super::{
-    EventsOf,
+    EventsOf, StartVersions,
     common_args::CommonConnectionArgs,
     common_choices::{CommonSide, V1Choices},
 };
@@ -115,6 +114,21 @@ pub trait ConnectionEvents<I>: Sized {
 
     /// The QUIC version the connection uses is `chosen`, of those this side
     /// offers or accepts, `local`.
+    ///
+    /// A connection of one version gives it at its first poll. So does a
+    /// client with a version negotiation part, with the version of its first
+    /// Initial packet as `chosen`; when compatible version negotiation
+    /// changes the version, it gives it once more, with the new one, as it
+    /// locks that for its Handshake keys. A server with a version negotiation
+    /// part gives it once, as it reads the client's version information, also
+    /// when the negotiation fails and closes the connection, then with the
+    /// version the connection has at that time; a connection that ends before
+    /// that gives none.
+    ///
+    /// Such a server's `local` is the versions it advertises that the
+    /// composition can read, together with those the connection used; when
+    /// the negotiation fails it advertises none. This can differ from the
+    /// versions the server accepts.
     fn version_information(&mut self, at: I, local: &[Version], chosen: Version);
 
     /// The handshake chose the application protocol `chosen`; `None` when
@@ -658,6 +672,8 @@ impl SharedEvents for NoEvents {
 #[derive(Debug)]
 pub struct ConnectionEventSink<X> {
     events: X,
+    /// What the first poll gives of the connection's versions.
+    start_versions: StartVersions,
     started: bool,
     handshake_started: bool,
     closed: bool,
@@ -683,10 +699,12 @@ pub(super) fn configured_event_sink<T: V1Choices, P>(
 }
 
 impl<X> ConnectionEventSink<X> {
-    /// The sink of `events`, before the connection's first poll.
+    /// The sink of `events`, before the connection's first poll, of a
+    /// connection of one version ([`StartVersions::Fixed`]).
     pub fn new(events: X) -> Self {
         Self {
             events,
+            start_versions: StartVersions::Fixed,
             started: false,
             handshake_started: false,
             closed: false,
@@ -713,18 +731,29 @@ impl<X> ConnectionEventSink<X> {
         &mut self.events
     }
 
-    /// A poll began at `now`: the first one starts the connection.
-    pub(super) fn poll_began<I: Copy>(&mut self, now: I)
+    /// A poll began at `now`: the first one starts the connection, whose
+    /// first Initial packet is of the version `original`. What it gives of
+    /// the versions is as the sink's [`StartVersions`] say, whatever the
+    /// composition's version specification.
+    pub(super) fn poll_began<I: Copy>(&mut self, now: I, original: Version)
     where
         X: ConnectionEvents<I>,
     {
         if !self.started {
             self.started = true;
+            let versions = self.start_versions.clone();
             if let Some(events) = self.active::<I>() {
                 events.connection_started(now);
                 events.connection_state(now, ConnectionState::Attempted);
-                // this version speaks QUIC version 1 alone
-                events.version_information(now, &[VERSION], VERSION);
+                match &versions {
+                    StartVersions::Fixed => {
+                        events.version_information(now, &[original], original);
+                    }
+                    StartVersions::Offered(offered) => {
+                        events.version_information(now, offered, original);
+                    }
+                    StartVersions::AtExchange => {}
+                }
                 // the Initial keys are there from the start
                 for sender in [Role::Client, Role::Server] {
                     let level = EncryptionLevel::Initial;

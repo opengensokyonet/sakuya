@@ -9,13 +9,15 @@ use nitori_driver::{
     react::{NodeStarted, Reaction},
 };
 
-use sakuya_wire_v1::role::Role;
+use sakuya_packet_protection_v1::version::VersionProtection;
+use sakuya_wire_v1::{header::LongHeaderVersion as _, role::Role};
 
 use crate::{
     clock::{ConnectionChoices, InstantOf},
     error::{ConnectionErrorOf, ConnectionErrorsOf},
     kind::{self, ConnectionPriority},
     part::DriverPart,
+    protocol::{InitialKeysOf, ProtocolList, VersionOf},
     share::LogicalPathKeys,
     start::{ConnectionStartOf, PartStarts},
     v1::{
@@ -23,6 +25,7 @@ use crate::{
         close::{CloseReasonRecord, TransportClose},
         common_choices::CommonSide,
         component_events::CloseReasonWritten,
+        keys::InitialKeySlot,
         keys::timer::{DiscardedPreviousKey, PreviousKeyDiscarded},
     },
 };
@@ -131,7 +134,9 @@ where
         _: &ArgsOf<L>,
         _: View<'_, Self::BuildNeeds, I>,
     ) -> Self {
-        super::configured_event_sink(&args.common)
+        let mut sink = super::configured_event_sink(&args.common);
+        sink.start_versions.clone_from(&args.start_versions);
+        sink
     }
 }
 
@@ -140,7 +145,8 @@ impl<T, P, L, Layout> Component<DriverPart<Part, T, P, Layout>, L, kind::Connect
     for ConnectionEventSink<EventsOf<T, P>>
 where
     T: Choices,
-    P: LogicalPathKeys + PartStarts<T, P> + ConnectionErrorsOf + 'static,
+    P: ProtocolList + LogicalPathKeys + PartStarts<T, P> + ConnectionErrorsOf + 'static,
+    VersionOf<P>: VersionProtection<T::Crypto>,
     ConnectionErrorOf<P>: TransportClose,
     L: PartList<L>,
     EventsOf<T, P>: 'static,
@@ -151,16 +157,17 @@ where
         Mut<ConnectionEventSink<EventsOf<T, P>>>,
         Ref<CloseReasonRecord<CloseCauseOf<T, P>>>,
         Clock<<T as ConnectionChoices>::Clock>,
+        Ref<InitialKeySlot<InitialKeysOf<T::Crypto, P>>>,
     ];
 
     fn wake<I: Pos>(
-        ::nitori_driver::nitori_hetero::list_pat![sink, _, clock]: View<'_, Self::Needs, I>,
+        ::nitori_driver::nitori_hetero::list_pat![sink, _, clock, keys]: View<'_, Self::Needs, I>,
     ) {
-        sink.poll_began(clock.now());
+        sink.poll_began(clock.now(), keys.original_version().version());
     }
 
     fn end<I: Pos>(
-        ::nitori_driver::nitori_hetero::list_pat![sink, record, clock]: View<'_, Self::Needs, I>,
+        ::nitori_driver::nitori_hetero::list_pat![sink, record, clock, _]: View<'_, Self::Needs, I>,
         cause: EndCause<'_, ()>,
     ) {
         if <EventsOf<T, P> as ConnectionEvents<InstantOf<T>>>::ENABLED {

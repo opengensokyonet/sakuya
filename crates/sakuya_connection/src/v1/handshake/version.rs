@@ -29,6 +29,12 @@ pub enum VersionExchangeError<E> {
 /// An exchange selected by the connection's packet version specification.
 /// Only a composition supplies this policy. A caller of the handshake
 /// cannot omit version checks or substitute another connection's settings.
+///
+/// The connection gives
+/// [`version_information`](crate::v1::events::ConnectionEvents::version_information)
+/// at its first poll as its
+/// [`StartVersions`](crate::v1::StartVersions) say. What the exchange
+/// settles after that, the implementation gives.
 pub trait VersionExchange<T, P>
 where
     T: Choices,
@@ -49,7 +55,9 @@ where
         local: &mut TransportParameterSlots<P>,
     ) -> Result<(), VersionExchangeError<ConnectionErrorOf<P>>>;
 
-    /// Lock the version before installing Handshake keys.
+    /// Lock the version before installing Handshake keys. An implementation
+    /// gives `version_information` again here when the version is no longer
+    /// that of the client's first Initial packet.
     fn client_handshake(
         &self,
         fields: &mut impl HandshakeInputs<T, P>,
@@ -63,7 +71,10 @@ where
     ) -> Result<(), VersionExchangeError<ConnectionErrorOf<P>>>;
 
     /// Select the server version, install its Initial keys and notify the
-    /// sender if this changes its output.
+    /// sender if this changes its output. For a connection that started with
+    /// [`StartVersions::AtExchange`](crate::v1::StartVersions::AtExchange),
+    /// an implementation gives `version_information` here, also before it
+    /// returns [`VersionExchangeError::Transport`].
     fn server_peer(
         &self,
         fields: &mut impl HandshakeInputs<T, P>,

@@ -15,6 +15,7 @@ use super::*;
 #[test]
 fn incompatible_vn_reconnect_succeeds_detects_downgrade_and_allows_rfc9368_section8() {
     run(async {
+        let c_log = ObservedEventsLog::new_handle();
         // Setup Server A: OnlyV2 (VersionRecognizer = V2).
         let mut s_v2_cfg = server_plan!(
             ServerStarts::new(false),
@@ -38,7 +39,7 @@ fn incompatible_vn_reconnect_succeeds_detects_downgrade_and_allows_rfc9368_secti
                 client_conn_capacities(),
                 thresholds(),
                 list![VersionNegotiationClientConfig::new(
-                    base_v1_config!(None),
+                    base_v1_config!(Some(Arc::clone(&c_log))),
                     CompatibleV1V2ClientArgs::new(V1OrV2::V1, vec![V1OrV2::V2, V1OrV2::V1])
                         .unwrap(),
                 )],
@@ -69,6 +70,12 @@ fn incompatible_vn_reconnect_succeeds_detects_downgrade_and_allows_rfc9368_secti
             "VN must offer V2: {versions:?}"
         );
         within("c1 task", c1_task).await.unwrap();
+        // A connection that ends on Version Negotiation has reported its
+        // versions.
+        assert_eq!(
+            client_versions(&c_log.lock().unwrap().versions),
+            [(vec![V2_VERSION, V1_VERSION], V1_VERSION)]
+        );
 
         let selected = select_vn_version(&[V1OrV2::V2, V1OrV2::V1], &versions)
             .expect("client selects V2 from VN versions");
@@ -255,5 +262,98 @@ fn incompatible_vn_reconnect_succeeds_detects_downgrade_and_allows_rfc9368_secti
         within("s_v1 service", server_v1.service).await.unwrap();
         within("s_v1 driver", server_v1.driver).await.unwrap();
         within("c driver", client_driver).await.unwrap();
+    });
+}
+
+#[test]
+fn a_server_that_rejects_the_offer_reports_the_version_in_use() {
+    run(async {
+        let s_log = ObservedEventsLog::new_handle();
+        let c_log = ObservedEventsLog::new_handle();
+        // The server reads v1 but negotiates v2 alone, which the client does
+        // not offer.
+        let mut s_cfg = server_plan!(
+            ServerStarts::new(false),
+            server_conn_capacities(),
+            thresholds(),
+            list![
+                VersionNegotiationServerConfig::new(
+                    base_v1_config!(Some(Arc::clone(&s_log))),
+                    CompatibleV1V2ServerArgs::new(vec![V1OrV2::V2]).unwrap(),
+                )
+                .with_route_versions([V2_VERSION, V1_VERSION])
+            ],
+            aead_tokens(),
+            TestRetryPolicy::Never,
+        );
+        s_cfg.routing.offered_versions = vec![V2_VERSION, V1_VERSION];
+        let server = spawn_server::<UdpV1V2, ServerCompat>(s_cfg, BindingDeclarations::default());
+        let mut incoming = server.attempts;
+
+        let c_cfg = Configured::new(
+            ClientStarts::new(),
+            ClientConfig::new(
+                client_conn_capacities(),
+                thresholds(),
+                list![VersionNegotiationClientConfig::new(
+                    base_v1_config!(Some(Arc::clone(&c_log))),
+                    CompatibleV1V2ClientArgs::new(V1OrV2::V1, vec![V1OrV2::V1]).unwrap(),
+                )],
+                WatchedAddressTokens::new(),
+                ContinueOnRetry,
+            )
+            .unwrap(),
+        );
+        let (client, client_handle, client_config, client_driver) =
+            spawn_client::<UdpV1V2, ClientCompat>(c_cfg);
+        let outgoing = within("connect", client_handle.connect_link(server.address))
+            .await
+            .unwrap()
+            .configure::<ClientCompat>(
+                client_config.clone(),
+                ServerTarget::from_host_name("example.com").unwrap(),
+            );
+        let (c_conn, c_task) =
+            drive_connection!(outgoing.start().unwrap(), client_tls!(client_config));
+
+        let input = within("incoming", incoming.recv())
+            .await
+            .expect("server ended before incoming arrived");
+        let input = within("the first Initial", input.initial_arrived())
+            .await
+            .unwrap();
+        let (s_conn, s_task) = drive_connection!(
+            input
+                .start::<ServerCompat>(server.connection.clone())
+                .unwrap(),
+            server_tls!(server.connection)
+        );
+
+        let CloseReason::Local(cause) = within("server closes", s_conn.closed()).await else {
+            panic!("expected a local close");
+        };
+        let Some(ImmediateClose::Transport(close)) = cause.immediate_close() else {
+            panic!("expected a transport close, got {cause:?}");
+        };
+        assert_eq!(close.code, VERSION_NEGOTIATION_ERROR);
+        within("client closed", c_conn.closed()).await;
+        within("client task", c_task).await.unwrap();
+        within("server task", s_task).await.unwrap();
+
+        assert_eq!(
+            client_versions(&c_log.lock().unwrap().versions),
+            [(vec![V1_VERSION], V1_VERSION)]
+        );
+        assert_eq!(
+            server_versions(&s_log.lock().unwrap().versions),
+            [(vec![V1_VERSION], V1_VERSION)]
+        );
+
+        drop(incoming);
+        server.endpoint.close();
+        client.close();
+        within("server service", server.service).await.unwrap();
+        within("server driver", server.driver).await.unwrap();
+        within("client driver", client_driver).await.unwrap();
     });
 }

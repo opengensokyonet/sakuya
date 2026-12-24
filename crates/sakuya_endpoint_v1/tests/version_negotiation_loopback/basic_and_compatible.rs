@@ -147,6 +147,14 @@ fn only_v2_server_and_client_handshake_and_exchange_streams_over_udp() {
             );
             let client_remote_vi = c.remote_vi.last().unwrap().as_ref().unwrap();
             assert_eq!(client_remote_vi.chosen_version(), V2_VERSION);
+            assert_eq!(
+                client_versions(&c.versions),
+                [(vec![V2_VERSION], V2_VERSION)]
+            );
+            assert_eq!(
+                server_versions(&s.versions),
+                [(vec![V2_VERSION], V2_VERSION)]
+            );
         }
 
         client_conn.close(AppClose(1));
@@ -167,6 +175,7 @@ fn only_v2_server_and_client_handshake_and_exchange_streams_over_udp() {
 #[test]
 fn compatible_v1_to_v2_upgrades_zero_rtt_and_reflects_binding_fully_deployed_versions() {
     run(async {
+        let s_log = ObservedEventsLog::new_handle();
         let extra_deployed = Version::new(0x0000_0002);
         let server_deployed = vec![V1_VERSION];
         let binding_override_deployed = vec![V2_VERSION, V1_VERSION, extra_deployed];
@@ -177,7 +186,7 @@ fn compatible_v1_to_v2_upgrades_zero_rtt_and_reflects_binding_fully_deployed_ver
             thresholds(),
             list![
                 VersionNegotiationServerConfig::new(
-                    base_v1_config!(None),
+                    base_v1_config!(Some(Arc::clone(&s_log))),
                     CompatibleV1V2ServerArgs::new(vec![V1OrV2::V2, V1OrV2::V1]).unwrap(),
                 )
                 .with_route_versions([V2_VERSION, V1_VERSION])
@@ -303,6 +312,18 @@ fn compatible_v1_to_v2_upgrades_zero_rtt_and_reflects_binding_fully_deployed_ver
                 server_vi.available_versions(),
                 binding_override_deployed.as_slice()
             );
+            assert_eq!(
+                client_versions(&log.versions),
+                [
+                    (vec![V1_VERSION, V2_VERSION], V1_VERSION),
+                    (vec![V1_VERSION, V2_VERSION], V2_VERSION),
+                ]
+            );
+            // Of the deployed versions, the server reports those it can read.
+            assert_eq!(
+                server_versions(&s_log.lock().unwrap().versions),
+                [(vec![V2_VERSION, V1_VERSION], V2_VERSION)]
+            );
         }
 
         // Connection 2 -> Binding 2 (inherits RoutingConfig::fully_deployed_versions).
@@ -346,6 +367,18 @@ fn compatible_v1_to_v2_upgrades_zero_rtt_and_reflects_binding_fully_deployed_ver
             let server_vi = log.remote_vi.last().unwrap().as_ref().unwrap();
             assert_eq!(server_vi.chosen_version(), V2_VERSION);
             assert_eq!(server_vi.available_versions(), server_deployed.as_slice());
+            assert_eq!(
+                client_versions(&log.versions),
+                [
+                    (vec![V1_VERSION, V2_VERSION], V1_VERSION),
+                    (vec![V1_VERSION, V2_VERSION], V2_VERSION),
+                ]
+            );
+            // The version in use is reported though it is not deployed.
+            assert_eq!(
+                server_versions(&s_log.lock().unwrap().versions[1..]),
+                [(vec![V1_VERSION, V2_VERSION], V2_VERSION)]
+            );
         }
 
         c1_conn.close(AppClose(10));
@@ -421,6 +454,7 @@ fn compatible_v2_to_v1_downgrades_zero_rtt_and_exchanges_streams() {
     >;
 
     run(async {
+        let s_log = ObservedEventsLog::new_handle();
         let c_log = ObservedEventsLog::new_handle();
 
         let mut s_cfg = server_plan!(
@@ -429,7 +463,7 @@ fn compatible_v2_to_v1_downgrades_zero_rtt_and_exchanges_streams() {
             thresholds(),
             list![
                 VersionNegotiationServerConfig::new(
-                    base_v1_config!(None),
+                    base_v1_config!(Some(Arc::clone(&s_log))),
                     CompatibleV1V2ServerArgs::new(vec![V1OrV2::V1]).unwrap(),
                 )
                 .with_route_versions([V2_VERSION, V1_VERSION])
@@ -509,6 +543,18 @@ fn compatible_v2_to_v1_downgrades_zero_rtt_and_exchanges_streams() {
             );
             let server_vi = log.remote_vi.last().unwrap().as_ref().unwrap();
             assert_eq!(server_vi.chosen_version(), V1_VERSION);
+            assert_eq!(
+                client_versions(&log.versions),
+                [
+                    (vec![V2_VERSION, V1_VERSION], V2_VERSION),
+                    (vec![V2_VERSION, V1_VERSION], V1_VERSION),
+                ]
+            );
+            assert_eq!(
+                server_versions(&s_log.lock().unwrap().versions),
+                // v2 is in use and not advertised.
+                [(vec![V1_VERSION, V2_VERSION], V1_VERSION)]
+            );
         }
 
         c_conn.close(AppClose(4));

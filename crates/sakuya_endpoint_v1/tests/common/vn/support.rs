@@ -12,6 +12,47 @@ pub struct ObservedEventsLog {
     pub remote_vi: Vec<Option<VersionInformation>>,
     pub sent_long_packets: Vec<(EncryptionLevel, Version)>,
     pub received_long_packets: Vec<LongPacket>,
+    pub versions: Vec<VersionRecord>,
+}
+
+/// One version_information event and what its connection had done by then.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct VersionRecord {
+    pub local: Vec<Version>,
+    pub chosen: Version,
+    /// Whether connection_started came before.
+    pub started: bool,
+    /// The long header packets the connection had sent.
+    pub sent: Vec<(EncryptionLevel, Version)>,
+}
+
+/// The local and chosen versions of one client connection's events. The first
+/// comes after connection_started and before anything is sent, a later one
+/// after that and before any Handshake packet.
+pub fn client_versions(records: &[VersionRecord]) -> Vec<(Vec<Version>, Version)> {
+    for (index, record) in records.iter().enumerate() {
+        assert_eq!(record.sent.is_empty(), index == 0, "{records:?}");
+    }
+    server_versions(records)
+}
+
+/// The local and chosen versions of server connections' events, each after
+/// connection_started and before any Handshake packet.
+pub fn server_versions(records: &[VersionRecord]) -> Vec<(Vec<Version>, Version)> {
+    records
+        .iter()
+        .map(|record| {
+            assert!(record.started, "{records:?}");
+            assert!(
+                record
+                    .sent
+                    .iter()
+                    .all(|(level, _)| *level != EncryptionLevel::Handshake),
+                "{records:?}"
+            );
+            (record.local.clone(), record.chosen)
+        })
+        .collect()
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -57,6 +98,8 @@ pub struct ObservedEventsConfig(pub Option<Arc<Mutex<ObservedEventsLog>>>);
 
 pub struct ObservedEvents<L> {
     log: Option<Arc<Mutex<ObservedEventsLog>>>,
+    started: bool,
+    sent: Vec<(EncryptionLevel, Version)>,
     _marker: PhantomData<fn() -> L>,
 }
 
@@ -113,6 +156,8 @@ impl<I, L> ConnectionEvents<I> for ObservedEvents<L> {
     fn new(config: &Self::Config, _: &EventsStart) -> Self {
         Self {
             log: config.0.clone(),
+            started: false,
+            sent: Vec::new(),
             _marker: PhantomData,
         }
     }
@@ -125,7 +170,9 @@ impl<I, L> ConnectionEvents<I> for ObservedEvents<L> {
         ObservedShared
     }
 
-    fn connection_started(&mut self, _: I) {}
+    fn connection_started(&mut self, _: I) {
+        self.started = true;
+    }
     fn packet_dropped(&mut self, _: I, _: Option<EncryptionLevel>, _: &DropReason) {}
     fn packet_lost(&mut self, _: I, _: &LostPacket) {}
     fn recovery_metrics(&mut self, _: I, _: &RecoveryMetrics) {}
@@ -133,7 +180,19 @@ impl<I, L> ConnectionEvents<I> for ObservedEvents<L> {
     fn connection_state(&mut self, _: I, _: ConnectionState) {}
     fn key_updated(&mut self, _: I, _: KeyChange) {}
     fn key_discarded(&mut self, _: I, _: KeyChange) {}
-    fn version_information(&mut self, _: I, _: &[Version], _: Version) {}
+    fn version_information(&mut self, _: I, local: &[Version], chosen: Version) {
+        if let Some(log) = &self.log {
+            log.lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .versions
+                .push(VersionRecord {
+                    local: local.to_vec(),
+                    chosen,
+                    started: self.started,
+                    sent: self.sent.clone(),
+                });
+        }
+    }
     fn alpn_information(&mut self, _: I, _: Option<&[u8]>) {}
     fn preferred_address_connect_failed(&mut self, _: I, _: SocketAddr, _: &dyn fmt::Display) {}
     fn preferred_address_issue_failed(&mut self, _: I, _: ConnectionIdGenerationError) {}
@@ -152,6 +211,7 @@ fn long_header_version(bytes: &[u8]) -> Option<Version> {
 impl<I, L: ExtractVersionInfo> PacketEvents<I, L> for ObservedEvents<L> {
     fn packet_sent(&mut self, _: I, packet: &PlainPacket<'_>) {
         if let (Some(log), Some(version)) = (&self.log, long_header_version(packet.bytes)) {
+            self.sent.push((packet.level, version));
             log.lock()
                 .unwrap_or_else(PoisonError::into_inner)
                 .sent_long_packets
