@@ -64,6 +64,8 @@ extern crate alloc;
 
 pub mod access;
 pub mod application;
+#[cfg(test)]
+mod comparison_tests;
 pub mod control;
 pub mod driver;
 mod driver_part;

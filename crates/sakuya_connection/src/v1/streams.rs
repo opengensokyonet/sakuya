@@ -36,6 +36,8 @@
 //! that the layer takes from the strategy's core when built ([`send`]).
 
 pub mod access;
+#[cfg(test)]
+mod comparison_tests;
 pub mod control;
 pub(in crate::v1) mod driver;
 mod feedback;

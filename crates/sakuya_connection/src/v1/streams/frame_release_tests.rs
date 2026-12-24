@@ -150,7 +150,9 @@ fn run<X, Rs>(
 
 /// The keys of the intents the strategy's publisher took since the last
 /// call.
-fn published_through(publish: &mut RankedSendPublisher<TestTypes>) -> Vec<StreamIntentKey> {
+pub(super) fn published_through(
+    publish: &mut RankedSendPublisher<TestTypes>,
+) -> Vec<StreamIntentKey> {
     publish
         .take_changes()
         .into_iter()
@@ -220,7 +222,7 @@ fn owned_data_released_by_the_kinds_reset_frame_has_max_data_sent() {
 
 /// A ticket that does nothing.
 #[derive(Debug)]
-struct Ticket;
+pub(super) struct Ticket;
 
 impl IntentTicketResize for Ticket {
     fn resize(&mut self, _: MinimumLengths) {}
@@ -235,13 +237,13 @@ impl IntentTicketWithdraw for Ticket {
 /// An intake that records the keys of the intents published through it;
 /// its clones share the record.
 #[derive(Debug, Clone, Default)]
-struct Intake {
+pub(super) struct Intake {
     published: Arc<Mutex<Vec<StreamIntentKey>>>,
 }
 
 impl Intake {
     /// The keys published since the last call.
-    fn published(&self) -> Vec<StreamIntentKey> {
+    pub(super) fn published(&self) -> Vec<StreamIntentKey> {
         core::mem::take(&mut *self.published.lock().expect("not poisoned"))
     }
 }

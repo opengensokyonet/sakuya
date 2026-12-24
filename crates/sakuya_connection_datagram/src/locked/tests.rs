@@ -49,9 +49,9 @@ pub(crate) type Planner = RankedLinkPathSendPlanner<TestTypes>;
 /// The publisher the queues are lent, and ignore.
 type Publisher = RankedSendPublisher<TestTypes>;
 /// The ticket the queues keep for a datagram's intent.
-type Ticket = CellIntentTicket<()>;
+pub(crate) type Ticket = CellIntentTicket<()>;
 /// The handle of the strategy's intake the queues publish through.
-type Publish = PlacedIntakeHandle<
+pub(crate) type Publish = PlacedIntakeHandle<
     RankedSendIntake<TestTypes>,
     DatagramIntent<Urgency>,
     AnyActiveLinkPath,
