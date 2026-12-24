@@ -93,14 +93,16 @@ impl<C: HandshakeConnection> HandshakeIo<C> {
         }
     }
 
-    /// The window to open the Handshake level with. It is not used when the
-    /// connection was made with a window for that level.
+    /// The window to open the Handshake level with. A connection that was made
+    /// with a window for that level has it raised to this one, and keeps a
+    /// larger one.
     pub(crate) fn set_handshake_window(&mut self, window: HandshakeWindow) {
         self.handshake_window = Some(window);
     }
 
-    /// The window to open a client's 1-RTT level with. It is not used when
-    /// the connection was made with a window for that level.
+    /// The window to open a client's 1-RTT level with. A connection that was
+    /// made with a window for that level has it raised to this one, and keeps a
+    /// larger one.
     pub(crate) fn set_one_rtt_window(&mut self, window: OneRttWindow) {
         self.one_rtt_window = Some(window);
     }

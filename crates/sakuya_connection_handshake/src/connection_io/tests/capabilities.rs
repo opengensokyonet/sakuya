@@ -158,7 +158,7 @@ fn a_window_that_is_not_open_is_the_one_given() {
 }
 
 #[test]
-fn a_window_that_is_open_counts_and_not_the_one_given() {
+fn the_larger_of_the_open_window_and_the_one_given_counts() {
     for reach in EVERY_REACH {
         reset();
         let (client, mut io) = start_client(CryptoReceiveCapacities::client_windows(
@@ -168,11 +168,12 @@ fn a_window_that_is_open_counts_and_not_the_one_given() {
         ));
         io.set_handshake_window(HandshakeWindow::check(9000, 0).unwrap());
         io.set_one_rtt_window(OneRttWindow::check(4096, 0).unwrap());
-        for level in [CryptoLevel::Handshake, CryptoLevel::OneRtt] {
-            assert_eq!(check(&mut io, &client, reach, level, 6000), Ok(()));
+        for (level, larger) in [(CryptoLevel::Handshake, 9000), (CryptoLevel::OneRtt, 6000)] {
+            assert_eq!(check(&mut io, &client, reach, level, larger), Ok(()));
+            // The check raised nothing: a larger requirement asks again.
             assert_eq!(
-                check(&mut io, &client, reach, level, 6001),
-                Err(too_small(level, 6000, 6001))
+                check(&mut io, &client, reach, level, larger + 1),
+                Err(too_small(level, larger, larger + 1))
             );
         }
     }
