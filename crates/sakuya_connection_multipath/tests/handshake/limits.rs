@@ -91,3 +91,132 @@ fn a_path_status_above_the_local_limit_closes_with_the_frame_type_of_the_rfc() {
         }
     }
 }
+
+#[test]
+fn multipath_frames_in_initial_packets_close_with_protocol_violation() {
+    use bytes::BufMut as _;
+    use sakuya_connection::v1::{
+        dispatch::FrameNotPermittedError, error::ConnectionError as V1ConnectionError,
+        keys::DirectionKeys,
+    };
+    use sakuya_link::MIN_DATAGRAM_SIZE;
+    use sakuya_packet_protection_v1::initial::{INITIAL_AEAD, InitialSecrets};
+    use sakuya_var_int::VarIntWidth;
+    use sakuya_wire::parts::get;
+    use sakuya_wire_v1::{
+        encryption_level::EncryptionLevel,
+        header::{LongPacketHeader, codec::write_long_packet_header},
+        packet_number::PacketNumberLength,
+    };
+
+    type ServerRoot = Connection<ServerChoices, Parts>;
+
+    fn max_path_id(payload: &mut Vec<u8>) {
+        write_max_path_id_frame(payload, MaxPathIdFrame::new(target()));
+    }
+
+    fn path_zero_ack(payload: &mut Vec<u8>) {
+        let _ = path_ack(payload, PathId::ZERO);
+    }
+
+    let writers: [fn(&mut Vec<u8>); 2] = [max_path_id, path_zero_ack];
+    for write in writers {
+        let mut pair = start_with_offer(
+            multipath_args(Some(ADDITIONAL_PATH)),
+            multipath_args(Some(ADDITIONAL_PATH)),
+            None,
+        );
+        // Process the client's first Initial; the server still holds Initial receive keys.
+        assert!(pair.server_outer.poll(&mut pair.server).is_pending());
+
+        let mut payload = Vec::new();
+        write(&mut payload);
+
+        let secrets = InitialSecrets::derive(&AwsLcBackend, &cid(&CLIENT_DCID)).unwrap();
+        let client_initial = DirectionKeys::derive(&AwsLcBackend, INITIAL_AEAD, &secrets.client);
+        let number_len = PacketNumberLength::Four;
+        let tag_len = 16;
+        let probe_header = LongPacketHeader::initial(
+            cid(&CLIENT_DCID),
+            cid(&CLIENT_CID),
+            VarIntWidth::One,
+            Bytes::new(),
+            number_len,
+            VarIntField::new(
+                VarInt::try_from(number_len.get() + payload.len() + tag_len).unwrap(),
+                VarIntWidth::Two,
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        let number_at = probe_header.packet_number_offset();
+        let padding = MIN_DATAGRAM_SIZE
+            .saturating_sub(number_at + number_len.get() + payload.len() + tag_len);
+        let header = LongPacketHeader::initial(
+            cid(&CLIENT_DCID),
+            cid(&CLIENT_CID),
+            VarIntWidth::One,
+            Bytes::new(),
+            number_len,
+            VarIntField::new(
+                VarInt::try_from(number_len.get() + payload.len() + padding + tag_len).unwrap(),
+                VarIntWidth::Two,
+            )
+            .unwrap(),
+        )
+        .unwrap();
+
+        let mut wire = Vec::new();
+        write_long_packet_header(&mut wire, header);
+        let pn: u32 = 10;
+        wire.put_u32(pn);
+        let payload_at = wire.len();
+        wire.extend_from_slice(&payload);
+        wire.resize(wire.len() + padding + tag_len, 0);
+        client_initial
+            .packet()
+            .seal(
+                PacketNumber::new(u64::from(pn)).unwrap(),
+                &mut wire,
+                payload_at,
+            )
+            .unwrap();
+        client_initial.header().apply(&mut wire, number_at).unwrap();
+
+        advance_to(ms(5));
+        pair.server_routing
+            .deliver(Bytes::from(wire), &pair.server_link);
+        let _ = pair.server_outer.poll(&mut pair.server);
+
+        pair.server
+            .operate(&KeyAddress::<ServerRoot, _>::here(), |view| {
+                let close =
+                    ViewField::<CloseReasonRecord<v1::CloseCauseOf<ServerChoices, Parts>>>::field(
+                        &view,
+                    );
+                let Some(CloseReason::Local(cause)) = close.reason() else {
+                    panic!(
+                        "expected local PROTOCOL_VIOLATION close, got {:?}",
+                        close.reason()
+                    );
+                };
+                let LocalCloseCause::Connection(error) = cause.as_ref() else {
+                    panic!("expected connection error, got {cause:?}");
+                };
+                assert_eq!(error.code(), TransportErrorCode::PROTOCOL_VIOLATION);
+                assert!(
+                    matches!(
+                        get::<V1ConnectionError, _, _>(&error.0),
+                        Some(V1ConnectionError::FrameNotPermitted {
+                            source: FrameNotPermittedError::NotAtLevel {
+                                level: EncryptionLevel::Initial,
+                            },
+                        })
+                    ),
+                    "expected FrameNotPermitted(Initial), got {error:?}"
+                );
+            })
+            .unwrap()
+            .unwrap();
+    }
+}
