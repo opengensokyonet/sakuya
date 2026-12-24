@@ -256,10 +256,11 @@ fn reading_the_first_flight_ends_at_a_frame_an_initial_packet_cannot_carry() {
     assert!(matches!(
         get::<V1ConnectionErrorOf<Parts>, _, _>(&source.0),
         Some(ConnectionError::FrameNotPermitted {
+            frame_type,
             source: FrameNotPermittedError::NotAtLevel {
                 level: EncryptionLevel::Initial
             },
-        })
+        }) if frame_type.get() == 0x08
     ));
     assert!(state.first_client_hello().is_none());
 }

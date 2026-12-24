@@ -9,7 +9,7 @@ use sakuya_wire_v1::parameters::ParameterSpace;
 use sakuya_wire_v1::{
     encryption_level::EncryptionLevel,
     frame::{
-        FrameType, FrameTypeValue,
+        FrameTypeValue,
         codec::ReadFieldsError,
         set::{FrameFieldsError, codec::ReadFrameError},
     },
@@ -85,6 +85,8 @@ pub enum ConnectionError<R = OnResetStreamError> {
     /// endpoint whose role does not receive it.
     #[snafu(display("frame not permitted"))]
     FrameNotPermitted {
+        /// The Frame Type value of the frame.
+        frame_type: VarInt,
         /// The broken rule.
         source: FrameNotPermittedError,
     },
@@ -191,14 +193,6 @@ pub enum ConnectionError<R = OnResetStreamError> {
         /// The type of the frame.
         frame_type: FrameTypeValue,
     },
-    /// A frame of a kind this version does not handle yet; the connection
-    /// closes with INTERNAL_ERROR. It goes away as the components that
-    /// handle each kind are added.
-    #[snafu(display("{kind:?} frames are not handled"))]
-    UnhandledFrame {
-        /// The kind of the frame.
-        kind: FrameType,
-    },
 }
 
 /// The Frame Type field holds the type of the frame that failed when it is
@@ -212,9 +206,9 @@ impl<R: ResetStreamViolation> TransportClose for ConnectionError<R> {
             | Self::ReservedBitsSet { .. }
             | Self::ZeroRttLimitLowered { .. } => TransportErrorCode::PROTOCOL_VIOLATION,
             Self::NoViablePath => TransportErrorCode::NO_VIABLE_PATH,
-            Self::OneRttSendKeysMissing
-            | Self::UnhandledFrame { .. }
-            | Self::NoEstablishedLayer { .. } => TransportErrorCode::INTERNAL_ERROR,
+            Self::OneRttSendKeysMissing | Self::NoEstablishedLayer { .. } => {
+                TransportErrorCode::INTERNAL_ERROR
+            }
             Self::StreamSet { source, .. } => source.transport_error_code(),
             Self::ReadFrame { source } => source.transport_error_code(),
             Self::ReadFrameFields { source } => source.transport_error_code(),
@@ -236,6 +230,7 @@ impl<R: ResetStreamViolation> TransportClose for ConnectionError<R> {
         match self {
             Self::ReadFrame { source } => source.frame_type(),
             Self::ReadFrameFields { source } => Some(source.frame_type()),
+            Self::FrameNotPermitted { frame_type, .. } => Some(*frame_type),
             Self::Crypto { .. } => Some(VarInt::from_u32(CRYPTO_FRAME_TYPE)),
             Self::StreamSet { frame_type, .. } | Self::NoEstablishedLayer { frame_type } => {
                 Some(frame_type.get())
@@ -259,15 +254,13 @@ impl<R: ResetStreamViolation> TransportClose for ConnectionError<R> {
             | Self::ReservedBitsSet { .. }
             | Self::NoViablePath
             | Self::OneRttSendKeysMissing
-            | Self::FrameNotPermitted { .. }
             | Self::AeadLimitReached { .. }
             | Self::KeyUpdate { .. }
             | Self::CryptoLevelMove { .. }
             | Self::CryptoDataEnd { .. }
             | Self::ReadTransportParameters { .. }
             | Self::PeerTransportParameters { .. }
-            | Self::ZeroRttLimitLowered { .. }
-            | Self::UnhandledFrame { .. } => None,
+            | Self::ZeroRttLimitLowered { .. } => None,
         }
     }
 
@@ -277,7 +270,7 @@ impl<R: ResetStreamViolation> TransportClose for ConnectionError<R> {
 }
 
 /// The Frame Type of CRYPTO (RFC 9000 §19.6).
-const CRYPTO_FRAME_TYPE: u32 = 0x06;
+pub(super) const CRYPTO_FRAME_TYPE: u32 = 0x06;
 
 /// The Frame Type of NEW_CONNECTION_ID (RFC 9000 §19.15).
 const NEW_CONNECTION_ID_FRAME_TYPE: u32 = 0x18;

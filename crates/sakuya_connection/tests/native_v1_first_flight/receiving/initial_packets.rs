@@ -211,10 +211,11 @@ fn frames_before_one_not_permitted_are_handled_but_the_packet_is_not_recorded() 
         matches!(
             error,
             ConnectionError::FrameNotPermitted {
+                frame_type,
                 source: FrameNotPermittedError::NotAtLevel {
                     level: EncryptionLevel::Initial
                 },
-            }
+            } if frame_type.get() == 0x1e
         )
     });
     assert_open_ended(&mut server);

@@ -801,6 +801,7 @@ fn a_connection_error_drops_the_rest_of_its_datagram() {
             assert!(matches!(
                 get::<V1ConnectionErrorOf<Parts>, _, _>(&error.0),
                 Some(ConnectionError::FrameNotPermitted {
+                    frame_type: _,
                     source: FrameNotPermittedError::NotAtLevel {
                         level: EncryptionLevel::Initial
                     },

@@ -631,10 +631,11 @@ fn a_frame_the_packet_type_cannot_carry_ends_the_connection() {
         matches!(
             error,
             ConnectionError::FrameNotPermitted {
+                frame_type,
                 source: FrameNotPermittedError::NotAtLevel {
                     level: EncryptionLevel::Initial
                 }
-            }
+            } if frame_type.get() == 0x1e
         )
     });
     let open = sakuya_connection::kind::Open::<ServerChoices, Parts>::at();
@@ -642,7 +643,7 @@ fn a_frame_the_packet_type_cannot_carry_ends_the_connection() {
         server.connection.borrow_mut().operate(&open, |_| ()),
         Ok(None)
     );
-    // The server sends a close without an ACK.
+    // The server sends a close without an ACK, with the type of the frame.
     let sent = common::take_sent();
     let [(_, close)] = sent.as_slice() else {
         panic!("expected one close datagram, got {sent:?}");
@@ -651,7 +652,7 @@ fn a_frame_the_packet_type_cannot_carry_ends_the_connection() {
     let initial = open_initial(packets.next().unwrap().unwrap());
     assert!(packets.next().is_none());
     assert_eq!(initial.number, PacketNumber::ZERO);
-    assert_eq!(&initial.payload[..2], &[0x1c, 0x0a]);
+    assert_eq!(&initial.payload[..3], &[0x1c, 0x0a, 0x1e]);
 }
 
 #[test]

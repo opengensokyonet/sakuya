@@ -82,6 +82,7 @@ use sakuya_recovery_v1::{
     ack_obligation::AckObligation,
     receive_journals::{Admission, MaxAckRanges, ReceiveJournals},
 };
+use sakuya_var_int::codec::read_var_int;
 use sakuya_wire::parts::PartsError;
 use sakuya_wire_v1::connection_id::ConnectionId;
 use sakuya_wire_v1::{
@@ -495,11 +496,20 @@ where
     <L as ConnectionErrorsOf>::ConnectionErrors: Alternative<V1ConnectionErrorOf<L>, Ie>,
 {
     let mut packet_facts = PacketFacts::default();
-    for run in Frames::new(payload, PhantomData::<L>) {
+    let mut frames = Frames::new(payload, PhantomData::<L>);
+    loop {
+        let start = frames.offset();
+        let Some(run) = frames.next() else {
+            break;
+        };
         let run = run.map_err(|error| into(read_frame_error::<L, Ie>(error)))?;
         let kind = <L as FrameSet>::run_kind(&run);
         permitted(kind, level, role).map_err(|source| {
+            // invariant: the run was read from this Frame Type on
+            let frame_type = read_var_int(&mut &payload[start..])
+                .expect("a frame that was read starts with its type");
             into(v1_error::<L, Ie>(ConnectionError::FrameNotPermitted {
+                frame_type,
                 source,
             }))
         })?;

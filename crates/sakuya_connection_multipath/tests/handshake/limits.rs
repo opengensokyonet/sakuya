@@ -208,6 +208,7 @@ fn multipath_frames_in_initial_packets_close_with_protocol_violation() {
                     matches!(
                         get::<V1ConnectionError, _, _>(&error.0),
                         Some(V1ConnectionError::FrameNotPermitted {
+                            frame_type: _,
                             source: FrameNotPermittedError::NotAtLevel {
                                 level: EncryptionLevel::Initial,
                             },

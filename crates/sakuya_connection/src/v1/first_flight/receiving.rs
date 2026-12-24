@@ -468,9 +468,9 @@ where
                     closed.get_or_insert(immediate_close(frame));
                     Ok(())
                 }
-                other => Err(connection::<L, Ie>(ConnectionError::UnhandledFrame {
-                    kind: other.frame_type(),
-                })),
+                // invariant: `read_frames` lets through only the frames an
+                // Initial packet can carry (RFC 9000 §12.4), which are those above
+                other => unreachable!("{:?} in an Initial packet", other.frame_type()),
             }
         },
     )?;

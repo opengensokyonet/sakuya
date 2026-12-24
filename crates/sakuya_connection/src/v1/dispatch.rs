@@ -147,6 +147,7 @@ pub(super) fn crypto_level<R>(level: EncryptionLevel) -> Result<CryptoLevel, Con
         EncryptionLevel::Handshake => Ok(CryptoLevel::Handshake),
         EncryptionLevel::OneRtt => Ok(CryptoLevel::OneRtt),
         EncryptionLevel::ZeroRtt => Err(ConnectionError::FrameNotPermitted {
+            frame_type: VarInt::from_u32(error::CRYPTO_FRAME_TYPE),
             source: FrameNotPermittedError::NotAtLevel { level },
         }),
     }
