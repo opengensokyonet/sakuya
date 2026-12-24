@@ -52,9 +52,9 @@
 #   8. clippy, all features     cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
 #   9. no_std build             cargo build --locked -p sakuya_var_int --target x86_64-unknown-none
 #  10. no_std clippy            cargo clippy --locked -p sakuya_var_int --target x86_64-unknown-none --no-default-features -- -D warnings
-#  11. tests                    cargo test --locked --workspace --all-targets
-#  12. tests, all features      cargo test --locked --workspace --all-targets --all-features
-#  13. doctests                 cargo test --locked --workspace --doc
+#  11. tests                    cargo test --locked --no-fail-fast --workspace --all-targets
+#  12. tests, all features      cargo test --locked --no-fail-fast --workspace --all-targets --all-features
+#  13. doctests                 cargo test --locked --no-fail-fast --workspace --doc
 #  14. documentation            RUSTDOCFLAGS="-D warnings" cargo doc --locked --workspace --all-features --no-deps
 #
 # Environment variables such as CARGO_NET_OFFLINE, CARGO_BUILD_JOBS,
@@ -66,8 +66,14 @@ set -u
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
 all_groups=(lint lint-per-package tests tests-all-features lint-common)
-ci_groups=(lint-common clippy-per-package-{1..3}-of-3 clippy-all-features-{1..2}-of-2
-           tests-{1..3}-of-3 tests-all-features-{1..2}-of-2)
+# How many parts CI makes of each group that it divides.
+ci_parts=(clippy-per-package=3 clippy-all-features=2 tests=3 tests-all-features=2)
+ci_groups=(lint-common)
+for entry in "${ci_parts[@]}"; do
+  for ((part = 1; part <= ${entry#*=}; part++)); do
+    ci_groups+=("${entry%=*}-$part-of-${entry#*=}")
+  done
+done
 part_pattern='^(clippy-per-package|clippy-all-features|tests|tests-all-features)-([1-9])-of-([1-9])$'
 groups=("$@")
 if [ "$#" -eq 0 ]; then
@@ -113,7 +119,7 @@ readme_layout() {
 workflow_groups() {
   local list
   printf -v list '%s,' "${ci_groups[@]}"
-  tr -d ' \n' <.github/workflows/ci.yml | grep -qF "group:[${list%,}]" && return
+  sed 's/#.*//' .github/workflows/ci.yml | tr -d ' \n' | grep -qF "group:[${list%,}]" && return
   echo ".github/workflows/ci.yml does not list the groups [${list%,}]"
   return 1
 }
@@ -343,15 +349,15 @@ clippy_all_features_part() {
 }
 
 tests_part() {
-  select_part tests "$@" && cargo_part test --all-targets
+  select_part tests "$@" && cargo_part test --no-fail-fast --all-targets
 }
 
 doctests_part() {
-  select_part tests "$@" && cargo_part test --doc
+  select_part doctests "$@" && cargo_part test --no-fail-fast --doc
 }
 
 tests_all_features_part() {
-  select_part tests-all-features "$@" && cargo_part test --all-targets --all-features
+  select_part tests-all-features "$@" && cargo_part test --no-fail-fast --all-targets --all-features
 }
 
 documentation() {
@@ -379,13 +385,13 @@ if wants lint || wants lint-per-package || wants lint-common; then
   run "no_std clippy: sakuya_var_int" cargo clippy --locked -p sakuya_var_int --target x86_64-unknown-none --no-default-features -- -D warnings
 fi
 if wants tests; then
-  run "tests" cargo test --locked --workspace --all-targets
+  run "tests" cargo test --locked --no-fail-fast --workspace --all-targets
 fi
 if wants tests-all-features; then
-  run "tests, all features" cargo test --locked --workspace --all-targets --all-features
+  run "tests, all features" cargo test --locked --no-fail-fast --workspace --all-targets --all-features
 fi
 if wants tests; then
-  run "doctests" cargo test --locked --workspace --doc
+  run "doctests" cargo test --locked --no-fail-fast --workspace --doc
 fi
 if wants lint || wants lint-per-package || wants lint-common; then
   run "documentation" documentation

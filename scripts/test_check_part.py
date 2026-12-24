@@ -14,7 +14,10 @@ from pathlib import Path
 SCRIPTS = Path(__file__).parent
 # sakuya_new is a package that check_part.py does not know. All features change
 # sakuya_qlog itself and sakuya_endpoint_v1 through its dependency on it.
-PACKAGES = ["sakuya_connection", "sakuya_endpoint_v1", "sakuya_new", "sakuya_qlog", "sakuya_wire"]
+PACKAGES = ["sakuya_connection", "sakuya_endpoint_v1", "sakuya_new", "sakuya_qlog", "sakuya_tool",
+            "sakuya_wire"]
+# It has only a program.
+TOOL = "sakuya_tool"
 DEPENDENCIES = {"sakuya_endpoint_v1": ["sakuya_qlog", "sakuya_wire"], "sakuya_new": ["sakuya_wire"]}
 UNIFIED = "CARGO_RESOLVER_FEATURE_UNIFICATION"
 
@@ -23,13 +26,14 @@ def fake_cargo():
     args = sys.argv[1:]
     env = os.environ
     if args[0] == "metadata":
-        print(json.dumps(dict(packages=[dict(id="path+" + n, name=n) for n in PACKAGES])))
+        print(json.dumps(dict(packages=[
+            dict(id="path+" + n, name=n, targets=[dict(kind=["bin" if n == TOOL else "lib"])]) for n in PACKAGES])))
         return
     scope = [args[i + 1] for i, arg in enumerate(args) if arg == "-p"]
     if "--unit-graph" not in args:
         with open("calls", "a") as log:
             print(json.dumps([args, env.get(UNIFIED)]), file=log)
-        raise SystemExit(101 if env.get("FAIL") in scope else 0)
+        raise SystemExit(101 if env.get("FAIL") in scope or "--doc" in args and scope == [TOOL] else 0)
     every = "--all-features" in args
     units, roots = [], []
 
@@ -38,6 +42,9 @@ def fake_cargo():
                         for d in DEPENDENCIES.get(name, [])]
         features = ["qlog"] if every and name == "sakuya_qlog" else []
         # Without the setting, a part lacks what the other packages turn on.
+        # The setting itself could change what the whole workspace gets.
+        if not scope and UNIFIED in env:
+            features.append("changed")
         if scope and env.get(UNIFIED) != "workspace" or env.get("SPLIT") == name and scope:
             features.append("alone")
         units.append(dict(pkg_id="path+" + name, mode=mode, features=features,
@@ -86,8 +93,9 @@ class CheckParts(unittest.TestCase):
         deny = ["--", "-D", "warnings"]
         for parts in (1, 2, 3, 9):
             with self.subTest(parts=parts):
-                for tail in (["--all-targets"], ["--doc"]):
-                    self.assertEqual(self.packages("tests", parts, tail), PACKAGES)
+                self.assertEqual(self.packages("tests", parts, ["--all-targets"]), PACKAGES)
+                self.assertEqual(self.packages("tests", parts, ["--doc"]),
+                                 [name for name in PACKAGES if name != TOOL])
                 self.assertEqual(self.packages("clippy-all-features", parts,
                                                ["--all-targets", "--all-features", *deny]), PACKAGES)
                 self.assertEqual(self.packages("clippy-per-package", parts,

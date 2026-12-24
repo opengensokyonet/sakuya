@@ -49,8 +49,8 @@ jobs:
       # Huge pages make the peak memory of the compiler vary by gigabytes.
       MALLOC_CONF: thp:never
       # A runner has 16 GiB. The largest test executables take about 6 GiB each
-      # to compile and up to 5 GiB each to check.
-      CARGO_BUILD_JOBS: ${{ startsWith(matrix.group, 'tests') && 2 || startsWith(matrix.group, 'clippy-all') && 3 || 4 }}
+      # to compile and up to 5 GiB each to check; four checks at once left 3 GiB.
+      CARGO_BUILD_JOBS: ${{ startsWith(matrix.group, 'tests') && 2 || startsWith(matrix.group, 'clippy') && 3 || 4 }}
     steps:
       - uses: actions/checkout@v7
       - name: Show the pinned toolchain, build tools and memory

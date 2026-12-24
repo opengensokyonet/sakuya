@@ -6,13 +6,16 @@ KIND is what the parts divide:
   packages            every workspace package
   clippy-all-features every workspace package, checked with all features
   tests               every workspace package, tested with default features
+  doctests            the packages of the same part of tests that have a library;
+                      `cargo test --doc` fails without one
   tests-all-features  the packages with a test that all features change
 
 Every package is in exactly one part, also a package that WEIGHTS does not
-name. The last three kinds are run with the features unified over the whole
-workspace, as `cargo --workspace` does. Before it names the packages, this
-script compares what Cargo would build for them with what it would build for
-the whole workspace, and fails if a target is missing or built differently.
+name. Except for packages, Cargo runs on a part with the unstable setting that
+unifies features over the whole workspace. Before it names the packages, this
+script compares what Cargo would build for them with what plain
+`cargo --workspace` would build, and fails if a target is missing or built
+differently.
 """
 
 import json
@@ -40,23 +43,28 @@ WEIGHTS = {
 OTHER = 0.1
 
 ALL_FEATURES = ["--all-features"]
+# The kinds of targets that are no library.
+OTHER_TARGETS = {"bin", "bench", "custom-build", "example", "test"}
 
 
-def cargo(*args, **env):
-    return json.loads(subprocess.run(["cargo", *args], env={**os.environ, **env}, check=True,
+UNIFICATION = "CARGO_RESOLVER_FEATURE_UNIFICATION"
+
+
+def cargo(*args, **settings):
+    env = {name: value for name, value in os.environ.items() if name != UNIFICATION}
+    return json.loads(subprocess.run(["cargo", *args], env={**env, **settings}, check=True,
                                      stdout=subprocess.PIPE).stdout)
 
 
 def members():
-    metadata = cargo("metadata", "--locked", "--no-deps", "--format-version", "1")
-    return {package["id"]: package["name"] for package in metadata["packages"]}
+    return cargo("metadata", "--locked", "--no-deps", "--format-version", "1")["packages"]
 
 
-def targets(names, command, *scope):
+def targets(names, command, *scope, unify=()):
     """What Cargo builds of the workspace packages, with everything it is built from."""
-    graph = cargo(command, "--locked", "-Zfeature-unification", "-Zunstable-options",
-                  "--unit-graph", *scope, "--all-targets",
-                  CARGO_RESOLVER_FEATURE_UNIFICATION="workspace")
+    settings = {UNIFICATION: "workspace"} if unify else {}
+    graph = cargo(command, "--locked", *unify, "-Zunstable-options", "--unit-graph", *scope,
+                  **settings)
     units = graph["units"]
     known = {}
 
@@ -89,28 +97,34 @@ def split(packages, parts):
 
 
 def select(kind, part, parts):
-    names = members()
+    packages = members()
+    names = {package["id"]: package["name"] for package in packages}
     if kind == "packages":
         return split(names.values(), parts)[part - 1]
     command = "check" if kind == "clippy-all-features" else "test"
-    features = [] if kind == "tests" else ALL_FEATURES
-    whole = targets(names, command, "--workspace", *features)
-    packages = set(names.values())
+    what = ["--doc"] if kind == "doctests" else ["--all-targets"]
+    if kind.endswith("all-features"):
+        what += ALL_FEATURES
+    whole = targets(names, command, "--workspace", *what)
+    divided = set(names.values())
     if kind == "tests-all-features":
-        changed = whole - targets(names, command, "--workspace")
-        packages = {package for package, _ in changed}
-    chosen = split(packages, parts)[part - 1]
+        divided = {name for name, _ in whole - targets(names, command, "--workspace", "--all-targets")}
+    chosen = split(divided, parts)[part - 1]
+    if kind == "doctests":
+        libraries = {package["name"] for package in packages for target in package["targets"]
+                     if OTHER_TARGETS.isdisjoint(target["kind"])}
+        chosen = [name for name in chosen if name in libraries]
     if chosen:
         scope = [arg for package in chosen for arg in ("-p", package)]
         expected = {target for target in whole if target[0] in chosen}
-        if targets(names, command, *scope, *features) != expected:
+        if targets(names, command, *scope, *what, unify=["-Zfeature-unification"]) != expected:
             sys.exit(f"Cargo builds {', '.join(chosen)} differently without the other packages")
     return chosen
 
 
 if __name__ == "__main__":
     kind, part, parts = sys.argv[1], int(sys.argv[2]), int(sys.argv[3])
-    if kind not in ("packages", "clippy-all-features", "tests", "tests-all-features"):
+    if kind not in ("packages", "clippy-all-features", "tests", "doctests", "tests-all-features"):
         sys.exit(f"unknown kind: {kind}")
     if not 1 <= part <= parts:
         sys.exit(f"there is no part {part} of {parts}")
