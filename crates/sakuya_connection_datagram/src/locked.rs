@@ -298,12 +298,12 @@ where
     E: SharedEvents,
 {
     /// A datagram of `level` and `frame` arrived: kept, or dropped as the
-    /// receive queue's bounds say.
+    /// receive queue's bounds say. Once the layer ended, it is not taken.
     fn receive(&self, level: EncryptionLevel, frame: DatagramFrame<&[u8]>) {
         let bounds = self.config.receive;
         let data = frame.into_data();
         let state = lock(&self.state);
-        if state.end.is_some() {
+        if self.panic_end.get().is_some() || state.end.is_some() {
             return;
         }
         loop {
@@ -815,7 +815,7 @@ where
     /// Under the queues' lock.
     fn peer_transport_parameters_known(&mut self, peer: MaxDatagramFrameSize) {
         let mut state = lock(&self.shared.state);
-        if state.end.is_none() {
+        if self.shared.panic_end.get().is_none() && state.end.is_none() {
             (state.peer_limit, state.peer_frame_limit) = peer_limits(peer);
         }
     }
