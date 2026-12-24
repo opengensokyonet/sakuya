@@ -715,6 +715,7 @@ where
     fn release_held_now(&mut self, key: DatagramKey) {
         if let Some(datagram) = self.held_mut(key) {
             datagram.held = false;
+            drop(datagram.progress.stop_polling());
             self.left.take_ticket(key);
             self.forget_if_done(key);
         }

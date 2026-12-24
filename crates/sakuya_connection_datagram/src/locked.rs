@@ -968,7 +968,9 @@ where
     }
 
     fn release_held(&mut self, key: DatagramKey) {
-        drop(self.shared.held_ticket(key, true));
+        if let Some(cell) = self.shared.held_ticket(key, true) {
+            cell.progress().0.stop_polling();
+        }
     }
 }
 

@@ -515,6 +515,34 @@ fn a_datagram_given_back_is_not_known_by_its_key_any_more() {
     assert_eq!(seen(&mut publisher), [], "it is still sent");
 }
 
+/// The waker of a ticket that polled goes with the ticket when it is given
+/// back, not once the datagram is written.
+#[test]
+fn a_ticket_given_back_leaves_no_waker() {
+    let mut queues = sending(1200, DatagramQueueBounds::default());
+    let mut publisher = Publisher::default();
+    let key = lent(&mut queues)
+        .send_held::<_, _, _>(
+            &mut publisher,
+            Bytes::from_static(b"held"),
+            &Urgency::default(),
+            &AnyActiveLinkPath,
+        )
+        .expect("taken");
+    let task = Arc::new(CountingWake::default());
+    let waker = Waker::from(Arc::clone(&task));
+    assert!(
+        lent(&mut queues)
+            .poll_ticket_settled(key, &mut Context::from_waker(&waker))
+            .is_pending()
+    );
+    drop(waker);
+    assert_eq!(Arc::strong_count(&task), 2, "the wait keeps it");
+    lent(&mut queues).release_held(key);
+    assert_eq!(Arc::strong_count(&task), 1);
+    assert_eq!(task.count(), 0);
+}
+
 /// A datagram written before its holder withdraws it reports consumed.
 #[test]
 fn withdrawing_reports_whether_the_datagram_was_written() {

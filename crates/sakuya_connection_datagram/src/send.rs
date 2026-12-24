@@ -490,6 +490,9 @@ impl ProgressState {
     /// As [`poll_settled`](Self::poll_settled), for the one holder that only
     /// polls: the wait of its last poll is kept here. The wait of the poll
     /// before comes back too, to be dropped once nothing is locked.
+    ///
+    /// Once that holder let the datagram go, its wait goes with
+    /// [`stop_polling`](Self::stop_polling).
     pub(super) fn poll_settled_alone(
         &mut self,
         waker: &Waker,
@@ -500,6 +503,12 @@ impl ProgressState {
         let settled = self.poll_settled(&mut polled, waker, panicked);
         self.polled = polled;
         (settled, earlier)
+    }
+
+    /// The one holder that only polls asks no more: its wait, to be dropped
+    /// once nothing is locked.
+    pub(super) fn stop_polling(&mut self) -> Option<WakerRegistration> {
+        self.polled.take()
     }
 }
 
@@ -678,6 +687,13 @@ impl DatagramProgress {
         let (settled, earlier) = lock(&self.state).poll_settled_alone(waker, panicked.is_set());
         drop(earlier);
         settled
+    }
+
+    /// As [`ProgressState::stop_polling`]; the waker is dropped under no
+    /// lock.
+    pub(crate) fn stop_polling(&self) {
+        let polled = lock(&self.state).stop_polling();
+        drop(polled);
     }
 }
 
