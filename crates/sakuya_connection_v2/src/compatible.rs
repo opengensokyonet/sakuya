@@ -538,4 +538,46 @@ mod tests {
         // RFC 9368 §8: pure RFC 9000 v1 server omits version_information after VN to v1.
         CompatibleV1V2::validate_client(&downgraded_client, V1OrV2::V1, V1OrV2::V1, None).unwrap();
     }
+
+    #[test]
+    fn select_vn_version_returns_none_without_a_shared_version_and_follows_client_preference() {
+        let both = [V1OrV2::V2, V1OrV2::V1];
+        let reserved = Version::new(0x0a0a_0a0a);
+        let unknown = Version::new(0x1a2a_3a4a);
+
+        // No shared version: empty offer, unknown/reserved/zero only, disjoint sets, or empty preference.
+        assert_eq!(select_vn_version(&both, &[]), None);
+        assert_eq!(
+            select_vn_version(&both, &[Version::NEGOTIATION, reserved, unknown]),
+            None
+        );
+        assert_eq!(
+            select_vn_version(&[V1OrV2::V2], &[V1OrV2::V1.version(), reserved]),
+            None
+        );
+        assert_eq!(
+            select_vn_version(&[V1OrV2::V1], &[V1OrV2::V2.version(), unknown]),
+            None
+        );
+        assert_eq!(
+            select_vn_version(&[], &[V1OrV2::V1.version(), V1OrV2::V2.version()]),
+            None
+        );
+
+        // With multiple shared versions, client preference order wins over the offered order.
+        assert_eq!(
+            select_vn_version(
+                &[V1OrV2::V2, V1OrV2::V1],
+                &[reserved, V1OrV2::V1.version(), V1OrV2::V2.version()],
+            ),
+            Some(V1OrV2::V2)
+        );
+        assert_eq!(
+            select_vn_version(
+                &[V1OrV2::V1, V1OrV2::V2],
+                &[V1OrV2::V2.version(), V1OrV2::V1.version()],
+            ),
+            Some(V1OrV2::V1)
+        );
+    }
 }
