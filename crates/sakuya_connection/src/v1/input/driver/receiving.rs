@@ -313,28 +313,31 @@ where
         // The datagram that stopped for the validation conclusions, while they
         // are applied in its place.
         let mut stopped: Option<DatagramOf<T, P>> = None;
-        let mut exchange = host
-            .receive_owned_with(|phases, input| {
-                let at = match &input {
-                    NextOwnedInput::Validation => phases.receive_now(),
-                    NextOwnedInput::Packet(packet) => packet.arrival().at(),
-                    NextOwnedInput::Datagram(datagram) => datagram.arrival.at(),
-                };
-                ReceiveExchange::<T, P>::request(at, input)
-            })
-            .await;
-        loop {
+        // The loan writes the input here rather than return it: it is large,
+        // and each layer of the loan it is returned through copies it.
+        let mut owned: Option<ReceiveExchange<T, P>> = None;
+        host.receive_owned_with(|phases, input| {
+            let at = match &input {
+                NextOwnedInput::Validation => phases.receive_now(),
+                NextOwnedInput::Packet(packet) => packet.arrival().at(),
+                NextOwnedInput::Datagram(datagram) => datagram.arrival.at(),
+            };
+            let exchange = owned.insert(ReceiveExchange::request(at, input));
+            // With no service to ask, the loan that found the input also
+            // receives it.
+            if !<<<W as CallFamily>::Q as Composition>::Service as PacketMode>::EXTERNAL {
+                exchange.process::<Ie, Ik>(phases);
+            }
+        })
+        .await;
+        let exchange = loop {
             if <<<W as CallFamily>::Q as Composition>::Service as PacketMode>::EXTERNAL {
-                host.with(|mut driver| *driver.exchange() = Some(exchange));
+                host.with(|mut driver| *driver.exchange() = owned.take());
                 wait_for_response().await;
                 // The service only borrows the entry, never the slot.
-                exchange = host.with(|mut driver| {
-                    driver
-                        .exchange()
-                        .take()
-                        .expect("the call owns its exchange")
-                });
+                owned = host.with(|mut driver| driver.exchange().take());
             }
+            let exchange = owned.as_mut().expect("the call owns its exchange");
             if exchange.pending() {
                 // Also handles a declined request or a responder that returned
                 // without processing the input. Never ask twice for it.
@@ -365,13 +368,13 @@ where
                     if let Some(datagram) = stopped.take() {
                         exchange.input = NextOwnedInput::Datagram(datagram);
                     } else if !matches!(exchange.input, NextOwnedInput::Datagram(_)) {
-                        break;
+                        break exchange;
                     }
                 }
-                Next::Done | Next::Stop => break,
+                Next::Done | Next::Stop => break exchange,
             }
             exchange.step = ReceiveStep::Submitted;
-        }
+        };
         // A datagram left before its end, for a close the validation
         // conclusions wrote, lets its record go here.
         let datagram = match &mut exchange.input {
