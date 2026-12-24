@@ -1678,14 +1678,16 @@ impl<I: SendStrategyTypes> RankedLinkPathSendPlanner<I> {
         wait.marked = false;
         let changes = self.zone.as_ref().map(|zone| {
             let mut waits = lock(&zone.waits);
-            if let Some(wait) = waits
+            let waker = waits
                 .link_paths
                 .iter_mut()
                 .find(|wait| wait.serial == self.serial)
-            {
-                wait.waker = None;
-            }
-            waits.changes
+                .and_then(|wait| wait.waker.take());
+            let changes = waits.changes;
+            drop(waits);
+            // may drop a task, and with it tickets, which look at the zone
+            drop(waker);
+            changes
         });
         core.take_in(published);
         changes
@@ -2372,9 +2374,15 @@ where
         core.link_paths.retain(|entry| entry.serial != self.serial);
         core.room_watch.changed();
         if let Some(shared) = &core.shared {
-            lock(&shared.zone.waits)
+            let mut waits = lock(&shared.zone.waits);
+            let at = waits
                 .link_paths
-                .retain(|wait| wait.serial != self.serial);
+                .iter()
+                .position(|wait| wait.serial == self.serial);
+            let left = at.map(|at| waits.link_paths.remove(at));
+            drop(waits);
+            // its waker too is dropped with the zone let go
+            drop(left);
         }
         // the publisher is not lent here: the driver wakes the sending
         // calls of the other link paths

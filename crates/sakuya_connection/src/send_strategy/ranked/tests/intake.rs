@@ -5,7 +5,14 @@ use core::{
     task::{Context, Poll, Waker},
 };
 use sakuya_wire_v1::frame::write::{DelimitedFrame, FrameProperties, InFlightClass};
-use std::{rc::Rc, sync::atomic::Ordering};
+use std::{
+    rc::Rc,
+    sync::{
+        Arc, TryLockError, Weak,
+        atomic::{AtomicUsize, Ordering},
+    },
+    task::Wake,
+};
 
 use bytes::BytesMut;
 use sakuya_recovery_v1::send_journals::PacketSendAttempt;
@@ -286,6 +293,57 @@ fn a_publish_while_the_planner_plans_keeps_it_from_waiting() {
     assert!(!planner.wait(&mut published, seen, &waker, false));
     assert_eq!(wakes(&count), 0, "nobody was waiting to be woken");
     assert_eq!(all(&mut planner, &mut core, &waker), Some(vec![1]));
+}
+
+/// A waker that tries the zone's lock as it is dropped.
+struct DropProbe {
+    zone: Weak<SyncZone<()>>,
+    dropped: Arc<AtomicUsize>,
+    under_the_lock: Arc<AtomicUsize>,
+}
+
+impl Wake for DropProbe {
+    fn wake(self: Arc<Self>) {
+        unreachable!("nothing is published");
+    }
+}
+
+impl Drop for DropProbe {
+    fn drop(&mut self) {
+        self.dropped.fetch_add(1, Ordering::SeqCst);
+        let locked = self
+            .zone
+            .upgrade()
+            .is_some_and(|zone| matches!(zone.waits.try_lock(), Err(TryLockError::WouldBlock)));
+        if locked {
+            self.under_the_lock.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+}
+
+/// The waker left in the zone is dropped with the zone let go, both as the
+/// planner plans again and as its link path ends: it may drop a task that holds
+/// tickets.
+#[test]
+fn the_waker_of_a_wait_is_dropped_outside_the_zones_lock() {
+    let (mut core, mut planner, _handle) = setup(12_000);
+    let zone = &core.shared.as_ref().expect("the intake was taken").zone;
+    let zone = Arc::downgrade(zone);
+    let (dropped, under_the_lock) = <(Arc<AtomicUsize>, Arc<AtomicUsize>)>::default();
+    let probe = || {
+        Waker::from(Arc::new(DropProbe {
+            zone: zone.clone(),
+            dropped: Arc::clone(&dropped),
+            under_the_lock: Arc::clone(&under_the_lock),
+        }))
+    };
+    assert_eq!(all(&mut planner, &mut core, &probe()), None);
+    assert_eq!(dropped.load(Ordering::SeqCst), 0, "the zone keeps it");
+    assert_eq!(all(&mut planner, &mut core, &probe()), None);
+    assert_eq!(dropped.load(Ordering::SeqCst), 1);
+    planner.ended(&mut core, &mut Vec::new());
+    assert_eq!(dropped.load(Ordering::SeqCst), 2);
+    assert_eq!(under_the_lock.load(Ordering::SeqCst), 0);
 }
 
 #[test]
