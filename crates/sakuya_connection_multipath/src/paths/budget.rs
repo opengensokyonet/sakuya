@@ -16,6 +16,10 @@ use snafu::Snafu;
 /// quadratic in the number of paths. Budgets of a few paths keep that
 /// small; a large budget that the peer fills with paths makes it the cost
 /// to watch.
+///
+/// Version 1 keeps 1024 of the packets each sending key may seal for closing
+/// the connection, and each link path that closes takes one. Leave the budget
+/// low enough that the link paths of all paths are no more than that.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PathBudget {
     capacity: NonZeroU64,

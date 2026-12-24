@@ -39,7 +39,6 @@
 //! [`ServerConnection`](kasen_handshake::server::handshake::ServerConnection)
 //! or [`ClientConnection`](kasen_handshake::client::handshake::ClientConnection),
 //! or of [`HandshakeView`] where those are not implemented.
-
 //!
 //! # Application protocols and QUIC versions
 //!
