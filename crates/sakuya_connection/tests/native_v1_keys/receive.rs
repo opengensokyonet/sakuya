@@ -252,28 +252,27 @@ fn initial_and_handshake_packets_that_fail_authentication_count() {
     }
 }
 
-/// Beyond the integrity limit no packet is processed any more (RFC 9001 §6.6),
-/// so a CONNECTION_CLOSE of the peer does not end the closing period early.
-#[test]
-fn beyond_the_integrity_limit_the_closing_connection_opens_no_more_packets() {
-    const TRANSPORT_NO_ERROR: &[u8] = &[0x1c, 0x00, 0x00, 0x00];
+/// CONNECTION_CLOSE with the transport error NO_ERROR.
+const TRANSPORT_NO_ERROR: &[u8] = &[0x1c, 0x00, 0x00, 0x00];
 
-    let mut server = peer::server();
+/// Have `packet`, whose last byte is changed, cross the integrity limit, with
+/// `rest` behind it in its datagram. The server is then closing.
+fn cross_the_integrity_limit(server: &mut Server, packet: &Bytes, rest: &[u8]) {
     server
         .connection
         .borrow_mut()
         .operate(&KeyAddress::<ServerRoot, ServerRoot>::here(), |view| {
-            // the limit of AES-GCM, which protects Initial packets
+            // the limit of AES-GCM, which protects the packets of these tests
             *ViewField::<AeadUsage>::into_field(view) = AeadUsage::having_failed(1 << 52);
         })
         .unwrap()
         .unwrap();
-    advance_to(ms(5));
-    let mut forged = peer::client_initial(1, PING).to_vec();
+    let mut forged = packet.to_vec();
     *forged.last_mut().unwrap() ^= 1;
+    forged.extend_from_slice(rest);
     server.routing.deliver(Bytes::from(forged), &server.link);
     assert!(server.poll().is_pending());
-    let CloseReason::Local(cause) = peer::reason(&server) else {
+    let CloseReason::Local(cause) = peer::reason(server) else {
         panic!("expected local close")
     };
     let LocalCloseCause::Connection(error) = &*cause else {
@@ -285,21 +284,67 @@ fn beyond_the_integrity_limit_the_closing_connection_opens_no_more_packets() {
             source: AeadLimitReachedError::IntegrityLimitExceeded { .. }
         })
     ));
-    let closing = server.role(&server.link);
-    assert!(matches!(closing, Some(ObservedLinkPathRole::Closing(_))));
+    assert!(matches!(
+        server.role(&server.link),
+        Some(ObservedLinkPathRole::Closing(_))
+    ));
     assert_eq!(common::take_sent().len(), 1);
+}
 
-    advance_to(ms(6));
-    server
-        .routing
-        .deliver(peer::client_initial(2, TRANSPORT_NO_ERROR), &server.link);
-    assert!(server.poll().is_pending());
-    assert_eq!(server.role(&server.link), closing);
-    // the datagram counts all the same, and the close packet answers it
-    assert_eq!(common::take_sent().len(), 1);
-    assert!(peer::events().contains(&common::events::Recorded::Dropped {
-        level: Some(EncryptionLevel::Initial),
-        reason: "NoReceiveKeys".into(),
-    }));
+/// Beyond the integrity limit no packet is processed any more (RFC 9001 §6.6),
+/// so a CONNECTION_CLOSE of the peer does not end the closing period early.
+#[test]
+fn beyond_the_integrity_limit_the_closing_connection_opens_no_more_packets() {
+    for level in [EncryptionLevel::Initial, EncryptionLevel::OneRtt] {
+        let mut server = peer::server();
+        let seal = |number, content: &[u8]| {
+            if level == EncryptionLevel::OneRtt {
+                peer::client_one_rtt(0, number, content)
+            } else {
+                peer::client_initial(number, content)
+            }
+        };
+        if level == EncryptionLevel::OneRtt {
+            peer::install_one_rtt(&server);
+        }
+        advance_to(ms(5));
+        cross_the_integrity_limit(&mut server, &seal(1, PING), &[]);
+        let closing = server.role(&server.link);
+
+        advance_to(ms(6));
+        server
+            .routing
+            .deliver(seal(2, TRANSPORT_NO_ERROR), &server.link);
+        assert!(server.poll().is_pending());
+        assert_eq!(server.role(&server.link), closing, "{level:?}");
+        // the datagram counts all the same, and the close packet answers it
+        assert_eq!(common::take_sent().len(), 1, "{level:?}");
+        assert!(peer::events().contains(&common::events::Recorded::Dropped {
+            level: Some(level),
+            reason: "NoReceiveKeys".into(),
+        }));
+        common::take_sent_markings();
+    }
+}
+
+/// The packets behind the one that crosses the limit, in the same datagram,
+/// are not processed either.
+#[test]
+fn the_rest_of_the_datagram_that_crosses_the_integrity_limit_is_not_opened() {
+    let mut server = peer::server();
+    advance_to(ms(5));
+    cross_the_integrity_limit(
+        &mut server,
+        &peer::client_initial(1, PING),
+        &peer::client_initial(2, TRANSPORT_NO_ERROR),
+    );
+    assert!(!peer::events().iter().any(|event| matches!(
+        event,
+        common::events::Recorded::Received {
+            level: EncryptionLevel::Initial,
+            number: 2,
+            ..
+        }
+    )));
     common::take_sent_markings();
 }

@@ -7,6 +7,7 @@ use sakuya_connection::{
     kind::LinkPath,
     send_strategy::LinkPathRoleKind,
     v1::{
+        aead_usage::AeadUsage,
         component_events::PathValidationConcluded,
         events::{CloseTrigger, EventInitiator},
         input::driver::{PathInput, WakeValidation},
@@ -47,6 +48,20 @@ fn route_path_one(pair: &mut Connected, id: ConnectionId) -> Routing {
     routing
 }
 
+fn crypto_payload() -> Vec<u8> {
+    let mut crypto = Vec::new();
+    write_crypto_frame(
+        &mut crypto,
+        CryptoFrame::new(
+            VarIntField::shortest(VarInt::ZERO),
+            VarIntWidth::One,
+            &b"x"[..],
+        )
+        .unwrap(),
+    );
+    crypto
+}
+
 #[test]
 fn a_packet_waiting_for_a_candidate_is_dropped_when_the_other_path_drains() {
     let mut pair = connect(
@@ -62,16 +77,7 @@ fn a_packet_waiting_for_a_candidate_is_dropped_when_the_other_path_drains() {
     );
     assert!(pair.server.operate(&candidate, |_| ()).unwrap().is_none());
 
-    let mut crypto = Vec::new();
-    write_crypto_frame(
-        &mut crypto,
-        CryptoFrame::new(
-            VarIntField::shortest(VarInt::ZERO),
-            VarIntWidth::One,
-            &b"x"[..],
-        )
-        .unwrap(),
-    );
+    let crypto = crypto_payload();
     let mut close = Vec::new();
     write_connection_close_frame(
         &mut close,
@@ -126,6 +132,81 @@ fn a_packet_waiting_for_a_candidate_is_dropped_when_the_other_path_drains() {
         event,
         Recorded::Dropped { level: Some(EncryptionLevel::OneRtt), reason } if reason == "Draining"
     )), "{observed:?}");
+    assert!(
+        !observed.iter().any(|event| matches!(
+            event,
+            Recorded::Received {
+                level: EncryptionLevel::OneRtt,
+                number: 1000,
+                ..
+            }
+        )),
+        "{observed:?}"
+    );
+}
+
+/// Beyond the integrity limit no packet is processed any more (RFC 9001 §6.6),
+/// also none that was opened before: the close ends the candidate, which has
+/// no recovery layer yet.
+#[test]
+fn a_packet_waiting_for_a_candidate_is_dropped_when_the_other_path_crosses_the_integrity_limit() {
+    let mut pair = connect(
+        multipath_args(Some(ADDITIONAL_PATH)),
+        multipath_args(Some(ADDITIONAL_PATH)),
+    );
+    let id = cid(&[0x71; 8]);
+    let routing = route_path_one(&mut pair, id);
+    let extra = link();
+    let crypto = crypto_payload();
+    let (waiting, forged) = pair
+        .client
+        .operate(&KeyAddress::<Root, Root>::here(), |view| {
+            let keys = ViewField::<Keys>::field(&view);
+            (
+                seal_packet(keys, ADDITIONAL_PATH, id, 1000, &crypto),
+                seal_packet(keys, PathId::ZERO, cid(&SERVER_CID), 1001, &crypto),
+            )
+        })
+        .unwrap()
+        .unwrap();
+    let mut forged = forged.to_vec();
+    *forged.last_mut().unwrap() ^= 1;
+    type ServerRoot = Connection<ServerChoices, Parts>;
+    pair.server
+        .operate(&KeyAddress::<ServerRoot, ServerRoot>::here(), |view| {
+            // no AEAD has a higher limit
+            *ViewField::<AeadUsage>::into_field(view) = AeadUsage::having_failed(1 << 52);
+        })
+        .unwrap()
+        .unwrap();
+
+    let from = events::recorded(Role::Server).len();
+    routing.deliver(waiting, &extra);
+    pair.server_routing
+        .deliver(Bytes::from(forged), &pair.server_link);
+    assert!(pair.server_outer.poll(&mut pair.server).is_pending());
+
+    let recorded = events::recorded(Role::Server);
+    let observed = &recorded[from..];
+    let closed = observed
+        .iter()
+        .position(|event| {
+            matches!(
+                event,
+                Recorded::Closed {
+                    initiator: EventInitiator::Local,
+                    ..
+                }
+            )
+        })
+        .expect("the forged packet on path zero closed the connection");
+    assert!(
+        observed[closed + 1..].iter().any(|event| matches!(
+            event,
+            Recorded::Dropped { level: Some(EncryptionLevel::OneRtt), reason } if reason == "NoLinkPath"
+        )),
+        "{observed:?}"
+    );
     assert!(
         !observed.iter().any(|event| matches!(
             event,
