@@ -10,18 +10,29 @@ permissions:
   contents: read
 
 jobs:
-  # Groups of scripts/check.sh, each on a runner of its own. lint-per-package
-  # finds what the quicker lint group misses. In one job
-  # the Clippy checks alone took 47 minutes, and compiling the tests with four
-  # compilers at once ran the runner out of memory.
+  # Groups of scripts/check.sh, each on a runner of its own. The script says
+  # what each checks, and lint-common fails if one is missing here. In three
+  # jobs they took up to 78 minutes.
   verify:
     name: verify (${{ matrix.group }})
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
-        group: [lint-per-package, tests, tests-all-features]
+        group: [
+          lint-common,
+          clippy-per-package-1-of-3,
+          clippy-per-package-2-of-3,
+          clippy-per-package-3-of-3,
+          clippy-all-features-1-of-2,
+          clippy-all-features-2-of-2,
+          tests-1-of-3,
+          tests-2-of-3,
+          tests-3-of-3,
+          tests-all-features-1-of-2,
+          tests-all-features-2-of-2
+        ]
     env:
       CARGO_TERM_COLOR: always
       # Incremental artifacts are never reused on a fresh runner and only
@@ -30,9 +41,16 @@ jobs:
       # Debug info costs memory and disk that a runner does not have. The
       # packages with a profile of their own are handled in a step below.
       CARGO_PROFILE_DEV_DEBUG: 0
-      # The largest test executable takes about 11 GiB to compile, and with
-      # another one beside it all the 16 GiB a runner has.
-      CARGO_BUILD_JOBS: ${{ matrix.group == 'lint-per-package' && 4 || 1 }}
+      # Symbol names spell out the types of a whole composition. Hashed they
+      # save up to a quarter of the memory of the largest test executables and
+      # most of their size. Only the function names in a backtrace suffer; run
+      # the test without this flag to read them.
+      RUSTFLAGS: -Zunstable-options -Csymbol-mangling-version=hashed
+      # Huge pages make the peak memory of the compiler vary by gigabytes.
+      MALLOC_CONF: thp:never
+      # A runner has 16 GiB. The largest test executables take about 6 GiB each
+      # to compile and up to 5 GiB each to check.
+      CARGO_BUILD_JOBS: ${{ startsWith(matrix.group, 'tests') && 2 || startsWith(matrix.group, 'clippy-all') && 3 || 4 }}
     steps:
       - uses: actions/checkout@v7
       - name: Show the pinned toolchain, build tools and memory

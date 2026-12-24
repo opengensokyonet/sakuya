@@ -8,10 +8,20 @@
 #   lint-per-package    items 1 to 4, 7 to 10 and 14
 #   tests               items 11 and 13
 #   tests-all-features  item 12
-# Without arguments lint, tests and tests-all-features run. CI runs
-# lint-per-package, tests and tests-all-features, each in a job of its own,
-# because one hosted runner has neither the time nor the memory for all of
-# them.
+# Without arguments lint, tests and tests-all-features run.
+#
+# CI runs the groups in ci_groups below, each in a job of its own, because one
+# hosted runner has neither the time nor the memory for all of them. Together
+# they check what lint-per-package, tests and tests-all-features check:
+#   lint-common                 items 1 to 4, 9, 10 and 14
+#   clippy-per-package-K-of-N   item 7 for the packages of part K
+#   clippy-all-features-K-of-N  item 8 for the packages of part K
+#   tests-K-of-N                items 11 and 13 for the packages of part K
+#   tests-all-features-K-of-N   item 12 for part K of the packages whose tests
+#                               all features change; Cargo would build the
+#                               other tests exactly as for item 11
+# scripts/check_part.py divides the packages. It also makes sure that Cargo
+# builds a part with the features it has in the whole workspace.
 #
 # The two lint groups differ in what they compile more than once. Cargo turns
 # on the features that any checked target asks for, so a missing feature in a
@@ -55,15 +65,18 @@
 set -u
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
-all_groups=(lint lint-per-package tests tests-all-features)
-ci_groups=(lint-per-package tests tests-all-features)
+all_groups=(lint lint-per-package tests tests-all-features lint-common)
+ci_groups=(lint-common clippy-per-package-{1..3}-of-3 clippy-all-features-{1..2}-of-2
+           tests-{1..3}-of-3 tests-all-features-{1..2}-of-2)
+part_pattern='^(clippy-per-package|clippy-all-features|tests|tests-all-features)-([1-9])-of-([1-9])$'
 groups=("$@")
 if [ "$#" -eq 0 ]; then
   groups=(lint tests tests-all-features)
 fi
 for group in "${groups[@]}"; do
-  if [[ " ${all_groups[*]} " != *" $group "* ]]; then
-    echo "unknown group: $group (the groups are: ${all_groups[*]})" >&2
+  if [[ " ${all_groups[*]} " != *" $group "* ]] &&
+     ! [[ $group =~ $part_pattern && ${BASH_REMATCH[2]} -le ${BASH_REMATCH[3]} ]]; then
+    echo "unknown group: $group (the groups are: ${all_groups[*]}, and the parts ${ci_groups[*]:1})" >&2
     exit 2
   fi
 done
@@ -99,9 +112,9 @@ readme_layout() {
 # A group that the workflow does not name would silently not run in CI.
 workflow_groups() {
   local list
-  printf -v list '%s, ' "${ci_groups[@]}"
-  grep -qF "group: [${list%, }]" .github/workflows/ci.yml && return
-  echo ".github/workflows/ci.yml does not list the groups [${list%, }]"
+  printf -v list '%s,' "${ci_groups[@]}"
+  tr -d ' \n' <.github/workflows/ci.yml | grep -qF "group:[${list%,}]" && return
+  echo ".github/workflows/ci.yml does not list the groups [${list%,}]"
   return 1
 }
 
@@ -293,15 +306,65 @@ workspace_result() {
   return "$status"
 }
 
+# The packages of the part that runs now, as arguments for cargo.
+part_packages=()
+part_scope=()
+
+select_part() {
+  local packages package
+  part_packages=()
+  part_scope=()
+  packages=$(python3 -I scripts/check_part.py "$@") || return 1
+  while IFS= read -r package; do
+    [[ -n $package ]] || continue
+    part_packages+=("$package")
+    part_scope+=(-p "$package")
+  done <<<"$packages"
+  echo "-- packages: ${part_packages[*]:-none}"
+}
+
+# Runs cargo on the packages of the part, with the features that the whole
+# workspace gives them.
+cargo_part() {
+  local command=$1
+  shift
+  [[ ${#part_scope[@]} -gt 0 ]] || return 0
+  CARGO_RESOLVER_FEATURE_UNIFICATION=workspace \
+    cargo "$command" --locked -Zfeature-unification "${part_scope[@]}" "$@"
+}
+
+clippy_per_package_part() {
+  select_part packages "$@" && clippy_packages "${part_packages[@]}"
+}
+
+clippy_all_features_part() {
+  select_part clippy-all-features "$@" &&
+    cargo_part clippy --all-targets --all-features -- -D warnings
+}
+
+tests_part() {
+  select_part tests "$@" && cargo_part test --all-targets
+}
+
+doctests_part() {
+  select_part tests "$@" && cargo_part test --doc
+}
+
+tests_all_features_part() {
+  select_part tests-all-features "$@" && cargo_part test --all-targets --all-features
+}
+
 documentation() {
   RUSTDOCFLAGS="-D warnings" cargo doc --locked --workspace --all-features --no-deps
 }
 
-if wants lint || wants lint-per-package; then
+if wants lint || wants lint-per-package || wants lint-common; then
   run "rustfmt" cargo fmt --all --check
   run "Git dependency sources" git_sources
   run "README Layout" readme_layout
   run "CI groups" workflow_groups
+fi
+if wants lint || wants lint-per-package; then
   if wants lint; then
     run "clippy workspace" cargo clippy --locked --workspace --all-targets -- -D warnings
     run "clippy libraries and programs" clippy_libraries
@@ -310,6 +373,8 @@ if wants lint || wants lint-per-package; then
     run "clippy per package" clippy_per_package
   fi
   run "clippy workspace, all features" workspace_result
+fi
+if wants lint || wants lint-per-package || wants lint-common; then
   run "no_std build: sakuya_var_int" cargo build --locked -p sakuya_var_int --target x86_64-unknown-none
   run "no_std clippy: sakuya_var_int" cargo clippy --locked -p sakuya_var_int --target x86_64-unknown-none --no-default-features -- -D warnings
 fi
@@ -322,9 +387,22 @@ fi
 if wants tests; then
   run "doctests" cargo test --locked --workspace --doc
 fi
-if wants lint || wants lint-per-package; then
+if wants lint || wants lint-per-package || wants lint-common; then
   run "documentation" documentation
 fi
+for group in "${groups[@]}"; do
+  [[ $group =~ $part_pattern ]] || continue
+  part=("${BASH_REMATCH[2]}" "${BASH_REMATCH[3]}")
+  case ${BASH_REMATCH[1]} in
+    clippy-per-package) run "clippy per package, part ${part[0]} of ${part[1]}" clippy_per_package_part "${part[@]}" ;;
+    clippy-all-features) run "clippy, all features, part ${part[0]} of ${part[1]}" clippy_all_features_part "${part[@]}" ;;
+    tests)
+      run "tests, part ${part[0]} of ${part[1]}" tests_part "${part[@]}"
+      run "doctests, part ${part[0]} of ${part[1]}" doctests_part "${part[@]}"
+      ;;
+    tests-all-features) run "tests, all features, part ${part[0]} of ${part[1]}" tests_all_features_part "${part[@]}" ;;
+  esac
+done
 
 echo
 if [ "${#failed[@]}" -gt 0 ]; then

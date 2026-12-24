@@ -15,7 +15,7 @@ from pathlib import Path
 FIRST = "sakuya_interop"
 ALL = "workspace"
 PACKAGES = ["sakuya_connection", FIRST, "sakuya_var_int"]
-CI_GROUPS = ["lint-per-package", "tests", "tests-all-features"]
+WHOLE_GROUPS = ["lint-per-package", "tests", "tests-all-features"]
 # What the packages of the lint case depend on. Only the tests of the first use
 # sakuya_connection, so sakuya_link, which uses that package, does without it.
 DEPENDENCIES = {FIRST: [("sakuya_connection", "dev"), ("sakuya_var_int", None)],
@@ -148,7 +148,7 @@ class CheckScript(unittest.TestCase):
                 self.assertTrue((target / ".seed").exists())
                 self.assertFalse(list(root.glob(".clippy.*")))
                 return
-            result = subprocess.run(["bash", "scripts/check.sh", *CI_GROUPS], cwd=root, env=env,
+            result = subprocess.run(["bash", "scripts/check.sh", *WHOLE_GROUPS], cwd=root, env=env,
                                     timeout=30, text=True, stdout=subprocess.PIPE,
                                     stderr=subprocess.STDOUT)
             out = result.stdout
@@ -195,7 +195,7 @@ class CheckScript(unittest.TestCase):
                                  ["  " + label for label in failed], out)
 
     def cancel(self, root, env):
-        with subprocess.Popen(["bash", "scripts/check.sh", *CI_GROUPS], cwd=root, env=env,
+        with subprocess.Popen(["bash", "scripts/check.sh", *WHOLE_GROUPS], cwd=root, env=env,
                               start_new_session=True, stdout=subprocess.PIPE,
                               stderr=subprocess.STDOUT) as proc:
             deadline = time.monotonic() + 5
@@ -270,10 +270,17 @@ class CheckScript(unittest.TestCase):
         self.assertEqual(sorted(both), sorted(lint | set(per_package)))
         self.assertEqual(items("tests", "typo")[:2], (2, []))
 
-        # A workflow that leaves a group out fails both lint groups.
+        status, common, _ = items("lint-common")
+        self.assertEqual(status, 0)
+        self.assertEqual(set(per_package) - set(common),
+                         {"== clippy per package", "== clippy workspace, all features"})
+
+        # A workflow that leaves a group out fails every lint group.
         workflow = root / ".github/workflows/ci.yml"
-        workflow.write_text(workflow.read_text().replace(", tests-all-features]", "]"))
-        for group in ("lint", "lint-per-package"):
+        text = workflow.read_text()
+        self.assertIn("          tests-2-of-3,\n", text)
+        workflow.write_text(text.replace("          tests-2-of-3,\n", ""))
+        for group in ("lint", "lint-per-package", "lint-common"):
             status, _, lines = items(group)
             self.assertEqual(status, 1)
             self.assertEqual(lines[lines.index("Failed items:") + 1:], ["  CI groups"])
