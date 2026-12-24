@@ -100,6 +100,12 @@ mod tests;
 /// types of the two ends of a link, `I` an instant of the connection's
 /// clock. What the fixed part keeps to whatever the policy answers is in
 /// the [module documentation](self).
+///
+/// Each link path the connection keeps when it closes, the active one and
+/// those still settling, seals a close packet of its own, and 1024 of the
+/// packets each sending key may seal are kept for them (RFC 9001 §6.6). A
+/// policy ends link paths early enough that no more than that are left, over
+/// all the logical paths together.
 pub trait MigrationPolicy<Lo, P, I> {
     /// A packet arrived over `cx.link`, which has no link path in the
     /// logical path; it opened and is no duplicate. Whether a link path is
