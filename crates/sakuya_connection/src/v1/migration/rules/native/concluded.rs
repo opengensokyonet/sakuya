@@ -182,6 +182,7 @@ where
             let active = active
                 .filter(|path| &path.link != over)
                 .map(Gathered::state);
+            let auto_activate = matches!(awaiting, Some(AwaitingValidation::AutoActivate { .. }));
             // An abandoned path has no migration state, and switches no more.
             let Some(Some((switch, effects))) = phases.with_migration(|migration, clock| {
                 let awaiting = match awaiting {
@@ -220,6 +221,15 @@ where
                 };
                 Some((switch, effects))
             }) else {
+                // An auto-activating candidate that can no longer switch (for
+                // instance because a newer migration superseded it, or the
+                // logical path was abandoned) has no remaining role; end it so
+                // its connection ID and preferred-address attempt slot are
+                // released.
+                if !was_active && auto_activate {
+                    end_path::<T, P>(phases, over.clone());
+                    return Ok(true);
+                }
                 return Ok(false);
             };
             Ok(switch_path::<T, P>(phases, switch, effects, now))

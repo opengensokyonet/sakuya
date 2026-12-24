@@ -350,3 +350,170 @@ fn a_competing_migration_supersedes_the_pending_preferred_address_probe() {
     assert!(matches!(&*result, PreferredAddressOutcome::Superseded { at: time } if *time == at));
     assert!(client.pending_preferred_address_probe().unwrap().is_none());
 }
+
+#[test]
+fn superseded_preferred_address_candidate_ends_when_validation_succeeds() {
+    use sakuya_connection::v1::preferred_address::{
+        ClientMigration, probe::PreferredAddressOutcome,
+    };
+
+    let address = "192.0.2.1:4433".parse().unwrap();
+    let pair = super::probe::setup_wait_pair(false, Some(address));
+    pair.drive_until_confirmed_with_spares();
+    let mut client = ConnectionHandle::new(Rc::clone(&pair.client));
+    let target = TestLinkId::new::<()>(
+        0,
+        common::address(address.into()),
+        &pair.client_link.binding,
+    );
+    let probe = client
+        .probe_preferred_address(TestLink(target.clone()))
+        .unwrap()
+        .unwrap();
+    assert!(probe.outcome().is_none());
+    assert!(
+        pair.client_outer
+            .poll(&mut *pair.client_driver.borrow_mut())
+            .is_pending()
+    );
+
+    // Hold target's PATH_CHALLENGE in flight before starting a competing migration.
+    let mut delayed_challenges = Vec::new();
+    for ((_, datagram), (tx_link, _)) in common::take_sent()
+        .into_iter()
+        .zip(common::take_sent_markings())
+    {
+        if tx_link == target {
+            delayed_challenges.push(datagram);
+        }
+    }
+    assert!(
+        !delayed_challenges.is_empty(),
+        "client sent PATH_CHALLENGE on target"
+    );
+
+    // Start a competing probe_and_switch on link2, superseding the preferred-address probe.
+    let superseded_at = common::now() + ms(1);
+    advance_to(superseded_at);
+    let link2 = link();
+    let r2 =
+        client.lend_connection::<Cap<ProbeLinkPathCap<WaitClientChoices, Parts>>, (), _>(|loan| {
+            match loan {
+                ConnectionLoan::Live(guard) => {
+                    guard.probe_and_switch(SoleLogicalPath, TestLink(link2.clone()))
+                }
+                ConnectionLoan::Ended(_) => panic!("client must be live"),
+            }
+        });
+    assert_eq!(r2, Ok(()));
+    let outcome = probe
+        .outcome()
+        .expect("competing migration must supersede the preferred-address probe");
+    assert!(matches!(
+        &*outcome,
+        PreferredAddressOutcome::Superseded { at } if *at == superseded_at
+    ));
+
+    // Validate link2 and switch to it.
+    let s_link2 = link();
+    let mut server_largest = None;
+    let mut client_largest = None;
+    let mut link2_active = false;
+    for _ in 0..30 {
+        advance_to(common::now() + ms(1));
+        drive_probe_exchange(
+            &pair,
+            &link2,
+            &s_link2,
+            &mut server_largest,
+            &mut client_largest,
+        );
+        let mut c = pair.client.borrow_mut();
+        if client_active_link(&mut c) == Some(link2.clone()) {
+            link2_active = true;
+            break;
+        }
+    }
+    assert!(link2_active, "link2 validated and became active");
+    assert!(
+        !client.can_probe_preferred_address(&link2).unwrap(),
+        "while superseded target is still retiring, a new preferred-address probe is blocked"
+    );
+
+    // Now deliver target's delayed PATH_CHALLENGE to the server and return the
+    // server's PATH_RESPONSE so validation succeeds on the superseded candidate.
+    advance_to(common::now() + ms(1));
+    let s_target = link();
+    let mut saw_target_challenge = false;
+    for datagram in delayed_challenges {
+        let frames = decrypt_server_1rtt_frames(
+            &mut pair.server.borrow_mut(),
+            &datagram,
+            &mut server_largest,
+        );
+        if frames.iter().any(|f| matches!(f, Frame::PathChallenge(_))) {
+            saw_target_challenge = true;
+        }
+        pair.server_routing.deliver(datagram, &s_target);
+    }
+    assert!(saw_target_challenge, "held datagram carried PATH_CHALLENGE");
+    assert!(
+        pair.server_outer
+            .poll(&mut *pair.server_driver.borrow_mut())
+            .is_pending()
+    );
+    let mut saw_target_response = false;
+    let target_responses: Vec<_> = common::take_sent()
+        .into_iter()
+        .zip(common::take_sent_markings())
+        .filter_map(|((_, datagram), (tx_link, _))| {
+            if tx_link == s_target {
+                let frames = decrypt_client_1rtt_frames(
+                    &mut pair.client.borrow_mut(),
+                    &datagram,
+                    &mut client_largest,
+                );
+                if frames.iter().any(|f| matches!(f, Frame::PathResponse(_))) {
+                    saw_target_response = true;
+                }
+                Some(datagram)
+            } else {
+                None
+            }
+        })
+        .collect();
+    assert!(
+        saw_target_response && !target_responses.is_empty(),
+        "server answered target's delayed PATH_CHALLENGE with PATH_RESPONSE"
+    );
+
+    advance_to(common::now() + ms(1));
+    for datagram in target_responses {
+        pair.client_routing.deliver(datagram, &target);
+    }
+    for _ in 0..3 {
+        assert!(
+            pair.client_outer
+                .poll(&mut *pair.client_driver.borrow_mut())
+                .is_pending()
+        );
+    }
+
+    {
+        let mut c = pair.client.borrow_mut();
+        assert_eq!(
+            client_active_link(&mut c),
+            Some(link2.clone()),
+            "superseded preferred-address candidate must not revert active link"
+        );
+        assert_eq!(
+            client_link_role(&mut c, &target),
+            None,
+            "superseded preferred-address candidate must end once its validation concludes"
+        );
+    }
+    assert!(
+        client.can_probe_preferred_address(&link2).unwrap(),
+        "ending the superseded candidate must allow probing the preferred address again"
+    );
+}
