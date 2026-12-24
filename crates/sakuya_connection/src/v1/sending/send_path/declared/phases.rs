@@ -1351,7 +1351,12 @@ batch_impl! {
                     Poll::Ready(PlannedDatagram::ResendClose) => {
                         return Poll::Ready(PlannedDatagram::ResendClose);
                     }
-                    Poll::Ready(PlannedDatagram::Fill(mut plan)) => (|| {
+                    // blocks, not closures, which would carry all they use along
+                    Poll::Ready(PlannedDatagram::Fill(mut plan)) => 'filled: {
+                        let Some(leading) = plan.leading_content() else {
+                            drop(writer);
+                            break 'filled None;
+                        };
                         let prepared = prepare_datagram::<T, _>(
                             writer.ids,
                             local,
@@ -1359,16 +1364,20 @@ batch_impl! {
                             writer.pmtu_probe,
                             over.clone(),
                             writer.role,
-                            plan.leading_content()?,
+                            leading,
                             plan.goes_as_path_challenge(),
                             &room,
-                        )?;
+                        );
+                        let Some(prepared) = prepared else {
+                            drop(writer);
+                            break 'filled None;
+                        };
                         let repeating = repeat_crypto::<T>(writer.probe_pings, writer.crypto);
                         let mut sources = application.attach(Q::into_write_loan(writer));
                         let entry = entries
                             .get_mut(&over)
                             .map(|list_pat![_, facts, credit]| (*facts, &mut **credit));
-                        let filled = entry.and_then(|(facts, amplification)| {
+                        let filled = if let Some((facts, amplification)) = entry {
                             fill_datagram::<
                                 T,
                                 P,
@@ -1405,12 +1414,14 @@ batch_impl! {
                                     hold_ecn,
                                 },
                             )
-                        });
+                        } else {
+                            None
+                        };
                         if repeating {
                             Q::clear_writer_repeats(A::writer(&mut sources));
                         }
                         filled
-                    })(),
+                    }
                 };
                 let Some(filled) = filled else {
                     return Poll::Ready(PlannedDatagram::Fill(None));
