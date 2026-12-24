@@ -85,8 +85,8 @@ impl<B: CryptoReceiveBuffer> InitialReader<'_, B> {
 /// and it is recorded in the receive journals and the ACK obligation of the
 /// Initial space. A 0-RTT packet is held. A Handshake or 1-RTT packet is
 /// dropped: no keys for it can come before the connection is made. So is a
-/// packet that names another Source Connection ID than the first packet of
-/// its datagram (§7.2, §12.2). A
+/// packet of another version or that names another Source Connection ID than
+/// the first packet of its datagram (§7.2, §12.2). A
 /// datagram delivered is judged in the receiver's receive area before it is
 /// read: it is claimed when its first packet is an Initial or 0-RTT packet
 /// of the attempt, as below, or of the first datagram read, and removed
@@ -270,11 +270,13 @@ where
         if long_scid(&packet).is_some_and(|source| source != scid) {
             continue;
         }
-        match packet.level() {
-            EncryptionLevel::Initial if initial_allowed => {
+        match packet {
+            ProtectedPacket::Initial(..) if initial_allowed => {
                 receive_initial::<T, L, Ie, Iv, _, V>(state, packet, arrival.at(), arrival.ecn())?;
             }
-            EncryptionLevel::ZeroRtt => {
+            ProtectedPacket::ZeroRtt(ref long, _)
+                if long.version_tag() == state.keys.receive.version() =>
+            {
                 let size = packet.bytes().as_ref().len();
                 // invariant: what is held never passes the limit of bytes
                 if state.start.held.len() < state.max_held_inputs
@@ -298,7 +300,10 @@ where
                     ));
                 }
             }
-            EncryptionLevel::Initial | EncryptionLevel::Handshake | EncryptionLevel::OneRtt => {}
+            ProtectedPacket::Initial(..)
+            | ProtectedPacket::ZeroRtt(..)
+            | ProtectedPacket::Handshake(..)
+            | ProtectedPacket::OneRtt(..) => {}
         }
     }
     if let Some(datagram) = state

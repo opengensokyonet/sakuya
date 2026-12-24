@@ -11,7 +11,8 @@ use sakuya_connection::{
     share::SoleLogicalPath,
     v1::{
         crypto::CryptoReceiveCapacities,
-        first_flight::FirstFlightReadState,
+        first_flight::{FirstFlightReadState, PacketLayout},
+        input::HeldInput,
         keys::{DirectionKeys, InitialKeySlot, InitialKeyStore as _},
     },
 };
@@ -104,15 +105,10 @@ fn build_forged_v2_header_v1_keys_initial(
     wire
 }
 
-fn build_dummy_v1_zero_rtt_packet(dcid: ConnectionId, scid: ConnectionId) -> Vec<u8> {
+fn build_dummy_zero_rtt_packet(version: V1OrV2, dcid: ConnectionId, scid: ConnectionId) -> Vec<u8> {
     let payload_len = VarIntField::new(VarInt::from_u32(21), VarIntWidth::One).unwrap();
-    let header = LongPacketHeader::zero_rtt_for(
-        V1OrV2::V1,
-        dcid,
-        scid,
-        PacketNumberLength::One,
-        payload_len,
-    );
+    let header =
+        LongPacketHeader::zero_rtt_for(version, dcid, scid, PacketNumberLength::One, payload_len);
     let mut wire = Vec::new();
     write_long_packet_header(&mut wire, header);
     wire.push(0x00); // pn
@@ -176,7 +172,7 @@ fn first_flight_discards_v2_initial_sealed_with_v1_keys() {
     // 2) Coalesced datagram: V1 0-RTT first packet passes `of_attempt`, followed by forged V2
     //    Initial sealed with V1 keys -> `receive_initial` discards the V2 Initial without
     //    polluting CRYPTO offset 0 or packet numbers.
-    let mut coalesced = build_dummy_v1_zero_rtt_packet(dcid, scid);
+    let mut coalesced = build_dummy_zero_rtt_packet(V1OrV2::V1, dcid, scid);
     let forged_tail = build_forged_v2_header_v1_keys_initial(
         dcid,
         scid,
@@ -386,5 +382,104 @@ fn client_locks_negotiated_initial_keys_after_server_hello_against_forged_v2_ini
         check_client_keys(&mut client).0,
         V1OrV2::V1,
         "client completed handshake on V1"
+    );
+}
+
+#[test]
+fn first_flight_discards_coalesced_zero_rtt_of_another_version() {
+    reset_test_env();
+    let clock = tls_clock();
+    let dcid = cid(&CLIENT_DCID);
+    let scid = cid(&CLIENT_CID);
+    let client_link = link();
+    let server_link = link();
+    let (client_routing, client_receiver) = Routing::new(&[scid]);
+    let (server_routing, mut server_receiver) = Routing::new(&[dcid]);
+
+    let c_base = client_base_args::<ClientChoices, CompatibleProtocol, V1OrV2>(
+        client_receiver,
+        &client_routing,
+    );
+    let c_args = CompatibleV1V2ClientArgs::new(V1OrV2::V1, vec![V1OrV2::V2, V1OrV2::V1]).unwrap();
+    let client_driver = <CompatibleClientHost as ConnectionComposition>::connection(
+        common::test_common::TestClock,
+        nitori_hetero::list![VnConnectionArgs::client(c_base, c_args)],
+        SoleLogicalPath,
+        common::test_common::TestLink(client_link.clone()),
+    );
+    let mut client = Endpoint::new(
+        client_driver,
+        client_configuration(&clock),
+        client_routing,
+        client_link,
+    );
+    let first_flight = client.poll_outbound();
+    assert_eq!(first_flight.len(), 1);
+
+    // Coalesce a V2 0-RTT packet ahead of a matching V1 0-RTT packet in the
+    // V1 attempt's datagram. Allow only one held input so a wrongly held V2
+    // packet would also crowd out the legitimate V1 0-RTT packet.
+    let v2_zero_rtt = build_dummy_zero_rtt_packet(V1OrV2::V2, dcid, scid);
+    let v1_zero_rtt = build_dummy_zero_rtt_packet(V1OrV2::V1, dcid, scid);
+    let mut coalesced = first_flight[0].to_vec();
+    coalesced.extend_from_slice(&v2_zero_rtt);
+    coalesced.extend_from_slice(&v1_zero_rtt);
+    server_routing.deliver(Bytes::from(coalesced), &server_link);
+
+    let capacities =
+        CryptoReceiveCapacities::server(MessageLimits::default(), false, 16 * 1024 + 4, 4096)
+            .unwrap();
+    let mut state = FirstFlightReadState::<ServerChoices, V1OrV2>::new_for(
+        V1OrV2::V1,
+        &AwsLcBackend,
+        &dcid,
+        &capacities,
+        MaxAckRanges::DEFAULT,
+        1,
+        64 << 10,
+    );
+    state.keep_layout();
+
+    let poll = poll_now(read_first_flight_for::<
+        ServerChoices,
+        CompatibleProtocol,
+        _,
+        _,
+        V1OrV2,
+        V1OrV2Recognizer,
+    >(
+        &mut state,
+        V1OrV2Recognizer,
+        Vec::new(),
+        &mut server_receiver,
+        MessageLimits::default(),
+    ));
+    assert!(matches!(poll, Poll::Ready(Ok(()))));
+
+    let (hello, held, layout) = state.into_parts();
+    assert!(hello.is_some());
+    assert_eq!(held.len(), 1, "only the V1 0-RTT packet should be held");
+    let HeldInput::Packet(held_packet) = &held[0] else {
+        panic!("expected a held packet, got {:?}", held[0]);
+    };
+    let ProtectedPacket::ZeroRtt(long, _) = held_packet.packet() else {
+        panic!("expected a held 0-RTT packet");
+    };
+    assert_eq!(
+        long.version_tag(),
+        V1OrV2::V1,
+        "held 0-RTT packet must match the attempt version"
+    );
+    let layout = layout.expect("layout kept");
+    let [datagram] = layout.datagrams() else {
+        panic!("expected one datagram in layout");
+    };
+    assert!(
+        matches!(
+            datagram.packets(),
+            [PacketLayout::Initial(_), PacketLayout::ZeroRtt(0)]
+        ),
+        "unexpected packets in layout: {:?}",
+        datagram.packets()
     );
 }
