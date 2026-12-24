@@ -149,10 +149,11 @@ where
     /// itself; the mark of a part that is done never turns back. Takes the
     /// set's lock, and only when the part is done: before the part's.
     fn end_once_done(&self) -> Result<(), LayerEndedError<Lc>> {
-        if self.part.is_done()
-            && let Some(end) = &lock(&self.shared.set).end
-        {
-            return Err(LayerEndedError::new(end.clone()));
+        if self.part.is_done() {
+            let set = lock(&self.shared.set);
+            if let Some(end) = self.shared.panic_end().or(set.end.as_ref()) {
+                return Err(LayerEndedError::new(end.clone()));
+            }
         }
         Ok(())
     }
@@ -224,7 +225,8 @@ where
 
     /// The writer gives the stream up: the sending part hears that its
     /// writer was abandoned, the part is no longer held, and the stream is
-    /// reclaimed if it is done. Once the driver panicked, nothing changes.
+    /// reclaimed if it is done. Once the driver panicked, or the layer ended
+    /// with the part done, nothing changes.
     pub(super) fn give_up(&mut self) {
         let _hold = self.publish.hold_wakes();
         let Ok(((), id, wakes)) = self.change_part(SendingEnd::give_up) else {
@@ -303,7 +305,8 @@ where
         }))?;
         let events = &self.shared.events;
         Poll::Ready(Ok(fill_loan(loan, fill, |loan, end| {
-            // once the driver panicked, the part is not changed any more
+            // once the driver panicked, or the layer ended with the part
+            // done, the part is not changed any more
             self.with_part(|part, wakes| part.give_loan_back(events, loan, end, &marker, wakes))
                 .ok()
                 .flatten()

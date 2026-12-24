@@ -141,7 +141,7 @@ fn end_as(ending: Ending) {
     let mut sent = None;
     let (mut request, mut answer) = (Vec::new(), Vec::new());
     let (mut answered, mut answer_read) = (false, false);
-    let mut reset_read = false;
+    let (mut reset_read, mut reset_over) = (false, false);
     // for the last acknowledgments to come
     let mut settling = 100;
     let mut ended = false;
@@ -193,7 +193,7 @@ fn end_as(ending: Ending) {
                 writer.close().expect("the answer ends");
                 answered = true;
             }
-            if let Some((_, reader)) = accepted.get_mut(1)
+            if let Some((writer, reader)) = accepted.get_mut(1)
                 && !reset_read
             {
                 let mut read = Vec::new();
@@ -201,14 +201,24 @@ fn end_as(ending: Ending) {
                     read_what_comes!(reader, read),
                     Err(ReadError::Reset { reset, .. }) if reset.code == code(3)
                 );
+                if reset_read {
+                    writer.close().expect("nothing to answer");
+                }
+            }
+            if let Some((_, reader)) = &mut reset
+                && !reset_over
+            {
+                // then the client's set reclaims the stream it reset
+                reset_over = read_now!(reader, Vec::new());
             }
             if let Some((_, reader)) = &mut finished
                 && !answer_read
             {
                 answer_read = read_now!(reader, answer);
             }
-            if !(answer_read && reset_read && unread.is_some()) || settling > 0 {
-                settling -= i32::from(answer_read && reset_read && unread.is_some());
+            let brought = answer_read && reset_over && unread.is_some();
+            if !brought || settling > 0 {
+                settling -= i32::from(brought);
                 return false;
             }
 

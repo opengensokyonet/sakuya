@@ -1367,6 +1367,7 @@ mod driver_wakes;
 mod lending;
 mod local_end;
 mod read_write;
+mod reclaimed_end;
 mod send_buffer_limit;
 mod sharing;
 mod stop_sending;

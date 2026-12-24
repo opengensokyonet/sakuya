@@ -714,6 +714,18 @@ fn the_layers_end_withdraws_what_waits_and_leaves_what_the_tickets_read() {
         send(&mut queues, &mut publisher, b"late"),
         Err(SendDatagramError::LayerEnded { source }) if *source.end() == idle()
     ));
+    // more than the peer takes: the end comes first
+    assert!(matches!(
+        send(&mut queues, &mut publisher, &[0; 1300]),
+        Err(SendDatagramError::LayerEnded { .. })
+    ));
+    assert_eq!(
+        lent(&mut queues).limits(),
+        DatagramFrameLimits {
+            guaranteed: 0,
+            peer: 0
+        }
+    );
     let mut remains = lent(&mut queues).remains();
     assert_eq!(
         remains.ticket_state(waiting),
