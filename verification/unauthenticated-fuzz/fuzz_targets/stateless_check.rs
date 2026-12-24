@@ -688,19 +688,9 @@ fn run(input: &mut Input<'_>) {
                         opens,
                     }) => match issued.worth(&token, version, dcid, peer, now) {
                         Worth::Close => match outcome {
-                            LateInitialOutcome::SendInvalidTokenClose(close) => {
+                            LateInitialOutcome::SendInvalidTokenClose(close) if opens => {
                                 check_invalid_token_close(&close, version, dcid, scid, bytes.len());
                             }
-                            // Transition until `fix/rfc-audit` (49146855) merges:
-                            // `main` sends INVALID_TOKEN without opening the
-                            // selected Initial, whereas `fix/rfc-audit` opens
-                            // that single Initial first and releases it with
-                            // `ReleaseReason::Unreadable` if opening fails.
-                            // Once `fix/rfc-audit` merges, tighten this arm to:
-                            // - `if opens`: require `SendInvalidTokenClose`
-                            //   (verified via `check_invalid_token_close`);
-                            // - `if !opens`: require `Release(ReleaseReason::Unreadable)`
-                            //   exclusively (reject `SendInvalidTokenClose`).
                             LateInitialOutcome::Release(ReleaseReason::Unreadable) if !opens => {}
                             other => panic!(
                                 "unexpected outcome for invalid Retry token (opens={opens}): {other:?}"
@@ -804,13 +794,9 @@ fn check_first(
         Worth::Close => {
             assert_eq!(asked, None);
             match outcome {
-                FirstDatagramOutcome::SendInvalidTokenClose(close) => {
+                FirstDatagramOutcome::SendInvalidTokenClose(close) if opens => {
                     return check_invalid_token_close(&close, version, dcid, scid, datagram.len());
                 }
-                // Transition until `fix/rfc-audit` (49146855) merges: see
-                // `run()` for `late_initial`. Once `fix/rfc-audit` merges,
-                // require `SendInvalidTokenClose` iff `opens`, and require
-                // `Release(ReleaseReason::Unreadable)` exclusively when `!opens`.
                 FirstDatagramOutcome::Release(ReleaseReason::Unreadable) if !opens => return,
                 other => {
                     panic!("unexpected outcome for invalid Retry token (opens={opens}): {other:?}")

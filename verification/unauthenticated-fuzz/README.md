@@ -56,14 +56,12 @@ its own dependency graph; no package of the workspace depends on it.
     frame bytes), strict exact-match assertions relax to safety invariants
     (no panics, held-packet limits, and consistency checks); strict checks
     remain active throughout all clean trajectories.
-- **Transition note (`stateless_check`)**: for the specific Initial packet
-  selected by `attempt()` carrying an invalid Retry token, if that packet
-  opens under its client Initial keys, `stateless_check` strictly requires
-  `SendInvalidTokenClose` (verified in full). If that packet itself fails to
-  open, it currently accepts either `SendInvalidTokenClose` or
-  `Release(ReleaseReason::Unreadable)` pending the merge of `fix/rfc-audit`
-  (`49146855`), at which point the `!opens` branch should require
-  `Release(ReleaseReason::Unreadable)` exclusively.
+- **Invalid Retry token verification (`stateless_check`)**: for the specific
+  Initial packet selected by `attempt()` carrying an invalid Retry token,
+  `stateless_check` strictly requires `SendInvalidTokenClose` (verified in
+  full) when that packet opens under its derived client Initial keys, and
+  strictly requires `Release(ReleaseReason::Unreadable)` when it fails to open
+  (RFC 9000 §8.1.2).
 - **Maintenance**: because this package is outside the root workspace and
   `.gitignore` ignores `Cargo.lock`, its `Cargo.toml` pins `kasen` and `nitori`
   revisions independently and must be kept in sync when the root workspace

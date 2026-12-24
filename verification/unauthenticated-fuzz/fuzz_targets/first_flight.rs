@@ -822,13 +822,15 @@ impl Client {
     }
 }
 
-/// A ClientHello with an extension of `padding` bytes, four at least, as its
-/// extensions take eight.
+/// A TLS 1.3 ClientHello carrying `supported_versions` (0x0304) and a GREASE
+/// extension of `padding` bytes.
 fn client_hello(padding: usize) -> Vec<u8> {
     let mut body = vec![0x03, 0x03];
     body.extend_from_slice(&[0x5a; 32]);
     body.extend_from_slice(&[0x00, 0x00, 0x02, 0x13, 0x01, 0x01, 0x00]);
-    body.extend_from_slice(&((padding + 4) as u16).to_be_bytes());
+    let supported_versions: [u8; 7] = [0x00, 0x2b, 0x00, 0x03, 0x02, 0x03, 0x04];
+    body.extend_from_slice(&((supported_versions.len() + padding + 4) as u16).to_be_bytes());
+    body.extend_from_slice(&supported_versions);
     body.extend_from_slice(&[0xfa, 0xfa]);
     body.extend_from_slice(&(padding as u16).to_be_bytes());
     body.resize(body.len() + padding, 0x5b);
