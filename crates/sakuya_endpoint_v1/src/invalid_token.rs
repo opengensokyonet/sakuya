@@ -114,7 +114,11 @@ pub fn encode_invalid_token_close_for<B: CryptoBackend, V: VersionProtection<B>>
 /// [`encode_invalid_token_close`] does for INVALID_TOKEN.
 ///
 /// The packet is at most `max_len` bytes when it can be: the reason phrase
-/// is cut to fit, down to none. A Frame Type of `None` is written as 0.
+/// is cut to fit, down to none, at a character boundary when it is UTF-8 and
+/// at a byte otherwise ([RFC 9000 §19.19]). A Frame Type of `None` is written
+/// as 0.
+///
+/// [RFC 9000 §19.19]: https://www.rfc-editor.org/rfc/rfc9000.html#section-19.19
 ///
 /// # Panics
 ///
@@ -134,7 +138,9 @@ pub fn encode_initial_close<B: CryptoBackend>(
 /// Encodes the Initial packet of QUIC version `version` that closes, with
 /// `close`, the connection attempt of a client Initial whose destination
 /// connection ID was `client_dcid` and whose source connection ID was
-/// `client_scid`.
+/// `client_scid`. `max_len` bounds it as in [`encode_initial_close`]: only
+/// the reason phrase is cut, so a packet that does not fit without one is
+/// longer.
 ///
 /// # Panics
 ///
@@ -163,6 +169,8 @@ pub fn encode_initial_close_for<B: CryptoBackend, V: VersionProtection<B>>(
     }
     let excess = full.len() - max_len;
     let kept = close.reason_phrase.len().saturating_sub(excess);
+    let kept = core::str::from_utf8(&close.reason_phrase)
+        .map_or(kept, |text| text.floor_char_boundary(kept));
     // A shorter phrase can shorten its length field and the packet's Length
     // field too, so the cut is at least the excess; a phrase that still does
     // not fit is dropped.
@@ -269,7 +277,8 @@ fn encode_with_phrase_for<B: CryptoBackend, V: VersionProtection<B>>(
 
 #[cfg(test)]
 mod tests {
-    use super::encode_invalid_token_close;
+    use super::{encode_initial_close, encode_invalid_token_close};
+    use bytes::Bytes;
     use core::marker::PhantomData;
     use nitori_crypto_aws_lc::AwsLcBackend;
     use sakuya_packet_protection_v1::{
@@ -277,6 +286,7 @@ mod tests {
         initial::{INITIAL_AEAD, InitialSecrets},
         packet_key::PacketKey,
     };
+    use sakuya_stream_v1::connection::TransportImmediateClose;
     use sakuya_var_int::VarInt;
     use sakuya_wire::{header::codec::read_long_header, parts::List};
     use sakuya_wire_v1 as v1;
@@ -359,6 +369,76 @@ mod tests {
             let run = frame.unwrap().extract();
             assert!(matches!(run, FrameRun::Padding(_)), "{run:?}");
         }
+    }
+
+    const CLIENT_DCID: [u8; 8] = [0x11; 8];
+
+    /// The close whose reason phrase is `phrase`, in at most `max_len`
+    /// bytes.
+    fn close_within(phrase: &[u8], max_len: usize) -> Bytes {
+        let close = TransportImmediateClose {
+            code: TransportErrorCode::CONNECTION_REFUSED,
+            frame_type: None,
+            reason_phrase: Bytes::copy_from_slice(phrase),
+        };
+        encode_initial_close(
+            &AwsLcBackend,
+            &cid(&CLIENT_DCID),
+            &cid(&[0x22; 5]),
+            &cid(&[0x33; 12]),
+            &close,
+            max_len,
+        )
+    }
+
+    fn phrase_of(datagram: &[u8]) -> Vec<u8> {
+        let (_, _, payload) = open(datagram, &cid(&CLIENT_DCID));
+        let mut frames = Frames::new(payload.as_slice(), PhantomData::<List![v1::Part]>);
+        let Some(FrameRun::ConnectionClose(close)) =
+            frames.next().map(|frame| frame.unwrap().extract())
+        else {
+            panic!("the payload starts with a CONNECTION_CLOSE frame");
+        };
+        close.reason_phrase().to_vec()
+    }
+
+    /// The phrase sent when the close that carries all of `phrase` is
+    /// `over` bytes longer than `max_len`.
+    fn phrase_cut_by(phrase: &[u8], over: usize) -> Vec<u8> {
+        let full = close_within(phrase, usize::MAX);
+        let cut = close_within(phrase, full.len() - over);
+        assert!(cut.len() <= full.len() - over);
+        phrase_of(&cut)
+    }
+
+    #[test]
+    fn a_reason_phrase_is_cut_only_past_max_len() {
+        let phrase = [b'a'; 200];
+        let full = close_within(&phrase, usize::MAX);
+        assert_eq!(close_within(&phrase, full.len()), full);
+        let cut = close_within(&phrase, full.len() - 1);
+        assert_eq!(cut.len(), full.len() - 1);
+        assert_eq!(phrase_of(&cut), phrase[..199]);
+    }
+
+    #[test]
+    fn a_utf8_reason_phrase_is_cut_at_a_character_boundary() {
+        let mut phrase = "a".repeat(100);
+        phrase.push_str("\u{20ac}bb");
+        let phrase = phrase.as_bytes();
+        // The euro sign takes bytes 100 to 102: a cut after all three keeps
+        // it, and one inside it drops it whole.
+        assert_eq!(phrase_cut_by(phrase, 2), phrase[..103]);
+        for over in 3..=5 {
+            assert_eq!(phrase_cut_by(phrase, over), phrase[..100], "{over}");
+        }
+    }
+
+    #[test]
+    fn a_reason_phrase_that_is_not_utf8_is_cut_at_a_byte() {
+        let mut phrase = vec![b'a'; 100];
+        phrase.extend_from_slice(&[0xe2, 0x82, 0xac, 0xff]);
+        assert_eq!(phrase_cut_by(&phrase, 2), phrase[..102]);
     }
 
     #[test]

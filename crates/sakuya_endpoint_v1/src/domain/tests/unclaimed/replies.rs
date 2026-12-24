@@ -15,6 +15,7 @@ use crate::{
 use alloc::rc::Rc;
 use core::cell::Cell;
 use nitori_crypto::RandomError;
+use sakuya_link::MIN_DATAGRAM_SIZE;
 use sakuya_stream_v1::connection::TransportImmediateClose;
 use sakuya_wire_v1::transport_error::TransportErrorCode;
 use time::UtcDateTime;
@@ -155,4 +156,83 @@ fn no_retry_token_is_issued_once_the_endpoint_closed() {
     assert_eq!(routing.domain.router.index().registration_count(), 1);
     assert!(poll_once(input.refuse(refusal())).is_pending());
     assert_eq!(routing.far.sends(), 1);
+}
+
+/// A refusal with a reason phrase of `len` bytes.
+fn refusal_of(len: usize) -> TransportImmediateClose {
+    TransportImmediateClose {
+        reason_phrase: Bytes::from(vec![b'a'; len]),
+        ..refusal()
+    }
+}
+
+/// The length of the packet that refuses, with a reason phrase of
+/// `phrase_len` bytes, an attempt that sent its Initial.
+fn refusal_len_after_initial(phrase_len: usize) -> usize {
+    let (routing, mut queue) = Routing::new();
+    let (input, _) = ready(&routing, &mut queue);
+    assert!(poll_once(input.refuse(refusal_of(phrase_len))).is_pending());
+    let [packet] = <[_; 1]>::try_from(routing.far.sent()).expect("one refusal is sent");
+    packet.len()
+}
+
+/// The length of the packet that refuses, with a reason phrase of
+/// `phrase_len` bytes, an attempt that sent one 0-RTT datagram, and the
+/// length of that datagram.
+fn refusal_len_after_zero_rtt(phrase_len: usize) -> (usize, usize) {
+    let (routing, mut queue) = Routing::new();
+    let header = LongPacketHeader::zero_rtt(
+        ConnectionId::new(&[0x83; 8]).unwrap(),
+        ConnectionId::new(&[0xc1; 8]).unwrap(),
+        PacketNumberLength::One,
+        VarIntField::shortest(VarInt::from(180u16)),
+    );
+    let mut datagram = Vec::new();
+    write_long_packet_header(&mut datagram, header);
+    datagram.resize(datagram.len() + 180, 0);
+    let tokens = AeadAddressTokens::new(
+        AwsLcBackend,
+        AddressTokenKey::from_bytes(&[3; AddressTokenKey::LEN]),
+        AddressTokenLifetimes::default(),
+        ExactTokenAddressPolicy,
+    )
+    .unwrap();
+    let admission = Admission::<RoutingChoices, _>::new(tokens, NonZeroUsize::MIN);
+    routing.route(&datagram);
+    let checked = admission
+        .check(
+            routing.current(&mut queue).take(),
+            &LoadStatelessRetryPolicy::default(),
+            ServerLoad {
+                waiting: 0,
+                capacity: NonZeroUsize::MIN,
+            },
+        )
+        .unwrap();
+    let InitialDisposition::Continue(checked) = checked else {
+        panic!("the first datagram must pass admission");
+    };
+    let registered = checked.register().unwrap().expect("the attempt is new");
+    assert!(poll_once(registered.refuse(refusal_of(phrase_len))).is_pending());
+    let [packet] = <[_; 1]>::try_from(routing.far.sent()).expect("one refusal is sent");
+    (packet.len(), datagram.len())
+}
+
+// Three times an Initial's datagram is more than the 1200 bytes every path
+// carries, which bound the refusal then.
+#[test]
+fn a_refusal_is_no_longer_than_every_path_carries() {
+    let overhead = refusal_len_after_initial(1000) - 1000;
+    let fits = MIN_DATAGRAM_SIZE - overhead;
+    assert_eq!(refusal_len_after_initial(fits - 1), MIN_DATAGRAM_SIZE - 1);
+    assert_eq!(refusal_len_after_initial(fits), MIN_DATAGRAM_SIZE);
+    assert_eq!(refusal_len_after_initial(fits + 1), MIN_DATAGRAM_SIZE);
+    assert_eq!(refusal_len_after_initial(8000), MIN_DATAGRAM_SIZE);
+}
+
+#[test]
+fn a_refusal_keeps_within_three_times_a_small_datagram() {
+    let (len, received) = refusal_len_after_zero_rtt(8000);
+    assert!(3 * received < MIN_DATAGRAM_SIZE);
+    assert_eq!(len, 3 * received);
 }

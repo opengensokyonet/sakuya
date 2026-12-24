@@ -83,6 +83,8 @@ struct Wire {
 #[derive(Default)]
 struct WireState {
     queue: VecDeque<Vec<u8>>,
+    /// The payloads of the datagrams given to the link to send.
+    sent: Vec<Vec<u8>>,
     ended: Option<LinkEndedError>,
     /// The binding that gave the link, once one did.
     binding: Option<Arc<BindingCore>>,
@@ -286,6 +288,11 @@ impl MemoryPeer {
         self.wire.sends.load(Ordering::Relaxed)
     }
 
+    /// The payloads of the datagrams the link was given to send.
+    pub(crate) fn sent(&self) -> Vec<Vec<u8>> {
+        self.wire.state().sent.clone()
+    }
+
     /// How many clones of the link exist: none once it is closed. A second
     /// peer of the same link ([`MemoryBinding::peer_of`]) counts as one.
     pub(crate) fn link_clones(&self) -> usize {
@@ -367,8 +374,10 @@ impl<T: 'static> Link for MemoryLink<T> {
         }
     }
 
-    fn send<'a>(&self, _batch: &'a [OutgoingDatagram<'a>]) -> Self::Send<'a> {
+    fn send<'a>(&self, batch: &'a [OutgoingDatagram<'a>]) -> Self::Send<'a> {
         self.wire.sends.fetch_add(1, Ordering::Relaxed);
+        let payloads = batch.iter().map(|datagram| datagram.payload.to_vec());
+        self.wire.state().sent.extend(payloads);
         let ended = self.ended();
         async move { Err(ended.await) }
     }

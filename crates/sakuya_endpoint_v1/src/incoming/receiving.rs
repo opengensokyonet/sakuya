@@ -189,6 +189,9 @@ impl<E: EndpointChoices, S: AcceptingServerRole<E>, P> PrereadInput<E, S, P> {
 
     /// Decline to handle this attempt.
     ///
+    /// The reply is at most 1200 bytes and at most three times the bytes
+    /// received; the reason phrase is cut to fit.
+    ///
     /// # Errors
     ///
     /// An insufficient amplification allowance returns this attempt. A failed

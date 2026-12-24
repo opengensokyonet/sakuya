@@ -9,7 +9,7 @@ use crate::{
 };
 use kasen_handshake::clock::Clock as _;
 use nitori_crypto::RandomError;
-use sakuya_link::{EcnMarking, OutgoingDatagram};
+use sakuya_link::{EcnMarking, MIN_DATAGRAM_SIZE, OutgoingDatagram};
 use sakuya_stream_v1::connection::TransportImmediateClose;
 
 pub(super) trait ReplySource<E: EndpointChoices>: Sized {
@@ -121,7 +121,13 @@ pub(super) async fn refuse<E: EndpointChoices, H: ReplySource<E>>(
 ) -> Result<(), RefuseError<H, <LinkOf<E> as Link>::SendError>> {
     let route = input.route();
     let scid = generate_stateless_scid::<E::ConnectionIds>(&route.domain.connection_ids);
-    let limit = input.received_bytes().saturating_mul(3);
+    // Three times what was received (RFC 9000 §8.1), and no more than every
+    // path carries (RFC 9000 §14). An empty reason phrase is far below the
+    // latter, so only the former can leave no room for a refusal.
+    let limit = input
+        .received_bytes()
+        .saturating_mul(3)
+        .min(MIN_DATAGRAM_SIZE);
     let packet = encode_initial_close_for(
         route.version.tag,
         &route.domain.crypto,
@@ -166,6 +172,9 @@ impl<E: EndpointChoices, Tk: AddressTokens<PeerOf<E>>> ReadyInput<E, Tk> {
     /// Reject the attempt with a transport close. No connection configuration
     /// or handshake configuration is needed.
     ///
+    /// The reply is at most 1200 bytes and at most three times the bytes
+    /// received; the reason phrase is cut to fit.
+    ///
     /// # Errors
     ///
     /// [`RefuseError`] returns the input if the reply does not fit. A failed
@@ -185,6 +194,9 @@ impl<E: EndpointChoices, Tk: AddressTokens<PeerOf<E>>> ReadyInput<E, Tk> {
 impl<E: EndpointChoices, Tk: AddressTokens<PeerOf<E>>> RegisteredInput<E, Tk> {
     /// Reject the attempt with a transport close. No connection configuration
     /// or handshake configuration is needed.
+    ///
+    /// The reply is at most 1200 bytes and at most three times the bytes
+    /// received; the reason phrase is cut to fit.
     ///
     /// # Errors
     ///
