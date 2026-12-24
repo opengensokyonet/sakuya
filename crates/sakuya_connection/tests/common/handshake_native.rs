@@ -15,7 +15,6 @@ use std::{
 use crate::common::{self, TestLink, TestReceiver, ms, now};
 use bytes::{Bytes, BytesMut};
 use kasen_handshake::message::MessageLimits;
-use nitori_crypto_aws_lc::AwsLcBackend;
 use sakuya_connection::{
     share::SoleLogicalPath,
     v1::{
@@ -282,7 +281,7 @@ $($vis)* fn args<T, P: sakuya_connection::share::LogicalPathKeys>(
 ) -> v1::ConnectionArgs<T, P>
 where
     T: v1::Choices<
-            Crypto = AwsLcBackend,
+            Crypto: Default,
             Link = TestLink,
             Receiver = TestReceiver,
             ResetTokenRegistry = common::TestResetTokenRegistry,
@@ -328,7 +327,7 @@ where
             events: Default::default(),
         },
         state: v1::state_args::StateConnectionArgs {
-            crypto: AwsLcBackend,
+            crypto: Default::default(),
             // the recommended values for timers that fire to the millisecond
             recovery: Default::default(),
             loss_thresholds: LossThresholds::recommended(ms(1))

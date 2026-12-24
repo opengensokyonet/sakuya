@@ -574,15 +574,16 @@ pub fn report_in_place<T: Choices>(
         // only; the filling asks it again before it waits, so there is no
         // `ProbePingsChanged` to defer for its own sender.
         answer_probe_pings(ack_eliciting, &writes, probe_pings);
-        // Without a challenge waiting for its timing, the validation timer
-        // is already armed for the current resend and abandon times.
-        effects.validation_timing = validation.is_some_and(|v| note_validation::<T>(v, len));
     } else {
         debug_assert!(
             !writes.retire_connection_id(),
             "unwritten datagram cannot write RETIRE_CONNECTION_ID"
         );
     }
+    // Without a challenge waiting for its timing, the validation timer is
+    // already armed for the current resend and abandon times. One whose data
+    // could not be drawn waits for it too, with or without a datagram.
+    effects.validation_timing = validation.is_some_and(|v| note_validation::<T>(v, size));
     if writes.ack() {
         notices.shared_send_inputs.defer();
     }
@@ -610,8 +611,10 @@ pub fn report_in_place<T: Choices>(
 /// datagram leaves the validation timer as it is: sealing moves neither the
 /// resend nor the abandon time, and every other change of them rearms the
 /// timer where it happens.
-fn note_validation<T: Choices>(v: &mut PathValidationOf<T>, len: usize) -> bool {
-    v.datagram_sealed(len);
+fn note_validation<T: Choices>(v: &mut PathValidationOf<T>, size: Option<usize>) -> bool {
+    if let Some(len) = size {
+        v.datagram_sealed(len);
+    }
     v.untimed_attempt().is_some()
 }
 

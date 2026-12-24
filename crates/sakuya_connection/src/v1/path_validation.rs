@@ -23,7 +23,9 @@
 //! gives up; the fixed part keeps the time to the next at least the link
 //! path's probe timeout, or the one of a new path without a recovery layer
 //! (§9.4, MUST NOT be more aggressive; §8.2.1). The time to the next counts
-//! from when the link accepts the challenge's datagram, too.
+//! from when the link accepts the challenge's datagram, too. A challenge
+//! whose data the backend fails to give is timed as if it was written and
+//! lost.
 //!
 //! A PATH_RESPONSE that echoes the data of a challenge, whichever link
 //! path it arrives on, validates the link path the challenge was sent on
@@ -252,9 +254,10 @@ impl From<PathValidationConclusion> for PathValidationOutcome {
 pub struct PathValidation<I> {
     due: bool,
     challenges: VecDeque<Challenge<I>>,
-    /// The challenges written in the validation under way.
+    /// The challenges of the validation under way, written or without data to
+    /// write.
     attempts: u8,
-    /// Whether a challenge was written since the timing was last taken.
+    /// Whether `attempts` grew since the timing was last taken.
     untimed: bool,
     /// The time to the next challenge last taken.
     resend_after: Duration,
@@ -293,8 +296,8 @@ impl<I: Copy + Ord + core::ops::Sub<Output = Duration>> PathValidation<I> {
         self.due
     }
 
-    /// Whether a validation is under way: a challenge is due or awaits its
-    /// response.
+    /// Whether a validation is under way: a challenge is due, awaits its
+    /// response, or had no data to be written with.
     pub fn is_validating(&self) -> bool {
         self.due || self.attempts > 0
     }
@@ -306,7 +309,7 @@ impl<I: Copy + Ord + core::ops::Sub<Output = Duration>> PathValidation<I> {
     }
 
     /// The instant the validation under way gives up at, once its first
-    /// challenge was written.
+    /// challenge was written, or had no data to be written with.
     pub fn abandon_at(&self) -> Option<I> {
         self.abandon_at
     }
@@ -368,6 +371,15 @@ impl<I: Copy + Ord + core::ops::Sub<Output = Duration>> PathValidation<I> {
         self.untimed = true;
     }
 
+    /// No data could be drawn for the challenge that was due. It counts as
+    /// one that was lost: the next is due in its time, and the validation
+    /// gives up in the end when none can be sent.
+    fn undrawn(&mut self) {
+        self.due = false;
+        self.attempts = self.attempts.saturating_add(1);
+        self.untimed = true;
+    }
+
     /// The datagram being filled was sealed with `len` bytes.
     pub(crate) fn datagram_sealed(&mut self, len: usize) {
         for challenge in &mut self.challenges {
@@ -398,8 +410,9 @@ impl<I: Copy + Ord + core::ops::Sub<Output = Duration>> PathValidation<I> {
         }
     }
 
-    /// The challenge written since the timing was last taken, if one was:
-    /// which of the validation under way it is, 1 for the first.
+    /// The challenge written, or not drawn, since the timing was last taken,
+    /// if there is one: which of the validation under way it is, 1 for the
+    /// first.
     pub(crate) fn untimed_attempt(&self) -> Option<u8> {
         self.untimed.then_some(self.attempts)
     }
@@ -547,29 +560,52 @@ impl<I: Copy + Ord + core::ops::Sub<Output = Duration>> PathValidation<I> {
         validation
     }
 
-    /// Take the staged challenge written during a fill loan, if its datagram
-    /// was sealed as expanded or unexpanded; an unsealed (`Filling`) entry is
-    /// discarded and returns `None`.
-    pub(crate) fn take_staged_challenge(&mut self) -> Option<([u8; PATH_DATA_LEN], bool)> {
-        let challenge = self.challenges.pop_front()?;
+    /// Take what became of the staged challenge during a fill loan: written,
+    /// if its datagram was sealed as expanded or unexpanded, or not drawn; an
+    /// unsealed (`Filling`) entry is discarded and returns `None`, and so
+    /// does a challenge that is still due.
+    pub(crate) fn take_staged_challenge(&mut self) -> Option<StagedChallenge> {
+        let Some(challenge) = self.challenges.pop_front() else {
+            return (!self.due).then_some(StagedChallenge::Undrawn);
+        };
         match challenge.datagram {
-            ChallengeDatagram::Sealed { expanded } => Some((challenge.data, expanded)),
+            ChallengeDatagram::Sealed { expanded } => Some(StagedChallenge::Sealed {
+                data: challenge.data,
+                expanded,
+            }),
             ChallengeDatagram::Filling | ChallengeDatagram::Sent { .. } => None,
         }
     }
 
-    /// Commit a sealed challenge written against a staged `PathValidation` into
+    /// Commit what became of the challenge of a staged `PathValidation` into
     /// the node's live `PathValidation`.
-    pub(crate) fn commit_staged_challenge(&mut self, data: [u8; PATH_DATA_LEN], expanded: bool) {
-        self.written(data);
-        if let Some(challenge) = self.challenges.back_mut() {
-            challenge.datagram = ChallengeDatagram::Sealed { expanded };
+    pub(crate) fn commit_staged_challenge(&mut self, staged: StagedChallenge) {
+        match staged {
+            StagedChallenge::Sealed { data, expanded } => {
+                self.written(data);
+                if let Some(challenge) = self.challenges.back_mut() {
+                    challenge.datagram = ChallengeDatagram::Sealed { expanded };
+                }
+            }
+            StagedChallenge::Undrawn => self.undrawn(),
         }
     }
 }
 
+/// What became of the challenge a fill loan was to write.
+pub(crate) enum StagedChallenge {
+    /// It was written, into a datagram sealed with 1200 bytes or not.
+    Sealed {
+        data: [u8; PATH_DATA_LEN],
+        expanded: bool,
+    },
+    /// No data could be drawn for it.
+    Undrawn,
+}
+
 /// A PATH_CHALLENGE frame is written when one is due and its data could be
-/// drawn: the item is the intent's, which has no data of its own.
+/// drawn: the item is the intent's, which has no data of its own. Without
+/// data, the challenge is not due any more until the time of the next.
 #[derive(Debug)]
 pub struct PathChallengeSource<'l, I> {
     validation: &'l mut PathValidation<I>,
@@ -605,14 +641,19 @@ where
         SummaryOf<W>: InjectSummary<PathChallengeSummary, Idx>,
         P: PacketPosition,
     {
-        if self.validation.is_due()
-            && let Some(data) = self.data
-            && packet
-                .write_frame(
-                    PathChallengeFrame::new(data),
-                    <SummaryOf<W>>::inject_summary(PathChallengeSummary),
-                )
-                .is_ok()
+        if !self.validation.is_due() {
+            return Supplied::Open(packet);
+        }
+        let Some(data) = self.data else {
+            self.validation.undrawn();
+            return Supplied::Open(packet);
+        };
+        if packet
+            .write_frame(
+                PathChallengeFrame::new(data),
+                <SummaryOf<W>>::inject_summary(PathChallengeSummary),
+            )
+            .is_ok()
         {
             // one challenge in a packet (RFC 9000 §8.2.1, SHOULD NOT more)
             self.data = None;

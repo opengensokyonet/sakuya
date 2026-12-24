@@ -45,7 +45,10 @@ use sakuya_wire_v1::{
     transport_parameters::{TransportParameters, disable_active_migration::DisableActiveMigration},
 };
 
-use super::connection::{ObservedLinkPathRole, Parts};
+use super::{
+    connection::{ObservedLinkPathRole, Parts},
+    failing_random::FailingRandom,
+};
 use crate::{
     common::{self, Outer, TestClock, TestLink, TestLinkId, TestReceiver, advance_to, ms},
     fixtures::{
@@ -88,7 +91,7 @@ impl V1Choices for WaitClientChoices {
 }
 
 impl StateMakerChoices for WaitClientChoices {
-    type Crypto = AwsLcBackend;
+    type Crypto = FailingRandom;
     type ResetTokenRegistry = common::TestResetTokenRegistry;
     type ConnectionIdIssuer = common::TestConnectionIdIssuer;
 }
@@ -485,7 +488,7 @@ pub(super) fn decrypt_client_1rtt_frames(
             &KeyAddress::<WaitClientRoot, WaitClientRoot>::here(),
             |view| {
                 let keys = ViewField::<
-                    sakuya_connection::v1::keys::OneRttKeys<AwsLcBackend, Duration>,
+                    sakuya_connection::v1::keys::OneRttKeys<FailingRandom, Duration>,
                 >::field(&view);
                 let keys = keys.receive().expect("client has 1-RTT receive keys");
                 let offset = 1 + CLIENT_CID.len();

@@ -419,13 +419,13 @@ with_send_path_pos! {
                 run(fields)
             })
         });
-        if let Some((data, expanded)) = staged
+        if let Some(challenge) = staged
             .as_mut()
             .and_then(PathValidation::take_staged_challenge)
         {
             self.validation_mut(|v| {
                 if let Some(v) = v {
-                    v.commit_staged_challenge(data, expanded);
+                    v.commit_staged_challenge(challenge);
                 }
             });
         }
@@ -1496,13 +1496,13 @@ batch_impl! {
             })
             .unwrap_or(Poll::Ready(PlannedDatagram::Fill(None)))
         });
-        if let Some((data, expanded)) = staged
+        if let Some(challenge) = staged
             .as_mut()
             .and_then(PathValidation::take_staged_challenge)
         {
             self.validation_mut(|v| {
                 if let Some(v) = v {
-                    v.commit_staged_challenge(data, expanded);
+                    v.commit_staged_challenge(challenge);
                 }
             });
         }

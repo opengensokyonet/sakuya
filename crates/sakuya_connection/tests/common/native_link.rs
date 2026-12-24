@@ -48,7 +48,10 @@ macro_rules! handshake_complete {
                 &root,
                 |view| {
                     let list_pat![keys, close] = view.into_fields::<List![
-                        OneRttKeys<AwsLcBackend, std::time::Duration>,
+                        OneRttKeys<
+                            <$choices as sakuya_connection::v1::state_choices::StateMakerChoices>::Crypto,
+                            std::time::Duration,
+                        >,
                         CloseReasonRecord<v1::CloseCauseOf<$choices, $parts>>,
                     ]>();
                     assert!(
