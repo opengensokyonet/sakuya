@@ -310,10 +310,11 @@ fn wrong_version_handshake_packet_is_dropped_before_aead_and_handshake_finishes(
 
 #[test]
 fn rfc9368_downgrade_check_pure_v1_exemption_and_second_vn_drop() {
-    // 1) reacted_to_vn=true, original=V1, acceptable=[V2, V1] vs downgrade server (chosen=V1, available=[V2, V1])
+    // 1) reacting to VN with [V2, V1], original=V1, acceptable=[V2, V1] vs downgrade server (chosen=V1, available=[V2, V1])
     let c_args = CompatibleV1V2ClientArgs::new(V1OrV2::V1, vec![V1OrV2::V2, V1OrV2::V1])
         .unwrap()
-        .with_reacted_to_vn(true);
+        .reacting_to_version_negotiation(vec![V2_VERSION, V1_VERSION])
+        .unwrap();
     let s_args = CompatibleV1V2ServerArgs::with_fully_deployed(
         vec![V1OrV2::V1],
         vec![V2_VERSION, V1_VERSION],
@@ -343,7 +344,8 @@ fn rfc9368_downgrade_check_pure_v1_exemption_and_second_vn_drop() {
     // 2) A pure v1 server omits version_information (RFC 9368 §8).
     let c_args = CompatibleV1V2ClientArgs::new(V1OrV2::V1, vec![V1OrV2::V2, V1OrV2::V1])
         .unwrap()
-        .with_reacted_to_vn(true);
+        .reacting_to_version_negotiation(vec![V2_VERSION, V1_VERSION])
+        .unwrap();
     CompatibleV1V2::validate_client(&c_args, V1OrV2::V1, V1OrV2::V1, None).unwrap();
 
     // 3) Ignore a second Version Negotiation packet and complete the handshake.
@@ -374,4 +376,35 @@ fn rfc9368_downgrade_check_pure_v1_exemption_and_second_vn_drop() {
         CompatibleProtocol,
         CompatibleProtocol
     );
+}
+
+/// A client that prefers QUIC v2 but, told by a forged Version Negotiation
+/// packet that the server only has v1, connects with v1 alone finds the
+/// downgrade as well.
+#[test]
+fn a_client_narrowed_to_v1_by_a_forged_vn_finds_the_downgrade() {
+    let c_args = CompatibleV1V2ClientArgs::new(V1OrV2::V1, vec![V1OrV2::V1])
+        .unwrap()
+        .reacting_to_version_negotiation(vec![V2_VERSION, V1_VERSION])
+        .unwrap();
+    let VnPair {
+        mut client,
+        mut server,
+        first_flight: mut c2s,
+    } = spawn_vn_pair::<CompatibleClientHost, CompatibleServerHost, CompatibleV1V2>(
+        c_args,
+        V1OrV2::V1,
+        CompatibleV1V2ServerArgs::default(),
+    );
+    let mut s2c = Vec::new();
+    let mut reason = None;
+    for _ in 0..DEADLINE_MILLIS {
+        step_pair(&mut client, &mut server, &mut c2s, &mut s2c);
+        reason = close_reason_of!(client, ClientChoices, CompatibleProtocol);
+        if reason.is_some() {
+            break;
+        }
+    }
+    let reason = reason.expect("the client did not close");
+    assert_transport_close(&reason, VERSION_NEGOTIATION_ERROR);
 }

@@ -3,8 +3,8 @@
 //! - Client sending V1 Initial to an `OnlyV2` server (`VersionRecognizer = V2`)
 //!   receives Version Negotiation listing `[V2, reserved]` and closes with
 //!   `CloseReason::VersionNegotiation { versions }`.
-//! - Reconnect using `Outgoing::with_version_negotiation_args` (`reacted_to_vn = true`,
-//!   `previous_vn_versions`):
+//! - Reconnect using `Outgoing::with_version_negotiation_args` and
+//!   `CompatibleV1V2ClientArgs::reacting_to_version_negotiation`:
 //!   - (a) succeeds to the `OnlyV2` server;
 //!   - (b) fails with `VERSION_NEGOTIATION_ERROR` (`0x11`) when a server advertises
 //!     `fully_deployed = [V2, V1]` in `version_information` yet negotiates `V1`;
@@ -75,7 +75,7 @@ fn incompatible_vn_reconnect_succeeds_detects_downgrade_and_allows_rfc9368_secti
         assert_eq!(selected, V1OrV2::V2);
 
         // 2a) Second `connect` via `Outgoing::with_version_negotiation_args` -> succeeds to OnlyV2.
-        let vn_vec = versions.to_vec();
+        let preference = vec![V2_VERSION, V1_VERSION];
         let out2 = within("connect 2a", client_handle.connect_link(server_v2.address))
             .await
             .unwrap()
@@ -83,13 +83,13 @@ fn incompatible_vn_reconnect_succeeds_detects_downgrade_and_allows_rfc9368_secti
             .with_version_negotiation_args(
                 CompatibleV1V2ClientArgs::new(selected, vec![V1OrV2::V2, V1OrV2::V1])
                     .unwrap()
-                    .with_reacted_to_vn(true)
-                    .with_previous_vn_versions(vn_vec.clone()),
+                    .reacting_to_version_negotiation(preference.clone())
+                    .unwrap(),
             );
         assert!(out2.version_negotiation_args().reacted_to_vn());
         assert_eq!(
-            out2.version_negotiation_args().previous_vn_versions(),
-            Some(vn_vec.as_slice())
+            out2.version_negotiation_args().version_preference(),
+            Some(preference.as_slice())
         );
 
         let (c2_conn, c2_task) =
@@ -122,7 +122,7 @@ fn incompatible_vn_reconnect_succeeds_detects_downgrade_and_allows_rfc9368_secti
         within("s_v2 driver", server_v2.driver).await.unwrap();
 
         // 2b) Downgrade detection (RFC 9368 §4):
-        //     Client with `reacted_to_vn = true, original = V1, acceptable = [V2, V1]`
+        //     Client reacting to VN with `original = V1, acceptable = [V2, V1]`
         //     connects to a server that advertises `fully_deployed = [V2, V1]` in
         //     `version_information`, but selects/negotiates only `V1`!
         let mut s_dg_cfg = server_plan!(
@@ -159,8 +159,8 @@ fn incompatible_vn_reconnect_succeeds_detects_downgrade_and_allows_rfc9368_secti
         .with_version_negotiation_args(
             CompatibleV1V2ClientArgs::new(V1OrV2::V1, vec![V1OrV2::V2, V1OrV2::V1])
                 .unwrap()
-                .with_reacted_to_vn(true)
-                .with_previous_vn_versions(vec![V1_VERSION]),
+                .reacting_to_version_negotiation(preference.clone())
+                .unwrap(),
         );
         let (c_dg_conn, c_dg_task) =
             drive_connection!(out_dg.start().unwrap(), client_tls!(client_config));
@@ -198,7 +198,7 @@ fn incompatible_vn_reconnect_succeeds_detects_downgrade_and_allows_rfc9368_secti
         within("s_dg driver", server_dg.driver).await.unwrap();
 
         // 2c) RFC 9368 §8 exemption:
-        //     Client with `reacted_to_vn = true, original = V1, acceptable = [V2, V1]`
+        //     Client reacting to VN with `original = V1, acceptable = [V2, V1]`
         //     connects to a pure RFC 9000 `v1::Part` server (which omits `version_information`)
         //     -> handshake and stream exchange succeed!
         let s_v1_cfg = server_plan!(
@@ -223,8 +223,8 @@ fn incompatible_vn_reconnect_succeeds_detects_downgrade_and_allows_rfc9368_secti
         .with_version_negotiation_args(
             CompatibleV1V2ClientArgs::new(V1OrV2::V1, vec![V1OrV2::V2, V1OrV2::V1])
                 .unwrap()
-                .with_reacted_to_vn(true)
-                .with_previous_vn_versions(vec![V1_VERSION]),
+                .reacting_to_version_negotiation(preference.clone())
+                .unwrap(),
         );
         let (c_v1_conn, c_v1_task) =
             drive_connection!(out_v1.start().unwrap(), client_tls!(client_config));

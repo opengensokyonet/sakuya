@@ -222,8 +222,8 @@ pub trait VersionSuite: Sized + 'static {
     ) -> Result<(), Self::Error>;
 }
 
-/// The version preference given for a single-version suite does not list the
-/// version the suite speaks.
+/// The version preference given for an attempt that reacts to a Version
+/// Negotiation packet does not list a version the attempt may use.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Snafu)]
 #[snafu(display("version preference does not contain {version}"))]
 pub struct SuiteVersionMissingError {
@@ -231,13 +231,13 @@ pub struct SuiteVersionMissingError {
 }
 
 impl SuiteVersionMissingError {
-    /// The error of a preference that does not list `version`, the version
-    /// the suite speaks.
+    /// The error of a preference that does not list `version`, which the
+    /// attempt may use.
     pub const fn new(version: Version) -> Self {
         Self { version }
     }
 
-    /// The version the suite speaks.
+    /// The version missing from the preference.
     pub const fn version(&self) -> Version {
         self.version
     }
