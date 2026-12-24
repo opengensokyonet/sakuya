@@ -90,6 +90,27 @@ use super::{
     zero_rtt_rejection::ZeroRttRejection,
 };
 
+/// Fails for a frame of `space` that acknowledges a packet number not sent
+/// yet, `next` being the number of the next packet sent there (RFC 9000
+/// §13.1).
+pub(super) fn check_largest_sent(
+    frame: &AckFrame,
+    space: PacketNumberSpaceKind,
+    next: PacketNumber,
+) -> Result<(), AckError> {
+    let largest = frame.largest_acknowledged().get();
+    ensure!(
+        largest < next,
+        UnsentPacketAcknowledgedSnafu {
+            space,
+            largest,
+            next,
+            ecn_counts: frame.ecn_counts().is_some(),
+        }
+    );
+    Ok(())
+}
+
 fn check_acknowledged_ranges<'a>(
     frame: &AckFrame,
     space: PacketNumberSpaceKind,
@@ -97,24 +118,14 @@ fn check_acknowledged_ranges<'a>(
     ranges: &[RangeInclusive<PacketNumber>],
     rejection: impl FnOnce() -> &'a ZeroRttRejection,
 ) -> Result<(), AckError> {
-    let largest = frame.largest_acknowledged().get();
-    let ecn_counts = frame.ecn_counts().is_some();
-    ensure!(
-        largest < next,
-        UnsentPacketAcknowledgedSnafu {
-            space,
-            largest,
-            next,
-            ecn_counts
-        }
-    );
+    check_largest_sent(frame, space, next)?;
     // A server that rejected 0-RTT processed none of its packets.
     if space == PacketNumberSpaceKind::ApplicationData {
         let rejection = rejection();
         if let Some(acknowledged) = ranges.iter().find_map(|range| rejection.rejected_in(range)) {
             return RejectedZeroRttPacketAcknowledgedSnafu {
                 acknowledged,
-                ecn_counts,
+                ecn_counts: frame.ecn_counts().is_some(),
             }
             .fail();
         }

@@ -22,6 +22,7 @@ use sakuya_connection::{
     share::SoleLogicalPath,
     v1::{
         self, CloseCauseOf, CryptoReceiveBufferOf,
+        ack::AckError,
         advancing::cancel_driver::HandshakeCancellation,
         amplification::{AddressValidation, AntiAmplification},
         close::{CloseReasonRecord, LocalCloseCause},
@@ -40,6 +41,7 @@ use sakuya_connection::{
 };
 use sakuya_connection_handshake::first_flight::read_first_flight;
 use sakuya_link::MIN_DATAGRAM_SIZE;
+use sakuya_recovery_v1::packet_number_space::PacketNumberSpaceKind;
 use sakuya_stream_v1::connection::CloseReason;
 use sakuya_test_support::connection_driver::{
     ServerChoices, ServerDriver, ServerEnqueueInitialPath, ServerReceiveBatch,
@@ -54,6 +56,7 @@ use sakuya_wire_v1::{
         set::Frames,
     },
     header::TypeFields,
+    packet_number::PacketNumber,
     protected_packet::{Packet, ProtectedPacket, into_packets},
     role::Role,
 };
@@ -714,6 +717,50 @@ fn a_packet_larger_than_the_limit_of_held_bytes_is_not_held() {
     assert!(Outer::new().poll(&mut driver).is_pending());
     assert_eq!(held(&mut driver), 0);
     assert_eq!(held_bytes(&mut driver), 0);
+}
+
+#[test]
+fn an_unread_first_flight_with_an_ack_closes_as_nothing_was_sent() {
+    advance_to(ms(0));
+    let keys = PacketKeys::new();
+    let datagram = padded_initial(0, &[0x02, 0, 0, 0, 0], &keys.client_initial);
+    let link = link();
+    let (routing, receiver) = Routing::new(&[cid(&CLIENT_DCID), cid(&SERVER_CID)]);
+    let mut driver = start_server(
+        FirstFlight::Datagrams(vec![arrived(datagram, &link)]),
+        receiver,
+        &routing,
+        &link,
+        16,
+    );
+    assert!(Outer::new().poll(&mut driver).is_pending());
+    driver
+        .operate(&KeyAddress::here(), |view| {
+            let close =
+                ViewField::<CloseReasonRecord<CloseCauseOf<ServerChoices, Parts>>>::field(&view);
+            let Some(CloseReason::Local(cause)) = close.reason() else {
+                panic!("expected a local close, got {:?}", close.reason());
+            };
+            let LocalCloseCause::Connection(error) = cause.as_ref() else {
+                panic!("expected a connection error, got {cause:?}");
+            };
+            let error = get::<V1ConnectionErrorOf<Parts>, _, _>(&error.0).unwrap();
+            assert!(
+                matches!(
+                    error,
+                    ConnectionError::Ack {
+                        source: AckError::UnsentPacketAcknowledged {
+                            space: PacketNumberSpaceKind::Initial,
+                            next: PacketNumber::ZERO,
+                            ..
+                        },
+                    }
+                ),
+                "{error:?}"
+            );
+        })
+        .unwrap()
+        .unwrap();
 }
 
 #[test]

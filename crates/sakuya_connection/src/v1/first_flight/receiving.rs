@@ -10,13 +10,14 @@ use core::{
 use bytes::{BufMut, Bytes};
 use sakuya_link::{ArrivalFacts, Link, MIN_DATAGRAM_SIZE};
 use sakuya_packet_protection_v1::version::VersionProtection;
+use sakuya_recovery_v1::packet_number_space::PacketNumberSpaceKind;
 use sakuya_wire::parts::Alternative;
 use sakuya_wire_v1::{
     connection_id::{ConnectionId, ConnectionIdLength},
     encryption_level::EncryptionLevel,
     frame::{FrameRun, set::FrameSet},
     header::{LongPacketType, TypeFields, VersionRecognizer, codec::read_long_header_identity_for},
-    packet_number::PacketNumberLength,
+    packet_number::{PacketNumber, PacketNumberLength},
     protected_packet::{IntoPacketsError, Packet, PacketCursor, ProtectedPacket},
 };
 
@@ -31,6 +32,7 @@ use crate::{
     protocol::StreamResetsOf,
     v1::{
         Choices, CryptoReceiveBufferOf, EventsOf, ServerSide,
+        ack::check_largest_sent,
         crypto::{CryptoReceiveBuffer, CryptoReceiver},
         dispatch::immediate_close,
         error::{ConnectionError, V1ConnectionErrorOf},
@@ -107,7 +109,10 @@ impl<B: CryptoReceiveBuffer> InitialReader<'_, B> {
 /// # Errors
 ///
 /// A packet error or peer close from [`ReadFirstFlightError`]. The rest of the
-/// datagram is not read; `state` holds what was read before.
+/// datagram is not read; `state` holds what was read before. An ACK frame is a
+/// packet error: nothing was sent, so it acknowledges a packet not sent
+/// ([`AckError::UnsentPacketAcknowledged`](crate::v1::ack::AckError), RFC 9000
+/// §13.1).
 /// [`RetainedBytesExceeded`](ReadFirstFlightError::RetainedBytesExceeded)
 /// comes between datagrams, when `read` needs more bytes, and loses nothing.
 pub async fn read_initial_with_for<T, L, Ie, Iv, V, R, O>(
@@ -440,6 +445,12 @@ where
                 FrameRun::Ping(_) => {
                     ping = true;
                     Ok(())
+                }
+                // nothing is sent before the connection is made, so every
+                // ACK frame acknowledges a packet not sent
+                FrameRun::Ack(frame) => {
+                    check_largest_sent(&frame, PacketNumberSpaceKind::Initial, PacketNumber::ZERO)
+                        .map_err(|source| connection::<L, Ie>(ConnectionError::Ack { source }))
                 }
                 FrameRun::Crypto(frame) => {
                     let offset = frame.offset().into_inner();

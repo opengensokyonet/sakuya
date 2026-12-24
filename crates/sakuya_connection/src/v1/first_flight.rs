@@ -622,7 +622,8 @@ pub enum ReadFirstFlightError<E> {
     /// A packet causes a connection error, as it would in the connection:
     /// reserved bits set, a frame that does not read or is not permitted in
     /// an Initial packet (RFC 9000 §12.4), no frames, CRYPTO data beyond the
-    /// buffer (§7.5), or a frame whose handling is not here yet.
+    /// buffer (§7.5), or an ACK frame, which acknowledges a packet not sent,
+    /// as nothing was (§13.1).
     #[snafu(display("a packet of the first flight causes a connection error"))]
     Connection {
         /// The connection error.

@@ -3,7 +3,10 @@ use core::{pin::pin, task::Poll};
 use bytes::Bytes;
 use kasen_handshake::message::MessageLimits;
 use nitori_crypto_aws_lc::AwsLcBackend;
+use sakuya_connection::error::ConnectionErrorOf;
 use sakuya_connection::v1::{
+    ack::AckError,
+    close::TransportClose as _,
     crypto::InitialWindow,
     dispatch::FrameNotPermittedError,
     error::{ConnectionError, V1ConnectionErrorOf},
@@ -14,7 +17,9 @@ use sakuya_connection::v1::{
 };
 use sakuya_connection_handshake::first_flight::read_first_flight;
 use sakuya_link::MIN_DATAGRAM_SIZE;
-use sakuya_recovery_v1::receive_journals::MaxAckRanges;
+use sakuya_recovery_v1::{
+    packet_number_space::PacketNumberSpaceKind, receive_journals::MaxAckRanges,
+};
 use sakuya_stream_v1::connection::{ImmediateClose, TransportImmediateClose};
 use sakuya_test_support::connection_driver::ServerChoices;
 use sakuya_var_int::{VarInt, VarIntField, VarIntWidth};
@@ -28,6 +33,7 @@ use sakuya_wire_v1::{
         stream::{StreamFrame, codec::write_stream_frame},
     },
     header::V1,
+    packet_number::PacketNumber,
     stream_id::StreamId,
     transport_error::TransportErrorCode,
 };
@@ -256,6 +262,91 @@ fn reading_the_first_flight_ends_at_a_frame_an_initial_packet_cannot_carry() {
         })
     ));
     assert!(state.first_client_hello().is_none());
+}
+
+/// Reads the first flight of `datagrams` and returns the connection error it
+/// ends with.
+fn first_flight_error(
+    state: &mut FirstFlightReadState<ServerChoices>,
+    datagrams: impl IntoIterator<Item = Bytes>,
+) -> ConnectionErrorOf<Parts> {
+    let (_routing, mut receiver) = Routing::new(&[cid(&CLIENT_DCID)]);
+    let link = link();
+    let result = Outer::new().poll(&mut pin!(read_first_flight::<ServerChoices, Parts, _, _>(
+        state,
+        datagrams
+            .into_iter()
+            .map(|datagram| arrived(datagram, &link)),
+        &mut receiver,
+        MessageLimits::default(),
+    )));
+    let Poll::Ready(Err(ReadFirstFlightError::Connection { source })) = result else {
+        panic!("expected a connection error: {result:?}");
+    };
+    source
+}
+
+#[test]
+fn reading_the_first_flight_ends_at_an_ack_as_nothing_was_sent() {
+    // the frame, its Largest Acknowledged, and whether it has ECN counts
+    let cases: [(&[u8], u64, bool); 2] = [
+        (&[0x02, 0, 0, 0, 0], 0, false),
+        (&[0x03, 3, 0, 0, 0, 1, 0, 0], 3, true),
+    ];
+    let keys = PacketKeys::new();
+    let hello = client_hello();
+    for (ack, acknowledged, has_ecn_counts) in cases {
+        let first = padded_initial(0, &crypto(0, &hello[..20]), &keys.client_initial);
+        let mut payload = crypto(20, &hello[20..]);
+        payload.extend_from_slice(ack);
+        let second = padded_initial(1, &payload, &keys.client_initial);
+        let size = first.len() + second.len();
+        let mut state = state();
+        state.keep_layout();
+
+        let source = first_flight_error(&mut state, [first, second]);
+
+        let error = get::<V1ConnectionErrorOf<Parts>, _, _>(&source.0).unwrap();
+        assert!(
+            matches!(
+                error,
+                ConnectionError::Ack {
+                    source: AckError::UnsentPacketAcknowledged {
+                        space: PacketNumberSpaceKind::Initial,
+                        largest,
+                        next: PacketNumber::ZERO,
+                        ecn_counts,
+                    },
+                } if largest.get() == acknowledged && *ecn_counts == has_ecn_counts
+            ),
+            "{error:?}"
+        );
+        assert_eq!(error.code(), TransportErrorCode::PROTOCOL_VIOLATION);
+        assert_eq!(error.frame_type(), Some(VarInt::from_u32(ack[0].into())));
+        // the datagrams count, the packet that failed is not kept
+        assert_eq!(state.received_bytes(), size);
+        let [first, second] = state.layout().unwrap().datagrams() else {
+            panic!("expected two datagrams");
+        };
+        assert_eq!(first.packets().len(), 1);
+        assert_eq!(second.packets(), []);
+        assert!(state.first_client_hello().is_none());
+    }
+}
+
+#[test]
+fn reading_the_first_flight_ends_at_an_ack_that_does_not_read() {
+    // the First ACK Range passes packet number zero
+    let packet = padded_initial(0, &[0x02, 0, 0, 0, 1], &PacketKeys::new().client_initial);
+
+    let source = first_flight_error(&mut state(), [packet]);
+
+    let error = get::<V1ConnectionErrorOf<Parts>, _, _>(&source.0).unwrap();
+    assert!(
+        matches!(error, ConnectionError::ReadFrameFields { .. }),
+        "{error:?}"
+    );
+    assert_eq!(error.code(), TransportErrorCode::FRAME_ENCODING_ERROR);
 }
 
 #[test]
