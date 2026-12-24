@@ -2081,8 +2081,8 @@ where
         // content that only rides along, planned once the rest is
         let mut riders: SmallVec<[(PlannedPacketKind, PlannedEntry); 1]> = SmallVec::new();
         let mut highest: Option<EncryptionLevel> = None;
-        for candidate in candidates {
-            let Candidate {
+        for candidate in &candidates {
+            let &Candidate {
                 rank,
                 level,
                 urgency,
@@ -2230,11 +2230,11 @@ where
         // what rides along goes first in a packet of its kind that the plan
         // has; it opens none, so a datagram without other content in such
         // a packet does not carry it
-        for (kind, rider) in riders {
-            let Some(at) = packets.iter().position(|packet| packet.kind == kind) else {
+        for (kind, rider) in &riders {
+            let Some(at) = packets.iter().position(|packet| packet.kind == *kind) else {
                 continue;
             };
-            items.insert(packets[at].start, rider);
+            items.insert(packets[at].start, *rider);
             packets[at].end += 1;
             for packet in &mut packets[at + 1..] {
                 packet.start += 1;

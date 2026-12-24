@@ -1699,3 +1699,52 @@ fn a_ready_length_set_before_the_intent_is_taken_in_replaces_the_published_one()
     core.take_in(&mut published);
     assert_eq!(core.keyed[0].state.ready_len, 9);
 }
+
+/// An ACK frame that rides along goes ahead of what else follows the content
+/// that opens the datagram.
+#[test]
+fn an_acknowledgment_that_rides_along_goes_before_the_rest_of_its_packet() {
+    let (mut core, mut planner) = setup(&ALL, 12_000);
+    let (_, waker) = waker();
+    let content = driver([
+        piggyback_ack(ApplicationData),
+        ping(ApplicationData),
+        stream(1),
+    ]);
+    let mut plan = ready(&mut planner, &mut core, &content, &waker);
+    assert_eq!(
+        walk(&mut plan, 1),
+        [(
+            PlannedPacketKind::OneRtt,
+            vec![
+                FrameSourceId::ProbePing(ApplicationData),
+                FrameSourceId::Ack(ApplicationData),
+                FrameSourceId::Stream
+            ]
+        )]
+    );
+}
+
+/// An ACK frame whose space has no packet in the datagram does not keep the
+/// one of another space from riding along.
+#[test]
+fn an_acknowledgment_without_a_packet_leaves_the_others_riding_along() {
+    let (mut core, mut planner) = setup(&ALL, 12_000);
+    let (_, waker) = waker();
+    let content = driver([
+        piggyback_ack(Handshake),
+        piggyback_ack(ApplicationData),
+        ping(ApplicationData),
+    ]);
+    let mut plan = ready(&mut planner, &mut core, &content, &waker);
+    assert_eq!(
+        walk(&mut plan, 1),
+        [(
+            PlannedPacketKind::OneRtt,
+            vec![
+                FrameSourceId::ProbePing(ApplicationData),
+                FrameSourceId::Ack(ApplicationData)
+            ]
+        )]
+    );
+}
