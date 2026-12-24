@@ -46,10 +46,12 @@ impl TruncatedPacketNumber {
     }
 
     fn from_low_bytes(value: u64, len: PacketNumberLength) -> Self {
-        let len_bytes = len.get();
-        let mut bytes = [0; 4];
-        bytes[..len_bytes].copy_from_slice(&value.to_be_bytes()[8 - len_bytes..]);
-        Self { bytes, len }
+        // `len` is one to four bytes; the shift moves the higher ones out
+        let field = (value as u32) << (32 - 8 * len.get());
+        Self {
+            bytes: field.to_be_bytes(),
+            len,
+        }
     }
 
     /// Chooses the field length for sending `full_pn` and truncates it
