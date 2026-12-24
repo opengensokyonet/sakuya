@@ -401,6 +401,15 @@ where
     }
 
     fn refill(&mut self, at: I, input: PacingInput) -> bool {
+        // The later datagrams of a batch: no time passed, and the bucket
+        // holds no more than its limit already. A zero RTT fills it at once.
+        if let Some(last) = &self.refilled
+            && at <= last.at
+            && last.input == input
+            && !input.smoothed_rtt.is_zero()
+        {
+            return false;
+        }
         let before = (self.tokens, self.next_release());
         self.refill_inner(at, input);
         before != (self.tokens, self.next_release())
