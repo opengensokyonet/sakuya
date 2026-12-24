@@ -9,24 +9,15 @@ mod handshake_versions;
 mod protocol_boundaries;
 mod vn_pair;
 
-use sakuya_connection_v2::{OnlyV2, OnlyV2Part};
 use sakuya_connection_version_negotiation as vn;
 use sakuya_wire::parts::List;
 
 use common::{ClientChoices, ServerChoices};
-use protocol_boundaries::{BadClientViV2, BadServerViV2};
+use protocol_boundaries::FaultyV2;
 
 struct OnlyV2ClientHost;
 struct OnlyV2ServerHost;
-type OnlyV2Protocol = List![OnlyV2Part];
+type OnlyV2Protocol = List![vn::Part<FaultyV2>];
 
-sakuya_connection::composition!(impl for OnlyV2ClientHost: client ClientChoices, [OnlyV2Part]);
-sakuya_connection::composition!(
-    impl for OnlyV2ServerHost: server ServerChoices,
-    [sakuya_connection_version_negotiation::Part<OnlyV2>]
-);
-
-struct BadServerHost;
-sakuya_connection::composition!(impl for BadServerHost: server ServerChoices, [vn::Part<BadServerViV2>]);
-struct BadClientHost;
-sakuya_connection::composition!(impl for BadClientHost: client ClientChoices, [vn::Part<BadClientViV2>]);
+sakuya_connection::composition!(impl for OnlyV2ClientHost: client ClientChoices, [vn::Part<FaultyV2>]);
+sakuya_connection::composition!(impl for OnlyV2ServerHost: server ServerChoices, [vn::Part<FaultyV2>]);

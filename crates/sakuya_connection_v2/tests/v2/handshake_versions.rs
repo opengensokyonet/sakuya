@@ -1,8 +1,8 @@
-use sakuya_connection_v2::{OnlyV2, OnlyV2ClientArgs, OnlyV2ServerArgs};
 use sakuya_packet_protection_v2::V2;
 use sakuya_wire_v2::VERSION as V2_VERSION;
 
 use crate::common::{ClientChoices, ServerChoices, WirePacketKind, inspect_datagram};
+use crate::protocol_boundaries::FaultyV2;
 use crate::vn_pair::{VnPair, exchange_bidi_streams, spawn_vn_pair};
 use crate::{OnlyV2ClientHost, OnlyV2Protocol, OnlyV2ServerHost, complete_pair_with};
 
@@ -12,11 +12,7 @@ fn pure_v2_handshake_uses_v2_wire_version_and_exchanges_streams() {
         mut client,
         mut server,
         first_flight,
-    } = spawn_vn_pair::<OnlyV2ClientHost, OnlyV2ServerHost, OnlyV2>(
-        OnlyV2ClientArgs::new(),
-        V2,
-        OnlyV2ServerArgs,
-    );
+    } = spawn_vn_pair::<OnlyV2ClientHost, OnlyV2ServerHost, FaultyV2>(None, V2, None);
 
     let mut c2s = first_flight;
     let mut s2c = Vec::new();

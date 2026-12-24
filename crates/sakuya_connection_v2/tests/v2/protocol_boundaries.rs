@@ -1,17 +1,16 @@
 use sakuya_connection::{connection_driver::ConnectionComposition, share::SoleLogicalPath};
 use sakuya_connection_v2::{OnlyV2, OnlyV2ClientArgs, OnlyV2ServerArgs};
 use sakuya_connection_version_negotiation::{
-    self as vn, ServerNegotiation, VersionNegotiationError, VersionSuite, VnConnectionArgs,
+    ServerNegotiation, VersionNegotiationError, VersionSuite, VnConnectionArgs,
 };
 use sakuya_packet_protection_v2::V2;
-use sakuya_wire::parts::List;
 use sakuya_wire_v1::{
     header::VERSION as V1_VERSION, parameters::ParameterSpace as _,
     transport_parameters::TransportParameterSpace,
 };
 use sakuya_wire_v2::VERSION as V2_VERSION;
 use sakuya_wire_version_negotiation::{VERSION_NEGOTIATION_ERROR, VersionInformation};
-use smallvec::{SmallVec, smallvec};
+use smallvec::SmallVec;
 
 use crate::common::{
     CLIENT_CID, CLIENT_DCID, ClientChoices, DEADLINE_MILLIS, Endpoint, RETRY_SCID, Routing,
@@ -20,8 +19,7 @@ use crate::common::{
     server_base_args, server_configuration, step_pair, test_common, tls_clock,
 };
 use crate::{
-    BadClientHost, BadServerHost, OnlyV2ClientHost, OnlyV2Protocol, OnlyV2ServerHost,
-    close_reason_of, complete_pair_with,
+    OnlyV2ClientHost, OnlyV2Protocol, OnlyV2ServerHost, close_reason_of, complete_pair_with,
 };
 
 #[test]
@@ -38,7 +36,7 @@ fn retry_uses_original_version_keys_and_drops_wrong_version_tag() {
         client_base_args::<ClientChoices, OnlyV2Protocol, V2>(client_receiver, &client_routing);
     let client_driver = <OnlyV2ClientHost as ConnectionComposition>::connection(
         test_common::TestClock,
-        nitori_hetero::list![VnConnectionArgs::client(c_base, OnlyV2ClientArgs::new())],
+        nitori_hetero::list![VnConnectionArgs::client(c_base, None)],
         SoleLogicalPath,
         test_common::TestLink(client_link.clone()),
     );
@@ -98,7 +96,7 @@ fn retry_uses_original_version_keys_and_drops_wrong_version_tag() {
     );
     let server_driver = <OnlyV2ServerHost as ConnectionComposition>::connection(
         test_common::TestClock,
-        nitori_hetero::list![VnConnectionArgs::server(s_base, V2, OnlyV2ServerArgs)],
+        nitori_hetero::list![VnConnectionArgs::server(s_base, V2, None)],
         SoleLogicalPath,
         test_common::TestLink(server_link.clone()),
     );
@@ -123,99 +121,76 @@ fn retry_uses_original_version_keys_and_drops_wrong_version_tag() {
 }
 
 // Exercise malformed version_information in real wire handshakes.
-pub(super) struct BadServerViV2;
-pub(super) struct BadClientViV2;
+
+/// [`OnlyV2`] with an optional version_information fault, chosen for each
+/// connection by its arguments. With `None`, the default, every method is the
+/// one of `OnlyV2`, so one composition per side serves all cases.
+pub(super) struct FaultyV2;
 
 pub(super) enum ServerFault {
     OmitVersionInformation,
     WrongChosenVersion,
 }
 
-impl VersionSuite for BadServerViV2 {
-    type Version = V2;
-    type Recognizer = V2;
-    type ServerArgs = ServerFault;
-    type ClientArgs = ();
-    type Error = VersionNegotiationError;
-
-    fn original_version(_: &()) -> V2 {
-        V2
-    }
-    fn compatible_targets(original: V2, _: &()) -> SmallVec<[V2; 4]> {
-        smallvec![original]
-    }
-    fn reacted_to_vn(_: &()) -> bool {
-        false
-    }
-    fn local_client(_: &()) -> Option<VersionInformation> {
-        None
-    }
-    fn negotiate_server(
-        fault: &ServerFault,
-        _: V2,
-        _: Option<&VersionInformation>,
-    ) -> Result<ServerNegotiation<V2>, VersionNegotiationError> {
-        Ok(ServerNegotiation {
-            negotiated: V2,
-            local_info: match fault {
-                ServerFault::OmitVersionInformation => None,
-                ServerFault::WrongChosenVersion => {
-                    Some(VersionInformation::new(V1_VERSION, vec![V2_VERSION]).unwrap())
-                }
-            },
-        })
-    }
-    fn validate_client(
-        _: &(),
-        _: V2,
-        _: V2,
-        _: Option<&VersionInformation>,
-    ) -> Result<(), VersionNegotiationError> {
-        Ok(())
-    }
+pub(super) enum ClientFault {
+    OmitChosenVersion,
 }
 
-impl VersionSuite for BadClientViV2 {
+impl VersionSuite for FaultyV2 {
     type Version = V2;
     type Recognizer = V2;
-    type ServerArgs = ();
-    type ClientArgs = ();
+    type ServerArgs = Option<ServerFault>;
+    type ClientArgs = Option<ClientFault>;
     type Error = VersionNegotiationError;
 
-    fn original_version(_: &()) -> V2 {
-        V2
+    fn original_version(_: &Option<ClientFault>) -> V2 {
+        OnlyV2::original_version(&OnlyV2ClientArgs::new())
     }
-    fn compatible_targets(original: V2, _: &()) -> SmallVec<[V2; 4]> {
-        smallvec![original]
+    fn compatible_targets(original: V2, _: &Option<ClientFault>) -> SmallVec<[V2; 4]> {
+        OnlyV2::compatible_targets(original, &OnlyV2ClientArgs::new())
     }
-    fn reacted_to_vn(_: &()) -> bool {
-        false
+    fn reacted_to_vn(_: &Option<ClientFault>) -> bool {
+        OnlyV2::reacted_to_vn(&OnlyV2ClientArgs::new())
     }
-    fn local_client(_: &()) -> Option<VersionInformation> {
-        // RFC 9368 §4 violation: client omits chosen_version (V2) from available_versions.
-        Some(VersionInformation::new(V2_VERSION, vec![V1_VERSION]).unwrap())
+    fn local_client(fault: &Option<ClientFault>) -> Option<VersionInformation> {
+        match fault {
+            None => OnlyV2::local_client(&OnlyV2ClientArgs::new()),
+            // RFC 9368 §4 violation: client omits chosen_version (V2) from available_versions.
+            Some(ClientFault::OmitChosenVersion) => {
+                Some(VersionInformation::new(V2_VERSION, vec![V1_VERSION]).unwrap())
+            }
+        }
     }
     fn negotiate_server(
-        _: &(),
-        _: V2,
-        _: Option<&VersionInformation>,
+        fault: &Option<ServerFault>,
+        original: V2,
+        peer_info: Option<&VersionInformation>,
     ) -> Result<ServerNegotiation<V2>, VersionNegotiationError> {
-        unreachable!()
+        let mut negotiation = OnlyV2::negotiate_server(&OnlyV2ServerArgs, original, peer_info)?;
+        match fault {
+            None => {}
+            Some(ServerFault::OmitVersionInformation) => negotiation.local_info = None,
+            Some(ServerFault::WrongChosenVersion) => {
+                negotiation.local_info =
+                    Some(VersionInformation::new(V1_VERSION, vec![V2_VERSION]).unwrap());
+            }
+        }
+        Ok(negotiation)
     }
     fn validate_client(
-        _: &(),
-        _: V2,
-        _: V2,
-        _: Option<&VersionInformation>,
+        _: &Option<ClientFault>,
+        original: V2,
+        negotiated: V2,
+        peer_info: Option<&VersionInformation>,
     ) -> Result<(), VersionNegotiationError> {
-        Ok(())
+        OnlyV2::validate_client(&OnlyV2ClientArgs::new(), original, negotiated, peer_info)
     }
 }
 
 #[test]
 fn only_v2_and_server_validate_version_information_errors() {
     macro_rules! run_to_close {
-        ($ch:ty, $sh:ty, $csuite:ty, $ssuite:ty, $c_args:expr, $s_args:expr, $check_client:expr, $expected:expr) => {{
+        ($c_args:expr, $s_args:expr, $check_client:expr, $expected:expr) => {{
             reset_test_env();
             let clock = tls_clock();
             let client_link = link();
@@ -224,11 +199,11 @@ fn only_v2_and_server_validate_version_information_errors() {
             let (server_routing, server_receiver) =
                 Routing::new(&[cid(&CLIENT_DCID), cid(&SERVER_CID)]);
 
-            let c_base = client_base_args::<ClientChoices, List![vn::Part<$csuite>], V2>(
+            let c_base = client_base_args::<ClientChoices, OnlyV2Protocol, V2>(
                 client_receiver,
                 &client_routing,
             );
-            let client_driver = <$ch as ConnectionComposition>::connection(
+            let client_driver = <OnlyV2ClientHost as ConnectionComposition>::connection(
                 test_common::TestClock,
                 nitori_hetero::list![VnConnectionArgs::client(c_base, $c_args)],
                 SoleLogicalPath,
@@ -242,7 +217,7 @@ fn only_v2_and_server_validate_version_information_errors() {
             );
             let first_flight = client.poll_outbound();
 
-            let s_base = server_base_args::<ServerChoices, List![vn::Part<$ssuite>], V2>(
+            let s_base = server_base_args::<ServerChoices, OnlyV2Protocol, V2>(
                 first_flight.clone(),
                 server_receiver,
                 &server_routing,
@@ -250,7 +225,7 @@ fn only_v2_and_server_validate_version_information_errors() {
                 cid(&CLIENT_DCID),
                 None,
             );
-            let server_driver = <$sh as ConnectionComposition>::connection(
+            let server_driver = <OnlyV2ServerHost as ConnectionComposition>::connection(
                 test_common::TestClock,
                 nitori_hetero::list![VnConnectionArgs::server(s_base, V2, $s_args)],
                 SoleLogicalPath,
@@ -268,15 +243,12 @@ fn only_v2_and_server_validate_version_information_errors() {
             for _ in 0..DEADLINE_MILLIS {
                 step_pair(&mut client, &mut server, &mut c2s, &mut s2c);
                 if $check_client {
-                    if let Some(reason) =
-                        close_reason_of!(client, ClientChoices, List![vn::Part<$csuite>])
-                    {
+                    if let Some(reason) = close_reason_of!(client, ClientChoices, OnlyV2Protocol) {
                         assert_transport_close(&reason, $expected);
                         closed = true;
                         break;
                     }
-                } else if let Some(reason) =
-                    close_reason_of!(server, ServerChoices, List![vn::Part<$ssuite>])
+                } else if let Some(reason) = close_reason_of!(server, ServerChoices, OnlyV2Protocol)
                 {
                     assert_transport_close(&reason, $expected);
                     closed = true;
@@ -287,38 +259,26 @@ fn only_v2_and_server_validate_version_information_errors() {
         }};
     }
 
-    // 1) OnlyV2Part client vs server omitting version_information -> VERSION_NEGOTIATION_ERROR (0x11)
+    // 1) OnlyV2 client vs server omitting version_information -> VERSION_NEGOTIATION_ERROR (0x11)
     run_to_close!(
-        OnlyV2ClientHost,
-        BadServerHost,
-        OnlyV2,
-        BadServerViV2,
-        OnlyV2ClientArgs::new(),
-        ServerFault::OmitVersionInformation,
+        None,
+        Some(ServerFault::OmitVersionInformation),
         true,
         VERSION_NEGOTIATION_ERROR
     );
 
-    // 2) OnlyV2Part client vs server sending mismatched chosen_version -> VERSION_NEGOTIATION_ERROR (0x11)
+    // 2) OnlyV2 client vs server sending mismatched chosen_version -> VERSION_NEGOTIATION_ERROR (0x11)
     run_to_close!(
-        OnlyV2ClientHost,
-        BadServerHost,
-        OnlyV2,
-        BadServerViV2,
-        OnlyV2ClientArgs::new(),
-        ServerFault::WrongChosenVersion,
+        None,
+        Some(ServerFault::WrongChosenVersion),
         true,
         VERSION_NEGOTIATION_ERROR
     );
 
     // 3) Server receiving client version_information missing chosen_version in available_versions -> TRANSPORT_PARAMETER_ERROR
     run_to_close!(
-        BadClientHost,
-        OnlyV2ServerHost,
-        BadClientViV2,
-        OnlyV2,
-        (),
-        OnlyV2ServerArgs,
+        Some(ClientFault::OmitChosenVersion),
+        None,
         false,
         TransportParameterSpace::ERROR_CODE
     );
