@@ -428,14 +428,25 @@ fn supply_next(
     queues: &mut Queues,
     planner: &mut Planner,
     core: &mut Core,
+    before: impl FnMut(),
+) -> Option<Written> {
+    supply_next_for(queues, planner, core, before, Waker::noop())
+}
+
+/// As [`supply_next`], for a driver that leaves `waker` with the plan.
+fn supply_next_for(
+    queues: &mut Queues,
+    planner: &mut Planner,
+    core: &mut Core,
     mut before: impl FnMut(),
+    waker: &Waker,
 ) -> Option<Written> {
     let driver = sakuya_connection::send_strategy::DriverContent::default();
     let Poll::Ready(PlannedDatagram::Fill(mut plan)) = planner.poll_plan(
         core,
         &mut Publisher::default(),
         &driver,
-        &mut Context::from_waker(Waker::noop()),
+        &mut Context::from_waker(waker),
     ) else {
         return None;
     };
@@ -712,6 +723,10 @@ fn a_panic_withdrawing_a_ticket_at_layer_end_wakes_the_remaining_waiters() {
                 panic!("the strategy panics while withdrawing");
             }
         }
+    }
+
+    impl IntentTicketRelease for StrategyTicket {
+        fn release(self) {}
     }
 
     impl IntentTicketState for StrategyTicket {

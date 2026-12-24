@@ -19,7 +19,8 @@
 //!   waiting. When one more is sent, the queue refuses it or withdraws the
 //!   oldest ones to make room, as it is configured. A datagram whose ticket
 //!   was released stays in the queue until it is written, so the
-//!   strategy's ticket stays with it. Every intent is published through the
+//!   strategy's ticket stays with it; writing any datagram releases that
+//!   ticket ([`IntentTicketRelease`]). Every intent is published through the
 //!   intake the queues keep, on the driver's side too; the publisher they
 //!   are lent is left as it is.
 //! - **The end of the layer.** What was received is still read; then
@@ -108,8 +109,9 @@ use super::{
 use sakuya_connection::{
     feedback::InjectSummary,
     send_strategy::{
-        HoldWakes, IntentTicketChanges, IntentTicketState, IntentTicketWithdraw, PublishOutcome,
-        SendIntentHandle, SharedPublishTo, SharedSendStrategy,
+        HoldWakes, IntentTicketChanges, IntentTicketRelease, IntentTicketState,
+        IntentTicketWithdraw, PublishOutcome, SendIntentHandle, SharedPublishTo,
+        SharedSendStrategy,
     },
     v1::{
         application_handles::layer_call::LayerLender,
@@ -573,13 +575,16 @@ where
     }
 
     /// Write the datagram of `key`, if it waits and its frame fits: it
-    /// leaves the send queue for the datagrams in flight.
+    /// leaves the send queue for the datagrams in flight. The strategy's
+    /// ticket is released then: dropped, it would withdraw the intent, which
+    /// wakes the planners for a change that is none.
     fn supply<W, Q, Idx>(
         &self,
         key: DatagramKey,
         packet: OpenPacket<W, InFlightClass, Q>,
     ) -> Supplied<W, InFlightClass, Q>
     where
+        K: IntentTicketRelease,
         W: PacketWriting,
         SummaryOf<W>: InjectSummary<DatagramSummary, Idx>,
         Q: PacketPosition,
@@ -603,6 +608,9 @@ where
         }
         drop(state);
         cell.wake_if_moved();
+        if written {
+            cell.release_to_strategy();
+        }
         supplied
     }
 
@@ -742,7 +750,7 @@ impl<Lc, I, K, S, H, E> DatagramQueues<Lc, I>
 where
     I: HostSendStrategyTypes,
     StrategyDestinationOf<I>: SendDestination<Current = StrategyDestinationOf<I>> + Clone,
-    K: IntentTicketWithdraw + IntentTicketState,
+    K: IntentTicketWithdraw + IntentTicketRelease + IntentTicketState,
     S: DatagramSide,
     H: SendIntentHandle<DatagramIntent<Urgency>, StrategyDestinationOf<I>, Outcome = K> + HoldWakes,
     E: SharedEvents,

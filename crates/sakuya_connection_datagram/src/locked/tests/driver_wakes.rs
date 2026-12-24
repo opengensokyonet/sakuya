@@ -61,3 +61,18 @@ fn a_datagram_withdrawn_wakes_the_driver_outside_the_lock() {
         seen.assert_woken_outside();
     }
 }
+
+/// The driver that writes a datagram whose ticket nobody holds left its waker
+/// with the plan: the write leaves nothing to plan again for.
+#[test]
+fn a_datagram_written_does_not_wake_the_driver_that_wrote_it() {
+    let (mut queues, mut core, _handle, writer) = sending(1200, DatagramQueueBounds::default());
+    let mut planner = planner(&mut core);
+    writer
+        .send_and_release(Bytes::from_static(b"data"))
+        .expect("taken");
+    let wakes = Arc::new(CountingWake::default());
+    let waker = Waker::from(Arc::clone(&wakes));
+    supply_next_for(&mut queues, &mut planner, &mut core, || {}, &waker).expect("planned");
+    assert_eq!(wakes.count(), 0);
+}

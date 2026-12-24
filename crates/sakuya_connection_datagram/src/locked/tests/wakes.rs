@@ -93,6 +93,10 @@ impl IntentTicketWithdraw for StrategyTicket {
     }
 }
 
+impl IntentTicketRelease for StrategyTicket {
+    fn release(self) {}
+}
+
 impl IntentTicketState for StrategyTicket {
     type End = ();
 

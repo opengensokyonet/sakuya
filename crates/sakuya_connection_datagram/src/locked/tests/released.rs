@@ -21,6 +21,7 @@ enum Way {
 enum Told {
     Published(DatagramKey, Preferred),
     Withdrawn(DatagramKey),
+    Released(DatagramKey),
 }
 
 #[derive(Clone, Default)]
@@ -52,6 +53,12 @@ impl IntentTicketWithdraw for StrategyTicket {
 
     fn withdraw(self) {
         lock(&self.1.0).push(Told::Withdrawn(self.0));
+    }
+}
+
+impl IntentTicketRelease for StrategyTicket {
+    fn release(self) {
+        lock(&self.1.0).push(Told::Released(self.0));
     }
 }
 
@@ -210,6 +217,37 @@ fn it_takes_the_same_room_and_fails_alike() {
     let kept = kept(&queues);
     assert_eq!((kept.waiting.len(), kept.waiting_bytes), (2, 10));
     assert_eq!(kept.tickets, 0);
+}
+
+/// Once it is written, the strategy's ticket is released, not withdrawn, in
+/// every way it is sent, and so is the one of a datagram whose ticket is held.
+#[test]
+fn writing_it_releases_the_strategys_ticket() {
+    let write = |queues: &Shared| {
+        let out = Rc::new(RefCell::new(Written::default()));
+        let packet =
+            OpenPacket::<_, ClassOfSource, NotLast>::new(SummaryWriter::new(1500, &out), &())
+                .into_source_class::<InFlightClass>(&());
+        let _ = queues.supply::<_, _, (In<0>, In<0>)>(DatagramKey::FIRST, packet);
+    };
+    let told = [
+        Told::Published(DatagramKey::FIRST, Preferred::Primary),
+        Told::Released(DatagramKey::FIRST),
+    ];
+    for way in [Way::TicketReleased, Way::HeldThenReleased, Way::AtOnce] {
+        let queues = shared(1200, DatagramQueueBounds::default());
+        send(way, &queues, 4).expect("taken");
+        write(&queues);
+        assert_eq!(*lock(&queues.intake.0), told, "{way:?}");
+    }
+
+    let queues = shared(1200, DatagramQueueBounds::default());
+    let payload = Bytes::from_static(b"held");
+    let _key = queues
+        .send_held(payload, Urgency::default(), Preferred::PreferPrimary)
+        .expect("taken");
+    write(&queues);
+    assert_eq!(*lock(&queues.intake.0), told);
 }
 
 /// Its destination falls back when its intent is not fulfilled, as one

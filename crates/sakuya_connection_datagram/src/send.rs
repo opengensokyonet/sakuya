@@ -53,8 +53,8 @@ use sakuya_connection::{
     feedback::InjectSummary,
     frame_source::FrameSourceKind,
     send_strategy::{
-        IntentState, IntentTicketState, IntentTicketWithdraw, MinimumLengths, SendIntent,
-        SendIntentHandle,
+        IntentState, IntentTicketRelease, IntentTicketState, IntentTicketWithdraw, MinimumLengths,
+        SendIntent, SendIntentHandle,
         ranked::{RankedIntent, SendPriority, SendRank},
     },
     write::{OpenPacket, PacketPosition, PacketWriting, SummaryOf, Supplied},
@@ -739,8 +739,8 @@ impl DriverPanicFlag {
 
 /// A datagram as queues that lock their state and its ticket hold it: its
 /// key, payload and parameters `P`, which it is published again from, its
-/// progress, the ticket the strategy gave for its intent and its
-/// destination `D`, and whether the driver of its queues panicked. The
+/// progress, the ticket the strategy gave for its intent, until it is
+/// withdrawn or the datagram is written, and its destination `D`, and whether the driver of its queues panicked. The
 /// strategy's ticket and the destination are under a lock of their own,
 /// taken under the queues' lock at most and taking none.
 ///
@@ -924,6 +924,19 @@ impl<K, D, P> DatagramCell<K, D, P> {
         let ticket = lock(&self.route).ticket.take();
         if let Some(ticket) = ticket {
             let _ = ticket.withdraw();
+        }
+    }
+
+    /// The datagram was written, and the plan that gave its intent consumes
+    /// it: let the strategy's ticket go, outside the lock, without
+    /// withdrawing.
+    pub(crate) fn release_to_strategy(&self)
+    where
+        K: IntentTicketRelease,
+    {
+        let ticket = lock(&self.route).ticket.take();
+        if let Some(ticket) = ticket {
+            ticket.release();
         }
     }
 
