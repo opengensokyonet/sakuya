@@ -55,6 +55,7 @@ use std::{
 };
 
 use nitori_clock::MonotonicClock;
+use sakuya_connection::connection_id::local::ConnectionIdGenerationError;
 use sakuya_connection::v1::{
     events::{
         CloseTrigger, ConnectionClosed, ConnectionEvents, ConnectionState, DataLocation,
@@ -632,6 +633,13 @@ where
         reason: &dyn fmt::Display,
     ) {
         let message = format!("no link to the preferred address {address}: {reason}");
+        self.event("loglevel:warning", |data| {
+            data.str("message", &message);
+        });
+    }
+
+    fn preferred_address_issue_failed(&mut self, _: I, reason: ConnectionIdGenerationError) {
+        let message = format!("no preferred address is offered: {reason}");
         self.event("loglevel:warning", |data| {
             data.str("message", &message);
         });

@@ -4,6 +4,7 @@
 use core::{fmt, marker::PhantomData};
 use std::cell::RefCell;
 
+use sakuya_connection::connection_id::local::ConnectionIdGenerationError;
 use sakuya_connection::v1::events::NoPartEvents;
 use sakuya_connection::v1::{
     events::{
@@ -66,6 +67,7 @@ pub enum Recorded {
         address: std::net::SocketAddr,
         reason: String,
     },
+    PreferredAddressIssueFailed(ConnectionIdGenerationError),
 }
 
 /// One event of the streams and of the parts, which the application's
@@ -320,6 +322,9 @@ impl<I, P: fmt::Debug + 'static> ConnectionEvents<I> for RecordingEvents<P> {
             address,
             reason: reason.to_string(),
         });
+    }
+    fn preferred_address_issue_failed(&mut self, _: I, reason: ConnectionIdGenerationError) {
+        self.push(Recorded::PreferredAddressIssueFailed(reason));
     }
 }
 

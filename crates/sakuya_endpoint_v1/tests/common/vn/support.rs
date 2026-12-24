@@ -1,5 +1,7 @@
 //! Shared observation, PKI, TLS handshake, ticket, and token store helpers.
 
+use sakuya_connection::connection_id::local::ConnectionIdGenerationError;
+
 use super::*;
 
 // ---- connection events & version observation ----
@@ -134,6 +136,7 @@ impl<I, L> ConnectionEvents<I> for ObservedEvents<L> {
     fn version_information(&mut self, _: I, _: &[Version], _: Version) {}
     fn alpn_information(&mut self, _: I, _: Option<&[u8]>) {}
     fn preferred_address_connect_failed(&mut self, _: I, _: SocketAddr, _: &dyn fmt::Display) {}
+    fn preferred_address_issue_failed(&mut self, _: I, _: ConnectionIdGenerationError) {}
 }
 
 fn long_header_version(bytes: &[u8]) -> Option<Version> {

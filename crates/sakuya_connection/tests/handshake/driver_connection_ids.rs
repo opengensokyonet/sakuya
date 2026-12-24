@@ -6,7 +6,7 @@ use nitori_driver::{
     driver::ViewField, nitori_hetero::list_pat, request::NodeRequest, structure::KeyAddress,
 };
 use sakuya_connection::{
-    connection_id::local::ConnectionIdIssuer,
+    connection_id::local::{ConnectionIdGenerationError, ConnectionIdIssuer},
     kind::{BeforeDraining, Connection, ConnectionPriority, Handshake, LogicalPath, Open},
     share::SoleLogicalPath,
     v1::connection_ids::LocalConnectionIdIssuer,
@@ -151,6 +151,47 @@ fn a_server_prepares_its_preferred_address_with_a_new_registered_id() {
             .unwrap()
             .unwrap();
     }
+}
+
+#[test]
+fn a_preferred_address_without_an_id_is_omitted_and_reported() {
+    common::events::reset();
+    let mut args = server_driver_args!(ProtocolParts);
+    configure_preferred_address(&mut args);
+    args.state.first_local_connection_id = first_local(&SERVER_CID, 0x5e);
+    args.state.local_connection_id_issuer =
+        LocalConnectionIdIssuer::new(common::TestConnectionIdIssuer::exhausted(), Some(()));
+    let (start, args) = args.into_driver_inputs();
+    let sakuya_connection::kind::BeforeInitialPath { mut driver, .. } =
+        sakuya_connection::kind::driver_before_initial_path::<ServerDriver, _, _>(
+            TestClock,
+            nitori_hetero::list![start],
+            nitori_hetero::list![args, false, ()],
+            ConnectionPriority::Normal,
+        );
+    driver
+        .operate(&handshake::<ServerChoices>(), |view| {
+            let local =
+                ViewField::<v1::parameters::LocalTransportParameters<v1::Part>>::field(&view);
+            let advertised = sakuya_wire::parts::Lookup::<Option<PreferredAddress>, _>::get(
+                local.configured().unwrap(),
+            );
+            assert_eq!(*advertised, None);
+        })
+        .unwrap()
+        .unwrap();
+    let reported = common::events::recorded(sakuya_wire_v1::role::Role::Server)
+        .into_iter()
+        .filter(|event| {
+            matches!(
+                event,
+                common::events::Recorded::PreferredAddressIssueFailed(
+                    ConnectionIdGenerationError::Exhausted
+                )
+            )
+        })
+        .count();
+    assert_eq!(reported, 1);
 }
 
 #[test]

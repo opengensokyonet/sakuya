@@ -6,7 +6,7 @@ use core::marker::PhantomData;
 use nitori_driver::{
     component::{ArgsOf, Component, PartList},
     id::Numbered,
-    need::{Members, Mut, Pos, Ref, Under, View},
+    need::{Clock, Members, Mut, Pos, Ref, Under, View},
     react::{NodeStarted, Reaction},
 };
 use sakuya_packet_protection_v1::version::VersionProtection;
@@ -14,7 +14,7 @@ use sakuya_wire::parts::Lookup;
 use sakuya_wire_v1::transport_parameters::integer::ActiveConnectionIdLimit;
 
 use crate::{
-    clock::{InstantOf, LinkIdOf},
+    clock::{ConnectionChoices, InstantOf, LinkIdOf},
     connection_id::{
         factory::{ConnectionIdFactory, DestinationConnectionIdFactory},
         local::ConnectionIdIssuer,
@@ -196,10 +196,11 @@ where
         Ref<FirstLocalConnectionId>,
         Mut<LocalTransportParameters<Part>>,
         Mut<ConnectionEventSink<EventsOf<T, P>>>,
+        Clock<<T as ConnectionChoices>::Clock>,
     ];
 
     fn run<I: Pos>(
-        ::nitori_driver::nitori_hetero::list_pat![issuer, first_id, local, events]: View<
+        ::nitori_driver::nitori_hetero::list_pat![issuer, first_id, local, events, clock]: View<
             '_,
             Self::Needs,
             I,
@@ -213,7 +214,7 @@ where
             issuer.configure_preferred_address(<T::Side as CommonSide>::ROLE, *first_id, slots)
             && let Some(events) = events.active::<InstantOf<T>>()
         {
-            events.preferred_address_issue_failed(reason);
+            events.preferred_address_issue_failed(clock.now(), reason);
         }
     }
 }

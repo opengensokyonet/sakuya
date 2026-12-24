@@ -6,6 +6,7 @@
 
 use std::cell::RefCell;
 
+use sakuya_connection::connection_id::local::ConnectionIdGenerationError;
 use sakuya_connection::v1::{
     common_choices::CommonHostChoices,
     events::{
@@ -82,6 +83,7 @@ impl<I> ConnectionEvents<I> for OfferEvents {
     fn version_information(&mut self, _: I, _: &[Version], _: Version) {}
     fn alpn_information(&mut self, _: I, _: Option<&[u8]>) {}
     fn preferred_address_connect_failed(&mut self, _: I, _: SocketAddr, _: &dyn fmt::Display) {}
+    fn preferred_address_issue_failed(&mut self, _: I, _: ConnectionIdGenerationError) {}
 }
 
 impl<I> PacketEvents<I, Parts> for OfferEvents {
@@ -168,7 +170,6 @@ fn preferred_addresses()
 
 #[test]
 fn required_address_failure_releases_the_handshake_id() {
-    use sakuya_connection::connection_id::local::ConnectionIdGenerationError;
     use sakuya_endpoint_v1::config::PreferredAddressConfig;
     run(async {
         let config = with_one_server_id();

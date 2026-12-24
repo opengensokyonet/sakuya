@@ -54,7 +54,7 @@ use sakuya_wire_v1::{
     transport_parameters::{TransportParameterSlots, TransportParameterSpace},
 };
 
-use crate::clock::InstantOf;
+use crate::{clock::InstantOf, connection_id::local::ConnectionIdGenerationError};
 use sakuya_recovery_v1::packet_number_space::PacketNumberSpaceKind;
 
 use super::{
@@ -132,11 +132,7 @@ pub trait ConnectionEvents<I>: Sized {
 
     /// A best-effort server omitted its preferred address before the handshake
     /// because its connection ID could not be issued.
-    fn preferred_address_issue_failed(
-        &mut self,
-        _reason: crate::connection_id::local::ConnectionIdGenerationError,
-    ) {
-    }
+    fn preferred_address_issue_failed(&mut self, at: I, reason: ConnectionIdGenerationError);
 }
 
 /// What receives the events of one connection that carry packets, whose
@@ -624,6 +620,8 @@ impl<I> ConnectionEvents<I> for NoEvents {
     fn alpn_information(&mut self, _: I, _: Option<&[u8]>) {}
     #[inline(always)]
     fn preferred_address_connect_failed(&mut self, _: I, _: SocketAddr, _: &dyn fmt::Display) {}
+    #[inline(always)]
+    fn preferred_address_issue_failed(&mut self, _: I, _: ConnectionIdGenerationError) {}
 }
 
 impl<I, L> PacketEvents<I, L> for NoEvents {

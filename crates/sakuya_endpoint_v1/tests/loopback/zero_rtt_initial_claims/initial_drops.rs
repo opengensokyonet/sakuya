@@ -3,6 +3,7 @@
 
 use std::cell::Cell;
 
+use sakuya_connection::connection_id::local::ConnectionIdGenerationError;
 use sakuya_connection::v1::{
     common_choices::CommonHostChoices,
     events::{
@@ -60,6 +61,7 @@ impl<I> ConnectionEvents<I> for DropEvents {
     fn version_information(&mut self, _: I, _: &[Version], _: Version) {}
     fn alpn_information(&mut self, _: I, _: Option<&[u8]>) {}
     fn preferred_address_connect_failed(&mut self, _: I, _: SocketAddr, _: &dyn fmt::Display) {}
+    fn preferred_address_issue_failed(&mut self, _: I, _: ConnectionIdGenerationError) {}
 }
 
 impl<I> PacketEvents<I, Parts> for DropEvents {

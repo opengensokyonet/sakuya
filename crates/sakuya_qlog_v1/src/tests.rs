@@ -3,6 +3,7 @@ use std::{env, fs};
 
 use nitori_clock::MonotonicClock;
 use nitori_hetero::List;
+use sakuya_connection::connection_id::local::ConnectionIdGenerationError;
 use sakuya_connection::v1::{
     Part,
     events::{ConnectionEvents, EventsStart, PacketEvents, PlainPacket},
@@ -74,6 +75,38 @@ fn packet_sent_writes_packet_sent_and_transport_to_network_data_moved() {
     assert!(log.contains(r#""name":"quic:stream_data_moved""#), "{log}");
     assert!(
         log.contains(r#""from":"transport","to":"network""#),
+        "{log}"
+    );
+}
+
+#[test]
+fn a_preferred_address_that_is_not_offered_is_written_as_a_warning() {
+    let dir = env::temp_dir().join(format!("sakuya_qlog_no_offer_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+
+    let config = QlogConfig {
+        dir: Some(dir.clone()),
+        clock: Some(ZeroClock),
+    };
+    let start = EventsStart {
+        role: Role::Server,
+        original_destination_connection_id: ConnectionId::try_from([0xab, 0xce].as_slice())
+            .unwrap(),
+    };
+    let mut writer =
+        <QlogWriter<List![Part], ZeroClock> as ConnectionEvents<Duration>>::new(&config, &start);
+    writer.preferred_address_issue_failed(
+        Duration::from_millis(1),
+        ConnectionIdGenerationError::Exhausted,
+    );
+    drop(writer);
+
+    let log = fs::read_to_string(dir.join("abce_server.sqlog")).unwrap();
+    let _ = fs::remove_dir_all(&dir);
+    assert!(log.contains(r#""name":"loglevel:warning""#), "{log}");
+    assert!(
+        log.contains("no preferred address is offered: connection ID generator exhausted"),
         "{log}"
     );
 }

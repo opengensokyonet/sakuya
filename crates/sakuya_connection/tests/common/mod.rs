@@ -757,10 +757,21 @@ pub type TestResetTokenRegistrar =
 #[derive(Debug, Default)]
 pub struct TestConnectionIdIssuer(u8);
 
+impl TestConnectionIdIssuer {
+    /// One that has no connection ID left to issue.
+    #[allow(dead_code, reason = "not every test target has a use for it")]
+    pub fn exhausted() -> Self {
+        Self(u8::MAX)
+    }
+}
+
 impl ConnectionIdIssuer for TestConnectionIdIssuer {
     type Registration = ();
 
     fn issue(&mut self) -> Result<IssuedConnectionId<()>, ConnectionIdGenerationError> {
+        if self.0 == u8::MAX {
+            return Err(ConnectionIdGenerationError::Exhausted);
+        }
         self.0 += 1;
         let id = sakuya_wire_v1::connection_id::ConnectionId::new(&[0xc0 + self.0; 8])
             .expect("eight bytes");

@@ -121,6 +121,12 @@ impl<I> ConnectionEvents<I> for CustomEvents {
         _: &dyn core::fmt::Display,
     ) {
     }
+    fn preferred_address_issue_failed(
+        &mut self,
+        _: I,
+        _: sakuya_connection::connection_id::local::ConnectionIdGenerationError,
+    ) {
+    }
 }
 
 #[derive(Default)]
