@@ -2,7 +2,13 @@
 
 use super::*;
 use crate::fixtures::link_to;
-use sakuya_connection_multipath::application::{OpenPathWaitError, OpenPaths, TryOpenPathError};
+use sakuya_connection::v1::application_handles::atomic_caps::{
+    ProbeLinkPathCap, ProbeLinkPathError,
+};
+use sakuya_connection_multipath::application::{
+    AbandonPaths, OpenPathWaitError, OpenPaths, TryOpenPathError,
+};
+use sakuya_wire_multipath::error::APPLICATION_ABANDON_PATH;
 use sakuya_wire_v1::transport_parameters::disable_active_migration::DisableActiveMigration;
 use std::net::SocketAddr;
 
@@ -175,4 +181,160 @@ fn the_peers_restriction_wakes_an_open_before_handshake_confirmation() {
         task.poll(&mut open),
         Poll::Ready(Err(OpenPathWaitError::HandshakeAddressForbidden { .. }))
     ));
+}
+
+fn link_from(local: common::TestLocal, peer: SocketAddr) -> TestLink {
+    let mut link = link_to(peer);
+    link.local = local;
+    TestLink(link)
+}
+
+fn switch(
+    pair: &fixture::ExtConnected,
+    path: PathId,
+    link: TestLink,
+) -> Result<(), ProbeLinkPathError> {
+    ConnectionHandle::new(Rc::clone(&pair.client))
+        .lend_connection::<Cap<ProbeLinkPathCap<ClientChoices, ExtParts>>, (), _>(|loan| match loan
+        {
+            ConnectionLoan::Live(guard) => guard.probe_and_switch(path, link),
+            ConnectionLoan::Ended(_) => panic!("client must be live"),
+        })
+}
+
+/// The local end of the handshake's link, and another one.
+const LOCALS: [common::TestLocal; 2] = [0, 1];
+
+/// The handshake address, also as the IPv4-mapped IPv6 address.
+fn handshake_address_forms() -> [SocketAddr; 2] {
+    [
+        handshake_address(),
+        "[::ffff:192.0.2.1]:443".parse().unwrap(),
+    ]
+}
+
+fn elsewhere() -> SocketAddr {
+    ([192, 0, 2, 3], 443).into()
+}
+
+#[test]
+fn the_restriction_leaves_the_initial_path_its_handshake_local_end() {
+    let pair = prepared_pair(true);
+    let [handshake_local, other_local] = LOCALS;
+    for peer in handshake_address_forms() {
+        assert_eq!(
+            switch(&pair, PathId::ZERO, link_from(other_local, peer)),
+            Err(ProbeLinkPathError::ActiveMigrationDisabled),
+            "{peer}"
+        );
+        assert_eq!(
+            switch(&pair, PathId::ZERO, link_from(handshake_local, peer)),
+            Ok(()),
+            "{peer}"
+        );
+    }
+    assert_eq!(
+        switch(&pair, PathId::ZERO, link_from(other_local, elsewhere())),
+        Ok(())
+    );
+}
+
+/// An open additional path of a client whose peer disabled migration.
+fn open_additional_path() -> (fixture::ExtConnected, PathId) {
+    let pair = prepared_pair(true);
+    let handle = ConnectionHandle::new(Rc::clone(&pair.client));
+    let additional = handle.try_open_path(other_link()).unwrap().id();
+    assert!(
+        pair.client_outer
+            .poll(&mut *pair.client_driver.borrow_mut())
+            .is_pending()
+    );
+    (pair, additional)
+}
+
+#[track_caller]
+fn assert_only_the_handshake_address_is_barred(pair: &fixture::ExtConnected, path: PathId) {
+    for local in LOCALS {
+        for peer in handshake_address_forms() {
+            assert_eq!(
+                switch(pair, path, link_from(local, peer)),
+                Err(ProbeLinkPathError::ActiveMigrationDisabled),
+                "{local} {peer}"
+            );
+        }
+        assert_eq!(
+            switch(pair, path, link_from(local, elsewhere())),
+            Ok(()),
+            "{local}"
+        );
+    }
+}
+
+#[test]
+fn the_restriction_bars_an_additional_path_from_the_handshake_address_alone() {
+    let (pair, additional) = open_additional_path();
+    assert_only_the_handshake_address_is_barred(&pair, additional);
+}
+
+#[test]
+fn the_restriction_outlives_the_initial_path() {
+    let (pair, additional) = open_additional_path();
+    ConnectionHandle::new(Rc::clone(&pair.client))
+        .abandon_path(PathId::ZERO, APPLICATION_ABANDON_PATH);
+    assert!(
+        pair.client_outer
+            .poll(&mut *pair.client_driver.borrow_mut())
+            .is_pending()
+    );
+    assert_eq!(
+        switch(&pair, PathId::ZERO, other_link()),
+        Err(ProbeLinkPathError::SendSideEnded)
+    );
+    assert_only_the_handshake_address_is_barred(&pair, additional);
+}
+
+fn probe_for_part(pair: &fixture::ExtConnected, link: TestLink) -> Result<(), ProbeLinkPathError> {
+    ConnectionHandle::new(Rc::clone(&pair.client))
+        .lend_connection::<Cap<ProbeLinkPathCap<ClientChoices, ExtParts>>, (), _>(|loan| match loan
+        {
+            ConnectionLoan::Live(guard) => guard.probe_for_part::<mock_ext::Part>(
+                mock_ext::MockAuth,
+                PathId::ZERO,
+                link,
+                CandidateLinkOptions::probe_only(),
+            ),
+            ConnectionLoan::Ended(_) => panic!("client must be live"),
+        })
+}
+
+/// The part that queues a candidate keeps to RFC 9000 §9 itself, for its
+/// probes too.
+#[test]
+fn a_parts_probe_is_not_held_to_the_peers_restriction() {
+    let pair = prepared_pair(true);
+    let link = link_from(LOCALS[1], handshake_address());
+    assert_eq!(probe_for_part(&pair, link), Ok(()));
+}
+
+#[test]
+fn a_parts_candidate_does_not_make_its_local_end_the_handshakes() {
+    let pair = prepared_pair(true);
+    let other_local = LOCALS[1];
+    assert_eq!(
+        probe_for_part(&pair, link_from(other_local, elsewhere())),
+        Ok(())
+    );
+    assert!(
+        pair.client_outer
+            .poll(&mut *pair.client_driver.borrow_mut())
+            .is_pending()
+    );
+    assert_eq!(
+        switch(
+            &pair,
+            PathId::ZERO,
+            link_from(other_local, handshake_address())
+        ),
+        Err(ProbeLinkPathError::ActiveMigrationDisabled)
+    );
 }

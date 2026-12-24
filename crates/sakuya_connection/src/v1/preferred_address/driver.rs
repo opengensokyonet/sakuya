@@ -132,9 +132,13 @@ enum Attempt<T: Choices, P: ConnectionErrorsOf> {
     Retiring(LinkIdOf<T>),
 }
 
-/// Only a live probe and change subscriptions belong to the connection.
+/// What migration keeps at the connection, beyond any logical path: the
+/// handshake's link, a live probe and change subscriptions.
 #[doc(hidden)]
 pub struct MigrationObservers<T: Choices, P: ConnectionErrorsOf> {
+    /// The link of the connection's first link path, which is the
+    /// handshake's.
+    handshake_link: Option<LinkIdOf<T>>,
     subscriptions: Subscriptions,
     attempt: Attempt<T, P>,
 }
@@ -149,6 +153,15 @@ impl<T: Choices, P: ConnectionErrorsOf> Numbered for MigrationObservers<T, P> {
 }
 
 impl<T: Choices, P: ConnectionErrorsOf> MigrationObservers<T, P> {
+    /// A link path of the connection started over `link`.
+    pub(in crate::v1) fn note_link(&mut self, link: &LinkIdOf<T>) {
+        self.handshake_link.get_or_insert_with(|| link.clone());
+    }
+
+    pub(in crate::v1) fn handshake_link(&self) -> Option<&LinkIdOf<T>> {
+        self.handshake_link.as_ref()
+    }
+
     pub(super) fn subscribe(&mut self) -> MigrationChanged {
         self.subscriptions.subscribe()
     }
@@ -291,6 +304,7 @@ where
         _: View<'_, Self::BuildNeeds, I>,
     ) -> Self {
         Self {
+            handshake_link: None,
             subscriptions: Subscriptions::default(),
             attempt: Attempt::Idle,
         }

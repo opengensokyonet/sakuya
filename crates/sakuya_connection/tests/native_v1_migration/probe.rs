@@ -235,6 +235,9 @@ pub(super) struct WaitPair {
     pub(super) server_routing: Routing,
 }
 
+/// The address the client connects to when the server offers a preferred one.
+const HANDSHAKE_ADDRESS: &str = "192.0.2.100:4433";
+
 pub(super) fn setup_wait_client_and_server(disable_active_migration_on_server: bool) -> WaitPair {
     setup_wait_pair(disable_active_migration_on_server, None)
 }
@@ -251,7 +254,7 @@ pub(super) fn setup_wait_pair(
 
     let clock = tls_clock();
     let client_link = if preferred.is_some() {
-        crate::fixtures::link_to("192.0.2.100:4433".parse().unwrap())
+        crate::fixtures::link_to(HANDSHAKE_ADDRESS.parse().unwrap())
     } else {
         link()
     };
@@ -749,19 +752,11 @@ fn probe_and_switch_reports_unconfirmed_disabled_occupied_closing_and_not_open()
         );
     assert_eq!(unconfirmed, Err(ProbeLinkPathError::HandshakeUnconfirmed));
 
-    // 2) ActiveMigrationDisabled when server sent disable_active_migration.
+    // 2) ActiveMigrationDisabled from another local end toward the handshake
+    // peer when the server sent disable_active_migration.
     let pair = setup_wait_client_and_server(true);
     pair.drive_until_confirmed_with_spares();
-    let client_handle = ConnectionHandle::new(Rc::clone(&pair.client));
-    let disabled = client_handle
-        .lend_connection::<Cap<ProbeLinkPathCap<WaitClientChoices, Parts>>, (), _>(
-            |loan| match loan {
-                ConnectionLoan::Live(guard) => {
-                    guard.probe_and_switch(SoleLogicalPath, TestLink(link()))
-                }
-                ConnectionLoan::Ended(_) => panic!("client must be live"),
-            },
-        );
+    let disabled = switch_to(&pair, &link_from(OTHER_LOCAL, common::no_address()));
     assert_eq!(disabled, Err(ProbeLinkPathError::ActiveMigrationDisabled));
 
     // 3) LinkPathOccupied on existing active link.
@@ -807,4 +802,108 @@ fn probe_and_switch_reports_unconfirmed_disabled_occupied_closing_and_not_open()
             },
         );
     assert_eq!(not_open, Err(ProbeLinkPathError::NotOpen));
+}
+
+/// A local end other than the one of the handshake's link, which is that of
+/// every link of [`link`] and [`crate::fixtures::link_to`].
+pub(super) const OTHER_LOCAL: common::TestLocal = 1;
+
+/// The preferred address the server of [`setup_disabled_pair`] offers.
+const PREFERRED_ADDRESS: &str = "192.0.2.1:4433";
+
+/// A new link between `local` and `peer`.
+pub(super) fn link_from(local: common::TestLocal, peer: common::TestPeer) -> TestLinkId {
+    TestLinkId::new::<()>(local, peer, &sakuya_link::BindingId::new())
+}
+
+fn peer_at(address: &str) -> common::TestPeer {
+    common::address(address.parse().unwrap())
+}
+
+pub(super) fn switch_to(pair: &WaitPair, link: &TestLinkId) -> Result<(), ProbeLinkPathError> {
+    ConnectionHandle::new(Rc::clone(&pair.client))
+        .lend_connection::<Cap<ProbeLinkPathCap<WaitClientChoices, Parts>>, (), _>(
+            |loan| match loan {
+                ConnectionLoan::Live(guard) => {
+                    guard.probe_and_switch(SoleLogicalPath, TestLink(link.clone()))
+                }
+                ConnectionLoan::Ended(_) => panic!("client must be live"),
+            },
+        )
+}
+
+/// The role of the link path over `link` once the client handled what was
+/// queued.
+fn queued_role(pair: &WaitPair, link: &TestLinkId) -> Option<ObservedLinkPathRole> {
+    assert!(
+        pair.client_outer
+            .poll(&mut *pair.client_driver.borrow_mut())
+            .is_pending()
+    );
+    client_link_role(&mut pair.client.borrow_mut(), link)
+}
+
+/// A confirmed connection to [`HANDSHAKE_ADDRESS`] whose server sent
+/// `disable_active_migration` and offered [`PREFERRED_ADDRESS`].
+fn setup_disabled_pair() -> WaitPair {
+    let pair = setup_wait_pair(true, Some(PREFERRED_ADDRESS.parse().unwrap()));
+    pair.drive_until_confirmed_with_spares();
+    pair
+}
+
+#[track_caller]
+fn assert_taken(local: common::TestLocal, peer: common::TestPeer) {
+    let pair = setup_disabled_pair();
+    let target = link_from(local, peer);
+    assert_eq!(switch_to(&pair, &target), Ok(()), "{peer:?}");
+    assert_eq!(
+        queued_role(&pair, &target),
+        Some(ObservedLinkPathRole::Candidate),
+        "{peer:?}"
+    );
+}
+
+#[test]
+fn a_disabled_peer_allows_new_links_from_the_handshake_local_end() {
+    let handshake_local = 0;
+    for peer in [HANDSHAKE_ADDRESS, "192.0.2.77:4433", PREFERRED_ADDRESS] {
+        assert_taken(handshake_local, peer_at(peer));
+    }
+}
+
+/// `disable_active_migration` only bars another local end from the handshake
+/// address (RFC 9000 §9).
+#[test]
+fn a_disabled_peer_allows_another_local_end_toward_another_address() {
+    for peer in [
+        "192.0.2.77:4433",
+        "192.0.2.100:8443",
+        // The client has not moved there yet.
+        PREFERRED_ADDRESS,
+    ] {
+        assert_taken(OTHER_LOCAL, peer_at(peer));
+    }
+    assert_taken(OTHER_LOCAL, common::no_address());
+}
+
+#[test]
+fn a_disabled_peer_refuses_another_local_end_toward_the_handshake_address() {
+    for peer in [HANDSHAKE_ADDRESS, "[::ffff:192.0.2.100]:4433"] {
+        let pair = setup_disabled_pair();
+        let target = link_from(OTHER_LOCAL, peer_at(peer));
+        assert_eq!(
+            switch_to(&pair, &target),
+            Err(ProbeLinkPathError::ActiveMigrationDisabled),
+            "{peer}"
+        );
+        assert_eq!(queued_role(&pair, &target), None);
+    }
+}
+
+#[test]
+fn another_local_end_reaches_the_handshake_address_when_migration_is_enabled() {
+    let pair = setup_wait_pair(false, Some(PREFERRED_ADDRESS.parse().unwrap()));
+    pair.drive_until_confirmed_with_spares();
+    let target = link_from(OTHER_LOCAL, peer_at(HANDSHAKE_ADDRESS));
+    assert_eq!(switch_to(&pair, &target), Ok(()));
 }

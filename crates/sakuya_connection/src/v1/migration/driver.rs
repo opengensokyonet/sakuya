@@ -12,11 +12,15 @@ use nitori_hetero::list::List0;
 
 use crate::{
     clock::{ConnectionChoices, InstantOf, LinkIdOf},
+    error::ConnectionErrorsOf,
     kind::{self, PathEntryKey},
     part::DriverPart,
     role::ActiveLinkPath,
     share::LogicalPathKeys,
-    v1::{Choices, DriverConnectionArgs, Part, common_choices::CommonSide},
+    v1::{
+        Choices, DriverConnectionArgs, Part, common_choices::CommonSide,
+        preferred_address::driver::MigrationObservers,
+    },
 };
 use sakuya_wire_v1::role::Role;
 
@@ -182,13 +186,14 @@ where
 }
 
 /// Record when the link path entered its initial role so migration can
-/// account for how long it has held that role, and give the logical path's
+/// account for how long it has held that role, give the logical path's
 /// migration state what the request for its first link path said of
-/// following the peer to a new address: only a client follows it so.
+/// following the peer to a new address (only a client follows it so), and
+/// note the handshake's link.
 pub struct NoteLinkPathStarted<T, P>(PhantomData<fn() -> (T, P)>);
 
 #[nitori_driver::export_needs(export)]
-impl<T: Choices<Clock: 'static>, P: LogicalPathKeys + 'static>
+impl<T: Choices<Clock: 'static>, P: ConnectionErrorsOf + LogicalPathKeys + 'static>
     Reaction<NodeStarted<kind::LinkPath<T, P>>> for NoteLinkPathStarted<T, P>
 {
     type Needs = ::nitori_driver::nitori_hetero::List![
@@ -203,16 +208,18 @@ impl<T: Choices<Clock: 'static>, P: LogicalPathKeys + 'static>
                 Ref<ActiveLinkPath<LinkIdOf<T>>>,
             ],
         >,
+        Mut<MigrationObservers<T, P>>,
     ];
 
     fn run<I: Pos>(
-        ::nitori_driver::nitori_hetero::list_pat![link, migration, clock, mut sides]: View<
+        ::nitori_driver::nitori_hetero::list_pat![link, migration, clock, mut sides, observers]: View<
             '_,
             Self::Needs,
             I,
         >,
         _: (),
     ) {
+        observers.note_link(&link);
         migration.started(clock.now());
         let follows =
             <T::Side as CommonSide>::ROLE == Role::Client && migration.peer_address_may_change();

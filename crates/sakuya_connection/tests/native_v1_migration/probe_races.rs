@@ -15,8 +15,9 @@ use sakuya_wire_v1::{frame::Frame, packet_number::PacketNumber};
 
 use super::connection::{ObservedLinkPathRole, Parts};
 use super::probe::{
-    WaitClientChoices, WaitPair, client_active_link, client_link_role, decrypt_client_1rtt_frames,
-    decrypt_server_1rtt_frames, setup_wait_client_and_server,
+    OTHER_LOCAL, WaitClientChoices, WaitPair, client_active_link, client_link_role,
+    decrypt_client_1rtt_frames, decrypt_server_1rtt_frames, link_from,
+    setup_wait_client_and_server, switch_to,
 };
 use crate::{
     common::{self, TestLink, TestLinkId, advance_to, ms},
@@ -312,6 +313,55 @@ fn preferred_address_switches_only_after_the_peer_answers_its_challenge() {
             .probe_preferred_address(TestLink(duplicate))
             .unwrap()
             .is_none()
+    );
+}
+
+#[test]
+fn a_disabled_peer_allows_another_local_end_to_the_preferred_address_after_the_move() {
+    use sakuya_connection::v1::{
+        application_handles::atomic_caps::ProbeLinkPathError, preferred_address::ClientMigration,
+    };
+
+    let address = "192.0.2.1:4433".parse().unwrap();
+    let pair = super::probe::setup_wait_pair(true, Some(address));
+    pair.drive_until_confirmed_with_spares();
+    let target = TestLinkId::new::<()>(
+        0,
+        common::address(address.into()),
+        &pair.client_link.binding,
+    );
+    let probe = ConnectionHandle::new(Rc::clone(&pair.client))
+        .probe_preferred_address(TestLink(target.clone()))
+        .unwrap()
+        .unwrap();
+    let server_link = link();
+    let mut server_largest = None;
+    let mut client_largest = None;
+    for _ in 0..100 {
+        advance_to(common::now() + ms(1));
+        drive_probe_exchange(
+            &pair,
+            &target,
+            &server_link,
+            &mut server_largest,
+            &mut client_largest,
+        );
+        if probe.outcome().is_some() {
+            break;
+        }
+    }
+    assert_eq!(
+        client_active_link(&mut pair.client.borrow_mut()),
+        Some(target.clone())
+    );
+    assert_eq!(
+        switch_to(&pair, &link_from(OTHER_LOCAL, target.peer)),
+        Ok(())
+    );
+    // The entry keeps the handshake address barred after the move too.
+    assert_eq!(
+        switch_to(&pair, &link_from(OTHER_LOCAL, pair.client_link.peer)),
+        Err(ProbeLinkPathError::ActiveMigrationDisabled)
     );
 }
 

@@ -13,7 +13,7 @@ use nitori_driver::{
     request::NodeRequest,
     structure::KeyAddress,
 };
-use sakuya_link::Link;
+use sakuya_link::{Link, PeerTransportAddress};
 use sakuya_wire::parts::Lookup;
 use sakuya_wire_v1::{
     parameters::ParametersOf,
@@ -31,15 +31,15 @@ use crate::{
     kind,
     part::BaseTransportParameterPosition,
     role::LinkPathInitialRole,
-    share::{LogicalPathKeys, PathKey},
+    share::{InitialLogicalPathKey, LogicalPathKeys, PathKey},
     start::PartStarts,
     v1::{
         Choices, ClientSide, CloseCauseOf, advancing::cancel_driver::HandshakeCancellation,
         amplification::AddressValidation, close::CloseReasonRecord,
         close_request::DatagramAcceptance, confirmation::HandshakeConfirmation,
         connection_ids::PathDestinationConnectionIdsOf, migration::rules::ConnectionMigrationOf,
-        parameters::PeerTransportParameters, send::PendingProbePings,
-        spaces::driver::PacketNumbers,
+        parameters::PeerTransportParameters, preferred_address::driver::MigrationObservers,
+        send::PendingProbePings, spaces::driver::PacketNumbers,
     },
 };
 
@@ -103,7 +103,9 @@ mod probe_error {
         /// migration before confirmation).
         #[snafu(display("the handshake is not confirmed"))]
         HandshakeUnconfirmed,
-        /// The peer sent the `disable_active_migration` transport parameter.
+        /// The peer sent the `disable_active_migration` transport parameter,
+        /// and the link would reach its handshake address: from another local
+        /// end on the initial logical path, from any on another one.
         #[snafu(display("the peer disabled active migration"))]
         ActiveMigrationDisabled,
         /// The target logical path does not exist.
@@ -132,10 +134,12 @@ pub trait ProbeLinkPathPosition<T, P>:
             Tail: Pos<
                 Tail: Pos<
                     Tail: Pos<
-                        Head: Pos<Shape = Keyed<PathKey<P>>>,
                         Tail: Pos<
                             Head: Pos<Shape = Keyed<PathKey<P>>>,
-                            Tail: Pos<Head: Pos<Shape = Keyed<List![PathKey<P>, LinkIdOf<T>]>>>,
+                            Tail: Pos<
+                                Head: Pos<Shape = Keyed<PathKey<P>>>,
+                                Tail: Pos<Head: Pos<Shape = Keyed<List![PathKey<P>, LinkIdOf<T>]>>>,
+                            >,
                         >,
                     >,
                 >,
@@ -159,10 +163,14 @@ where
                 Tail: Pos<
                     Tail: Pos<
                         Tail: Pos<
-                            Head: Pos<Shape = Keyed<PathKey<P>>>,
                             Tail: Pos<
                                 Head: Pos<Shape = Keyed<PathKey<P>>>,
-                                Tail: Pos<Head: Pos<Shape = Keyed<List![PathKey<P>, LinkIdOf<T>]>>>,
+                                Tail: Pos<
+                                    Head: Pos<Shape = Keyed<PathKey<P>>>,
+                                    Tail: Pos<
+                                        Head: Pos<Shape = Keyed<List![PathKey<P>, LinkIdOf<T>]>>,
+                                    >,
+                                >,
                             >,
                         >,
                     >,
@@ -181,6 +189,7 @@ pub type ProbeLinkPathCapNeeds<T, P> = SequentialNeeds<
         Ref<CloseReasonRecord<CloseCauseOf<T, P>>>,
         Cap<HandshakeConfirmation>,
         Under<DatagramAcceptance, Ref<PeerTransportParameters<TransportParameterSlots<P>>>>,
+        Ref<MigrationObservers<T, P>>,
         Under<DatagramAcceptance, Ref<PacketNumbers>>,
         Under<
             DatagramAcceptance,
@@ -212,8 +221,8 @@ pub struct ProbeLinkPath<
     steps: View<'a, ProbeLinkPathCapNeeds<T, P>, I>,
 }
 
-type AfterPeerParams<I> =
-    <<<<<I as Pos>::Inner as Pos>::Tail as Pos>::Tail as Pos>::Tail as Pos>::Tail;
+type AfterMigrationState<I> =
+    <<<<<<I as Pos>::Inner as Pos>::Tail as Pos>::Tail as Pos>::Tail as Pos>::Tail as Pos>::Tail;
 
 impl<T, P, I> ProbeLinkPath<'_, T, P, I>
 where
@@ -236,6 +245,18 @@ where
     /// same connection ID, so an observer can link the packets of the old
     /// path and the new one. The caller weighs that against losing the
     /// connection with its network.
+    ///
+    /// A peer that sent `disable_active_migration` forbids sending from
+    /// another local address to the address it used during the handshake,
+    /// unless this endpoint has acted on its preferred address (RFC 9000 §9).
+    /// On the initial logical path this entry therefore refuses a link to
+    /// that address whose local end differs from that of the handshake's
+    /// link. It does so also after a move to the preferred address, where
+    /// the RFC no longer requires it. Local ends are compared as a whole: a
+    /// UDP socket bound to another port is another one. On any other logical
+    /// path a link to the handshake address is refused from every local end
+    /// (RFC 10069 §2.2). Links to other addresses are taken. Addresses are
+    /// compared as [`PeerTransportAddress`] does.
     ///
     /// Server endpoints cannot call `probe_and_switch`:
     ///
@@ -267,13 +288,14 @@ where
     /// # Errors
     ///
     /// Returns [`ProbeLinkPathError`] if `Open` has ended, the connection is
-    /// closing, the handshake is unconfirmed, the peer sent
-    /// `disable_active_migration`, `path` is missing, its send side has ended
-    /// or been abandoned, the logical path has not opened an active link path
-    /// yet, or `(path, link.id())` already has a link path.
+    /// closing, the handshake is unconfirmed, `path` is missing, its send side
+    /// has ended or been abandoned, the logical path has not opened an active
+    /// link path yet, the peer's `disable_active_migration` forbids the link,
+    /// or `(path, link.id())` already has a link path.
     pub fn probe_and_switch(self, path: PathKey<P>, link: T::Link) -> Result<(), ProbeLinkPathError>
     where
         T::Side: ClientSide,
+        <T::Link as Link>::Peer: PeerTransportAddress,
         P: BaseTransportParameterPosition<DisableActiveMigration>,
         TransportParameterSlots<P>: Lookup<
                 Option<DisableActiveMigration>,
@@ -304,9 +326,14 @@ where
                 })
             })
         });
-        if disabled {
-            return Err(ProbeLinkPathError::ActiveMigrationDisabled);
-        }
+        let (forbidden, steps) = steps.next(|observers| {
+            disabled
+                && observers.handshake_link().is_none_or(|handshake| {
+                    let link = link.id();
+                    link.peer.transport_address() == handshake.peer.transport_address()
+                        && (path != P::initial_key() || link.local != handshake.local)
+                })
+        });
         queue_candidate::<T, P, I, _>(
             steps,
             path,
@@ -320,6 +347,7 @@ where
                 peer_address_may_change: false,
             },
             true,
+            forbidden,
         )
     }
 
@@ -329,6 +357,13 @@ where
     /// Unlike [`probe_and_switch`](Self::probe_and_switch), this is available
     /// on both client and server roles and lets trusted protocol extensions
     /// control validation, prepayment, and activation rules.
+    ///
+    /// It does not apply the peer's `disable_active_migration`, so the calling
+    /// part has to. Unless this endpoint has acted on the peer's preferred
+    /// address, the peer's handshake address MUST NOT be sent anything from
+    /// another local address, probing packets included (RFC 9000 §9), so not
+    /// even a candidate that only probes may lead there from one. Nor may an
+    /// additional logical path lead there (RFC 10069 §2.2).
     ///
     /// Parts absent from `P` cannot be forged to queue a candidate, even when
     /// colliding on `Numbered::Number` and `PartKeeps::Remains`:
@@ -400,8 +435,8 @@ where
         if closing {
             return Err(ProbeLinkPathError::Closing);
         }
-        let steps = steps.skip().skip();
-        queue_candidate::<T, P, I, _>(steps, path, link, options, false)
+        let steps = steps.skip().skip().skip();
+        queue_candidate::<T, P, I, _>(steps, path, link, options, false, false)
     }
 }
 
@@ -419,11 +454,12 @@ type CandidateQueueNeeds<T, P> = List![
 ];
 
 fn queue_candidate<T, P, I, S>(
-    steps: Sequential<'_, CandidateQueueNeeds<T, P>, AfterPeerParams<I>, S>,
+    steps: Sequential<'_, CandidateQueueNeeds<T, P>, AfterMigrationState<I>, S>,
     path: PathKey<P>,
     link: T::Link,
     options: CandidateLinkOptions,
     require_opened: bool,
+    forbidden: bool,
 ) -> Result<(), ProbeLinkPathError>
 where
     T: Choices,
@@ -447,6 +483,8 @@ where
                 Err(ProbeLinkPathError::SendSideEnded)
             } else if require_opened && migration.is_opening() {
                 Err(ProbeLinkPathError::PathNotOpened)
+            } else if forbidden {
+                Err(ProbeLinkPathError::ActiveMigrationDisabled)
             } else {
                 Ok(())
             }
@@ -507,6 +545,6 @@ where
         + 'static,
 {
     fn proof() -> <Self::Needs as AuthorizedNeed>::Proof {
-        list![(), (), (), (), (), list![(), ()], (), SAKUYA_AUTH]
+        list![(), (), (), (), (), (), list![(), ()], (), SAKUYA_AUTH]
     }
 }
