@@ -448,7 +448,7 @@ crate::v1::input::driver::__v1_branch_tree! {
             ],
             // The v1 loan already holds the publisher shared by both writers.
             Extra,
-            Ref<PacketNumbers>,
+            Mut<PacketNumbers>,
             Ref<InitialKeySlot<InitialKeysOf<<T as StateMakerChoices>::Crypto, P>>>,
             Ref<HandshakeKeys<<T as StateMakerChoices>::Crypto, VersionOf<P>>>,
             Ref<Early>,
@@ -532,7 +532,7 @@ crate::v1::input::driver::__v1_branch_tree! {
                 Ref<RecoveryCongestion<CongestionPartOf<T, P>>>,
                 Mut<RecoveryLossDetection<T, P>>, Mut<LinkPathEcnState<InstantOf<T>>>,
             ]>,
-            Mut<DatagramAcceptance>, Mut<PacketNumbers>,
+            Mut<DatagramAcceptance>, Ref<PacketNumbers>,
             Under<DatagramAcceptance, Mut<IdleTimeout<InstantOf<T>>>>,
             Mut<ConnectionEventSink<EventsOf<T, P>>>,
             OwnKey<LinkIdOf<T>>,

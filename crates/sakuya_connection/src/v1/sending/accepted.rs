@@ -25,17 +25,6 @@ pub(super) struct Accepted<S> {
     /// The packets sealed under a recovery layer that is gone: no loss
     /// detection has them.
     pub(super) unwatched: Vec<(PacketNumberSpaceKind, PacketNumber)>,
-    marked: Vec<(PacketNumberSpaceKind, EcnMarking)>,
-}
-
-impl<S> Accepted<S> {
-    pub(super) fn mark_numbers(&self, numbers: &mut PacketNumberSpaces<PacketNumberSpaceState>) {
-        for &(space, marking) in &self.marked {
-            if let Some(numbers) = numbers.get_mut(space) {
-                numbers.marked_sent(marking);
-            }
-        }
-    }
 }
 
 /// The application data packets a link path sent under no recovery layer, as a
@@ -103,11 +92,18 @@ where
     packet.in_flight
 }
 
+/// What the recovery layer that datagrams were sealed under keeps of their
+/// packets: loss detection for each packet number space, and ECN.
+type LayerRecords<'a, I, S, Ls> = (
+    &'a mut PacketNumberSpaces<LossDetectionState<I, S, Ls>>,
+    &'a mut LinkPathEcnState<I>,
+);
+
 pub(super) fn accept_records<I, J, Summary, Link, S, Ls>(
     journals: &mut PacketNumberSpaces<J>,
-    mut detections: Option<&mut PacketNumberSpaces<LossDetectionState<I, S, Ls>>>,
-    mut ecn: Option<&mut LinkPathEcnState<I>>,
+    layer: Option<LayerRecords<'_, I, S, Ls>>,
     untracked: &mut UntrackedPackets,
+    numbers: &PacketNumberSpaces<PacketNumberSpaceState>,
     datagrams: impl IntoIterator<Item = Flight<J::SealedPacket, S>>,
     at: I,
     zero_rtt_rejected: bool,
@@ -116,12 +112,12 @@ where
     I: Ord + Copy + Add<Duration, Output = I>,
     J: SendJournals<Summary, I, Link>,
 {
+    let (mut detections, mut ecn) = layer.unzip();
     let mut accepted = Accepted {
         sent: false,
         ack_eliciting: false,
         retired: Vec::new(),
         unwatched: Vec::new(),
-        marked: Vec::new(),
     };
     for datagram in datagrams {
         accepted.sent = true;
@@ -137,9 +133,6 @@ where
             };
             let record = journal.sent(packet.sealed, at);
             accepted.ack_eliciting |= record.ack_eliciting;
-            if record.ecn != EcnMarking::NotEct {
-                accepted.marked.push((space, record.ecn));
-            }
             let number = record.number;
             if let Some(detection) = detections.as_mut().and_then(|spaces| spaces.get_mut(space)) {
                 detection.accept(
@@ -151,6 +144,12 @@ where
                 );
                 if let Some(ecn) = ecn.as_mut() {
                     ecn.on_accepted(space, record.ecn);
+                    let largest_acked = numbers
+                        .get(space)
+                        .and_then(PacketNumberSpaceState::largest_acked);
+                    if largest_acked.is_some_and(|largest| number <= largest) {
+                        ecn.on_accepted_after_ack(space, number);
+                    }
                 }
                 let forgotten =
                     forget_excess_non_ack_eliciting(journal, detection, ecn.as_deref_mut(), space);
@@ -223,9 +222,13 @@ mod tests {
             accepted += 10;
             let settled = accept_records(
                 &mut journals,
-                Some(&mut detections),
-                Some(&mut ecn),
+                Some((&mut detections, &mut ecn)),
                 &mut UntrackedPackets::default(),
+                &PacketNumberSpaces {
+                    initial: None,
+                    handshake: None,
+                    application_data: PacketNumberSpaceState::new(),
+                },
                 datagrams,
                 Duration::ZERO,
                 false,

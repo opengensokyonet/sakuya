@@ -134,7 +134,7 @@ where
     pub(super) path: LinkPathIdentifierOf<T, P>,
     pub(super) scid: ConnectionId,
     pub(super) initial_token: Bytes,
-    pub(super) numbers: &'a PacketNumberSpaces<PacketNumberSpaceState>,
+    pub(super) numbers: &'a mut PacketNumberSpaces<PacketNumberSpaceState>,
     pub(super) initial: &'a InitialKeySlot<InitialKeysOf<T::Crypto, P>>,
     pub(super) handshake: &'a HandshakeKeys<T::Crypto, VersionOf<P>>,
     pub(super) early: &'a OwnZeroRttKeysOf<T, P>,
@@ -147,7 +147,7 @@ where
 pub type PacketStateNeeds<T, P> = ::nitori_driver::nitori_hetero::List![
     nitori_driver::need::At<PathEntryKey<P>, OwnKey<PathKey<P>>>,
     OwnKey<LinkIdOf<T>>,
-    Ref<PacketNumbers>,
+    Mut<PacketNumbers>,
     Ref<InitialKeySlot<InitialKeysOf<<T as StateMakerChoices>::Crypto, P>>>,
     Ref<HandshakeKeys<<T as StateMakerChoices>::Crypto, VersionOf<P>>>,
     Ref<OwnZeroRttKeysOf<T, P>>,
@@ -176,7 +176,7 @@ where
         path: identifier,
         scid,
         initial_token,
-        numbers: &numbers.0,
+        numbers: &mut numbers.0,
         initial,
         handshake,
         early,
@@ -484,6 +484,15 @@ where
         }
         if !more {
             break;
+        }
+    }
+    // An acknowledgment can arrive before the link reports that it took the
+    // datagram, so its packets count as sent from here on.
+    for space in PacketNumberSpaceKind::ALL {
+        if datagram.carries(space)
+            && let Some(numbers) = state.numbers.get_mut(space)
+        {
+            numbers.marked_sent(datagram.marking());
         }
     }
     result

@@ -24,6 +24,10 @@
 //!   sending Not-ECT and starting no test, while another link path of its
 //!   logical path has marked packets outstanding, and stops holding once
 //!   they are all acknowledged or declared lost.
+//! - Sent. A marked packet counts as sent in its space once it is sealed,
+//!   and stays counted when the link does not take it or its send result is
+//!   unknown: a link can send a datagram before it reports that, and the
+//!   peer's count must not exceed the packets sent for it.
 //! - Outstanding marked packets. A marked packet the link accepted is
 //!   outstanding in its space until it is newly acknowledged, declared
 //!   lost, or its space is retired, or until the link path that sent it
@@ -45,7 +49,11 @@
 //!   (§13.4.2.1), or the CE count exceeds the packets it sent marked, as a
 //!   CE mark falls only on a packet sent marked; and, while unvalidated,
 //!   when every newly acknowledged marked packet was reported CE
-//!   (Appendix A.4). Otherwise a frame that newly acknowledges a marked
+//!   (Appendix A.4). A packet the link accepted only after an ACK frame
+//!   for it, or for a later one, was processed is not among the newly
+//!   acknowledged ones here: the counts of that frame can have it already,
+//!   and those of the frame that acknowledges it again do not increase for
+//!   it. Otherwise a frame that newly acknowledges a marked
 //!   packet makes an unvalidated link path capable. A failed validation
 //!   stops the marking at once (§13.4.2.2, MUST).
 //! - Losses. While unvalidated, the validation fails once every marked
@@ -91,6 +99,7 @@ pub struct LinkPathEcnState<I> {
     hold: bool,
     test: EcnTest<I>,
     outstanding: MarkedOutstanding,
+    accepted_after_ack: AcceptedAfterAck,
 }
 
 /// The test of the current validation.
@@ -143,6 +152,33 @@ impl MarkedOutstanding {
     }
 }
 
+/// The largest packet number of each packet number space that the link
+/// accepted after an ACK frame for it, or for a later one, was processed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+struct AcceptedAfterAck {
+    initial: Option<PacketNumber>,
+    handshake: Option<PacketNumber>,
+    application_data: Option<PacketNumber>,
+}
+
+impl AcceptedAfterAck {
+    fn of(&mut self, space: PacketNumberSpaceKind) -> &mut Option<PacketNumber> {
+        match space {
+            PacketNumberSpaceKind::Initial => &mut self.initial,
+            PacketNumberSpaceKind::Handshake => &mut self.handshake,
+            PacketNumberSpaceKind::ApplicationData => &mut self.application_data,
+        }
+    }
+
+    fn get(&self, space: PacketNumberSpaceKind) -> Option<PacketNumber> {
+        match space {
+            PacketNumberSpaceKind::Initial => self.initial,
+            PacketNumberSpaceKind::Handshake => self.handshake,
+            PacketNumberSpaceKind::ApplicationData => self.application_data,
+        }
+    }
+}
+
 impl<I> Default for LinkPathEcnState<I> {
     fn default() -> Self {
         Self {
@@ -150,6 +186,7 @@ impl<I> Default for LinkPathEcnState<I> {
             hold: false,
             test: EcnTest::NotStarted,
             outstanding: MarkedOutstanding::default(),
+            accepted_after_ack: AcceptedAfterAck::default(),
         }
     }
 }
@@ -212,10 +249,10 @@ pub(crate) struct EcnAck {
     /// What its counts come to in the space.
     pub(crate) counts: EcnAckCounts,
     /// The packets of the link path the frame newly acknowledges that were
-    /// sent with ECT(0).
+    /// sent with ECT(0), without those up to
+    /// [`accepted_after_ack`](LinkPathEcnState::accepted_after_ack).
     pub(crate) newly_ect0: u64,
-    /// The packets of the link path the frame newly acknowledges that were
-    /// sent with ECT(1).
+    /// Those that were sent with ECT(1), counted the same way.
     pub(crate) newly_ect1: u64,
 }
 
@@ -326,6 +363,25 @@ impl<I: Copy> LinkPathEcnState<I> {
             let outstanding = self.outstanding.of(space);
             *outstanding = outstanding.saturating_add(1);
         }
+    }
+
+    /// The link accepted the packet `number` of `space` after an ACK frame
+    /// for it, or for a later one, was processed.
+    pub(crate) fn on_accepted_after_ack(
+        &mut self,
+        space: PacketNumberSpaceKind,
+        number: PacketNumber,
+    ) {
+        let largest = self.accepted_after_ack.of(space);
+        *largest = (*largest).max(Some(number));
+    }
+
+    /// The largest packet number of `space` that the link accepted after an
+    /// ACK frame for it, or for a later one, was processed. The validation
+    /// expects no increase of the counts for a packet up to it. Older ones
+    /// that this passes over with it only make the validation more lenient.
+    pub(crate) fn accepted_after_ack(&self, space: PacketNumberSpaceKind) -> Option<PacketNumber> {
+        self.accepted_after_ack.get(space)
     }
 
     /// Validate `ack`, an ACK frame of a space this link path marks for, as

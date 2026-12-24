@@ -26,11 +26,12 @@ use crate::v1::{
 
 use super::{acked_in_flight, in_flight_packet};
 
-pub(super) struct RecoveryAck<I, S, Ls> {
+pub(super) struct RecoveryAck<'a, I, S, Ls> {
     acked: Vec<Outstanding<I, S>>,
     spurious: Vec<(Ls, Vec<SpuriouslyLostPacket<I>>)>,
-    newly_ect0: u64,
-    newly_ect1: u64,
+    /// The marking of each packet the ACK takes out of the send journals
+    /// that was sent marked, in the order of the packet numbers.
+    marked: &'a [(PacketNumber, EcnMarking)],
 }
 
 /// Conditions shared by the recoveries of the acknowledging logical path.
@@ -50,7 +51,7 @@ pub(super) struct RecoveryAckState<'a, I, S, Ls, M> {
     pub(super) ecn: &'a mut LinkPathEcnState<I>,
 }
 
-impl<I, S, Ls> RecoveryAck<I, S, Ls>
+impl<'a, I, S, Ls> RecoveryAck<'a, I, S, Ls>
 where
     I: Ord + Copy + Add<Duration, Output = I> + Sub<Output = Duration>,
     Ls: Clone,
@@ -59,31 +60,41 @@ where
         detection: &mut LossDetectionState<I, S, Ls>,
         at: I,
         ranges: &[RangeInclusive<PacketNumber>],
-        marked: &[(PacketNumber, EcnMarking)],
+        marked: &'a [(PacketNumber, EcnMarking)],
     ) -> Self {
         detection.discard_expired(at);
         let mut acked = Vec::new();
         for range in ranges {
             acked.extend(detection.take_acknowledged(range));
         }
-        let (mut newly_ect0, mut newly_ect1) = (0, 0);
-        for packet in &acked {
-            let Ok(index) = marked.binary_search_by_key(&packet.number, |(number, _)| *number)
-            else {
-                continue;
-            };
-            match marked[index].1 {
-                EcnMarking::Ect0 => newly_ect0 += 1,
-                EcnMarking::Ect1 => newly_ect1 += 1,
-                EcnMarking::NotEct => {}
-            }
-        }
         Self {
             acked,
             spurious: detection.take_spuriously_lost_batches(ranges),
-            newly_ect0,
-            newly_ect1,
+            marked,
         }
+    }
+
+    /// How many of the packets newly acknowledged at this recovery were sent
+    /// with ECT(0) and with ECT(1), of those after `after` if it is given.
+    fn newly_ect(&self, after: Option<PacketNumber>) -> (u64, u64) {
+        let (mut ect0, mut ect1) = (0, 0);
+        for packet in &self.acked {
+            if after.is_some_and(|after| packet.number <= after) {
+                continue;
+            }
+            let Ok(index) = self
+                .marked
+                .binary_search_by_key(&packet.number, |(number, _)| *number)
+            else {
+                continue;
+            };
+            match self.marked[index].1 {
+                EcnMarking::Ect0 => ect0 += 1,
+                EcnMarking::Ect1 => ect1 += 1,
+                EcnMarking::NotEct => {}
+            }
+        }
+        (ect0, ect1)
     }
 
     /// The packets that were outstanding at this recovery until the ACK.
@@ -96,7 +107,8 @@ where
     }
 
     pub(super) fn newly_marked(&self) -> u64 {
-        self.newly_ect0 + self.newly_ect1
+        let (ect0, ect1) = self.newly_ect(None);
+        ect0 + ect1
     }
 
     pub(super) fn settle<L: Link<Instant = I>>(
@@ -123,6 +135,7 @@ where
             rtt_sampled: facts.rtt_sampled,
             max_datagram_size,
         };
+        let newly_ect = self.newly_ect(ecn.accepted_after_ack(ack.space));
         if !self.spurious.is_empty() {
             let context = context(state.bytes_in_flight());
             for (loss, packets) in self.spurious {
@@ -131,10 +144,11 @@ where
         }
         // Apply the ECN counts before detecting losses (Appendix A.7).
         if let Some(counts) = ecn_counts {
+            let (newly_ect0, newly_ect1) = newly_ect;
             let ecn_ack = EcnAck {
                 counts,
-                newly_ect0: self.newly_ect0,
-                newly_ect1: self.newly_ect1,
+                newly_ect0,
+                newly_ect1,
             };
             let context = context(state.bytes_in_flight());
             ecn.on_ack(&ecn_ack, access, ack.largest_sent_at, &context);

@@ -1381,7 +1381,7 @@ batch_impl! {
                                     state: list![
                                         path.clone(),
                                         over.clone(),
-                                        &*numbers,
+                                        &mut *numbers,
                                         &*initial,
                                         &*handshake,
                                         &*zero_rtt,

@@ -45,7 +45,7 @@ where
     /// sealed under none or it is gone.
     pub recovery: Option<AcceptedRecovery<'a, T, P>>,
     pub first: &'a mut DatagramAcceptance,
-    pub numbers: &'a mut PacketNumbers,
+    pub numbers: &'a PacketNumbers,
     /// Present while the connection is open. A receipt can outlive the idle timer.
     pub idle: Option<&'a mut IdleTimeout<InstantOf<T>>>,
     pub events: &'a mut ConnectionEventSink<EventsOf<T, P>>,
@@ -85,25 +85,21 @@ where
             LossState = Ls,
         >,
 {
-    let (detections, ecn) = fields
-        .recovery
-        .map(|(loss, ecn)| (&mut loss.0, ecn))
-        .unzip();
+    let layer = fields.recovery.map(|(loss, ecn)| (&mut loss.0, ecn));
     let mut untracked = core::mem::take(batch.untracked_mut());
     let (accepted_datagrams, sent_packets) =
         batch.take_accepted_with_events(acceptance.count.get());
     let accepted = accept_records(
         &mut fields.journals.spaces,
-        detections,
-        ecn,
+        layer,
         &mut untracked,
+        &fields.numbers.0,
         accepted_datagrams,
         acceptance.at,
         fields.rejection.is_rejected(),
     );
     *batch.untracked_mut() = untracked;
     *fields.first = DatagramAcceptance::Accepted;
-    accepted.mark_numbers(&mut fields.numbers.0);
     let idle_rearm = accepted.ack_eliciting
         && fields
             .idle

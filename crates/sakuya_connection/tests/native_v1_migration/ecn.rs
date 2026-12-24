@@ -1,4 +1,4 @@
-use std::time::Duration;
+use std::{ops::RangeInclusive, time::Duration};
 
 use nitori_driver::{driver::ViewField, request::NodeRequest};
 use sakuya_connection::{
@@ -23,7 +23,7 @@ use super::{
     connection::{ObservedLinkPathRole, Peer, ServerPath, recovery_at},
 };
 use crate::{
-    common::{self, TestLinkId, advance_to, ms},
+    common::{self, SendOutcome, TestLinkId, advance_to, ms},
     fixtures::link,
 };
 
@@ -100,8 +100,18 @@ pub(super) fn acknowledge(
     ect0: u8,
     ce: u8,
 ) {
+    acknowledge_range(peer, link, number..=number, ect0, ce);
+}
+
+fn acknowledge_range(
+    peer: &mut Peer,
+    link: &TestLinkId,
+    range: RangeInclusive<PacketNumber>,
+    ect0: u8,
+    ce: u8,
+) {
     let ack = AckFrame::from_packet_ranges(
-        [number..=number],
+        [range],
         VarIntField::shortest(VarInt::ZERO),
         Some(EcnCounts {
             ect0: VarIntField::shortest(VarInt::from(ect0)),
@@ -113,6 +123,100 @@ pub(super) fn acknowledge(
     let mut payload = Vec::new();
     write_ack_frame(&mut payload, ack);
     peer.receive(link, &payload);
+}
+
+/// What the server sent over the link it is connected by: the largest packet
+/// number, and how many packets were marked.
+fn sent_marked(peer: &mut Peer) -> (PacketNumber, u8) {
+    let sent = peer.sent();
+    let largest = sent.iter().map(|packet| packet.number).max();
+    let marked = sent
+        .iter()
+        .filter(|packet| packet.marking == EcnMarking::Ect0);
+    (
+        largest.expect("the server sent something"),
+        u8::try_from(marked.count()).unwrap(),
+    )
+}
+
+// The link sends a datagram and reports that only later: the peer's ACK
+// frame arrives first, and the next one repeats the packet with counts that
+// have it already.
+#[test]
+fn an_ack_frame_before_the_link_reports_the_send_does_not_fail_the_validation() {
+    for earlier in [true, false] {
+        let mut peer = Peer::connected();
+        let original = peer.original.clone();
+        let first = send_marked_response(&mut peer, &original);
+        if !earlier {
+            // nothing marked is outstanding when the next one is sent
+            acknowledge(&mut peer, &original, first, 1, 0);
+            peer.sent();
+        }
+        advance_to(common::now() + ms(2));
+        common::plan_sends([SendOutcome::Hold(usize::MAX)]);
+        peer.receive(&original, &path_challenge());
+        assert!(peer.sent().is_empty(), "the link reported nothing yet");
+        let held = first.checked_add(1).unwrap();
+        acknowledge_range(&mut peer, &original, first..=held, 2, 0);
+        assert_eq!(
+            state(&mut peer, &original),
+            (EcnValidationOutcome::Capable, 0),
+            "{earlier}"
+        );
+
+        common::release_held_send();
+        peer.pending();
+        peer.receive(&original, &path_challenge());
+        let (largest, marked) = sent_marked(&mut peer);
+        assert!(largest > held);
+        assert_eq!(
+            state(&mut peer, &original),
+            (EcnValidationOutcome::Capable, u64::from(marked)),
+            "{earlier}"
+        );
+        advance_to(common::now() + ms(2));
+        acknowledge_range(&mut peer, &original, first..=largest, 1 + marked, 0);
+        assert_eq!(
+            state(&mut peer, &original),
+            (EcnValidationOutcome::Capable, 0),
+            "{earlier}"
+        );
+        // a later packet the counts leave out still fails it
+        assert_eq!(response_marking(&mut peer, &original), EcnMarking::Ect0);
+        let next = largest.checked_add(1).unwrap();
+        advance_to(common::now() + ms(2));
+        acknowledge_range(&mut peer, &original, first..=next, 1 + marked, 0);
+        assert_eq!(
+            state(&mut peer, &original).0,
+            EcnValidationOutcome::Failed,
+            "{earlier}"
+        );
+    }
+}
+
+// The link gave the datagram up, but it had gone out.
+#[test]
+fn a_packet_whose_send_result_is_unknown_counts_as_sent() {
+    let mut peer = Peer::connected();
+    let original = peer.original.clone();
+    let first = send_marked_response(&mut peer, &original);
+    advance_to(common::now() + ms(2));
+    common::plan_sends([SendOutcome::GiveUp]);
+    peer.receive(&original, &path_challenge());
+    assert!(peer.sent().is_empty());
+    // it sends nothing for a while after a refusal
+    advance_to(common::now() + ms(30));
+    peer.receive(&original, &path_challenge());
+    let (largest, marked) = sent_marked(&mut peer);
+    assert!(largest > first.checked_add(1).unwrap());
+    assert_eq!(state(&mut peer, &original).1, 1 + u64::from(marked));
+    advance_to(common::now() + ms(2));
+    acknowledge_range(&mut peer, &original, first..=largest, 2 + marked, 0);
+    assert_eq!(
+        state(&mut peer, &original),
+        (EcnValidationOutcome::Capable, 0)
+    );
 }
 
 fn switch_while_marked(peer: &mut Peer, original: &TestLinkId, new: &TestLinkId) -> PacketNumber {

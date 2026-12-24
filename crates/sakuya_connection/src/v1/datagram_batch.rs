@@ -913,6 +913,11 @@ where
         }
     }
 
+    /// The ECN marking of the datagram.
+    pub(crate) fn marking(&self) -> EcnMarking {
+        self.state.ecn
+    }
+
     /// Whether an ack-eliciting packet of `space` is sealed in the
     /// datagram.
     pub(crate) fn carries_ack_eliciting(&self, space: PacketNumberSpaceKind) -> bool {
