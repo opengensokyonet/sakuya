@@ -31,8 +31,12 @@ use sakuya_stream_v1::{
 };
 use snafu::Snafu;
 
-/// What a datagram may hold (`DatagramFrameLimits`), in bytes of payload:
-/// two values that stay as they are while the layer lives.
+/// What a datagram may hold (`DatagramFrameLimits`), in bytes of payload.
+///
+/// Both can change once while the layer lives: on a client that sends 0-RTT
+/// they follow the `max_datagram_frame_size` it remembers, until the peer's
+/// transport parameters of this handshake arrive. A server that accepts 0-RTT
+/// does not lower it (RFC 9221 §3).
 ///
 /// A link path's size is no limit of a datagram: the link paths, their
 /// sizes and which of them a datagram goes to change while it waits. A
