@@ -1,13 +1,17 @@
 use std::{num::NonZeroU64, time::Duration};
 
+use bytes::Bytes;
+use kasen_handshake::crypto_stream::CryptoLevel;
 use nitori_crypto_aws_lc::AwsLcBackend;
 use nitori_driver::{driver::ViewField, structure::KeyAddress};
 use sakuya_connection::{
     feedback::InjectSummary,
     v1::{
+        self,
         ack::AckError,
         aead_usage::{AeadLimitReachedError, AeadUsage, KeyUpdateThreshold},
         close::LocalCloseCause,
+        crypto::send::CryptoSender,
         driver_declarations::PathSendJournalsOf,
         error::ConnectionError,
         events::EventInitiator,
@@ -27,6 +31,7 @@ use sakuya_test_support::connection_driver::ServerChoices;
 use sakuya_var_int::{VarInt, VarIntField};
 use sakuya_wire::parts::{In, get};
 use sakuya_wire_v1::{
+    encryption_level::EncryptionLevel,
     frame::{
         Frame,
         ack::{AckFrame, EcnCounts, codec::write_ack_frame},
@@ -412,4 +417,153 @@ fn the_sending_call_closes_before_initial_or_handshake_keys_reach_their_limit() 
         common::take_sent();
         common::take_sent_markings();
     }
+}
+
+/// The keys are checked before each packet, not once for a batch: a batch may
+/// hold more packets than are kept for closing.
+#[test]
+fn a_batch_ends_before_the_packets_kept_for_closing() {
+    let kept_from = (1 << 23) - (1 << 10);
+    for (space, crypto, level) in [
+        (
+            PacketNumberSpaceKind::Initial,
+            CryptoLevel::Initial,
+            EncryptionLevel::Initial,
+        ),
+        (
+            PacketNumberSpaceKind::Handshake,
+            CryptoLevel::Handshake,
+            EncryptionLevel::Handshake,
+        ),
+    ] {
+        let mut server = peer::server();
+        peer::install_handshake(&server);
+        peer::offer_level(&server, level);
+        use_packet_numbers(&server, space, kept_from - 2);
+        server
+            .connection
+            .borrow_mut()
+            .operate(
+                &sakuya_connection::kind::Open::<ServerChoices, Parts>::at(),
+                |view| {
+                    let sender = ViewField::<
+                        CryptoSender<v1::CryptoSendBufferOf<ServerChoices>>,
+                    >::into_field(view);
+                    sender.move_output_to(crypto);
+                    let _ = sender
+                        .write(Bytes::from(vec![0; 5 * MIN_DATAGRAM_SIZE]))
+                        .unwrap();
+                },
+            )
+            .unwrap()
+            .unwrap();
+        advance_to(ms(10));
+        server
+            .routing
+            .deliver(peer::client_initial(1, PING), &server.link);
+        assert!(server.poll().is_pending());
+        check_error(&server, |error| {
+            matches!(
+                error,
+                ConnectionError::AeadLimitReached {
+                    source: AeadLimitReachedError::ConfidentialityLimitReached
+                }
+            )
+        });
+        let sent: Vec<u64> = peer::events()
+            .into_iter()
+            .filter_map(|event| match event {
+                common::events::Recorded::Sent {
+                    level: sent,
+                    number,
+                    ..
+                } if sent == level && number >= kept_from - 2 => Some(number),
+                _ => None,
+            })
+            .collect();
+        // the last one closes the connection
+        assert_eq!(sent, [kept_from - 2, kept_from - 1, kept_from], "{level:?}");
+        common::take_sent();
+        common::take_sent_markings();
+    }
+}
+
+/// A packet that the limit keeps out follows no other: the Initial packet
+/// before it is the last of its datagram, and pads it (RFC 9000 §14.1).
+#[test]
+fn an_initial_packet_pads_its_datagram_when_the_handshake_keys_are_at_their_limit() {
+    let kept_from = (1 << 23) - (1 << 10);
+    let mut server = peer::server();
+    peer::install_handshake(&server);
+    peer::offer_level(&server, EncryptionLevel::Handshake);
+    // one number for the first flight, and one for the first of two probes
+    use_packet_numbers(&server, PacketNumberSpaceKind::Handshake, kept_from - 2);
+    server
+        .connection
+        .borrow_mut()
+        .operate(
+            &sakuya_connection::kind::Open::<ServerChoices, Parts>::at(),
+            |view| {
+                let sender =
+                    ViewField::<CryptoSender<v1::CryptoSendBufferOf<ServerChoices>>>::into_field(
+                        view,
+                    );
+                for level in [CryptoLevel::Initial, CryptoLevel::Handshake] {
+                    sender.move_output_to(level);
+                    let _ = sender.write(Bytes::from_static(&[0; 100])).unwrap();
+                }
+            },
+        )
+        .unwrap()
+        .unwrap();
+    advance_to(ms(10));
+    server
+        .routing
+        .deliver(peer::client_initial(1, PING), &server.link);
+    assert!(server.poll().is_pending());
+    assert_eq!(common::take_sent().len(), 1, "both levels in one datagram");
+    assert!(peer::live(&server));
+
+    let mut sent = Vec::new();
+    for at in (20..2000).step_by(10) {
+        advance_to(ms(at));
+        assert!(server.poll().is_pending());
+        sent = common::take_sent();
+        if !sent.is_empty() {
+            break;
+        }
+    }
+    check_error(&server, |error| {
+        matches!(
+            error,
+            ConnectionError::AeadLimitReached {
+                source: AeadLimitReachedError::ConfidentialityLimitReached
+            }
+        )
+    });
+    let sizes: Vec<usize> = sent.iter().map(|(_, datagram)| datagram.len()).collect();
+    let [first, second, _close] = sizes[..] else {
+        panic!("two probes and the close packets: {sizes:?}");
+    };
+    assert_eq!([first, second], [MIN_DATAGRAM_SIZE; 2]);
+    common::take_sent_markings();
+}
+
+/// The numbers of the Application Data space count the packets of the 0-RTT
+/// keys only: the 1-RTT keys have a count of their own.
+#[test]
+fn application_data_packet_numbers_do_not_limit_the_one_rtt_keys() {
+    let mut server = peer::server();
+    peer::install_one_rtt(&server);
+    use_packet_numbers(
+        &server,
+        PacketNumberSpaceKind::ApplicationData,
+        (1 << 23) - (1 << 10),
+    );
+    advance_to(ms(10));
+    peer::receive(&mut server, 0, 0, PING);
+    advance_to(ms(35));
+    assert!(server.poll().is_pending());
+    assert!(peer::live(&server));
+    assert!(!peer::take_one_rtt(0).is_empty());
 }

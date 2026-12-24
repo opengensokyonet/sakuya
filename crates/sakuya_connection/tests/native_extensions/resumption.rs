@@ -23,11 +23,23 @@ use kasen_handshake::{
 };
 use nitori_driver::driver::ViewField;
 use sakuya_connection::{
-    kind::Connection,
-    v1::close::{CloseReasonRecord, LocalCloseCause},
+    feedback::InjectSummary,
+    kind::{Connection, LogicalPath},
+    v1::{
+        aead_usage::AeadLimitReachedError,
+        close::{CloseReasonRecord, LocalCloseCause},
+        driver_declarations::PathSendJournalsOf,
+        error::ConnectionError,
+        feedback::ProbePingSummary,
+    },
+};
+use sakuya_link::{EcnMarking, MIN_DATAGRAM_SIZE};
+use sakuya_recovery_v1::{
+    packet_number_space::PacketNumberSpaceKind,
+    send_journals::{PacketSendAttempt as _, SendJournals as _},
 };
 use sakuya_stream_v1::connection::CloseReason;
-use sakuya_wire::parts::ErrorSum;
+use sakuya_wire::parts::{ErrorSum, In, get};
 use sakuya_wire_datagram::MaxDatagramFrameSize;
 use sakuya_wire_v1::{
     encryption_level::EncryptionLevel,
@@ -106,6 +118,90 @@ fn the_client_accepts_early_data_when_the_peer_keeps_extension_parameters() {
         .expect("the server received the early DATAGRAM");
     assert!(received.received_zero_rtt());
     assert_eq!(received.into_bytes().as_ref(), payload);
+}
+
+/// The 0-RTT keys are never updated. Without an answer of the server, the
+/// packets of a batch end before those kept for closing, and the connection
+/// closes.
+#[test]
+fn early_data_ends_before_the_packets_kept_for_closing() {
+    const KEPT_FROM: u64 = (1 << 23) - (1 << 10);
+    type Path = LogicalPath<ClientChoices, ClientParts>;
+
+    let mut pair = resume(|_| ());
+    let link = pair.client_link.clone();
+    // use the numbers below, as if the packets had been acknowledged
+    pair.client
+        .operate(&Path::at(SoleLogicalPath), |view| {
+            let journal =
+                ViewField::<PathSendJournalsOf<ClientChoices, ClientParts>>::into_field(view)
+                    .journals_mut()
+                    .get_mut(PacketNumberSpaceKind::ApplicationData)
+                    .expect("the space is live");
+            while journal.next_packet_number().get() < KEPT_FROM - 2 {
+                let mut attempt = journal.start_attempt(link.clone());
+                let number = attempt.packet_number();
+                attempt.record_frame(InjectSummary::inject_summary(ProbePingSummary), true, true);
+                let sealed = attempt
+                    .seal(MIN_DATAGRAM_SIZE, false, EcnMarking::NotEct)
+                    .unwrap();
+                journal.sent(sealed, ms(0));
+                drop(journal.take_acknowledged(&(number..=number)));
+            }
+        })
+        .unwrap()
+        .expect("the client has its path");
+    for _ in 0..5 {
+        pair.send_from_client(&[0; 1000]);
+    }
+    for tick in 1..=DEADLINE_MILLIS {
+        common::advance_to(ms(tick));
+        pair.poll_client();
+    }
+
+    let events = common::events::recorded(Role::Client);
+    let sent: Vec<u64> = events
+        .iter()
+        .filter_map(|event| match event {
+            common::events::Recorded::Sent {
+                level: EncryptionLevel::ZeroRtt,
+                number,
+                ..
+            } => Some(*number),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        sent.starts_with(&[KEPT_FROM - 2, KEPT_FROM - 1]),
+        "{sent:?}"
+    );
+    // a close packet at most
+    assert!(sent.len() <= 3, "{sent:?}");
+    pair.client
+        .operate(
+            &KeyAddress::<Connection<ClientChoices, ClientParts>, _>::here(),
+            |view| {
+                type Close = CloseReasonRecord<v1::CloseCauseOf<ClientChoices, ClientParts>>;
+                let Some(CloseReason::Local(cause)) = ViewField::<Close>::into_field(view).reason()
+                else {
+                    panic!("the client closes locally");
+                };
+                let LocalCloseCause::Connection(error) = &**cause else {
+                    panic!("the client closes with a connection error: {cause:?}");
+                };
+                assert!(
+                    matches!(
+                        get::<_, In<0>, _>(&error.0),
+                        Some(ConnectionError::AeadLimitReached {
+                            source: AeadLimitReachedError::ConfidentialityLimitReached
+                        })
+                    ),
+                    "{error:?}"
+                );
+            },
+        )
+        .unwrap()
+        .expect("the client root exists");
 }
 
 #[test]

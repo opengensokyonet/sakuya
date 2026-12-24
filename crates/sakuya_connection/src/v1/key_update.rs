@@ -12,17 +12,16 @@
 //! generation is the first, once the peer has acknowledged a packet sealed
 //! with it (§6.1); from that acknowledgment three current probe timeouts
 //! are waited, the largest among the link paths (§6.5). The wait is not
-//! kept where the keys may seal only one more packet within the limit,
-//! which is kept for the packet that closes the connection (§6.6); an
-//! update §6.1 still forbids there closes the connection with
-//! AEAD_LIMIT_REACHED.
+//! kept where the keys may seal only the packets kept for closing the
+//! connection within the limit (§6.6), one for each link path; an update
+//! §6.1 still forbids there closes the connection with AEAD_LIMIT_REACHED.
 //!
 //! The sending call of a link path makes the check before each filling
 //! (`prepare_send_generation`), which also notes the number of the next
 //! packet of the Application Data space as sent with the generation the
 //! 1-RTT packets from it on are sealed with, for the logical path; the
-//! filling stops at a 1-RTT packet that would leave only the closing one,
-//! and the next filling checks again. An ACK
+//! filling stops at a 1-RTT packet that would be one of those kept for
+//! closing, and the next filling checks again. An ACK
 //! frame of the Application Data space whose Largest Acknowledged is at
 //! least the lowest number the logical path sent with the current sending
 //! generation confirms that generation (`ack_confirms_send`).
@@ -221,7 +220,7 @@ where
         UpdatePermission::Forbidden => false,
         UpdatePermission::Now => true,
         // a wait past what the instant type represents never ends: the
-        // closing packet's reserve is not waited for
+        // packets kept for closing are not waited for
         UpdatePermission::AfterAcknowledgment(at) => {
             checked_add(at, probe_timeout().saturating_mul(3)).is_some_and(|end| now >= end)
         }

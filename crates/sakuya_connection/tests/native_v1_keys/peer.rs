@@ -60,19 +60,33 @@ pub(super) fn install_one_rtt(server: &Server) {
         .operate(&sending, |mut view| {
             let keys = ViewField::<OneRttKeys<AwsLcBackend, Duration>>::field_mut(&mut view);
             let _ = keys.install(AwsLcBackend, INITIAL_AEAD, secret(0x5e), secret(0xc1));
-            // Synthetic traffic keys bypass TLS output, which normally
-            // tells the ranked strategy that it can seal 1-RTT packets.
-            let strategy =
-                ViewField::<SendStrategyCore<SendStrategyOf<ServerChoices, Parts>>>::field_mut(
-                    &mut view,
-                );
-            let _ = strategy
-                .strategy_mut()
-                .send_keys_available(EncryptionLevel::OneRtt);
         })
         .unwrap()
         .unwrap();
+    offer_level(server, EncryptionLevel::OneRtt);
     common::report_link_ceiling_changed(&server.link);
+}
+
+/// Tell the send strategy that it can seal packets of `level`, which the TLS
+/// output normally does.
+pub(super) fn offer_level(server: &Server, level: EncryptionLevel) {
+    let sending = KeyAddress::<ServerRoot, ServerRoot>::child::<
+        sakuya_connection::kind::BeforeDraining<ServerChoices, Parts>,
+        _,
+    >(());
+    server
+        .connection
+        .borrow_mut()
+        .operate(&sending, |view| {
+            let _ =
+                ViewField::<SendStrategyCore<SendStrategyOf<ServerChoices, Parts>>>::into_field(
+                    view,
+                )
+                .strategy_mut()
+                .send_keys_available(level);
+        })
+        .unwrap()
+        .unwrap();
 }
 
 pub(super) fn install_handshake(server: &Server) {

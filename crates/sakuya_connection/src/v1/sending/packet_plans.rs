@@ -29,7 +29,7 @@ use crate::{
     share::{LinkPathIdentifierOf, LogicalPathKeys, PathKey},
     v1::{
         Choices, OwnZeroRttKeysOf,
-        aead_usage::AeadUsage,
+        aead_usage::{AeadUsage, check_keys_without_update},
         common_choices::CommonSide,
         datagram_batch::DatagramWriter,
         events::SealObserver,
@@ -284,6 +284,27 @@ where
         );
         allowed
     };
+    // A packet of keys at their limit is not started, so it follows no other:
+    // an Initial packet before it pads the datagram as its last packet.
+    let at_limit = |next| check_keys_without_update(next).is_err();
+    if state
+        .journals
+        .handshake
+        .as_ref()
+        .is_some_and(|journals| at_limit(journals.next_packet_number()))
+    {
+        overheads.handshake = None;
+    }
+    if at_limit(state.journals.application_data.next_packet_number()) {
+        overheads.zero_rtt = None;
+    }
+    if state.one_rtt.send().is_some_and(|keys| {
+        state
+            .usage
+            .only_closing_packet_left(keys.generation().aead())
+    }) {
+        overheads.one_rtt = None;
+    }
     let largest = |space| {
         state
             .numbers
@@ -308,6 +329,15 @@ where
                 }),
             )
         }};
+    }
+    // The keys that are never updated: the next filling closes the connection.
+    macro_rules! stop_at_limit {
+        ($journals:expr) => {
+            if check_keys_without_update($journals.next_packet_number()).is_err() {
+                result.blocked = true;
+                break;
+            }
+        };
     }
     macro_rules! short {
         ($kind:ty, $cursor:ident, $check:expr) => {{
@@ -369,6 +399,7 @@ where
                         result.blocked = true;
                         break;
                     };
+                    stop_at_limit!(journals);
                     let attempt = journals.start_attempt(state.path.clone());
                     fill!(
                         InitialPacket,
@@ -390,6 +421,7 @@ where
                         result.blocked = true;
                         break;
                     };
+                    stop_at_limit!(journals);
                     let attempt = journals.start_attempt(state.path.clone());
                     fill!(
                         HandshakePacket,
@@ -408,6 +440,7 @@ where
                         result.blocked = true;
                         break;
                     };
+                    stop_at_limit!(state.journals.application_data);
                     let attempt = state
                         .journals
                         .application_data

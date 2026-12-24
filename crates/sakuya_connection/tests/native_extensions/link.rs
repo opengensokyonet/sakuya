@@ -82,7 +82,7 @@ pub(super) struct Pair {
     server_outer: common::Outer,
     client_routing: Routing,
     server_routing: Routing,
-    client_link: TestLinkId,
+    pub(super) client_link: TestLinkId,
     server_link: TestLinkId,
 }
 
