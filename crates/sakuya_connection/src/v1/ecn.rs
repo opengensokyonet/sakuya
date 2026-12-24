@@ -40,11 +40,12 @@
 //!   acknowledges a marked packet of the link path and has no ECN counts,
 //!   when the increase of the ECT(0) or ECT(1) count with the CE count is
 //!   less than the newly acknowledged packets sent with that codepoint, or
-//!   when a reported count exceeds the packets the space sent with that
-//!   codepoint (§13.4.2.1), or the CE count exceeds the packets it sent
-//!   marked, as a CE mark falls only on a packet sent marked; and, while
-//!   unvalidated, when every newly acknowledged marked packet was reported
-//!   CE (Appendix A.4). Otherwise a frame that newly acknowledges a marked
+//!   when a reported count is lower than a count reported before in the
+//!   space, or exceeds the packets the space sent with that codepoint
+//!   (§13.4.2.1), or the CE count exceeds the packets it sent marked, as a
+//!   CE mark falls only on a packet sent marked; and, while unvalidated,
+//!   when every newly acknowledged marked packet was reported CE
+//!   (Appendix A.4). Otherwise a frame that newly acknowledges a marked
 //!   packet makes an unvalidated link path capable. A failed validation
 //!   stops the marking at once (§13.4.2.2, MUST).
 //! - Losses. While unvalidated, the validation fails once every marked
@@ -164,6 +165,9 @@ pub(crate) struct EcnAckCounts {
     /// with that codepoint, or the CE count exceeds the packets it sent
     /// marked.
     pub(crate) exceeds_sent: bool,
+    /// Whether any count the frame reports is lower than the corresponding
+    /// count reported before in the space (RFC 9000 §13.4.2.1).
+    pub(crate) decreased: bool,
 }
 
 /// The ECN counts `counts` of an ACK frame whose largest acknowledged
@@ -190,9 +194,14 @@ pub(crate) fn ack_counts(
             || counts.ect1 > numbers.ect1_sent()
             || counts.ce > marked_sent
     });
+    let previous = numbers.ecn_counts_reported();
+    let decreased = counts.is_some_and(|counts| {
+        counts.ect0 < previous.ect0 || counts.ect1 < previous.ect1 || counts.ce < previous.ce
+    });
     Some(EcnAckCounts {
         increase: counts.map(|counts| numbers.on_ecn_counts(counts)),
         exceeds_sent,
+        decreased,
     })
 }
 
@@ -343,6 +352,7 @@ impl<I: Copy> LinkPathEcnState<I> {
             return;
         };
         let failed = ack.counts.exceeds_sent
+            || ack.counts.decreased
             || ack.newly_ect0 > increase.ect0.saturating_add(increase.ce)
             || ack.newly_ect1 > increase.ect1.saturating_add(increase.ce)
             || (self.outcome == EcnValidationOutcome::Unvalidated

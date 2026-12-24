@@ -140,6 +140,7 @@ fn ack(increase: Option<ReceivedEcnCounts>, ect0: u64) -> EcnAck {
         counts: EcnAckCounts {
             increase,
             exceeds_sent: false,
+            decreased: false,
         },
         newly_ect0: ect0,
         newly_ect1: 0,
@@ -271,6 +272,7 @@ fn an_increase_short_of_the_newly_acknowledged_marked_packets_fails_it() {
         counts: EcnAckCounts {
             increase: Some(counts(0, 1, 1)),
             exceeds_sent: false,
+            decreased: false,
         },
         newly_ect0: 0,
         newly_ect1: 3,
@@ -295,6 +297,7 @@ fn a_count_beyond_the_packets_sent_fails_it() {
         counts: EcnAckCounts {
             increase: Some(counts(2, 0, 0)),
             exceeds_sent: true,
+            decreased: false,
         },
         newly_ect0: 2,
         newly_ect1: 0,
@@ -350,7 +353,8 @@ fn a_frame_that_does_not_increase_the_largest_acknowledged_is_not_validated() {
         first,
         Some(EcnAckCounts {
             increase: Some(counts(2, 0, 0)),
-            exceeds_sent: false
+            exceeds_sent: false,
+            decreased: false,
         })
     );
     numbers.on_ack(pn(0), pn(5));
@@ -365,7 +369,8 @@ fn a_frame_that_does_not_increase_the_largest_acknowledged_is_not_validated() {
         next,
         Some(EcnAckCounts {
             increase: Some(counts(2, 0, 0)),
-            exceeds_sent: false
+            exceeds_sent: false,
+            decreased: false,
         })
     );
     // and its counts are checked against what the space sent
@@ -399,6 +404,90 @@ fn a_ce_count_beyond_the_marked_packets_sent_fails_it() {
     };
     assert!(receive(&mut state, &ack).is_empty(), "no congestion event");
     assert_eq!(state.outcome(), EcnValidationOutcome::Failed);
+}
+
+/// Any decrease in ECT(0), ECT(1), or CE counts on an ACK frame that
+/// increases the largest acknowledged packet number fails ECN validation
+/// even when the frame newly acknowledges no marked packets (RFC 9000
+/// §13.4.2.1), and delivers no congestion event. A reordered ACK frame
+/// whose largest acknowledged does not increase must not fail validation.
+#[test]
+fn a_decreased_ecn_count_fails_validation_when_largest_acknowledged_increases() {
+    let base_setup = || {
+        let mut numbers = PacketNumberSpaceState::new();
+        for _ in 0..4 {
+            numbers.marked_sent(EcnMarking::Ect0);
+        }
+        for _ in 0..2 {
+            numbers.marked_sent(EcnMarking::Ect1);
+        }
+        let first = ack_counts(&mut numbers, pn(3), Some(counts(2, 1, 1))).unwrap();
+        numbers.on_ack(pn(0), pn(3));
+        let (mut state, _) = marked(6);
+        let events = receive(
+            &mut state,
+            &EcnAck {
+                counts: first,
+                newly_ect0: 2,
+                newly_ect1: 1,
+            },
+        );
+        assert_eq!(events, [(1, ms(12))]);
+        assert_eq!(state.outcome(), EcnValidationOutcome::Capable);
+        (numbers, state)
+    };
+
+    // Unchanged counts with a larger largest acknowledged packet stay capable.
+    {
+        let (mut numbers, mut state) = base_setup();
+        let same = ack_counts(&mut numbers, pn(4), Some(counts(2, 1, 1))).unwrap();
+        let events = receive(
+            &mut state,
+            &EcnAck {
+                counts: same,
+                newly_ect0: 0,
+                newly_ect1: 0,
+            },
+        );
+        assert!(events.is_empty());
+        assert_eq!(state.outcome(), EcnValidationOutcome::Capable);
+    }
+
+    // Reordered ACK with smaller counts is not validated and keeps the base.
+    {
+        let (mut numbers, state) = base_setup();
+        assert_eq!(ack_counts(&mut numbers, pn(3), Some(counts(1, 0, 0))), None);
+        assert_eq!(ack_counts(&mut numbers, pn(2), Some(counts(0, 0, 0))), None);
+        assert_eq!(numbers.ecn_counts_reported(), counts(2, 1, 1));
+        assert_eq!(state.outcome(), EcnValidationOutcome::Capable);
+    }
+
+    // Decreasing any single counter fails validation even with zero newly
+    // acknowledged marked packets, and blocks any CE congestion event.
+    for (label, regressed) in [
+        ("ECT(0) decreased", counts(1, 1, 1)),
+        ("ECT(1) decreased", counts(2, 0, 1)),
+        ("CE decreased", counts(2, 1, 0)),
+        ("ECT(0) decreased while CE increased", counts(1, 1, 2)),
+    ] {
+        let (mut numbers, mut state) = base_setup();
+        let decreased = ack_counts(&mut numbers, pn(4), Some(regressed)).unwrap();
+        assert!(decreased.decreased, "{label}: decrease must be flagged");
+        let events = receive(
+            &mut state,
+            &EcnAck {
+                counts: decreased,
+                newly_ect0: 0,
+                newly_ect1: 0,
+            },
+        );
+        assert!(events.is_empty(), "{label}: no congestion event on failure");
+        assert_eq!(
+            state.outcome(),
+            EcnValidationOutcome::Failed,
+            "{label}: validation must fail"
+        );
+    }
 }
 
 // ---- losses ----
