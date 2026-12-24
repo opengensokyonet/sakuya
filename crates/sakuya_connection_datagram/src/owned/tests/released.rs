@@ -178,8 +178,7 @@ fn its_destination_falls_back_alike() {
     }
 }
 
-/// It is written as any other, and forgotten once its packet is
-/// acknowledged.
+/// It is written as any other, and forgotten then.
 #[test]
 fn it_is_sent_and_then_forgotten() {
     let mut queues = sending(1200, DatagramQueueBounds::default());
@@ -193,9 +192,8 @@ fn it_is_sent_and_then_forgotten() {
         )
         .expect("taken");
     let key = *queues.datagrams.first_key_value().expect("waits").0;
-    let (mut written, _) = supply::<NotLast>(&mut queues, &mut publisher, key, 1200);
+    let (written, _) = supply::<NotLast>(&mut queues, &mut publisher, key, 1200);
     assert_eq!(written.bytes, [0x31, 0x04, b'd', b'a', b't', b'a']);
     assert_eq!((queues.waiting, queues.waiting_bytes), (0, 0));
-    lent(&mut queues).on_frame_delivered(datagram_summary(written.summaries.remove(0)));
     assert!(queues.datagrams.is_empty());
 }

@@ -352,12 +352,6 @@ impl ProgressState {
         self.stage == Stage::Sent
     }
 
-    /// Whether something may still happen to the datagram that a holder
-    /// hears of: it waits, or its packet's fate is not known.
-    pub(super) fn is_open(&self) -> bool {
-        matches!(self.stage, Stage::Waiting | Stage::Sent)
-    }
-
     /// Whether a late acknowledgment may still come: its packet was
     /// declared lost.
     pub(super) fn is_lost(&self) -> bool {

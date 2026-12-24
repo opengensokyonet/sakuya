@@ -471,21 +471,30 @@ fn what_comes_of_a_datagram_written_settles_its_ticket() {
 }
 
 /// A datagram whose ticket was released is still sent, and the queues keep
-/// it only until its packet is acknowledged or lost.
+/// it, with its payload, only until then; one released once it was sent goes
+/// at once.
 #[test]
 fn a_released_datagram_is_sent_and_then_forgotten() {
     let mut publisher = Publisher::default();
     let mut queues = sending(1200, DatagramQueueBounds::default());
     let key = send(&mut queues, &mut publisher, b"let go").expect("taken");
     lent(&mut queues).release_held(key);
+    assert!(queues.datagrams.contains_key(&key), "until it is sent");
     let (written, _) = supply::<NotLast>(&mut queues, &mut publisher, key, 100);
     assert_eq!(written.bytes.len(), 8, "still sent");
-    assert!(
-        queues.datagrams.contains_key(&key),
-        "until its fate is known"
-    );
-    lent(&mut queues).on_frame_delivered(DatagramSummary { key });
     assert!(queues.datagrams.is_empty());
+
+    let held = send(&mut queues, &mut publisher, b"held").expect("taken");
+    supply::<NotLast>(&mut queues, &mut publisher, held, 100);
+    assert!(queues.datagrams.contains_key(&held), "its ticket asks");
+    lent(&mut queues).release_held(held);
+    assert!(queues.datagrams.is_empty());
+
+    // what becomes of the packets changes nothing any more
+    lent(&mut queues).on_frame_delivered(DatagramSummary { key });
+    lent(&mut queues).on_frame_lost(DatagramSummary { key: held });
+    assert!(queues.datagrams.is_empty());
+    assert_eq!((queues.waiting, queues.waiting_bytes), (0, 0));
 }
 
 /// Once it was given back, the queues know nothing of the datagram: every

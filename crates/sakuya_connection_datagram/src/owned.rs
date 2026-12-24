@@ -28,8 +28,8 @@
 //!   strategy's ticket while it waits, where it stands, and whether its
 //!   ticket is held. The send queue's bounds are counted over the datagrams
 //!   that wait. A record held by a ticket stays until the ticket gives it
-//!   back; one not held goes once the datagram ended, or,
-//!   written into a packet, once the packet was acknowledged or lost.
+//!   back; one not held goes once the datagram is written into a packet or
+//!   withdrawn.
 //! - **The end of the layer.** What was received is still read; then every
 //!   read and send reports the end. The datagrams that wait are withdrawn
 //!   as the layer ended, their intents withdrawn through the publisher the
@@ -192,10 +192,10 @@ impl<K, D> OwnedDatagram<K, D> {
         self.progress.take_waiters_if_moved()
     }
 
-    /// Whether the queues forget it: no ticket holds it, and nothing more
-    /// can happen to it that a holder would hear of.
+    /// Whether the queues forget it: no ticket holds it, and it no longer
+    /// waits to be sent. Nobody hears what becomes of its packet.
     fn forgotten(&self) -> bool {
-        !self.held && !self.progress.is_open()
+        !self.held && !self.progress.is_waiting()
     }
 
     /// Withdraw the datagram as `withdrawal` says, if it waits, with its
@@ -405,8 +405,8 @@ where
         self.forget_if_done(key);
     }
 
-    /// Forget the datagram of `key` if nothing holds it and nothing more
-    /// can happen to it.
+    /// Forget the datagram of `key` if nothing holds it and it no longer
+    /// waits.
     fn forget_if_done(&mut self, key: DatagramKey) {
         if self
             .datagrams
