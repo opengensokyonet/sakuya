@@ -83,6 +83,8 @@ mod initial_packets;
 
 #[path = "receiving/link_roles.rs"]
 mod link_roles;
+#[path = "receiving/unopened_first_datagram.rs"]
+mod unopened_first_datagram;
 
 type Root = Connection<ServerChoices, Parts>;
 type Path = LogicalPath<ServerChoices, Parts>;

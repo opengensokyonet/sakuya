@@ -22,11 +22,12 @@ use sakuya_wire_v1::{
 };
 
 use super::{
-    DatagramLayout, DatagramOf, FirstFlightPacket, FirstFlightReadState, InitialPacketLayout,
-    PacketLayout, PutBackOnDrop, ReadFirstFlightError, TakenDatagramDeliveries,
+    AttemptIdentity, DatagramLayout, DatagramOf, FirstFlightPacket, FirstFlightReadState,
+    InitialPacketLayout, PacketLayout, PutBackOnDrop, ReadFirstFlightError,
+    TakenDatagramDeliveries,
 };
 use crate::{
-    clock::{InstantOf, LinkIdOf},
+    clock::InstantOf,
     dispatch::FrameFieldsErrors,
     error::{ConnectionErrorOf, ConnectionErrorsOf},
     protocol::StreamResetsOf,
@@ -134,7 +135,7 @@ where
         let dcid_len = state.start.dcid_len;
         let (mut payload, arrival) = datagram.into_parts();
         let Some(scid) = of_attempt::<T, _>(
-            &state.attempt,
+            state.start.attempt.as_ref(),
             state.keys.receive.version(),
             &payload,
             arrival.link(),
@@ -189,7 +190,7 @@ where
             // just taken out of a ready receive area, which holds one
             let delivery = taken.front().expect("a record taken out is there");
             let scid = of_attempt::<T, _>(
-                &state.attempt,
+                state.start.attempt.as_ref(),
                 state.keys.receive.version(),
                 delivery.bytes(),
                 delivery.arrival().link(),
@@ -244,8 +245,11 @@ where
     V: VersionProtection<T::Crypto>,
     R: VersionRecognizer<Version = V> + Copy,
 {
-    if state.attempt.is_none() {
-        state.attempt = Some((arrival.link().id().clone(), scid));
+    if state.start.attempt.is_none() {
+        state.start.attempt = Some(AttemptIdentity {
+            link: arrival.link().id().clone(),
+            source: scid,
+        });
     }
     let size = bytes.len();
     state.start.received_bytes = state.start.received_bytes.saturating_add(size);
@@ -326,7 +330,7 @@ where
 /// or 0-RTT packet of the expected version. Once the attempt is known,
 /// both its link and its Source Connection ID must match.
 fn of_attempt<T: Choices, R: VersionRecognizer>(
-    attempt: &Option<(LinkIdOf<T>, ConnectionId)>,
+    attempt: Option<&AttemptIdentity<T::Link>>,
     expected_version: R::Version,
     bytes: &[u8],
     link: &T::Link,
@@ -343,7 +347,7 @@ fn of_attempt<T: Choices, R: VersionRecognizer>(
     }
     let scid = identity.scid();
     match attempt {
-        Some((first_link, first_scid)) if first_link != link.id() || *first_scid != scid => None,
+        Some(first) if first.link != *link.id() || first.source != scid => None,
         _ => Some(scid),
     }
 }

@@ -43,7 +43,8 @@
 //!    does not open. A long header found by
 //!    the first Destination Connection ID a client chose is claimed when
 //!    its Source Connection ID is the one the peer chose for the
-//!    handshake, and by a client before a packet from the peer opened
+//!    handshake; before a packet from the peer opened, a server judges by
+//!    the one its first datagram states, and a client claims it
 //!    ([`long_header_belongs`](super::long_header_claim::long_header_belongs)); it is not wanted otherwise. Any other
 //!    long header is claimed. A datagram not wanted is removed, its
 //!    candidate dropped. A datagram claimed stays in its record and is
@@ -143,7 +144,7 @@ use sakuya_wire_v1::{
 use super::{
     Choices,
     events::{ConnectionEventSink, ConnectionEvents, PacketEvents, PlainPacket},
-    first_flight::{FirstFlightPacket, FirstFlightStart},
+    first_flight::{AttemptIdentity, FirstFlightPacket, FirstFlightStart},
     migration::rules::PathValidationClose,
     receive::{OpenedPacket, ReceivedPacket, destination_of, long_scid},
 };
@@ -375,6 +376,8 @@ pub struct LogicalPathInput<Lk: Link, R: LogicalPathDatagramReceiver<Lk>, V = V1
     /// header's Destination Connection ID they are cut with.
     first: VecDeque<DatagramOf<Lk>>,
     first_dcid_len: ConnectionIdLength,
+    /// The attempt a server was made for, by its first datagram.
+    attempt: Option<AttemptIdentity<Lk>>,
     /// The Initial packets read with the first flight before the
     /// connection was made, which the connection's events hear of when the
     /// receiving call first looks for an input.
@@ -433,6 +436,7 @@ pub(super) fn initial_path_input<T: Choices, V: VersionProtection<T::Crypto>>(
         initial: true,
         first: start.take_datagrams().into(),
         first_dcid_len: start.dcid_len(),
+        attempt: start.take_attempt(),
         first_read: start.take_received(),
         held: held.into(),
         held_bytes,
@@ -688,6 +692,7 @@ impl<Lk: Link, R: LogicalPathDatagramReceiver<Lk>, V> LogicalPathInput<Lk, R, V>
             initial: false,
             first: VecDeque::new(),
             first_dcid_len: ConnectionIdLength::ZERO,
+            attempt: None,
             first_read: Vec::new(),
             taken: None,
             held: VecDeque::new(),

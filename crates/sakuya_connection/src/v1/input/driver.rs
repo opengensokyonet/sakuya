@@ -15,7 +15,9 @@ use sakuya_datagram_routing_v1::{
 };
 use sakuya_link::Link;
 use sakuya_packet_protection_v1::version::VersionProtection;
-use sakuya_wire_v1::{encryption_level::EncryptionLevel, header::VersionRecognizer};
+use sakuya_wire_v1::{
+    connection_id::ConnectionId, encryption_level::EncryptionLevel, header::VersionRecognizer,
+};
 
 pub use super::next_input::NextInput;
 use super::{
@@ -32,6 +34,7 @@ use crate::{
         component_events::PathValidationConcluded,
         connection_ids::PeerHandshakeConnectionId,
         events::{ConnectionEventSink, PacketEvents},
+        first_flight::AttemptIdentity,
         keys::{HandshakeKeys, InitialKeySlot, OneRttKeysOf},
         long_header_claim::long_header_belongs_for,
         receive::{
@@ -157,9 +160,10 @@ enum Judgment {
 /// keys are there, held before, and not wanted once none can come. A long
 /// header found by the first Destination Connection ID a client chose,
 /// which another attempt can send under too, is claimed when it belongs to
-/// the connection by its Source Connection ID; any other long header is
-/// claimed, the connection processing its own copy, whose packets from
-/// another Source Connection ID its receiving drops.
+/// the connection by its Source Connection ID, `peer` being the peer's as
+/// far as is known; any other long header is claimed, the connection
+/// processing its own copy, whose packets from another Source Connection ID
+/// its receiving drops.
 ///
 /// A datagram is held only for the 1-RTT receive keys that will come. Once
 /// the connection wrote a reason to close, or when the link path the
@@ -172,7 +176,7 @@ enum Judgment {
 fn judge<T: Choices, P: ProtocolList>(
     bytes: &[u8],
     route: &DatagramRouteMatchInfo<<T::Link as Link>::Local>,
-    peer: &PeerHandshakeConnectionId,
+    peer: Option<ConnectionId>,
     keys: &OneRttKeysOf<T, P>,
     closing: impl FnOnce() -> bool,
 ) -> Judgment
@@ -199,7 +203,7 @@ where
     let recognizer = VersionRecognizerOf::<P>::default();
     if long_header_belongs_for(
         bytes,
-        peer.get().as_ref(),
+        peer.as_ref(),
         <T::Side as CommonSide>::ROLE,
         &recognizer,
     ) {
@@ -223,6 +227,22 @@ where
     )
 }
 
+/// The Source Connection ID a long header of the peer that arrived over
+/// `over` carries, as far as is known: the peer's handshake connection ID, or
+/// until a packet opened the one of `attempt`, over its link only. An Initial
+/// packet from elsewhere is another attempt, which may be the client's after
+/// its address changed; this connection has no link path to receive it on.
+fn peer_source<T: ConnectionChoices>(
+    peer: &PeerHandshakeConnectionId,
+    attempt: Option<&AttemptIdentity<T::Link>>,
+    over: &LinkIdOf<T>,
+) -> Option<ConnectionId> {
+    peer.get().or_else(|| {
+        let attempt = attempt?;
+        (attempt.link == *over).then_some(attempt.source)
+    })
+}
+
 /// Judges the oldest record `input` took out of its receive area, in
 /// place: a datagram claimed is the next input, received in its record,
 /// which stays until it is received; one to hold is moved out with its
@@ -231,7 +251,8 @@ where
 /// record taken out is left.
 ///
 /// `peer`, `keys` and `closing` are the state the datagram is judged by:
-/// the peer's handshake ID state, the 1-RTT keys, and
+/// the peer's handshake ID state, in place of which `input` tells the attempt
+/// the connection was made for until a packet opened, the 1-RTT keys, and
 /// whether the connection wrote a reason to close or the link path of the
 /// arrival link given is closing or draining, in which case the datagram is
 /// not held.
@@ -255,6 +276,7 @@ where
     let taken = input.taken.as_mut()?;
     let delivery = taken.front()?;
     let over = delivery.arrival().link().id();
+    let peer = peer_source::<T>(peer, input.attempt.as_ref(), over);
     let closing = || closing(over);
     match judge::<T, P>(
         delivery.bytes(),
@@ -299,6 +321,7 @@ where
 {
     let over = held.arrival().link().id().clone();
     let closing = || closing(&over);
+    let peer = peer_source::<T>(peer, input.attempt.as_ref(), &over);
     match judge::<T, P>(held.bytes(), held.route_match(), peer, keys, closing) {
         Judgment::Claim => Some(NextOwnedInput::Datagram(StoppedDatagram::held_for(
             held,

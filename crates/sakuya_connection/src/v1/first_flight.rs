@@ -55,13 +55,14 @@ use kasen_handshake::{
     },
 };
 use sakuya_datagram_routing_v1::claim::queue::TakenDatagramDeliveries;
-use sakuya_link::{CopiedPayload, Link, ReceivedDatagram};
+use sakuya_link::{CopiedPayload, Link, LinkId, ReceivedDatagram};
 use sakuya_packet_protection_v1::version::VersionProtection;
 use sakuya_recovery_v1::{
     ack_obligation::AckObligation,
     receive_journals::{MaxAckRanges, ReceiveJournals},
 };
 use sakuya_stream_v1::connection::ImmediateClose;
+use sakuya_wire::header::codec::read_long_header;
 use sakuya_wire_v1::connection_id::{ConnectionId, ConnectionIdLength};
 use sakuya_wire_v1::{
     header::V1,
@@ -78,7 +79,7 @@ use super::{
     input::{HeldInput, LogicalPathDatagramReceiver},
     keys::{LevelKeys, initial_level_keys},
 };
-use crate::clock::{ConnectionChoices, InstantOf, LinkIdOf};
+use crate::clock::{ConnectionChoices, InstantOf};
 
 /// How many bytes reading a first flight keeps of it at most, unless the
 /// host [says otherwise](FirstFlightReadState::set_max_retained_bytes).
@@ -116,6 +117,30 @@ pub(super) struct FirstFlightInputs<T: Choices, V: VersionProtection<T::Crypto>>
     pub(super) read: Option<InitialInput<T, V>>,
 }
 
+/// What tells the datagrams of the attempt a server was made for from those
+/// of other attempts until a packet opened, as its first datagram gives it.
+pub(super) struct AttemptIdentity<Lk: Link> {
+    /// The link the datagram arrived over.
+    pub(super) link: LinkId<Lk::Local, Lk::Peer>,
+    /// The client's Source Connection ID as the datagram states it, which may
+    /// have been altered on the way unless a packet of it opened.
+    pub(super) source: ConnectionId,
+}
+
+impl<Lk: Link> AttemptIdentity<Lk> {
+    /// Of the attempt `datagram` belongs to, by its first packet; `None` when
+    /// that has no long header version 1 can have.
+    fn of(datagram: &DatagramOf<Lk>) -> Option<Self> {
+        let mut bytes: &[u8] = datagram.payload();
+        let header = read_long_header(&mut bytes).ok()?;
+        let source = ConnectionId::new(header.scid().as_bytes()).ok()?;
+        Some(Self {
+            link: datagram.link().id().clone(),
+            source,
+        })
+    }
+}
+
 /// What accompanies the path's records when its first flight was read.
 pub(super) struct InitialInput<T: Choices, V: VersionProtection<T::Crypto>> {
     pub(super) keys: Box<LevelKeys<T::Crypto, V>>,
@@ -134,6 +159,7 @@ impl<T: Choices, V: VersionProtection<T::Crypto>> FirstFlight<T, V> {
         match self {
             Self::Datagrams(datagrams) => FirstFlightInputs {
                 path: FirstFlightStart {
+                    attempt: datagrams.first().and_then(AttemptIdentity::of),
                     datagrams,
                     ..FirstFlightStart::empty(dcid_len)
                 },
@@ -193,9 +219,6 @@ pub struct FirstFlightReadState<T: Choices, V: VersionProtection<T::Crypto> = V1
     /// hold.
     retained_bytes: usize,
     max_retained_bytes: usize,
-    /// The link and the client's Source Connection ID of the attempt, from
-    /// the first datagram read.
-    attempt: Option<(LinkIdOf<T>, ConnectionId)>,
 }
 
 impl<T> FirstFlightReadState<T, V1>
@@ -267,7 +290,6 @@ where
             layout: None,
             retained_bytes: 0,
             max_retained_bytes: DEFAULT_MAX_RETAINED_BYTES,
-            attempt: None,
         }
     }
 
@@ -488,6 +510,9 @@ pub struct FirstFlightStart<T: Choices, V: VersionProtection<T::Crypto> = V1> {
     ack: Option<AckObligationOf<T>>,
     received_bytes: usize,
     handshake_connection_id: Option<ConnectionId>,
+    /// The attempt the first datagram belongs to, whether or not a packet of
+    /// it opened.
+    attempt: Option<AttemptIdentity<T::Link>>,
     /// The Initial packets read, for the connection's events; only when
     /// its receiver records anything.
     received: Vec<FirstFlightPacket<InstantOf<T>>>,
@@ -522,8 +547,16 @@ impl<T: Choices, V: VersionProtection<T::Crypto>> FirstFlightStart<T, V> {
             ack: None,
             received_bytes: 0,
             handshake_connection_id: None,
+            attempt: None,
             received: Vec::new(),
         }
+    }
+
+    /// What tells the attempt the first datagram belongs to from others, the
+    /// first time it is asked for; `None` afterwards, and when no datagram was
+    /// given.
+    pub(super) fn take_attempt(&mut self) -> Option<AttemptIdentity<T::Link>> {
+        self.attempt.take()
     }
 
     /// The Source Connection ID of the first Initial packet read that

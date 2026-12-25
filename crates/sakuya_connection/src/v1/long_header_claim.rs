@@ -16,11 +16,16 @@
 //! ([`PeerHandshakeConnectionId`](super::connection_ids::PeerHandshakeConnectionId)).
 //!
 //! [`long_header_belongs`] judges by it: a version 1 long header from the
-//! peer's handshake connection ID belongs to the connection. Before one is
-//! known, a client takes any version 1 long header sent to its own
-//! connection ID, which only the server it connects to can know; a server
-//! leaves the datagram to the other candidates, as it knows the client's
-//! Source Connection ID from the first datagrams it was made with.
+//! peer's handshake connection ID belongs to the connection. Until a packet
+//! opened, a server judges by the link the first datagram it was made with
+//! arrived over and the Source Connection ID it states: when no packet of
+//! that datagram opens, altered on the way or a 0-RTT packet, the client
+//! sends an Initial packet later, and that one is the connection's too. An
+//! attempt from another Source Connection ID or over another link is left to
+//! the other candidates. So is every long header when a server was made with
+//! no datagram, or with one that states no Source Connection ID. A client that knows no
+//! connection ID of its peer's takes any version 1 long header sent to its
+//! own connection ID, which only the server it connects to can know.
 
 use sakuya_wire::header::codec::read_long_header;
 use sakuya_wire_v1::connection_id::ConnectionId;
@@ -31,8 +36,9 @@ use sakuya_wire_v1::{
 
 /// Whether `datagram`, whose first packet has a long header, belongs to a
 /// connection of `role` whose peer chose `peer_handshake` for the
-/// handshake, `None` while no packet from the peer opened, recognizing versions
-/// with `recognizer`.
+/// handshake, as far as is known, recognizing versions with `recognizer`.
+/// `None` when no packet from the peer opened and, for a server, the datagram
+/// it was made with states none or arrived over another link.
 pub fn long_header_belongs_for<R: VersionRecognizer>(
     datagram: &[u8],
     peer_handshake: Option<&ConnectionId>,
@@ -54,7 +60,7 @@ pub fn long_header_belongs_for<R: VersionRecognizer>(
 
 /// Whether `datagram`, whose first packet has a long header, belongs to a
 /// connection of `role` whose peer chose `peer_handshake` for the
-/// handshake, `None` while no packet from the peer opened.
+/// handshake, as for [`long_header_belongs_for`].
 pub fn long_header_belongs(
     datagram: &[u8],
     peer_handshake: Option<&ConnectionId>,
