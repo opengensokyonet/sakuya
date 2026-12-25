@@ -293,36 +293,25 @@ fn the_restriction_outlives_the_initial_path() {
     assert_only_the_handshake_address_is_barred(&pair, additional);
 }
 
-fn probe_for_part(pair: &fixture::ExtConnected, link: TestLink) -> Result<(), ProbeLinkPathError> {
-    ConnectionHandle::new(Rc::clone(&pair.client))
-        .lend_connection::<Cap<ProbeLinkPathCap<ClientChoices, ExtParts>>, (), _>(|loan| match loan
-        {
-            ConnectionLoan::Live(guard) => guard.probe_for_part::<mock_ext::Part>(
-                mock_ext::MockAuth,
-                PathId::ZERO,
-                link,
-                CandidateLinkOptions::probe_only(),
-            ),
-            ConnectionLoan::Ended(_) => panic!("client must be live"),
-        })
-}
-
-/// The part that queues a candidate keeps to RFC 9000 §9 itself, for its
-/// probes too.
 #[test]
-fn a_parts_probe_is_not_held_to_the_peers_restriction() {
-    let pair = prepared_pair(true);
-    let link = link_from(LOCALS[1], handshake_address());
-    assert_eq!(probe_for_part(&pair, link), Ok(()));
+fn a_path_that_does_not_exist_is_not_probed() {
+    let pair = prepared_pair(false);
+    assert_eq!(
+        switch(&pair, PathId::new(9), other_link()),
+        Err(ProbeLinkPathError::PathMissing)
+    );
 }
 
 #[test]
 fn a_parts_candidate_does_not_make_its_local_end_the_handshakes() {
     let pair = prepared_pair(true);
     let other_local = LOCALS[1];
-    assert_eq!(
-        probe_for_part(&pair, link_from(other_local, elsewhere())),
-        Ok(())
+    let TestLink(candidate) = link_from(other_local, elsewhere());
+    may_await::add_client_candidate(
+        &pair,
+        PathId::ZERO,
+        &candidate,
+        CandidateLinkOptions::probe_only(),
     );
     assert!(
         pair.client_outer

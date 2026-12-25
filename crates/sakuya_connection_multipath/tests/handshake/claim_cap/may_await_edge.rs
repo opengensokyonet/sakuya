@@ -34,9 +34,9 @@ use sakuya_wire_v1::{
 };
 
 use super::may_await::{
-    active_link_of_additional_path, awaits_validation, deliver_path_response, link_validation,
-    open_following_additional_path, prepare_additional_path, seal_server_packet,
-    take_challenge_on_link,
+    active_link_of_additional_path, add_client_candidate, awaits_validation, candidate,
+    deliver_path_response, link_validation, open_following_additional_path,
+    prepare_additional_path, seal_server_packet, take_challenge_on_link,
 };
 use super::*;
 
@@ -146,6 +146,31 @@ fn path_validation_is_validating(
         })
         .ok()
         .flatten()
+}
+
+/// The server gets a candidate over `link` on the additional path.
+fn add_server_candidate(
+    pair: &fixture::ExtConnected,
+    link: &TestLinkId,
+    options: CandidateLinkOptions,
+) {
+    let root = KeyAddress::<Connection<ServerChoices, ExtParts>, _>::here();
+    pair.server
+        .borrow_mut()
+        .lend::<_, Requests<
+            NodeRequest<Connection<ServerChoices, ExtParts>, Connection<ServerChoices, ExtParts>>,
+        >, _>(&root, |requests| {
+            requests.push(NodeRequest::new(
+                root.clone(),
+                ConnectionRequest::AddLinkPath {
+                    path: ADDITIONAL_PATH,
+                    link: link.clone(),
+                    start: candidate(link, options),
+                },
+            ));
+        })
+        .unwrap()
+        .unwrap();
 }
 
 #[test]
@@ -416,23 +441,14 @@ fn expired_auto_activate_candidate_does_not_strand_failed_active_on_validation_f
 
     // 1) Add probe-only candidate `c_link` first so its validation deadline precedes `stale_link`.
     let c_link = link();
-    assert_eq!(
-        server_handle.lend_connection::<Cap<ProbeLinkPathCap<ServerChoices, ExtParts>>, (), _>(
-            |loan| match loan {
-                ConnectionLoan::Live(guard) => guard.probe_for_part::<mock_ext::Part>(
-                    mock_ext::MockAuth,
-                    ADDITIONAL_PATH,
-                    TestLink(c_link.clone()),
-                    CandidateLinkOptions {
-                        amplification_prepayment: 2400,
-                        validation: Some(AddressValidation::NotValidated),
-                        ..CandidateLinkOptions::probe_only()
-                    },
-                ),
-                ConnectionLoan::Ended(_) => panic!("server must be live"),
-            },
-        ),
-        Ok(())
+    add_server_candidate(
+        &pair,
+        &c_link,
+        CandidateLinkOptions {
+            amplification_prepayment: 2400,
+            validation: Some(AddressValidation::NotValidated),
+            ..CandidateLinkOptions::probe_only()
+        },
     );
     advance_to(common::now() + ms(1));
     pair.poll_server();
@@ -443,24 +459,15 @@ fn expired_auto_activate_candidate_does_not_strand_failed_active_on_validation_f
     //    `active_path_validated == false`, and its deadline is later than `c_link`.
     advance_to(common::now() + ms(10));
     let stale_link = link();
-    assert_eq!(
-        server_handle.lend_connection::<Cap<ProbeLinkPathCap<ServerChoices, ExtParts>>, (), _>(
-            |loan| match loan {
-                ConnectionLoan::Live(guard) => guard.probe_for_part::<mock_ext::Part>(
-                    mock_ext::MockAuth,
-                    ADDITIONAL_PATH,
-                    TestLink(stale_link.clone()),
-                    CandidateLinkOptions {
-                        amplification_prepayment: 2400,
-                        validation: Some(AddressValidation::NotValidated),
-                        activate_on_validation: true,
-                        ..CandidateLinkOptions::probe_only()
-                    },
-                ),
-                ConnectionLoan::Ended(_) => panic!("server must be live"),
-            },
-        ),
-        Ok(())
+    add_server_candidate(
+        &pair,
+        &stale_link,
+        CandidateLinkOptions {
+            amplification_prepayment: 2400,
+            validation: Some(AddressValidation::NotValidated),
+            activate_on_validation: true,
+            ..CandidateLinkOptions::probe_only()
+        },
     );
     advance_to(common::now() + ms(1));
     pair.poll_server();
@@ -517,24 +524,16 @@ fn expired_auto_activate_candidate_converts_to_peer_packet_on_non_probing_packet
 
     // 1) Start a `NotValidated` `AutoActivate` candidate `stale_link` and supersede its epoch
     //    via `probe_and_switch(link2)`.
-    assert_eq!(
-        client_handle.lend_connection::<Cap<ProbeLinkPathCap<ClientChoices, ExtParts>>, (), _>(
-            |loan| match loan {
-                ConnectionLoan::Live(guard) => guard.probe_for_part::<mock_ext::Part>(
-                    mock_ext::MockAuth,
-                    ADDITIONAL_PATH,
-                    TestLink(stale_link.clone()),
-                    CandidateLinkOptions {
-                        amplification_prepayment: 2400,
-                        validation: Some(AddressValidation::NotValidated),
-                        activate_on_validation: true,
-                        ..CandidateLinkOptions::probe_only()
-                    },
-                ),
-                ConnectionLoan::Ended(_) => panic!("client must be live"),
-            },
-        ),
-        Ok(())
+    add_client_candidate(
+        &pair,
+        ADDITIONAL_PATH,
+        &stale_link,
+        CandidateLinkOptions {
+            amplification_prepayment: 2400,
+            validation: Some(AddressValidation::NotValidated),
+            activate_on_validation: true,
+            ..CandidateLinkOptions::probe_only()
+        },
     );
     pair.poll_client();
     let stale_challenge = take_challenge_on_link(&pair, &stale_link, &mut c_largest)

@@ -103,15 +103,13 @@ fn atomic_path_capabilities_cover_all_precheck_errors_without_panicking() {
 }
 
 #[test]
-fn probe_for_part_covers_errors_and_prepayment_with_not_validated() {
+fn add_candidate_covers_errors_and_prepayment_with_not_validated() {
     use nitori_driver::driver::ViewField;
     use sakuya_connection::{
         kind::LinkEntry,
         v1::{
             amplification::AntiAmplification,
-            application_handles::atomic_caps::{
-                CandidateLinkOptions, ProbeLinkPathCap, ProbeLinkPathError,
-            },
+            application_handles::atomic_caps::{AddCandidateLinkError, CandidateLinkOptions},
             confirmation::HandshakeConfirmation,
             link::LinkFacts,
         },
@@ -239,41 +237,42 @@ fn probe_for_part_covers_errors_and_prepayment_with_not_validated() {
 
     // PathMissing
     let missing_path = list![99];
-    let probe_missing = handle
-        .lend_connection::<nitori_driver::need::Cap<ProbeLinkPathCap<ServerChoices, KeptParts>>, (), _>(
-            |loan| match loan {
-                ConnectionLoan::Live(guard) => guard.probe_for_part::<test_kept::Part>(
-                    test_kept::TestAuth,
-                    missing_path,
-                    TestLink(link()),
-                    CandidateLinkOptions::probe_only(),
-                ),
-                ConnectionLoan::Ended(_) => panic!("connection must be live"),
-            },
-        );
-    assert_eq!(probe_missing, Err(ProbeLinkPathError::PathMissing));
+    let candidate_missing = handle.lend_connection::<nitori_driver::need::Cap<
+        AddLinkPathCap<ServerChoices, KeptParts>,
+    >, (), _>(|loan| match loan {
+        ConnectionLoan::Live(guard) => guard.add_candidate(
+            test_kept::TestAuth,
+            missing_path,
+            TestLink(link()),
+            CandidateLinkOptions::probe_only(),
+        ),
+        ConnectionLoan::Ended(_) => panic!("connection must be live"),
+    });
+    assert_eq!(candidate_missing, Err(AddCandidateLinkError::PathMissing));
 
     // LinkPathOccupied
-    let probe_occupied = handle
-        .lend_connection::<nitori_driver::need::Cap<ProbeLinkPathCap<ServerChoices, KeptParts>>, (), _>(
-            |loan| match loan {
-                ConnectionLoan::Live(guard) => guard.probe_for_part::<test_kept::Part>(
-                    test_kept::TestAuth,
-                    list![0],
-                    TestLink(server_link),
-                    CandidateLinkOptions::probe_only(),
-                ),
-                ConnectionLoan::Ended(_) => panic!("connection must be live"),
-            },
-        );
-    assert_eq!(probe_occupied, Err(ProbeLinkPathError::LinkPathOccupied));
+    let candidate_occupied = handle.lend_connection::<nitori_driver::need::Cap<
+        AddLinkPathCap<ServerChoices, KeptParts>,
+    >, (), _>(|loan| match loan {
+        ConnectionLoan::Live(guard) => guard.add_candidate(
+            test_kept::TestAuth,
+            list![0],
+            TestLink(server_link),
+            CandidateLinkOptions::probe_only(),
+        ),
+        ConnectionLoan::Ended(_) => panic!("connection must be live"),
+    });
+    assert_eq!(
+        candidate_occupied,
+        Err(AddCandidateLinkError::LinkPathOccupied)
+    );
 
     // Success on server role with amplification_prepayment + NotValidated.
     let prepaid_link = link();
-    let probe_ok = handle
-        .lend_connection::<nitori_driver::need::Cap<ProbeLinkPathCap<ServerChoices, KeptParts>>, (), _>(
+    let candidate_ok = handle
+        .lend_connection::<nitori_driver::need::Cap<AddLinkPathCap<ServerChoices, KeptParts>>, (), _>(
             |loan| match loan {
-                ConnectionLoan::Live(guard) => guard.probe_for_part::<test_kept::Part>(
+                ConnectionLoan::Live(guard) => guard.add_candidate(
                     test_kept::TestAuth,
                     list![0],
                     TestLink(prepaid_link.clone()),
@@ -288,7 +287,7 @@ fn probe_for_part_covers_errors_and_prepayment_with_not_validated() {
                 ConnectionLoan::Ended(_) => panic!("connection must be live"),
             },
         );
-    assert_eq!(probe_ok, Ok(()));
+    assert_eq!(candidate_ok, Ok(()));
 
     common::take_sent();
     common::take_sent_markings();
@@ -321,63 +320,59 @@ fn probe_for_part_covers_errors_and_prepayment_with_not_validated() {
     assert_eq!(validation, AddressValidation::NotValidated);
     assert_eq!(credit, Some(2400 - sent_on_prepaid as u64));
 
-    // Closing -> Closing, after Open ends -> NotOpen.
+    // Closing -> NotOpen, as after Open ends.
     handle.close(common::AppClose(11));
-    let probe_closing = handle
-        .lend_connection::<nitori_driver::need::Cap<ProbeLinkPathCap<ServerChoices, KeptParts>>, (), _>(
-            |loan| match loan {
-                ConnectionLoan::Live(guard) => guard.probe_for_part::<test_kept::Part>(
-                    test_kept::TestAuth,
-                    list![0],
-                    TestLink(link()),
-                    CandidateLinkOptions::probe_only(),
-                ),
-                ConnectionLoan::Ended(_) => panic!("connection must be live"),
-            },
-        );
-    assert_eq!(probe_closing, Err(ProbeLinkPathError::Closing));
+    let candidate_closing = handle.lend_connection::<nitori_driver::need::Cap<
+        AddLinkPathCap<ServerChoices, KeptParts>,
+    >, (), _>(|loan| match loan {
+        ConnectionLoan::Live(guard) => guard.add_candidate(
+            test_kept::TestAuth,
+            list![0],
+            TestLink(link()),
+            CandidateLinkOptions::probe_only(),
+        ),
+        ConnectionLoan::Ended(_) => panic!("connection must be live"),
+    });
+    assert_eq!(candidate_closing, Err(AddCandidateLinkError::NotOpen));
 
     assert!(server.with(|driver| outer.poll(driver)).is_pending());
-    let probe_not_open = handle
-        .lend_connection::<nitori_driver::need::Cap<ProbeLinkPathCap<ServerChoices, KeptParts>>, (), _>(
-            |loan| match loan {
-                ConnectionLoan::Live(guard) => guard.probe_for_part::<test_kept::Part>(
-                    test_kept::TestAuth,
-                    list![0],
-                    TestLink(link()),
-                    CandidateLinkOptions::probe_only(),
-                ),
-                ConnectionLoan::Ended(_) => panic!("connection root remains live during closing"),
-            },
-        );
-    assert_eq!(probe_not_open, Err(ProbeLinkPathError::NotOpen));
+    let candidate_not_open = handle.lend_connection::<nitori_driver::need::Cap<
+        AddLinkPathCap<ServerChoices, KeptParts>,
+    >, (), _>(|loan| match loan {
+        ConnectionLoan::Live(guard) => guard.add_candidate(
+            test_kept::TestAuth,
+            list![0],
+            TestLink(link()),
+            CandidateLinkOptions::probe_only(),
+        ),
+        ConnectionLoan::Ended(_) => panic!("connection root remains live during closing"),
+    });
+    assert_eq!(candidate_not_open, Err(AddCandidateLinkError::NotOpen));
 }
 
 #[test]
-fn add_candidate_and_probe_reject_ended_send_side_and_duplicate_loan_is_idempotent() {
+fn add_candidate_rejects_an_ended_send_side_and_a_duplicate_loan_is_idempotent() {
     use nitori_driver::need::{Cap, SequentialNeeds};
     use nitori_hetero::List;
     use sakuya_connection::{
         kind::ConnectionRequest,
-        v1::application_handles::atomic_caps::{
-            AddCandidateLinkError, CandidateLinkOptions, ProbeLinkPathCap, ProbeLinkPathError,
-        },
+        v1::application_handles::atomic_caps::{AddCandidateLinkError, CandidateLinkOptions},
     };
 
     let (server, outer, initial_link) = connected_kept_server();
     let handle = KeptHandle::new(Rc::clone(&server));
 
-    // H1: duplicate ProbeLinkPathCap::probe_for_part in one SequentialNeeds loan does not panic.
+    // H1: duplicate AddLinkPathCap::add_candidate in one SequentialNeeds loan does not panic.
     let dup_link = link();
     let dup_res = handle.lend_connection::<SequentialNeeds<
         List![
-            Cap<ProbeLinkPathCap<ServerChoices, KeptParts>>,
-            Cap<ProbeLinkPathCap<ServerChoices, KeptParts>>,
+            Cap<AddLinkPathCap<ServerChoices, KeptParts>>,
+            Cap<AddLinkPathCap<ServerChoices, KeptParts>>,
         ],
     >, (), _>(|loan| match loan {
         ConnectionLoan::Live(steps) => {
             let (first, next) = steps.next(|guard| {
-                guard.probe_for_part::<test_kept::Part>(
+                guard.add_candidate(
                     test_kept::TestAuth,
                     list![0],
                     TestLink(dup_link.clone()),
@@ -385,7 +380,7 @@ fn add_candidate_and_probe_reject_ended_send_side_and_duplicate_loan_is_idempote
                 )
             });
             let (second, _) = next.next(|guard| {
-                guard.probe_for_part::<test_kept::Part>(
+                guard.add_candidate(
                     test_kept::TestAuth,
                     list![0],
                     TestLink(dup_link.clone()),
@@ -414,7 +409,7 @@ fn add_candidate_and_probe_reject_ended_send_side_and_duplicate_loan_is_idempote
         });
     assert_eq!(cand_occ, Err(AddCandidateLinkError::LinkPathOccupied));
 
-    // EndSendSide while LogicalPath stays alive -> SendSideEnded on add, add_candidate, and probe.
+    // EndSendSide while LogicalPath stays alive -> SendSideEnded on add and add_candidate.
     let kept_root = KeyAddress::<kind::Connection<ServerChoices, KeptParts>, _>::here();
     server
         .borrow_mut()
@@ -456,20 +451,6 @@ fn add_candidate_and_probe_reject_ended_send_side_and_duplicate_loan_is_idempote
             },
         );
     assert_eq!(cand_ended, Err(AddCandidateLinkError::SendSideEnded));
-
-    let probe_ended = handle
-        .lend_connection::<Cap<ProbeLinkPathCap<ServerChoices, KeptParts>>, (), _>(
-            |loan| match loan {
-                ConnectionLoan::Live(guard) => guard.probe_for_part::<test_kept::Part>(
-                    test_kept::TestAuth,
-                    list![0],
-                    TestLink(link()),
-                    CandidateLinkOptions::probe_only(),
-                ),
-                ConnectionLoan::Ended(_) => panic!("connection must be live"),
-            },
-        );
-    assert_eq!(probe_ended, Err(ProbeLinkPathError::SendSideEnded));
 }
 
 fn assert_sequential_duplicate_add_active_link_path(recovery: Option<kind::RecoveryStart>) {

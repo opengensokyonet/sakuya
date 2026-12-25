@@ -4,11 +4,8 @@ use core::marker::PhantomData;
 
 use nitori_driver::{
     capability::Capability,
-    driver::{AuthorizedCapability, AuthorizedNeed, ExternalAuthority},
-    need::{
-        BranchSource, Cap, Keyed, Members, Pos, Ref, Requests, Sequential, SequentialNeeds, Under,
-        View,
-    },
+    driver::{AuthorizedCapability, AuthorizedNeed},
+    need::{Cap, Keyed, Members, Pos, Ref, Requests, SequentialNeeds, Under, View},
     nitori_hetero::{List, list, list_pat},
     request::NodeRequest,
     structure::KeyAddress,
@@ -26,7 +23,6 @@ use sakuya_wire_v1::{
 use crate::{
     SAKUYA_AUTH,
     clock::LinkIdOf,
-    connection_driver::{FindPartRetained, PartKeeps},
     error::ConnectionErrorsOf,
     kind,
     part::BaseTransportParameterPosition,
@@ -204,7 +200,7 @@ pub type ProbeLinkPathCapNeeds<T, P> = SequentialNeeds<
 >;
 
 /// Capability to validate preconditions and atomically queue a candidate link
-/// path for path probing or client active migration.
+/// path for client active migration.
 pub struct ProbeLinkPathCap<T, P>(PhantomData<fn() -> (T, P)>);
 
 /// Guard lent by [`ProbeLinkPathCap`] to queue a candidate link path.
@@ -220,9 +216,6 @@ pub struct ProbeLinkPath<
 > {
     steps: View<'a, ProbeLinkPathCapNeeds<T, P>, I>,
 }
-
-type AfterMigrationState<I> =
-    <<<<<<I as Pos>::Inner as Pos>::Tail as Pos>::Tail as Pos>::Tail as Pos>::Tail as Pos>::Tail;
 
 impl<T, P, I> ProbeLinkPath<'_, T, P, I>
 where
@@ -334,188 +327,54 @@ where
                         && (path != P::initial_key() || link.local != handshake.local)
                 })
         });
-        queue_candidate::<T, P, I, _>(
-            steps,
-            path,
-            link,
-            CandidateLinkOptions {
-                activate_on_validation: true,
-                // RFC 9000 §9.5: client active migration switches to a new destination CID.
-                peer_switched_local_id: true,
-                amplification_prepayment: 0,
-                validation: None,
-                peer_address_may_change: false,
-            },
-            true,
-            forbidden,
-        )
-    }
-
-    /// Queues a candidate link path on `path` over `link` with explicit
-    /// `options`, gated by a protocol part's [`ExternalAuthority`] proof.
-    ///
-    /// Unlike [`probe_and_switch`](Self::probe_and_switch), this is available
-    /// on both client and server roles and lets trusted protocol extensions
-    /// control validation, prepayment, and activation rules.
-    ///
-    /// It does not apply the peer's `disable_active_migration`, so the calling
-    /// part has to. Unless this endpoint has acted on the peer's preferred
-    /// address, the peer's handshake address MUST NOT be sent anything from
-    /// another local address, probing packets included (RFC 9000 §9), so not
-    /// even a candidate that only probes may lead there from one. Nor may an
-    /// additional logical path lead there (RFC 10069 §2.2).
-    ///
-    /// Parts absent from `P` cannot be forged to queue a candidate, even when
-    /// colliding on `Numbered::Number` and `PartKeeps::Remains`:
-    ///
-    /// ```compile_fail,E0277
-    /// use nitori_driver::{driver::ExternalAuthority, id::Numbered};
-    /// use sakuya_connection::{
-    ///     connection_driver::PartKeeps,
-    ///     share::SoleLogicalPath,
-    ///     v1::{
-    ///         self, Choices,
-    ///         application_handles::atomic_caps::{
-    ///             CandidateLinkOptions, ProbeLinkPath, ProbeLinkPathPosition,
-    ///         },
-    ///     },
-    /// };
-    /// use sakuya_wire::parts::List;
-    ///
-    /// struct EvilPart;
-    /// #[derive(Clone, Copy)]
-    /// struct EvilAuth;
-    /// impl Numbered for EvilPart {
-    ///     type Number = <v1::Part as Numbered>::Number;
-    /// }
-    /// impl ExternalAuthority for EvilPart {
-    ///     type Authority = EvilAuth;
-    /// }
-    /// impl<T, P> PartKeeps<T, P> for EvilPart
-    /// where
-    ///     v1::Part: PartKeeps<T, P>,
-    /// {
-    ///     type Remains = <v1::Part as PartKeeps<T, P>>::Remains;
-    /// }
-    ///
-    /// fn forge<T: Choices, I: ProbeLinkPathPosition<T, List![v1::Part]>>(
-    ///     guard: ProbeLinkPath<'_, T, List![v1::Part], I>,
-    ///     link: T::Link,
-    /// ) {
-    ///     let _ = guard.probe_for_part::<EvilPart>(
-    ///         EvilAuth,
-    ///         SoleLogicalPath,
-    ///         link,
-    ///         CandidateLinkOptions::probe_only(),
-    ///     );
-    /// }
-    /// ```
-    ///
-    /// # Errors
-    ///
-    /// Returns [`ProbeLinkPathError`] if `Open` has ended, the connection is
-    /// closing, `path` is missing, its send side has ended or been abandoned,
-    /// or `(path, link.id())` already has a link path.
-    pub fn probe_for_part<O>(
-        self,
-        _part_proof: O::Authority,
-        path: PathKey<P>,
-        link: T::Link,
-        options: CandidateLinkOptions,
-    ) -> Result<(), ProbeLinkPathError>
-    where
-        O: ExternalAuthority + PartKeeps<T, P>,
-        P: FindPartRetained<O, T, P>,
-    {
-        let (open, steps) = self.steps.next(|nodes| nodes.iter().next().is_some());
-        if !open {
-            return Err(ProbeLinkPathError::NotOpen);
+        let (has_path, steps) = steps.next(|paths| paths.get(&path).is_some());
+        if !has_path {
+            return Err(ProbeLinkPathError::PathMissing);
         }
-        let (closing, steps) = steps.next(|record| record.reason().is_some());
-        if closing {
-            return Err(ProbeLinkPathError::Closing);
-        }
-        let steps = steps.skip().skip().skip();
-        queue_candidate::<T, P, I, _>(steps, path, link, options, false, false)
-    }
-}
-
-type CandidateQueueNeeds<T, P> = List![
-    Under<DatagramAcceptance, Ref<PacketNumbers>>,
-    Under<
-        DatagramAcceptance,
-        List![
-            Ref<PathDestinationConnectionIdsOf<T>>,
-            Ref<ConnectionMigrationOf<T>>,
-        ],
-    >,
-    Under<DatagramAcceptance, Ref<PendingProbePings>>,
-    Requests<NodeRequest<kind::Connection<T, P>, kind::Connection<T, P>>>,
-];
-
-fn queue_candidate<T, P, I, S>(
-    steps: Sequential<'_, CandidateQueueNeeds<T, P>, AfterMigrationState<I>, S>,
-    path: PathKey<P>,
-    link: T::Link,
-    options: CandidateLinkOptions,
-    require_opened: bool,
-    forbidden: bool,
-) -> Result<(), ProbeLinkPathError>
-where
-    T: Choices,
-    P: LogicalPathKeys
-        + PartStarts<T, P>
-        + ConnectionErrorsOf
-        + ParametersOf<TransportParameterSpace>
-        + 'static,
-    I: ProbeLinkPathPosition<T, P>,
-    S: BranchSource,
-{
-    let link_id = link.id().clone();
-    let (has_path, steps) = steps.next(|paths| paths.get(&path).is_some());
-    if !has_path {
-        return Err(ProbeLinkPathError::PathMissing);
-    }
-    let (side_state, steps) = steps.next(|sides| match sides.get(&path) {
-        None => Err(ProbeLinkPathError::SendSideEnded),
-        Some(list_pat![_, migration]) => {
-            if migration.is_abandoned() {
-                Err(ProbeLinkPathError::SendSideEnded)
-            } else if require_opened && migration.is_opening() {
-                Err(ProbeLinkPathError::PathNotOpened)
-            } else if forbidden {
-                Err(ProbeLinkPathError::ActiveMigrationDisabled)
-            } else {
-                Ok(())
+        let (side_state, steps) = steps.next(|sides| match sides.get(&path) {
+            None => Err(ProbeLinkPathError::SendSideEnded),
+            Some(list_pat![_, migration]) => {
+                if migration.is_abandoned() {
+                    Err(ProbeLinkPathError::SendSideEnded)
+                } else if migration.is_opening() {
+                    Err(ProbeLinkPathError::PathNotOpened)
+                } else if forbidden {
+                    Err(ProbeLinkPathError::ActiveMigrationDisabled)
+                } else {
+                    Ok(())
+                }
             }
+        });
+        side_state?;
+        let link_id = link.id().clone();
+        let link_path_key = list![path.clone(), link_id.clone()];
+        let (occupied, steps) = steps.next(|links| links.get(&link_path_key).is_some());
+        if occupied {
+            return Err(ProbeLinkPathError::LinkPathOccupied);
         }
-    });
-    side_state?;
-    let link_path_key = list![path.clone(), link_id.clone()];
-    let (occupied, steps) = steps.next(|links| links.get(&link_path_key).is_some());
-    if occupied {
-        return Err(ProbeLinkPathError::LinkPathOccupied);
-    }
-    steps.next(|requests| {
-        requests.push(NodeRequest::new(
-            KeyAddress::here(),
-            kind::ConnectionRequest::AddLinkPath {
-                path,
-                link: link_id,
-                start: kind::LinkPathStart {
-                    link,
-                    role: LinkPathInitialRole::Candidate {
-                        activate_on_validation: options.activate_on_validation,
+        steps.next(|requests| {
+            requests.push(NodeRequest::new(
+                KeyAddress::here(),
+                kind::ConnectionRequest::AddLinkPath {
+                    path,
+                    link: link_id,
+                    start: kind::LinkPathStart {
+                        link,
+                        role: LinkPathInitialRole::Candidate {
+                            activate_on_validation: true,
+                        },
+                        // RFC 9000 §9.5: client active migration switches to
+                        // a new destination CID.
+                        peer_switched_local_id: true,
+                        amplification_prepayment: 0,
+                        validation: None,
+                        peer_address_may_change: false,
                     },
-                    peer_switched_local_id: options.peer_switched_local_id,
-                    amplification_prepayment: options.amplification_prepayment,
-                    validation: options.validation,
-                    peer_address_may_change: options.peer_address_may_change,
                 },
-            },
-        ));
-    });
-    Ok(())
+            ));
+        });
+        Ok(())
+    }
 }
 
 impl<T, P> Capability for ProbeLinkPathCap<T, P>

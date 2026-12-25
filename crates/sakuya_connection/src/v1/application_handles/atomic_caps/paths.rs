@@ -524,6 +524,12 @@ where
     /// Unlike [`add`](Self::add), this does not reject when an active link
     /// path already exists on `path`.
     ///
+    /// It does not apply the peer's `disable_active_migration`, so the calling
+    /// part has to. Unless this endpoint has acted on the peer's preferred
+    /// address, the peer's handshake address MUST NOT be sent anything from
+    /// another local address, probing packets included (RFC 9000 §9), nor may
+    /// an additional logical path lead there (RFC 10069 §2.2).
+    ///
     /// # Errors
     ///
     /// Returns [`AddCandidateLinkError`] without panicking if any precondition fails.

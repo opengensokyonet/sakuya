@@ -5,10 +5,11 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use nitori_crypto_aws_lc::AwsLcBackend;
-use nitori_driver::nitori_hetero::sum::Sum3;
+use nitori_driver::{need::Requests, nitori_hetero::sum::Sum3, request::NodeRequest};
 use sakuya_connection::{
-    kind::{Connection, LinkPath, LogicalPath, SendSide},
+    kind::{Connection, ConnectionRequest, LinkPath, LinkPathStart, LogicalPath, SendSide},
     protocol::{OneRttKeyOf, VersionOf},
+    role::LinkPathInitialRole,
     v1::{
         application_handles::atomic_caps::{CandidateLinkOptions, ProbeLinkPathCap},
         connection_ids::PathDestinationConnectionIdsOf,
@@ -408,6 +409,49 @@ pub(super) fn open_following_additional_path() -> (fixture::ExtConnected, TestLi
     (pair, initial_client_link, client_path1_cid)
 }
 
+/// How a candidate over `link` with `options` starts.
+pub(super) fn candidate(
+    link: &TestLinkId,
+    options: CandidateLinkOptions,
+) -> LinkPathStart<TestLink> {
+    LinkPathStart {
+        link: TestLink(link.clone()),
+        role: LinkPathInitialRole::Candidate {
+            activate_on_validation: options.activate_on_validation,
+        },
+        peer_switched_local_id: options.peer_switched_local_id,
+        amplification_prepayment: options.amplification_prepayment,
+        validation: options.validation,
+        peer_address_may_change: options.peer_address_may_change,
+    }
+}
+
+/// The client gets a candidate over `link` on `path`.
+pub(super) fn add_client_candidate(
+    pair: &fixture::ExtConnected,
+    path: PathId,
+    link: &TestLinkId,
+    options: CandidateLinkOptions,
+) {
+    let root = KeyAddress::<Connection<ClientChoices, ExtParts>, _>::here();
+    pair.client
+        .borrow_mut()
+        .lend::<_, Requests<
+            NodeRequest<Connection<ClientChoices, ExtParts>, Connection<ClientChoices, ExtParts>>,
+        >, _>(&root, |requests| {
+            requests.push(NodeRequest::new(
+                root.clone(),
+                ConnectionRequest::AddLinkPath {
+                    path,
+                    link: link.clone(),
+                    start: candidate(link, options),
+                },
+            ));
+        })
+        .unwrap()
+        .unwrap();
+}
+
 #[test]
 fn may_await_clears_peer_packet_wait_without_clearing_probe_and_switch_auto_activate() {
     let (mut pair, initial_client_link, client_path1_cid) = open_following_additional_path();
@@ -417,22 +461,14 @@ fn may_await_clears_peer_packet_wait_without_clearing_probe_and_switch_auto_acti
     // immediate switch) and an explicit probe_and_switch(auto_link) candidate.
     let probe_only_link = link();
     let auto_link = link();
-    assert_eq!(
-        client_handle.lend_connection::<Cap<ProbeLinkPathCap<ClientChoices, ExtParts>>, (), _>(
-            |loan| match loan {
-                ConnectionLoan::Live(guard) => guard.probe_for_part::<mock_ext::Part>(
-                    mock_ext::MockAuth,
-                    ADDITIONAL_PATH,
-                    TestLink(probe_only_link.clone()),
-                    CandidateLinkOptions {
-                        validation: Some(AddressValidation::NotValidated),
-                        ..CandidateLinkOptions::probe_only()
-                    },
-                ),
-                ConnectionLoan::Ended(_) => panic!("client must be live"),
-            },
-        ),
-        Ok(())
+    add_client_candidate(
+        &pair,
+        ADDITIONAL_PATH,
+        &probe_only_link,
+        CandidateLinkOptions {
+            validation: Some(AddressValidation::NotValidated),
+            ..CandidateLinkOptions::probe_only()
+        },
     );
     assert_eq!(
         client_handle.lend_connection::<Cap<ProbeLinkPathCap<ClientChoices, ExtParts>>, (), _>(
