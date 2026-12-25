@@ -10,6 +10,7 @@ pub use declared::{SettleAckRecovery, SettleAckSizes};
 
 use nitori_driver::need::{EmptyPos, Mut, View};
 use sakuya_recovery_v1::{
+    ecn::EcnValidationOutcome,
     factory::LendCongestion,
     packet_number_space::PacketNumberSpaceKind,
     pmtu::PmtuPolicy,
@@ -36,7 +37,7 @@ use crate::{
 };
 
 use super::{
-    congestion::{AckCongestionFacts, RecoveryAck, RecoveryAckState},
+    congestion::{AckCongestionFacts, EcnCountsHere, RecoveryAck, RecoveryAckState},
     packets::AcknowledgedPackets,
 };
 
@@ -275,11 +276,31 @@ where
                     .filter(|number| !settled.lost_here(*number));
                 ecn.on_late_elsewhere(space, elsewhere.count() as u64);
             }
-            let ecn_counts = facts
+            // The active link path, and one with marked packets outstanding,
+            // are given the counts of this frame or of a later one.
+            let left = !ecn.marks_for(space)
+                && facts
+                    .active
+                    .as_ref()
+                    .is_some_and(|active| *active != identifier);
+            let validated = facts
                 .packets
                 .ecn_counts
                 .filter(|_| !ecn_taken.validated && ecn.marks_for(space));
-            ecn_taken.validated |= ecn_counts.is_some();
+            let ecn_counts = if let Some(counts) = validated {
+                ecn_taken.validated = true;
+                EcnCountsHere::Validate(counts)
+            } else if left
+                && ecn.outcome() != EcnValidationOutcome::Failed
+                && let Some(late) =
+                    settled.late_ce(facts.packets.late_ce, facts.packets.late_marked_numbers())
+            {
+                // not counted again if the link path becomes active again
+                ecn.on_late_elsewhere(space, late.marks);
+                EcnCountsHere::LateCe(late)
+            } else {
+                EcnCountsHere::Elsewhere
+            };
             ecn_taken.before_active |= facts.packets.ecn_counts.is_some()
                 && !ecn.started_marking()
                 && facts.active.as_ref() == Some(&identifier);

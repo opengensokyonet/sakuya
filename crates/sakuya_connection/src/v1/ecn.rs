@@ -76,7 +76,14 @@
 //!   congestion control of another (RFC 9000 §9.4): the increase counts only
 //!   as far as it exceeds them. Those the layer itself declared lost before
 //!   it moved to another port are its own, if congestion control heard of
-//!   their loss. Packets of a link path that has
+//!   their loss. Congestion control undoes a congestion event once every
+//!   packet lost in it arrived. A link path left that no longer marks for the
+//!   space is not given the counts: when the frame acknowledges marked packets
+//!   it had declared lost and the CE count increased, its congestion control
+//!   hears of a CE mark on them first, and keeps the smaller window. The mark
+//!   can be of another link path, which only leaves the window smaller. That
+//!   this looks at the counts does not make them the base of later ones.
+//!   Packets of a link path that has
 //!   ended, and those the link has not reported sent yet, are not known here
 //!   any more or yet: a CE mark they met still counts for the link path that
 //!   marks.
@@ -244,6 +251,28 @@ pub(crate) fn ack_counts(
     {
         return None;
     }
+    Some(counts_since_base(numbers, counts))
+}
+
+/// By how much the CE count of `counts` exceeds the base of the space whose
+/// state is `numbers`: zero without counts, or for counts that fail a
+/// validation. Unlike [`ack_counts`] this looks at any frame, and neither
+/// validates it nor makes it the base of later ones.
+pub(crate) fn ce_since_base(
+    numbers: &PacketNumberSpaceState,
+    counts: Option<ReceivedEcnCounts>,
+) -> u64 {
+    let counts = counts_since_base(numbers, counts);
+    if counts.exceeds_sent || counts.decreased {
+        return 0;
+    }
+    counts.increase.map_or(0, |increase| increase.ce)
+}
+
+fn counts_since_base(
+    numbers: &PacketNumberSpaceState,
+    counts: Option<ReceivedEcnCounts>,
+) -> EcnAckCounts {
     let exceeds_sent = counts.is_some_and(|counts| {
         // a CE mark falls only on a packet sent marked
         let marked_sent = numbers.ect0_sent().saturating_add(numbers.ect1_sent());
@@ -255,7 +284,7 @@ pub(crate) fn ack_counts(
     let decreased = counts.is_some_and(|counts| {
         counts.ect0 < previous.ect0 || counts.ect1 < previous.ect1 || counts.ce < previous.ce
     });
-    Some(EcnAckCounts {
+    EcnAckCounts {
         increase: counts.map(|counts| ReceivedEcnCounts {
             ect0: counts.ect0.saturating_sub(previous.ect0),
             ect1: counts.ect1.saturating_sub(previous.ect1),
@@ -263,7 +292,7 @@ pub(crate) fn ack_counts(
         }),
         exceeds_sent,
         decreased,
-    })
+    }
 }
 
 /// What an ACK frame that increases the largest acknowledged packet number
@@ -419,16 +448,17 @@ impl<I: Copy> LinkPathEcnState<I> {
         self.accepted_after_ack.get(space)
     }
 
-    /// An ACK frame of `space` acknowledged `packets` marked packets of other
-    /// link paths that had been declared lost.
+    /// An ACK frame of `space` acknowledged `packets` marked packets that had
+    /// been declared lost, of other link paths, or of this one when its
+    /// congestion control heard of their CE marks already.
     pub(crate) fn on_late_elsewhere(&mut self, space: PacketNumberSpaceKind, packets: u64) {
         let late = self.late_elsewhere.of(space);
         *late = late.saturating_add(packets);
     }
 
-    /// The marked packets of `space` of other link paths that were
-    /// acknowledged after they had been declared lost, since the base of the
-    /// counts last changed.
+    /// The marked packets [`on_late_elsewhere`](Self::on_late_elsewhere) was
+    /// told of in `space` since the base of the counts last changed: an
+    /// increase of the CE count by them is not counted.
     pub(crate) fn late_elsewhere(&self, space: PacketNumberSpaceKind) -> u64 {
         self.late_elsewhere.get(space)
     }

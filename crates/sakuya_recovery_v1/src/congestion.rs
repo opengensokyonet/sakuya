@@ -15,7 +15,9 @@
 //! [`on_persistent_congestion`] if they establish it, and [`on_acked`] for
 //! the packets it newly acknowledges; after each congestion event the
 //! caller asks [`wants_recovery_send`]. The time threshold has only the loss
-//! steps; an ACK without new acknowledgments only the first.
+//! steps; an ACK without new acknowledgments only the first. For a link path
+//! the peer moved away from, [`on_ce`] can come before
+//! [`on_spurious_loss`], also for an ACK without new acknowledgments.
 //!
 //! # Leaving the bytes in flight
 //!
@@ -95,6 +97,12 @@ pub trait CongestionController<I> {
 
     /// The CE count grew by `increase`; `reference_sent_at` is when the
     /// largest packet the ACK acknowledges was sent.
+    ///
+    /// For a link path the peer moved away from, the marks are on packets
+    /// that had been declared lost, and `reference_sent_at` is when the last
+    /// of them was sent. The call then comes before
+    /// [`on_spurious_loss`](Self::on_spurious_loss), so that a controller
+    /// that undoes losses can keep the reduction.
     fn on_ce(&mut self, increase: u64, reference_sent_at: I, context: &CongestionContext<I>);
 
     /// A batch of packets was declared lost: a congestion event.

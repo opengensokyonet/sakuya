@@ -27,7 +27,7 @@ use crate::{
     fixtures::{link, link_to},
 };
 
-fn response_marking(peer: &mut Peer, link: &TestLinkId) -> EcnMarking {
+pub(super) fn response_marking(peer: &mut Peer, link: &TestLinkId) -> EcnMarking {
     peer.receive(link, &path_challenge());
     peer.sent()
         .into_iter()
@@ -58,7 +58,7 @@ fn a_link_that_cannot_mark_sends_not_ect() {
     assert_eq!(response_marking(&mut peer, &original), EcnMarking::NotEct);
 }
 
-fn state(peer: &mut Peer, link: &TestLinkId) -> (EcnValidationOutcome, u64) {
+pub(super) fn state(peer: &mut Peer, link: &TestLinkId) -> (EcnValidationOutcome, u64) {
     peer.server
         .operate(&recovery_at(link), |view| {
             let state = ViewField::<LinkPathEcnState<Duration>>::field(&view);
@@ -113,7 +113,7 @@ fn acknowledge_range(
     peer.receive(link, &ack_payload(range, ect0, ce));
 }
 
-fn ack_payload(range: RangeInclusive<PacketNumber>, ect0: u8, ce: u8) -> Vec<u8> {
+pub(super) fn ack_payload(range: RangeInclusive<PacketNumber>, ect0: u8, ce: u8) -> Vec<u8> {
     let ack = AckFrame::from_packet_ranges(
         [range],
         VarIntField::shortest(VarInt::ZERO),
@@ -135,7 +135,7 @@ fn sent_marked(peer: &mut Peer) -> (PacketNumber, u8) {
     marked_among(&peer.sent())
 }
 
-fn marked_among(sent: &[Sent]) -> (PacketNumber, u8) {
+pub(super) fn marked_among(sent: &[Sent]) -> (PacketNumber, u8) {
     let largest = sent.iter().map(|packet| packet.number).max();
     let marked = sent
         .iter()
@@ -336,7 +336,7 @@ fn once_the_marked_packets_of_the_old_link_path_are_acknowledged_the_new_active_
 /// When the ACK frame arrives that acknowledges a marked packet declared lost,
 /// of the link path before a switch.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum LateAck {
+pub(super) enum LateAck {
     /// Before the new link path marked its first, with others newly
     /// acknowledged.
     BeforeMarking,

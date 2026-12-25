@@ -4,7 +4,7 @@ use core::{
     ops::{Add, RangeInclusive, Sub},
     time::Duration,
 };
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 
 use sakuya_link::{EcnMarking, Link};
 use sakuya_recovery_v1::{
@@ -30,12 +30,32 @@ use super::{acked_in_flight, in_flight_packet};
 pub(super) struct RecoveryAck<'a, I, S, Ls> {
     acked: Vec<Outstanding<I, S>>,
     spurious: Vec<(Ls, Vec<SpuriouslyLostPacket<I>>)>,
-    /// The numbers of the packets of `spurious`, collected only when the ACK
-    /// takes marked packets declared lost out of the send journals.
-    lost_here: BTreeSet<PacketNumber>,
+    /// The numbers of the packets of `spurious` and when each was sent,
+    /// collected only when the ACK takes marked packets declared lost out of
+    /// the send journals.
+    lost_here: BTreeMap<PacketNumber, I>,
     /// The marking of each packet the ACK takes out of the send journals
     /// that was sent marked, in the order of the packet numbers.
     marked: &'a [(PacketNumber, EcnMarking)],
+}
+
+/// What the ECN counts of an ACK frame are to one recovery.
+pub(super) enum EcnCountsHere<I> {
+    /// Nothing: another link path takes them, or no frame did yet.
+    Elsewhere,
+    /// Its link path marks for the space, and validates them.
+    Validate(EcnAckCounts),
+    /// Its link path was left and marks no more, but the CE count increased
+    /// as marked packets it had declared lost were acknowledged.
+    LateCe(LateCe<I>),
+}
+
+/// The CE marks that packets a recovery had declared lost can have met.
+#[derive(Clone, Copy)]
+pub(super) struct LateCe<I> {
+    pub(super) marks: u64,
+    /// When the last of the packets was sent.
+    pub(super) last_sent_at: I,
 }
 
 /// Conditions shared by the recoveries of the acknowledging logical path.
@@ -75,11 +95,11 @@ where
         let lost_here = if late_marked {
             detection
                 .declared_lost()
-                .map(|packet| packet.number)
-                .filter(|number| ranges.iter().any(|range| range.contains(number)))
+                .filter(|packet| ranges.iter().any(|range| range.contains(&packet.number)))
+                .map(|packet| (packet.number, packet.sent_at))
                 .collect()
         } else {
-            BTreeSet::new()
+            BTreeMap::new()
         };
         Self {
             acked,
@@ -120,7 +140,29 @@ where
     /// Whether `number` was declared lost at this recovery, whichever link
     /// path sent it, and is acknowledged now.
     pub(super) fn lost_here(&self, number: PacketNumber) -> bool {
-        self.lost_here.contains(&number)
+        self.lost_here.contains_key(&number)
+    }
+
+    /// The CE marks among an increase of the count by `increase` that packets
+    /// declared lost at this recovery can have met, of the marked ones
+    /// `late_marked` acknowledged now.
+    pub(super) fn late_ce(
+        &self,
+        increase: u64,
+        late_marked: impl Iterator<Item = PacketNumber>,
+    ) -> Option<LateCe<I>> {
+        let (count, last_sent_at) = late_marked
+            .filter_map(|number| self.lost_here.get(&number))
+            .fold((0u64, None), |(count, last), sent_at| {
+                (count + 1, last.max(Some(*sent_at)))
+            });
+        let marks = increase.min(count);
+        last_sent_at
+            .filter(|_| marks > 0)
+            .map(|last_sent_at| LateCe {
+                marks,
+                last_sent_at,
+            })
     }
 
     pub(super) fn newly_acked(&self) -> bool {
@@ -145,7 +187,7 @@ where
              ),
         facts: &LossFacts<I>,
         ack: &AckCongestionFacts<I>,
-        ecn_counts: Option<EcnAckCounts>,
+        ecn_counts: EcnCountsHere<I>,
     ) -> (Option<DeclaredBatch<I>>, usize, bool) {
         let at = facts.now;
         let max_datagram_size = facts.limits.max_udp_payload();
@@ -158,6 +200,15 @@ where
         };
         let newly_ect = self.newly_ect(ecn.accepted_after_ack(ack.space));
         let newly_marked = self.newly_marked();
+        // A CE mark on packets counted as lost calls for the smaller window
+        // that their loss brought: it is not undone.
+        if let EcnCountsHere::LateCe(late) = &ecn_counts {
+            let context = context(state.bytes_in_flight());
+            access.on_ce(late.marks, late.last_sent_at, &context);
+            if access.wants_recovery_send() {
+                state.grant_probe_permits(ProbeCount::One);
+            }
+        }
         if !self.spurious.is_empty() {
             let context = context(state.bytes_in_flight());
             for (loss, packets) in self.spurious {
@@ -165,7 +216,7 @@ where
             }
         }
         // Apply the ECN counts before detecting losses (Appendix A.7).
-        if let Some(counts) = ecn_counts {
+        if let EcnCountsHere::Validate(counts) = ecn_counts {
             let (newly_ect0, newly_ect1) = newly_ect;
             let ecn_ack = EcnAck {
                 counts,

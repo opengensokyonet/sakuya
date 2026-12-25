@@ -9,7 +9,7 @@ use sakuya_recovery_v1::{
 };
 use sakuya_wire_v1::{frame::ack::AckFrame, packet_number::PacketNumber};
 
-use crate::v1::ecn::{EcnAckCounts, ack_counts};
+use crate::v1::ecn::{EcnAckCounts, ack_counts, ce_since_base};
 
 use super::reported_counts;
 
@@ -23,24 +23,34 @@ pub(super) struct AcknowledgedPackets<I, S, P> {
     /// Whether any marked packet was acknowledged after it had been declared
     /// lost.
     pub(super) late_marked: bool,
+    /// By how much the CE count increased over its base, looked at only when
+    /// there is such a packet.
+    pub(super) late_ce: u64,
     pub(super) ecn_counts: Option<EcnAckCounts>,
     pub(super) numbers: Option<PacketNumberSpaceState>,
 }
 
 impl<I, S, P: PartialEq> AcknowledgedPackets<I, S, P> {
-    /// The marked packets acknowledged after they had been declared lost that
-    /// were sent over another link path than `link_path`.
+    /// The marked packets acknowledged after they had been declared lost.
+    fn late_marked(&self) -> impl Iterator<Item = &SentPacketRecord<I, S, P>> {
+        self.acknowledged.iter().filter(|record| {
+            matches!(record.state, SentPacketState::Lost { .. }) && record.ecn != EcnMarking::NotEct
+        })
+    }
+
+    /// Their numbers.
+    pub(super) fn late_marked_numbers(&self) -> impl Iterator<Item = PacketNumber> {
+        self.late_marked().map(|record| record.number)
+    }
+
+    /// The numbers of those that were sent over another link path than
+    /// `link_path`.
     pub(super) fn late_marked_elsewhere(
         &self,
         link_path: &P,
     ) -> impl Iterator<Item = PacketNumber> {
-        self.acknowledged
-            .iter()
-            .filter(|record| {
-                matches!(record.state, SentPacketState::Lost { .. })
-                    && record.ecn != EcnMarking::NotEct
-                    && record.link_path != *link_path
-            })
+        self.late_marked()
+            .filter(|record| record.link_path != *link_path)
             .map(|record| record.number)
     }
 }
@@ -95,10 +105,15 @@ impl<I: Copy, S, P: Clone> AcknowledgedPackets<I, S, P> {
         });
         let smallest = ranges.last().map_or(largest, |range| *range.start());
         let mut ecn_counts = None;
+        let mut late_ce = 0;
         let numbers = numbers.map(|numbers| {
+            let counts = frame.ecn_counts().map(reported_counts);
             // without a newly acknowledged packet, see Appendix A.7
             if any_newly {
-                ecn_counts = ack_counts(numbers, largest, frame.ecn_counts().map(reported_counts));
+                ecn_counts = ack_counts(numbers, largest, counts);
+            }
+            if late_marked {
+                late_ce = ce_since_base(numbers, counts);
             }
             numbers.on_ack(smallest, largest);
             *numbers
@@ -111,6 +126,7 @@ impl<I: Copy, S, P: Clone> AcknowledgedPackets<I, S, P> {
             largest_sent_at,
             newly_marked,
             late_marked,
+            late_ce,
             ecn_counts,
             numbers,
         }
