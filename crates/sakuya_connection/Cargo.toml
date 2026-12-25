@@ -51,3 +51,12 @@ sakuya_test_support = { path = "../sakuya_test_support", features = ["native-dri
 sakuya_v1_test_client = { workspace = true, features = ["active"] }
 sakuya_v1_test_server = { workspace = true, features = ["active"] }
 time.workspace = true
+
+# Only the send-strategy-loom verification workspace builds with
+# `--cfg sakuya_loom`; the ranked send strategy then takes the locks and
+# atomics it shares with the application's threads from loom.
+[target.'cfg(sakuya_loom)'.dependencies]
+loom = { version = "0.7.3", features = ["futures"] }
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(sakuya_loom)'] }

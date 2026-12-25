@@ -68,6 +68,7 @@ where
                     items.held_place = true;
                     return (Supplied::Open(open.make_last(fill)), items);
                 }
+                cursor.pass_over(room);
                 continue;
             }
             let before = open.buffer_len();

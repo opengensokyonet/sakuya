@@ -225,6 +225,14 @@ fn setup(levels: &[EncryptionLevel], window: usize) -> (Core, Planner) {
 
 type Publisher = RankedSendPublisher<TestTypes>;
 
+/// The intents the core took in from the publisher, by urgency.
+fn keyed(core: &Core) -> Vec<&Entry<Intents, Keyed>> {
+    core.intents
+        .occupied()
+        .flat_map(|group| &core.intents.group(group).keyed)
+        .collect()
+}
+
 type Intents = <Parts as SendIntentsOf>::SendIntents;
 
 /// The driver's content of an ACK frame due in `space`.
@@ -1067,6 +1075,7 @@ fn a_draining_link_path_resends_nothing() {
     assert!(!resends(&mut planner, &mut core, &sealed(1), &waker));
 }
 
+mod by_turns;
 mod carrying;
 mod congestion_window;
 mod datagram_room;
@@ -1684,7 +1693,7 @@ fn a_ready_length_set_before_the_intent_is_taken_in_replaces_the_published_one()
     );
     let mut core = Core::new();
     core.take_in(&mut published);
-    assert_eq!(core.keyed[0].state.ready_len, 7);
+    assert_eq!(keyed(&core)[0].state.ready_len, 7);
     published.set_ready_len(&mut ticket, 8);
     published.set_ready_len(&mut ticket, 9);
     assert_eq!(
@@ -1693,7 +1702,7 @@ fn a_ready_length_set_before_the_intent_is_taken_in_replaces_the_published_one()
         "the last count replaces the one before"
     );
     core.take_in(&mut published);
-    assert_eq!(core.keyed[0].state.ready_len, 9);
+    assert_eq!(keyed(&core)[0].state.ready_len, 9);
 }
 
 /// An ACK frame that rides along goes ahead of what else follows the content

@@ -1,0 +1,32 @@
+# Runs the ranked send strategy of sakuya_connection under loom. Build and
+# test with RUSTFLAGS="--cfg sakuya_loom": the strategy then takes the locks
+# and atomics it shares with the application's threads from loom.
+[package]
+name = "send-strategy-loom"
+version = "0.0.0"
+edition = "2024"
+publish = false
+license = "Apache-2.0 OR MIT"
+description = "Loom models of the ranked send strategy of sakuya_connection"
+
+# The library holds no examples; rustdoc does not see RUSTFLAGS, so a doctest
+# run would hit the library's guard against building without the flag.
+[lib]
+doctest = false
+
+# Not a member of the sakuya workspace: its dependency graph stays out of the
+# repository's lockfile, and no package of the workspace depends on it.
+[workspace]
+
+[dev-dependencies]
+bytes = "1.12.1"
+loom = { version = "0.7.3", features = ["futures"] }
+sakuya_connection = { path = "../../crates/sakuya_connection", features = ["test-util"] }
+sakuya_link = { path = "../../crates/sakuya_link" }
+sakuya_recovery_v1 = { path = "../../crates/sakuya_recovery_v1" }
+sakuya_stream_v1 = { path = "../../crates/sakuya_stream_v1" }
+sakuya_wire = { path = "../../crates/sakuya_wire" }
+sakuya_wire_v1 = { path = "../../crates/sakuya_wire_v1" }
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(sakuya_loom)'] }

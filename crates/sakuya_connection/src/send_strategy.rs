@@ -1628,6 +1628,17 @@ pub trait FrameSourceCursor<S: FrameSourceSet> {
     /// The next planned item; until it is supplied or dropped there is no
     /// next one.
     fn next(&mut self) -> Option<PlannedItem<'_, S::Item<'_>, Self::Feedback>>;
+
+    /// An item did not fit: content that counts in the bytes in flight has
+    /// at most `room` bytes in the packet now. A cursor that knows that
+    /// items it has not given yet need more, and that none of them holds its
+    /// place or leads a probe, may pass over them at once, as if each had been
+    /// given and dropped.
+    ///
+    /// The default passes over none.
+    fn pass_over(&mut self, room: usize) {
+        let _ = room;
+    }
 }
 
 /// One planned item: one intent of one frame source.

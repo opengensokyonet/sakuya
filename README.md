@@ -89,6 +89,7 @@ None of these is a member of the workspace, and no package of the workspace depe
 - `verification/unauthenticated-fuzz`: fuzz targets for reading a client's unauthenticated first flight (`first_flight`) and for `StatelessCheck` (`stateless_check`, address tokens, Retry and `INVALID_TOKEN` closes; Version Negotiation and Stateless Reset are not covered here yet).
 - `verification/routing-shuttle`: Shuttle models of `sakuya_datagram_routing_v1` composed with the tables of `sakuya_sync_std`.
 - `verification/claim-loom`: loom models of the claim core of `sakuya_datagram_routing_v1`.
+- `verification/send-strategy-loom`: loom models of the ranked send strategy of `sakuya_connection`.
 - `verification/interop`: runs of the `sakuya_interop` programs against themselves and quic-go in docker containers, by a weekly and on-demand workflow.
 - `verification/interop-runner`: runs of the QUIC Interop Runner between sakuya and sixteen other implementations, by a daily and on-demand workflow, with the results published at <https://opengensokyo.net/interop/>.
 - `verification/instruction-count`: comparisons of the instructions that a datagram takes in two revisions, over the network in memory, by a daily and on-demand workflow.

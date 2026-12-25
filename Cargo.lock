@@ -846,6 +846,7 @@ dependencies = [
  "bytes",
  "futures-util",
  "kasen_handshake",
+ "loom",
  "nitori_buffer",
  "nitori_bytes",
  "nitori_call",

@@ -48,8 +48,8 @@ fn waiting(window: usize) -> (Core, Planner, Publisher) {
 /// What the core holds of the intent of `ticket`: whether it waits, or
 /// `None` once it left.
 fn keyed_waiting(core: &Core, ticket: &KeyIntentTicket) -> Option<bool> {
-    core.keyed
-        .iter()
+    keyed(core)
+        .into_iter()
         .find(|entry| entry.state.key == ticket.key)
         .map(|entry| entry.state.waiting)
 }
@@ -260,11 +260,15 @@ fn nothing_is_too_large_without_an_active_link_path() {
     plan_once(&mut planner, &mut core, &mut published);
     assert!(published.waits_too_large(&ticket));
     let _ = planner.role_changed(&mut core, LinkPathRoleKind::Candidate, &mut Vec::new());
-    let at = core
+    let group = core.intents.occupied().next().expect("taken in");
+    let index = core
+        .intents
+        .group(group)
         .keyed
         .iter()
         .position(|entry| entry.state.key == ticket.key)
         .expect("taken in");
+    let at = Place::new(group, index);
     core.found_too_large(planner.serial, &[Held::Keyed(at)], &mut published);
     assert!(!published.waits_too_large(&ticket));
     published.withdraw(ticket);
@@ -317,6 +321,26 @@ fn a_link_path_that_grew_no_longer_holds_an_intent_too_large() {
     let _ = first.observe(grown());
     plan_once(&mut first, &mut core, &mut published);
     assert!(matches!(ticket.state(), IntentState::Waiting));
+}
+
+/// Intents of several urgencies may be too large at once, whichever was
+/// published first.
+#[test]
+fn intents_too_large_are_told_whatever_their_urgencies() {
+    let (mut core, mut planner) = setup(&ALL, 12_000);
+    let mut published = Publisher::default();
+    let tickets = [7, 3, 0].map(|urgency| {
+        let mut intent = stream_needing(1, 1171);
+        if let StreamIntent::Stream { parameters, .. } = &mut intent {
+            *parameters = Urgency::new(urgency).expect("an urgency");
+        }
+        publish(&mut published, intent)
+    });
+    plan_once(&mut planner, &mut core, &mut published);
+    for ticket in tickets {
+        assert!(published.waits_too_large(&ticket));
+        published.withdraw(ticket);
+    }
 }
 
 /// The publisher keeps no key of an intent withdrawn while it waited as too

@@ -6,9 +6,9 @@ use core::{
     sync::atomic::{AtomicBool, AtomicUsize, Ordering},
     task::Waker,
 };
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
-use super::{SyncZone, lock};
+use super::{Mutex, SyncZone, lock};
 
 /// How many holds live, and the wakers kept for them.
 ///

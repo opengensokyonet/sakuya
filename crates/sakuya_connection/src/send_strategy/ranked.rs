@@ -117,10 +117,10 @@
 use core::{
     fmt,
     marker::PhantomData,
-    sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering},
+    sync::atomic::Ordering,
     task::{Context, Poll, Waker},
 };
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
+use std::sync::{Arc, OnceLock, PoisonError};
 
 use smallvec::SmallVec;
 
@@ -148,10 +148,14 @@ use sakuya_wire_v1::frame::write::FlightClass;
 mod carrying;
 mod congestion_window;
 mod held_wakes;
+mod kept_order;
 mod room_watch;
+mod sync;
 use held_wakes::HeldWakes;
 pub use held_wakes::RankedWakeHold;
+use kept_order::{Group, KeptIntents, OTHERS, Rest};
 use room_watch::RoomWatch;
+use sync::{AtomicBool, AtomicU8, AtomicUsize, Mutex, MutexGuard};
 
 // ---- ranks ----
 
@@ -192,7 +196,9 @@ pub struct SendRank {
 /// implement it for their intents; a sum of intents ranks as the one it
 /// holds.
 pub trait RankedIntent {
-    /// Where the intent ranks.
+    /// Where the intent ranks. The strategy reads it as it takes the intent
+    /// in: it stays the same while the intent is published, and so do the
+    /// answers of the other methods but [`ready_len`](Self::ready_len).
     fn rank(&self) -> SendRank;
 
     /// How urgent the intent is among application data
@@ -206,6 +212,10 @@ pub trait RankedIntent {
     /// Whether this intent supplies STREAM frames. An ordinary 1-RTT
     /// STREAM may ride with other content while pacing or the congestion
     /// window holds back the rest of the datagram it could otherwise open.
+    /// Such an intent is application data in flight that does not hold its
+    /// place, goes in 0-RTT and 1-RTT packets, and its least room is that of
+    /// a STREAM frame with one byte of data or none, which every datagram of
+    /// 1200 bytes has.
     fn is_stream(&self) -> bool {
         false
     }
@@ -967,8 +977,13 @@ struct Keyed {
 struct Entry<J, S> {
     intent: J,
     state: S,
-    /// When it was taken in, among the intents of its holder.
+    /// When it was taken in, among the intents of the core.
     order: u64,
+    /// Whether the intent stays after a supply that wrote something
+    /// ([`RankedIntent::stays_after_writing`]).
+    stays: bool,
+    /// Whether the intent supplies STREAM frames ([`RankedIntent::is_stream`]).
+    is_stream: bool,
     /// The serials of the active link paths that passed it over last as
     /// too large for them.
     too_large_on: SmallVec<[u64; 1]>,
@@ -1010,10 +1025,13 @@ struct Shared<I: SendStrategyTypes> {
 
 /// The core of the ranked strategy, for the composition's types `I`.
 pub struct RankedSendStrategy<I: SendStrategyTypes> {
-    /// The intents taken in from the publisher, in the order of their keys.
-    keyed: Vec<Entry<I::SendIntents, Keyed>>,
-    /// The intents taken in from the intake.
-    celled: Vec<Entry<I::SendIntents, Arc<IntentCell>>>,
+    intents: KeptIntents<I::SendIntents>,
+    /// Whether a link path may hold an intent as too large
+    /// ([`Entry::too_large_on`]).
+    any_too_large: bool,
+    /// Plan no datagram by turns, for the tests that compare.
+    #[cfg(test)]
+    plans_whole: bool,
     link_paths: Vec<LinkPathEntry<I::LinkPathIdentifier>>,
     keys: [bool; 4],
     handshake_confirmed: bool,
@@ -1030,8 +1048,7 @@ pub struct RankedSendStrategy<I: SendStrategyTypes> {
 impl<I: SendStrategyTypes> fmt::Debug for RankedSendStrategy<I> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("RankedSendStrategy")
-            .field("keyed", &self.keyed.len())
-            .field("celled", &self.celled.len())
+            .field("intents", &self.intents)
             .field("link_paths", &self.link_paths.len())
             .field("keys", &self.keys)
             .field("handshake_confirmed", &self.handshake_confirmed)
@@ -1071,8 +1088,10 @@ impl<I: SendStrategyTypes> RankedSendStrategy<I> {
     /// nothing.
     pub fn new() -> Self {
         Self {
-            keyed: Vec::new(),
-            celled: Vec::new(),
+            intents: KeptIntents::new(),
+            any_too_large: false,
+            #[cfg(test)]
+            plans_whole: false,
             link_paths: Vec::new(),
             keys: [false; 4],
             handshake_confirmed: false,
@@ -1099,11 +1118,35 @@ impl<I: SendStrategyTypes> RankedSendStrategy<I> {
         self.next_order += 1;
         order
     }
+}
 
-    fn keyed_at(&self, key: u64) -> Option<usize> {
-        self.keyed
-            .binary_search_by_key(&key, |entry| entry.state.key)
-            .ok()
+impl<I> RankedSendStrategy<I>
+where
+    I: SendStrategyTypes,
+    I::SendIntents: RankedIntent,
+{
+    /// The group `intent` is kept in, and an entry for it.
+    fn entry<S>(&mut self, intent: I::SendIntents, state: S) -> (usize, Entry<I::SendIntents, S>) {
+        let rank = intent.rank();
+        let group = if rank.priority == SendPriority::ApplicationData {
+            usize::from(intent.urgency().get())
+        } else {
+            OTHERS
+        };
+        let is_stream = intent.is_stream();
+        debug_assert!(
+            !is_stream || (group != OTHERS && !rank.holds_place),
+            "a STREAM is application data that does not hold its place"
+        );
+        let entry = Entry {
+            stays: intent.stays_after_writing(),
+            is_stream,
+            order: self.take_order(),
+            intent,
+            state,
+            too_large_on: SmallVec::new(),
+        };
+        (group, entry)
     }
 
     /// Take in what was published through the publisher and the intake;
@@ -1127,36 +1170,29 @@ impl<I: SendStrategyTypes> RankedSendStrategy<I> {
                     ready_len,
                     class,
                 } => {
-                    let order = self.next_order;
-                    self.next_order += 1;
-                    self.keyed.push(Entry {
+                    let (group, entry) = self.entry(
                         intent,
-                        state: Keyed {
+                        Keyed {
                             key,
                             min,
                             ready_len,
                             class,
                             waiting: true,
                         },
-                        order,
-                        too_large_on: SmallVec::new(),
-                    });
+                    );
+                    self.intents.push_keyed(group, entry);
                 }
                 KeyChange::Resize { key, min } => {
-                    if let Some(at) = self.keyed_at(key) {
-                        self.keyed[at].state.min = min;
+                    if let Some(keyed) = self.intents.keyed_mut(key) {
+                        keyed.min = min;
                     }
                 }
                 KeyChange::SetReadyLen { key, ready_len } => {
-                    if let Some(at) = self.keyed_at(key) {
-                        self.keyed[at].state.ready_len = ready_len;
+                    if let Some(keyed) = self.intents.keyed_mut(key) {
+                        keyed.ready_len = ready_len;
                     }
                 }
-                KeyChange::Withdraw { key } => {
-                    if let Some(at) = self.keyed_at(key) {
-                        self.keyed.remove(at);
-                    }
-                }
+                KeyChange::Withdraw { key } => self.intents.withdraw(key),
             }
         }
         let Some(shared) = &self.shared else {
@@ -1164,13 +1200,8 @@ impl<I: SendStrategyTypes> RankedSendStrategy<I> {
         };
         let taken: Vec<_> = lock(&shared.published).drain(..).collect();
         for published in taken {
-            let order = self.take_order();
-            self.celled.push(Entry {
-                intent: published.intent,
-                state: published.cell,
-                order,
-                too_large_on: SmallVec::new(),
-            });
+            let (group, entry) = self.entry(published.intent, published.cell);
+            self.intents.push_celled(group, entry);
         }
     }
 
@@ -1186,45 +1217,53 @@ impl<I: SendStrategyTypes> RankedSendStrategy<I> {
         published: &mut RankedSendPublisher<I>,
     ) {
         // usually none was too large and none is
-        if too_large.is_empty()
-            && published.too_large.is_empty()
-            && self.keyed.iter().all(|entry| entry.too_large_on.is_empty())
-            && self
-                .celled
-                .iter()
-                .all(|entry| entry.too_large_on.is_empty())
-        {
+        if too_large.is_empty() && published.too_large.is_empty() && !self.any_too_large {
             return;
         }
-        for entry in &mut self.keyed {
-            entry.too_large_on.retain(|on| *on != serial);
-        }
-        for entry in &mut self.celled {
-            entry.too_large_on.retain(|on| *on != serial);
+        for group in self.intents.occupied() {
+            let Group { keyed, celled } = self.intents.group_mut(group);
+            for entry in keyed {
+                entry.too_large_on.retain(|on| *on != serial);
+            }
+            for entry in celled {
+                entry.too_large_on.retain(|on| *on != serial);
+            }
         }
         for held in too_large {
-            match *held {
-                Held::Keyed(at) => self.keyed[at].too_large_on.push(serial),
-                Held::Cell(at) => self.celled[at].too_large_on.push(serial),
-                Held::Driver(_) => {}
-            }
+            let too_large_on = match *held {
+                Held::Keyed(at) => {
+                    &mut self.intents.group_mut(at.group()).keyed[at.index].too_large_on
+                }
+                Held::Cell(at) => {
+                    &mut self.intents.group_mut(at.group()).celled[at.index].too_large_on
+                }
+                Held::Driver(_) => continue,
+            };
+            too_large_on.push(serial);
         }
         let active = self.carrying_serials();
         let too_large_everywhere =
             |on: &[u64]| !active.is_empty() && active.iter().all(|serial| on.contains(serial));
         published.too_large.clear();
-        published.too_large.extend(
-            self.keyed
-                .iter()
-                .filter(|entry| too_large_everywhere(&entry.too_large_on))
-                .map(|entry| entry.state.key),
-        );
-        for entry in &self.celled {
-            entry
-                .state
-                .too_large
-                .store(too_large_everywhere(&entry.too_large_on), Ordering::Release);
+        self.any_too_large = false;
+        for group in self.intents.occupied() {
+            let Group { keyed, celled } = self.intents.group(group);
+            for entry in keyed {
+                self.any_too_large |= !entry.too_large_on.is_empty();
+                if too_large_everywhere(&entry.too_large_on) {
+                    published.too_large.push(entry.state.key);
+                }
+            }
+            for entry in celled {
+                self.any_too_large |= !entry.too_large_on.is_empty();
+                entry
+                    .state
+                    .too_large
+                    .store(too_large_everywhere(&entry.too_large_on), Ordering::Release);
+            }
         }
+        // each group is in the order of the keys
+        published.too_large.sort_unstable();
     }
 }
 
@@ -1400,10 +1439,7 @@ where
     fn no_more_active_link_paths(&mut self, reason: CloseReason<I::CloseCause>) {
         self.closed = true;
         self.room_watch.changed();
-        self.keyed.clear();
-        for entry in self.celled.drain(..) {
-            entry.state.leave_waiting(ENDED);
-        }
+        self.intents.end();
         if let Some(shared) = &self.shared {
             let _ = shared.zone.closed.set(reason);
             for published in lock(&shared.published).drain(..) {
@@ -1683,38 +1719,6 @@ impl<I: SendStrategyTypes> fmt::Debug for RankedLinkPathSendPlanner<I> {
 }
 
 impl<I: SendStrategyTypes> RankedLinkPathSendPlanner<I> {
-    /// Begin to plan: what was published through the publisher and the
-    /// intake is taken in, and the link path no longer waits with either;
-    /// the count of changes in the zone before it was taken in, if there
-    /// is a zone.
-    fn begin(
-        &mut self,
-        core: &mut RankedSendStrategy<I>,
-        published: &mut RankedSendPublisher<I>,
-    ) -> Option<u64> {
-        if self.zone.is_none() {
-            self.zone = core.shared.as_ref().map(|shared| Arc::clone(&shared.zone));
-        }
-        let wait = published.wait_of(self.serial);
-        wait.waiting = false;
-        wait.marked = false;
-        let changes = self.zone.as_ref().map(|zone| {
-            let mut waits = lock(&zone.waits);
-            let waker = waits
-                .link_paths
-                .iter_mut()
-                .find(|wait| wait.serial == self.serial)
-                .and_then(|wait| wait.waker.take());
-            let changes = waits.changes;
-            drop(waits);
-            // may drop a task, and with it tickets, which look at the zone
-            drop(waker);
-            changes
-        });
-        core.take_in(published);
-        changes
-    }
-
     /// What this link path leaves where it waits: whether it takes intents
     /// for any active link path, its room, no content that did not fit yet,
     /// and whether something blocks it.
@@ -1757,6 +1761,49 @@ impl<I: SendStrategyTypes> RankedLinkPathSendPlanner<I> {
         wait.marked = false;
         self.leave(&mut wait.wait, blocked);
         true
+    }
+
+    /// A plan is given out, whose content left `thresholds`; `seen` is as
+    /// [`wait`](Self::wait) takes it.
+    ///
+    /// A companion can disappear or supply zero. The sender then waits
+    /// without polling for a new plan: the pacing wake stays armed, and what
+    /// is published or withdrawn from now on wakes it as it wakes a waiting
+    /// planner. What changed in the zone since the content was taken in
+    /// found no waker and is not in the plan: the sender wakes itself for it.
+    fn leave_with_plan(
+        &mut self,
+        published: &mut RankedSendPublisher<I>,
+        seen: Option<u64>,
+        cx: &mut Context<'_>,
+        thresholds: Thresholds,
+    ) {
+        self.thresholds = Thresholds {
+            stream_waits_for_pacing: thresholds.stream_waits_for_pacing,
+            stream_waits_for_window: thresholds.stream_waits_for_window,
+            ..Thresholds::default()
+        };
+        if let (Some(zone), Some(seen)) = (&self.zone, seen) {
+            let waker = cx.waker().clone();
+            let changed = {
+                let mut waits = lock(&zone.waits);
+                if let Some(wait) = waits
+                    .link_paths
+                    .iter_mut()
+                    .find(|wait| wait.serial == self.serial)
+                {
+                    wait.waker = Some(waker);
+                    self.leave(wait, true);
+                }
+                waits.changes != seen
+            };
+            if changed {
+                cx.waker().wake_by_ref();
+            }
+        }
+        let wait = published.wait_of(self.serial);
+        wait.waiting = true;
+        self.leave(&mut wait.wait, true);
     }
 
     /// The link path is told `limits`: its room in the zone follows, and
@@ -1838,12 +1885,34 @@ impl<I: SendStrategyTypes> Observe<PacketOverheads> for RankedLinkPathSendPlanne
 /// request.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Held {
-    Keyed(usize),
-    Cell(usize),
+    Keyed(Place),
+    Cell(Place),
     Driver(usize),
 }
 
-#[derive(Debug, Clone, Copy)]
+/// Where an intent of the core is: its group ([`KeptIntents`]) and its index
+/// in the list there.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Place {
+    group: u8,
+    index: usize,
+}
+
+impl Place {
+    fn new(group: usize, index: usize) -> Self {
+        Self {
+            // invariant: there are nine groups
+            group: group as u8,
+            index,
+        }
+    }
+
+    fn group(self) -> usize {
+        usize::from(self.group)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct PlannedEntry {
     held: Held,
     /// This STREAM can follow content already written to the datagram.
@@ -1876,7 +1945,7 @@ type PacketPlans = SmallVec<[PacketPlan; 3]>;
 
 /// One packet of a datagram's plan: its kind and where its items lie among
 /// the datagram's.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct PacketPlan {
     kind: PlannedPacketKind,
     start: usize,
@@ -1928,6 +1997,13 @@ fn carries<I: SendStrategyTypes>(kind: PlannedPacketKind, intent: &I::SendIntent
     }
 }
 
+/// How many intents of application data the core may hold for the planner to
+/// look at all of them: so few are planned at least as fast at once.
+const FEW_DATA: usize = 2;
+
+/// What may go into the next datagram, usually one or two, inline.
+type Candidates<'e, J> = SmallVec<[Candidate<'e, J>; 2]>;
+
 /// An intent that may go into the next datagram, with what orders it.
 struct Candidate<'e, J> {
     rank: SendRank,
@@ -1955,87 +2031,65 @@ where
     I: SendStrategyTypes,
     I::SendIntents: RankedIntent,
 {
-    /// The packets of the next datagram, from the core's intents and the
-    /// driver's content `driver`, the thresholds of what does not fit, and
-    /// the core's application data passed over as larger than any datagram
-    /// of the link path while it carries 1200 bytes.
-    fn plan_packets(
+    /// Begin to plan: what was published through the publisher and the
+    /// intake is taken in, and the link path no longer waits with either;
+    /// the count of changes in the zone before it was taken in, if there
+    /// is a zone.
+    fn begin(
+        &mut self,
+        core: &mut RankedSendStrategy<I>,
+        published: &mut RankedSendPublisher<I>,
+    ) -> Option<u64> {
+        if self.zone.is_none() {
+            self.zone = core.shared.as_ref().map(|shared| Arc::clone(&shared.zone));
+        }
+        let wait = published.wait_of(self.serial);
+        wait.waiting = false;
+        wait.marked = false;
+        let changes = self.zone.as_ref().map(|zone| {
+            let mut waits = lock(&zone.waits);
+            let waker = waits
+                .link_paths
+                .iter_mut()
+                .find(|wait| wait.serial == self.serial)
+                .and_then(|wait| wait.waker.take());
+            let changes = waits.changes;
+            drop(waits);
+            // may drop a task, and with it tickets, which look at the zone
+            drop(waker);
+            changes
+        });
+        core.take_in(published);
+        changes
+    }
+
+    /// Gather into `candidates`, which is empty, what may go into the next
+    /// datagram of the driver's content `driver` and of the core's intents
+    /// in `groups`, in the order it goes; those
+    /// that wait no more are counted in `gone`.
+    fn gather<'e>(
         &self,
-        core: &RankedSendStrategy<I>,
-        driver: &DriverContent<I::SendIntents>,
-    ) -> (PacketPlans, PlannedEntries, Thresholds, TooLarge) {
-        let mut thresholds = Thresholds::default();
-        let mut too_large = TooLarge::new();
-        let Some(limits) = self.limits else {
-            return (
-                PacketPlans::new(),
-                PlannedEntries::new(),
-                thresholds,
-                too_large,
-            );
-        };
-        let (keyed, celled) = if self.role == LinkPathRoleKind::Active && core.carries(self.serial)
-        {
-            (core.keyed.as_slice(), core.celled.as_slice())
-        } else {
-            (&[][..], &[][..])
-        };
-        // usually one or two, inline; more go to the heap, in one allocation
-        let mut candidates: SmallVec<[Candidate<'_, _>; 2]> = SmallVec::new();
+        core: &'e RankedSendStrategy<I>,
+        driver: &'e DriverContent<I::SendIntents>,
+        groups: impl Iterator<Item = usize> + Clone,
+        gone: &mut usize,
+        candidates: &mut Candidates<'e, I::SendIntents>,
+    ) {
         // not `with_capacity`, which was measured to move the inline room
-        candidates.reserve_exact(driver.intents.len() + keyed.len() + celled.len());
-        let held = driver
-            .intents
-            .iter()
-            .enumerate()
-            .map(|(index, intent)| {
-                (
-                    Held::Driver(index),
-                    index as u64,
-                    intent,
-                    I::min_lengths(intent),
-                    intent.ready_len(),
-                    I::flight_class(intent),
-                )
-            })
-            .chain(
-                keyed
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, entry)| entry.state.waiting)
-                    .map(|(index, entry)| {
-                        (
-                            Held::Keyed(index),
-                            entry.order,
-                            &entry.intent,
-                            entry.state.min,
-                            entry.state.ready_len,
-                            entry.state.class,
-                        )
-                    }),
-            )
-            .chain(
-                celled
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, entry)| entry.state.is_waiting())
-                    .map(|(index, entry)| {
-                        (
-                            Held::Cell(index),
-                            entry.order,
-                            &entry.intent,
-                            entry.state.min(),
-                            entry.state.ready_len(),
-                            entry.state.class,
-                        )
-                    }),
-            );
-        for (held, order, intent, min, ready_len, class) in held {
+        candidates.reserve_exact(
+            driver.intents.len()
+                + groups
+                    .clone()
+                    .map(|group| core.intents.group(group))
+                    .map(|group| group.keyed.len() + group.celled.len())
+                    .sum::<usize>(),
+        );
+        let mut add = |held, order, intent: &'e I::SendIntents, min, ready_len, class| {
             let Some(&kind) = kinds_of(self.role)
                 .iter()
                 .find(|&&kind| core.can_send(kind) && carries::<I>(kind, intent))
             else {
-                continue;
+                return;
             };
             let rank = intent.rank();
             let exact = (rank.priority == SendPriority::PathMtuProbe)
@@ -2063,6 +2117,47 @@ where
                 class,
                 exact,
             });
+        };
+        for (index, intent) in driver.intents.iter().enumerate() {
+            add(
+                Held::Driver(index),
+                index as u64,
+                intent,
+                I::min_lengths(intent),
+                intent.ready_len(),
+                I::flight_class(intent),
+            );
+        }
+        for group in groups {
+            let Group { keyed, celled } = core.intents.group(group);
+            for (index, entry) in keyed.iter().enumerate() {
+                if entry.state.waiting {
+                    add(
+                        Held::Keyed(Place::new(group, index)),
+                        entry.order,
+                        &entry.intent,
+                        entry.state.min,
+                        entry.state.ready_len,
+                        entry.state.class,
+                    );
+                } else {
+                    *gone += 1;
+                }
+            }
+            for (index, entry) in celled.iter().enumerate() {
+                if entry.state.is_waiting() {
+                    add(
+                        Held::Cell(Place::new(group, index)),
+                        entry.order,
+                        &entry.intent,
+                        entry.state.min(),
+                        entry.state.ready_len(),
+                        entry.state.class,
+                    );
+                } else {
+                    *gone += 1;
+                }
+            }
         }
         candidates.sort_by_key(|candidate| {
             (
@@ -2076,15 +2171,185 @@ where
                 candidate.order,
             )
         });
+    }
 
-        let pace_stream = pacing_limits_stream(&limits);
-        let mut packets = PacketPlans::new();
-        let mut items = PlannedEntries::new();
+    /// Whether nothing but the room of the next datagram decides which of
+    /// the core's application data go into it: the core holds more than
+    /// [`FEW_DATA`] intents of application data, all of STREAM frames, and the
+    /// link path carries them in 1-RTT packets, not held back by pacing or
+    /// the window.
+    fn takes_turns(&self, core: &RankedSendStrategy<I>) -> bool {
+        #[cfg(test)]
+        if core.plans_whole {
+            return false;
+        }
+        core.intents.only_streams_above(FEW_DATA)
+            && core.can_send(PlannedPacketKind::OneRtt)
+            && core.carries(self.serial)
+            && self.overheads.one_rtt.is_some()
+            && self.limits.as_ref().is_some_and(|limits| {
+                !pacing_limits_stream(limits) && !window_limits_stream(limits)
+            })
+    }
+
+    /// Plan the packets of the next datagram into `planned`, which is empty,
+    /// from the core's intents and the driver's content `driver`.
+    ///
+    /// With `by_turns`, where the core's application data
+    /// [`takes_turns`](Self::takes_turns), the plan has only the first of it,
+    /// and what is left for the filling to take an intent at a time: taken
+    /// to its end, it is the plan of all. Not planned, with `false`, if the
+    /// driver's content may decide what else goes into the datagram, or if
+    /// nothing goes.
+    fn plan(
+        &self,
+        core: &RankedSendStrategy<I>,
+        driver: &DriverContent<I::SendIntents>,
+        by_turns: bool,
+        planned: &mut Planned,
+    ) -> bool {
+        let Some(limits) = &self.limits else {
+            return true;
+        };
+        let takes = self.role == LinkPathRoleKind::Active && core.carries(self.serial);
+        let groups = core
+            .intents
+            .occupied()
+            .filter(|&group| takes && (group == OTHERS || !by_turns));
+        // usually one or two, inline; more go to the heap, in one allocation
+        let mut candidates = Candidates::new();
+        self.gather(core, driver, groups, &mut planned.gone, &mut candidates);
+        if by_turns
+            && candidates.iter().any(|candidate| {
+                candidate.kind != PlannedPacketKind::OneRtt
+                    || candidate.rank.priority == SendPriority::ApplicationData
+                    || I::path_validation(candidate.intent).is_some()
+            })
+        {
+            return false;
+        }
+        let stopped = self.place(limits, &candidates, planned);
+        let Planned {
+            content:
+                PlannedContent {
+                    packets,
+                    items,
+                    rest,
+                },
+            thresholds,
+            riders,
+            ..
+        } = planned;
+        if by_turns {
+            if !stopped {
+                let overhead = self.overheads.one_rtt.unwrap_or(0);
+                let room = limits
+                    .capacity_for(FlightClass::InFlight)
+                    .saturating_sub(overhead);
+                *rest = Rest::all(&core.intents, &self.turns, room);
+                if let Some(first) = rest.next(&core.intents, &self.turns) {
+                    add_item(packets, items, PlannedPacketKind::OneRtt, first);
+                }
+            }
+            if packets.is_empty() {
+                return false;
+            }
+        }
+        if thresholds.stream_waits_for_pacing || thresholds.stream_waits_for_window.is_some() {
+            let skipped = packets
+                .iter()
+                .take_while(|p| p.next_item(items, 0, false).is_none())
+                .count();
+            if skipped > 0 {
+                let gone = packets[skipped - 1].end;
+                packets.drain(..skipped);
+                items.drain(..gone);
+                for packet in &mut *packets {
+                    packet.start -= gone;
+                    packet.end -= gone;
+                }
+            }
+        }
+        // what rides along goes first in a packet of its kind that the plan
+        // has; it opens none, so a datagram without other content in such a
+        // packet does not carry it
+        for (kind, rider) in riders.iter() {
+            let Some(at) = packets.iter().position(|packet| packet.kind == *kind) else {
+                continue;
+            };
+            items.insert(packets[at].start, *rider);
+            packets[at].end += 1;
+            for packet in &mut packets[at + 1..] {
+                packet.start += 1;
+                packet.end += 1;
+            }
+        }
+        true
+    }
+
+    /// What is planned by turns, taken to its end, is the plan of all.
+    ///
+    /// Only for tests: the application's threads may change an intent in
+    /// between, so a difference counts only if the plan by turns is the same
+    /// before and after.
+    #[cfg(any(test, feature = "test-util"))]
+    fn check_plan_by_turns(
+        &self,
+        core: &RankedSendStrategy<I>,
+        driver: &DriverContent<I::SendIntents>,
+    ) {
+        let by_turns = || {
+            let mut planned = Planned::default();
+            if !self.plan(core, driver, true, &mut planned) {
+                return None;
+            }
+            let PlannedContent {
+                mut packets,
+                mut items,
+                mut rest,
+            } = planned.content;
+            while let Some(item) = rest.next(&core.intents, &self.turns) {
+                add_item(&mut packets, &mut items, PlannedPacketKind::OneRtt, item);
+            }
+            Some((packets, items))
+        };
+        // nothing may be left to plan by now
+        let Some(before) = by_turns() else {
+            return;
+        };
+        let mut whole = Planned::default();
+        self.plan(core, driver, false, &mut whole);
+        let waits = whole.thresholds.stream_waits_for_pacing
+            || whole.thresholds.stream_waits_for_window.is_some();
+        let too_large = !whole.too_large.is_empty();
+        let whole = (whole.content.packets, whole.content.items);
+        if (before != whole || waits || too_large) && by_turns().as_ref() == Some(&before) {
+            assert_eq!(before, whole, "planned by turns, and all at once");
+            assert!(!waits, "a STREAM waits, and is planned by turns");
+            assert!(!too_large, "an intent is too large, and planned by turns");
+        }
+    }
+
+    /// Place `candidates`, which are in the order they go, into the next
+    /// datagram, which may take `limits`: whether nothing ranked after them
+    /// goes into it.
+    fn place(
+        &self,
+        limits: &DatagramLimits,
+        candidates: &[Candidate<'_, I::SendIntents>],
+        planned: &mut Planned,
+    ) -> bool {
+        let Planned {
+            content: PlannedContent { packets, items, .. },
+            thresholds,
+            too_large,
+            riders,
+            ..
+        } = planned;
+        let pace_stream = pacing_limits_stream(limits);
         items.reserve_exact(candidates.len());
-        // content that only rides along, planned once the rest is
-        let mut riders: SmallVec<[(PlannedPacketKind, PlannedEntry); 1]> = SmallVec::new();
         let mut highest: Option<EncryptionLevel> = None;
-        for candidate in &candidates {
+        for candidate in candidates {
             let &Candidate {
                 rank,
                 level,
@@ -2117,7 +2382,7 @@ where
                 continue;
             }
             if highest.is_some_and(|highest| level < highest) {
-                break;
+                return true;
             }
             // a kind of packet the link path cannot send now: no room
             // lets it go, so it holds no place and leaves no threshold
@@ -2134,7 +2399,7 @@ where
                 if size > limits.pmtu_probe_capacity() {
                     thresholds.add_pmtu_probe(size);
                     if rank.holds_place {
-                        break;
+                        return true;
                     }
                     continue;
                 }
@@ -2152,7 +2417,7 @@ where
                     start: 0,
                     end: 1,
                 });
-                break;
+                return true;
             }
             let needed = EmptyDatagramNeed::of(
                 kind,
@@ -2160,14 +2425,14 @@ where
                 min,
                 class,
                 I::path_validation(intent),
-                &limits,
+                limits,
                 &self.overheads,
             );
             let need = needed.bytes;
             let application_data = rank.priority == SendPriority::ApplicationData;
             // what does not fit an empty datagram is not planned; what does
             // is the writing's to fit
-            if !needed.fits(&limits) {
+            if !needed.fits(limits) {
                 thresholds.add(needed.limit, need);
                 // larger than any datagram of the link path, not only than
                 // what its windows allow now
@@ -2182,7 +2447,7 @@ where
                 // so is all content while the link path does not carry
                 // 1200 bytes: a datagram size probe may still go
                 if rank.holds_place && !application_data && limits.supports_minimum() {
-                    break;
+                    return true;
                 }
                 continue;
             }
@@ -2190,9 +2455,9 @@ where
             let one_rtt_stream = kind == PlannedPacketKind::OneRtt && intent.is_stream();
             let waits_for_pacing = pace_stream && one_rtt_stream;
             let waits_for_window = one_rtt_stream
-                .then(|| window_holds_stream(&limits, need, ready_len))
+                .then(|| window_holds_stream(limits, need, ready_len))
                 .flatten();
-            let planned = PlannedEntry {
+            let item = PlannedEntry {
                 held,
                 needs_companion: waits_for_pacing || waits_for_window.is_some(),
                 min,
@@ -2205,46 +2470,57 @@ where
             if let Some(whole) = waits_for_window {
                 add_least(&mut thresholds.stream_waits_for_window, whole);
             }
-            items.push(planned);
-            match packets.last_mut() {
-                Some(packet) if packet.kind == kind => packet.end = items.len(),
-                _ => packets.push(PacketPlan {
-                    kind,
-                    start: items.len() - 1,
-                    end: items.len(),
-                }),
-            }
+            add_item(packets, items, kind, item);
         }
-        if thresholds.stream_waits_for_pacing || thresholds.stream_waits_for_window.is_some() {
-            let skipped = packets
-                .iter()
-                .take_while(|p| p.next_item(&items, 0, false).is_none())
-                .count();
-            if skipped > 0 {
-                let gone = packets[skipped - 1].end;
-                packets.drain(..skipped);
-                items.drain(..gone);
-                for packet in &mut packets {
-                    packet.start -= gone;
-                    packet.end -= gone;
-                }
-            }
-        }
-        // what rides along goes first in a packet of its kind that the plan
-        // has; it opens none, so a datagram without other content in such
-        // a packet does not carry it
-        for (kind, rider) in &riders {
-            let Some(at) = packets.iter().position(|packet| packet.kind == *kind) else {
-                continue;
-            };
-            items.insert(packets[at].start, *rider);
-            packets[at].end += 1;
-            for packet in &mut packets[at + 1..] {
-                packet.start += 1;
-                packet.end += 1;
-            }
-        }
-        (packets, items, thresholds, too_large)
+        false
+    }
+}
+
+/// What the next datagram is filled with (`PlannedContent`).
+#[derive(Debug, Default)]
+struct PlannedContent {
+    packets: PacketPlans,
+    items: PlannedEntries,
+    /// What of the core's application data is still to be taken, after the
+    /// last of `items`, for the only packet.
+    rest: Rest,
+}
+
+/// What is planned for the next datagram (`Planned`).
+#[derive(Debug, Default)]
+struct Planned {
+    content: PlannedContent,
+    /// Of what does not fit.
+    thresholds: Thresholds,
+    /// The core's application data passed over as larger than any datagram
+    /// of the link path while it carries 1200 bytes.
+    too_large: TooLarge,
+    /// Content that only rides along, planned once the rest is.
+    riders: Riders,
+    /// How many intents that wait no more were passed over.
+    gone: usize,
+}
+
+/// Content that only rides along, usually none or an ACK, with the kind of
+/// packet it goes in.
+type Riders = SmallVec<[(PlannedPacketKind, PlannedEntry); 1]>;
+
+/// Add `item` to the last packet if that is of `kind`, or to one more.
+#[inline]
+fn add_item(
+    packets: &mut PacketPlans,
+    items: &mut PlannedEntries,
+    kind: PlannedPacketKind,
+    item: PlannedEntry,
+) {
+    items.push(item);
+    match packets.last_mut() {
+        Some(packet) if packet.kind == kind => packet.end = items.len(),
+        _ => packets.push(PacketPlan {
+            kind,
+            start: items.len() - 1,
+            end: items.len(),
+        }),
     }
 }
 
@@ -2278,55 +2554,34 @@ where
             return Poll::Pending;
         }
         self.tell_standing(core, published, driver.preference);
+        let mut by_turns_too = true;
         loop {
             let seen = self.begin(core, published);
-            core.keyed.retain(|entry| entry.state.waiting);
-            core.celled.retain(|entry| entry.state.is_waiting());
-            let (packets, items, thresholds, too_large) = self.plan_packets(core, driver);
+            core.intents.forget_gone();
+            let by_turns = by_turns_too && self.takes_turns(core);
+            let mut planned = Planned::default();
+            if !self.plan(core, driver, by_turns, &mut planned) {
+                by_turns_too = false;
+                continue;
+            }
+            #[cfg(any(test, feature = "test-util"))]
+            if by_turns {
+                self.check_plan_by_turns(core, driver);
+            }
+            core.intents.passed_over_gone(planned.gone);
             if self.role == LinkPathRoleKind::Active {
                 // also one that does not carry: what it held as too large
                 // for it is forgotten
-                core.found_too_large(self.serial, &too_large, published);
+                core.found_too_large(self.serial, &planned.too_large, published);
             }
-            if !packets.is_empty() {
-                // A companion can disappear or supply zero. The sender then
-                // waits without polling for a new plan: the pacing wake
-                // stays armed, and what is published or withdrawn from now
-                // on wakes it as it wakes a waiting planner. What changed in
-                // the zone since the content was taken in found no waker and
-                // is not in the plan: the sender wakes itself for it.
-                self.thresholds = Thresholds {
-                    stream_waits_for_pacing: thresholds.stream_waits_for_pacing,
-                    stream_waits_for_window: thresholds.stream_waits_for_window,
-                    ..Thresholds::default()
-                };
-                if let (Some(zone), Some(seen)) = (&self.zone, seen) {
-                    let waker = cx.waker().clone();
-                    let changed = {
-                        let mut waits = lock(&zone.waits);
-                        if let Some(wait) = waits
-                            .link_paths
-                            .iter_mut()
-                            .find(|wait| wait.serial == self.serial)
-                        {
-                            wait.waker = Some(waker);
-                            self.leave(wait, true);
-                        }
-                        waits.changes != seen
-                    };
-                    if changed {
-                        cx.waker().wake_by_ref();
-                    }
-                }
-                let wait = published.wait_of(self.serial);
-                wait.waiting = true;
-                self.leave(&mut wait.wait, true);
+            let thresholds = planned.thresholds;
+            if !planned.content.packets.is_empty() {
+                self.leave_with_plan(published, seen, cx, thresholds);
                 return Poll::Ready(PlannedDatagram::Fill(RankedPlan {
                     core,
                     planner: self,
                     driver,
-                    packets,
-                    items,
+                    content: planned.content,
                     next_packet: 0,
                     feedback: RankedFeedback::default(),
                 }));
@@ -2334,6 +2589,8 @@ where
             let blocked = !thresholds.is_empty();
             self.thresholds = thresholds;
             if self.wait(published, seen, cx.waker(), blocked) {
+                // the next plan may be long in coming
+                core.intents.forget_gone();
                 return Poll::Pending;
             }
         }
@@ -2443,8 +2700,7 @@ pub struct RankedPlan<'a, I: SendStrategyTypes> {
     core: &'a mut RankedSendStrategy<I>,
     planner: &'a mut RankedLinkPathSendPlanner<I>,
     driver: &'a DriverContent<I::SendIntents>,
-    packets: PacketPlans,
-    items: PlannedEntries,
+    content: PlannedContent,
     next_packet: usize,
     feedback: RankedFeedback,
 }
@@ -2452,8 +2708,8 @@ pub struct RankedPlan<'a, I: SendStrategyTypes> {
 impl<I: SendStrategyTypes> fmt::Debug for RankedPlan<'_, I> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("RankedPlan")
-            .field("packets", &self.packets)
-            .field("items", &self.items)
+            .field("packets", &self.content.packets)
+            .field("items", &self.content.items)
             .field("next_packet", &self.next_packet)
             .field("feedback", &self.feedback)
             .finish_non_exhaustive()
@@ -2466,9 +2722,9 @@ impl<I: SendStrategyTypes> RankedPlan<'_, I> {
     }
 
     fn leading_of(&self, packet: usize) -> Option<LeadingContent<I::FrameSourceId>> {
-        let packet = self.packets.get(packet)?;
-        let first = &self.items
-            [packet.start + packet.next_item(&self.items, 0, self.feedback.has_content)?];
+        let packet = self.content.packets.get(packet)?;
+        let first = &self.content.items
+            [packet.start + packet.next_item(&self.content.items, 0, self.feedback.has_content)?];
         let intent = self.intent(first.held);
         Some(LeadingContent {
             packet: packet.kind,
@@ -2477,6 +2733,32 @@ impl<I: SendStrategyTypes> RankedPlan<'_, I> {
             class: first.class,
             leads_probe: I::leads_probe(intent),
         })
+    }
+}
+
+impl<I: SendStrategyTypes> RankedPlan<'_, I> {
+    /// Take from the rest what the item of `packet` counted `from` its first
+    /// needs beside it: one more, so that it is known whether it is the last,
+    /// and one that may open the datagram while it is empty.
+    fn take_from_rest(&mut self, packet: usize, from: usize) {
+        while self.content.rest.goes_on() {
+            let PacketPlan { start, end, .. } = self.content.packets[packet];
+            let ahead = &self.content.items[start + from..end];
+            if ahead.len() > 1
+                && (self.feedback.has_content || ahead.iter().any(|item| !item.needs_companion))
+            {
+                return;
+            }
+            let Some(item) = self
+                .content
+                .rest
+                .next(&self.core.intents, &self.planner.turns)
+            else {
+                return;
+            };
+            self.content.items.push(item);
+            self.content.packets[packet].end += 1;
+        }
     }
 }
 
@@ -2492,38 +2774,41 @@ impl<I: SendStrategyTypes> RankedPlan<'_, I> {
         }
         let limits = limits.without_probe_permits();
         let overheads = &self.planner.overheads;
-        self.packets.iter().any(|packet| {
+        self.content.packets.iter().any(|packet| {
             overheads.of(packet.kind).is_some_and(|overhead| {
-                self.items[packet.start..packet.end].iter().any(|item| {
-                    let intent = self.intent(item.held);
-                    // what only rides along was planned without a look at
-                    // the limits
-                    !I::only_piggybacks(intent)
-                        && !EmptyDatagramNeed::of(
-                            packet.kind,
-                            overhead,
-                            item.min,
-                            item.class,
-                            I::path_validation(intent),
-                            &limits,
-                            overheads,
-                        )
-                        .fits(&limits)
-                })
+                self.content.items[packet.start..packet.end]
+                    .iter()
+                    .any(|item| {
+                        let intent = self.intent(item.held);
+                        // what only rides along was planned without a look at
+                        // the limits
+                        !I::only_piggybacks(intent)
+                            && !EmptyDatagramNeed::of(
+                                packet.kind,
+                                overhead,
+                                item.min,
+                                item.class,
+                                I::path_validation(intent),
+                                &limits,
+                                overheads,
+                            )
+                            .fits(&limits)
+                    })
             })
         })
     }
 }
 
 /// The intent at `held`, among the core's and the driver's content.
+#[inline]
 fn held_intent<'e, I: SendStrategyTypes>(
     core: &'e RankedSendStrategy<I>,
     driver: &'e DriverContent<I::SendIntents>,
     held: Held,
 ) -> &'e I::SendIntents {
     match held {
-        Held::Keyed(index) => &core.keyed[index].intent,
-        Held::Cell(index) => &core.celled[index].intent,
+        Held::Keyed(at) => &core.intents.group(at.group()).keyed[at.index].intent,
+        Held::Cell(at) => &core.intents.group(at.group()).celled[at.index].intent,
         Held::Driver(index) => &driver.intents[index],
     }
 }
@@ -2535,21 +2820,18 @@ fn held_intent<'e, I: SendStrategyTypes>(
 impl<I: SendStrategyTypes> Drop for RankedPlan<'_, I> {
     fn drop(&mut self) {
         for (index, wrote) in self.feedback.supplied.drain(..) {
-            let entry = self.items[index];
+            let entry = self.content.items[index];
             if let Some((urgency, order)) = entry.turn {
                 self.planner.turns[urgency] = Some(order);
             }
             if !wrote || entry.stays {
                 continue;
             }
-            match entry.held {
-                Held::Keyed(index) => self.core.keyed[index].state.waiting = false,
-                Held::Cell(index) => {
-                    self.core.celled[index].state.leave_waiting(CONSUMED);
-                }
-                Held::Driver(_) => {}
-            }
+            self.core.intents.consumed(entry.held);
         }
+        self.core
+            .intents
+            .passed_over_gone(self.content.rest.passed_over_gone());
     }
 }
 
@@ -2589,19 +2871,19 @@ impl<'a, I: SendStrategyTypes> DatagramFillPlan<I> for RankedPlan<'a, I> {
     }
 
     fn goes_as_path_challenge(&self) -> bool {
-        let has_challenge = self.items.iter().any(|item| {
+        let has_challenge = self.content.items.iter().any(|item| {
             I::path_validation(self.intent(item.held)) == Some(PathValidationFrame::Challenge)
         });
         has_challenge && !self.relies_on_probe_permit()
     }
 
     fn next_packet(&mut self) -> Option<PlannedPacket<'_, I, Self>> {
-        if self.next_packet >= self.packets.len() {
+        if self.next_packet >= self.content.packets.len() {
             return None;
         }
         let packet = self.next_packet;
         self.next_packet += 1;
-        let kind = self.packets[packet].kind;
+        let kind = self.content.packets[packet].kind;
         Some(match kind {
             PlannedPacketKind::Initial => PlannedPacket::Initial(RankedCursor::new(self, packet)),
             PlannedPacketKind::Handshake => {
@@ -2660,9 +2942,16 @@ where
         // An item dropped without being supplied wrote nothing: whether the
         // datagram goes on is the filling's, as the item tells it.
         plan.feedback.current = None;
-        let packet = plan.packets[self.packet];
-        let next = packet.next_item(&plan.items, self.next_item, plan.feedback.has_content)?;
-        let items = &mut plan.items[packet.start..packet.end];
+        if plan.content.rest.goes_on() {
+            plan.take_from_rest(self.packet, self.next_item);
+        }
+        let packet = plan.content.packets[self.packet];
+        let next = packet.next_item(
+            &plan.content.items,
+            self.next_item,
+            plan.feedback.has_content,
+        )?;
+        let items = &mut plan.content.items[packet.start..packet.end];
         if next > self.next_item {
             items[self.next_item..=next].rotate_right(1);
         }
@@ -2683,6 +2972,10 @@ where
             I::leads_probe(intent),
             &mut plan.feedback,
         ))
+    }
+
+    fn pass_over(&mut self, room: usize) {
+        self.plan.content.rest.leave_out(room);
     }
 }
 
