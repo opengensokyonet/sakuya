@@ -213,7 +213,7 @@ impl<E: EndpointChoices> PassthroughRegistrar<E> {
         // dropped in between; the index is apart from the wrapper.
         self.registrations.with(|registrations| {
             if let Some(registrations) = registrations.as_mut() {
-                registrations.push(self.domain.register_posting(
+                registrations.push(self.domain.register_forwarding(
                     MatchAssociation::LocalCid(cid),
                     self.poster.clone(),
                     self.versions.iter().copied(),

@@ -9,10 +9,13 @@ use nitori_call::{LentAccess, call};
 use nitori_driver::call::{CallFamily, CallView, Composition, LoanHost, LoanNeeds};
 use sakuya_datagram_routing_v1::claim::finish::UnclaimedHandoff;
 use sakuya_link::Link;
-use sakuya_wire_v1::header::{V1, VersionRecognizer};
+use sakuya_wire_v1::{
+    connection_id::StatelessResetToken,
+    header::{V1, VersionRecognizer},
+};
 
 use crate::{
-    clock::ConnectionChoices,
+    clock::{ConnectionChoices, LinkIdOf},
     error::ConnectionErrorsOf,
     kind::{ConnectionPriority, LogicalPath},
     protocol::{ProtocolList, VersionOf, VersionRecognizerOf},
@@ -84,6 +87,10 @@ pub trait ReceiveQueuePhases<
     /// Judges the oldest record taken out of the receive area: the
     /// datagram, when it is claimed.
     fn take_delivery(&mut self) -> Option<ReceiveOwnedInput<T, P>>;
+    /// Checks a datagram that arrived over `over` and ends in `tail`, whose
+    /// first packet did not open, for a stateless reset: the target of a
+    /// token found, of this connection or another of the peer's, is told.
+    fn check_stateless_reset(&mut self, over: &LinkIdOf<T>, tail: &StatelessResetToken);
     /// Judges a datagram held for the 1-RTT receive keys and released: the
     /// datagram, when it is claimed.
     fn take_held_candidate(

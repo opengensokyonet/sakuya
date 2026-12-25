@@ -5,13 +5,15 @@ use nitori_driver::{
     need::{EmptyPos, Members as _, Pos},
     nitori_hetero::list_pat,
 };
+use sakuya_datagram_routing_v1::route::reset::StatelessResetTarget as _;
 use sakuya_packet_protection_v1::version::VersionProtection;
 use sakuya_recovery_v1::factory::LendCongestion;
 use sakuya_stream_v1::connection::CloseReason;
-use sakuya_wire_v1::encryption_level::EncryptionLevel;
+use sakuya_wire_v1::{connection_id::StatelessResetToken, encryption_level::EncryptionLevel};
 
 use crate::{
-    clock::InstantOf,
+    clock::{InstantOf, LinkIdOf},
+    connection_id::reset_token::ResetTokenRegistry as _,
     dispatch::FrameFieldsErrors,
     error::ConnectionErrorsOf,
     feedback::{FeedbackSummariesOf, FeedbackSummaryOf},
@@ -119,18 +121,38 @@ where
         // is not asked, so the link paths need no walk for each datagram.
         let judged = self.claim_fields(|list_pat![input, peer, keys]| {
             has_one_rtt_receive_keys::<T, P>(keys)
-                .then(|| take_delivery::<T, P>(input, peer, keys, |_| false))
+                .then(|| take_delivery::<T, P>(input, peer, keys, |_| false, &mut None))
         });
         if let Some(taken) = judged {
             return taken;
         }
         let closing = self.read_reason(|record| record.is_written());
-        self.judge_fields(|list_pat![input, peer, keys, open, links]| {
+        let mut unchecked = None;
+        let taken = self.judge_fields(|list_pat![input, peer, keys, open, links]| {
             let open_ended = open.is_empty();
-            take_delivery::<T, P>(input, peer, keys, |over| {
-                closing || (open_ended && links.iter().any(|(_, list_pat![key, _])| key == over))
-            })
-        })
+            take_delivery::<T, P>(
+                input,
+                peer,
+                keys,
+                |over| {
+                    closing
+                        || (open_ended && links.iter().any(|(_, list_pat![key, _])| key == over))
+                },
+                &mut unchecked,
+            )
+        });
+        if let Some((over, tail)) = unchecked {
+            self.check_stateless_reset(&over, &tail);
+        }
+        taken
+    }
+
+    fn check_stateless_reset(&mut self, over: &LinkIdOf<T>, tail: &StatelessResetToken) {
+        // The target is told outside the loan: it wakes a task.
+        let target = self.reset(|signal| signal.registry.target_reset_by(&over.peer, tail));
+        if let Some(target) = target {
+            target.stateless_reset_received();
+        }
     }
 
     fn take_held_candidate(

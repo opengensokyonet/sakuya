@@ -16,7 +16,9 @@ use sakuya_datagram_routing_v1::{
 use sakuya_link::Link;
 use sakuya_packet_protection_v1::version::VersionProtection;
 use sakuya_wire_v1::{
-    connection_id::ConnectionId, encryption_level::EncryptionLevel, header::VersionRecognizer,
+    connection_id::{ConnectionId, StatelessResetToken},
+    encryption_level::EncryptionLevel,
+    header::VersionRecognizer,
 };
 
 pub use super::next_input::NextInput;
@@ -257,6 +259,10 @@ fn peer_source<T: ConnectionChoices>(
 /// arrival link given is closing or draining, in which case the datagram is
 /// not held.
 ///
+/// A datagram not claimed that routing did not check for a stateless reset
+/// comes back in `unchecked`, by the link it arrived over and its last bytes,
+/// for the caller to check: its first packet cannot be opened now.
+///
 /// The records were taken out of the receive area before, so none of this
 /// holds the area, and what a removed record kept is dropped at once, though
 /// dropping its candidate may hand the datagram off, and dropping the last
@@ -267,6 +273,7 @@ pub fn take_delivery<T: Choices, P: ProtocolList>(
     peer: &PeerHandshakeConnectionId,
     keys: &OneRttKeysOf<T, P>,
     closing: impl FnOnce(&LinkIdOf<T>) -> bool,
+    unchecked: &mut Option<(LinkIdOf<T>, StatelessResetToken)>,
 ) -> Option<ReceiveOwnedInput<T, P>>
 where
     VersionOf<P>: VersionProtection<T::Crypto>,
@@ -278,13 +285,18 @@ where
     let over = delivery.arrival().link().id();
     let peer = peer_source::<T>(peer, input.attempt.as_ref(), over);
     let closing = || closing(over);
-    match judge::<T, P>(
+    let judgment = judge::<T, P>(
         delivery.bytes(),
         delivery.route_match(),
         peer,
         keys,
         closing,
-    ) {
+    );
+    if !matches!(judgment, Judgment::Claim) {
+        *unchecked = super::unchecked_tail(delivery.route_match(), delivery.bytes())
+            .map(|tail| (over.clone(), tail));
+    }
+    match judgment {
         Judgment::Claim => Some(NextOwnedInput::Datagram(StoppedDatagram::in_record_for(
             delivery,
             VersionRecognizerOf::<P>::default(),

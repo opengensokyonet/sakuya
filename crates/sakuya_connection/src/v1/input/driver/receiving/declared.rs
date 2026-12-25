@@ -211,7 +211,7 @@ crate::v1::input::driver::__v1_branch_tree! {
         Feedback: DispatchFeedbackCapability<T, P>,
     ];
     branches {
-        reset => [Ref<PathResetSignal>];
+        reset => [Ref<PathResetSignal<<T as StateMakerChoices>::ResetTokenRegistry>>];
         reset_roles => [SequentialNeeds<List![
             List![
                 Under<DatagramAcceptance, Ref<HandshakeCancellation>>,

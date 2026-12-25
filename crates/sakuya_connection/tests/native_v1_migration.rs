@@ -68,3 +68,5 @@ mod two_fallbacks;
 mod validation;
 #[path = "native_v1_migration/validation_node.rs"]
 mod validation_node;
+#[path = "native_v1_migration/zero_length_reset.rs"]
+mod zero_length_reset;

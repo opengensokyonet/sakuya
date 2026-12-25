@@ -451,6 +451,84 @@ fn connection_ids_share_a_generator_and_route_to_the_selected_receivers() {
     assert!(additional.lock().is_empty());
 }
 
+// Routing leaves the check of a short header to the receivers of the entries it
+// matches. One that forwards never opens a packet, and one that is full or gone
+// never sees it.
+#[test]
+fn a_reset_no_connection_reads_is_still_received() {
+    use crate::passthrough::PassthroughReceiver;
+    use core::{
+        pin::pin,
+        task::{Context, Waker},
+    };
+    use sakuya_connection::v1::stateless_reset::StatelessResetSignal;
+    use sakuya_datagram_routing_v1::route::{
+        association::MatchAssociation, reset::StatelessResetTokens as _,
+    };
+    use sakuya_wire_v1::connection_id::ConnectionId;
+
+    let endpoint = bare_endpoint();
+    let domain = endpoint.domain();
+    let binding = MemoryBinding::new();
+    let (handle, _driver) = endpoint
+        .add_accepting_binding(binding.clone(), BindingDeclarations::default())
+        .unwrap();
+    let (link, _far) = link_on_handle(&handle, &binding);
+    let token = StatelessResetToken::new([0xa5; 16]);
+    let route = |cid: NonEmptyCid, tail: [u8; 16]| {
+        let mut packet = [0x5b; 1200];
+        packet[0] = 0x40;
+        packet[1..9].copy_from_slice(cid.as_bytes());
+        packet[1184..].copy_from_slice(&tail);
+        domain.route(ReceivedDatagram::new(
+            &packet[..],
+            ArrivalFacts::new(link.clone(), Duration::ZERO, None),
+        ));
+    };
+    // whether a reset to `cid` reaches the connection the token is of
+    let received = |cid| {
+        let signal = Arc::new(StatelessResetSignal::new());
+        let registration = domain
+            .reset_tokens
+            .register(link.id().peer, token, signal.clone());
+        route(cid, [0x11; 16]);
+        assert!(!signal.received());
+        route(cid, [0xa5; 16]);
+        drop(registration);
+        signal.received()
+    };
+
+    let cid = NonEmptyCid::try_from(&[7; 8][..]).unwrap();
+    let mut forwarding = PassthroughReceiver::new(
+        Arc::clone(domain),
+        ConnectionDatagramReceiver::<TestChoices>::new(64 << 10).unwrap(),
+        None,
+        link.id().clone(),
+        ConnectionId::new(&[9; 8]).unwrap(),
+        smallvec::smallvec![VERSION],
+    );
+    forwarding.registrar().register(cid);
+    assert!(received(cid), "forwarding");
+    let mut cx = Context::from_waker(Waker::noop());
+    assert!(pin!(forwarding.recv()).poll(&mut cx).is_ready());
+    assert!(
+        pin!(forwarding.recv()).poll(&mut cx).is_pending(),
+        "the reset was forwarded"
+    );
+    drop(forwarding);
+
+    let mut connection = ConnectionDatagramReceiver::<TestChoices>::new(64 << 10).unwrap();
+    let _registration = domain.register(MatchAssociation::LocalCid(cid), &connection, [VERSION]);
+    assert!(!received(cid), "the connection checks what it takes");
+    assert_eq!(connection.lock().dropped(), 0);
+    while connection.lock().dropped() == 0 {
+        route(cid, [0x11; 16]);
+    }
+    assert!(received(cid), "full");
+    drop(connection);
+    assert!(received(cid), "gone");
+}
+
 /// An endpoint without roles, for the tests of its bindings.
 fn bare_endpoint() -> Endpoint<TestChoices> {
     Endpoint::<TestChoices>::new(

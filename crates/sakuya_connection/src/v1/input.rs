@@ -4,8 +4,8 @@
 //!
 //! The receiving call runs on each logical path. Whenever
 //! it looks for its next input, it first registers to be woken by the
-//! logical path's [`StatelessResetSignal`](super::stateless_reset::StatelessResetSignal), then looks at it: once routing
-//! has marked it, the call writes [`CloseReason::StatelessReset`](sakuya_stream_v1::connection::CloseReason::StatelessReset) into the
+//! logical path's [`StatelessResetSignal`](super::stateless_reset::StatelessResetSignal), then looks at it: once routing,
+//! or a connection that could not open the reset, has marked it, the call writes [`CloseReason::StatelessReset`](sakuya_stream_v1::connection::CloseReason::StatelessReset) into the
 //! record of why the connection closed, unless a reason is already there,
 //! and puts every link path into `Draining` (RFC 9000 §10.3.1), as a
 //! CONNECTION_CLOSE frame from the peer does. It then goes on taking inputs
@@ -58,7 +58,11 @@
 //!    datagram's arrival facts, the protection removed in place. A packet whose keys
 //!    have not come is held; a packet whose Destination Connection ID
 //!    differs from the first one's is passed over (RFC 9000 §12.2); a
-//!    header that tells no boundary ends the datagram. A server passes over
+//!    header that tells no boundary ends the datagram. When the first packet of
+//!    a datagram that began with a short header is not processed, the last
+//!    bytes of the datagram, kept from before opening it overwrote them, are
+//!    compared with the stateless reset tokens of the link's peer (RFC 9000
+//!    §10.3.1); so are those of one held or not wanted. A server passes over
 //!    the Initial packets of a datagram whose whole payload is shorter than
 //!    [`MIN_DATAGRAM_SIZE`] and receives its other packets (RFC 9000 §14.1). A packet that causes
 //!    a connection error writes it into the record of why the connection
@@ -134,7 +138,7 @@ use sakuya_datagram_routing_v1::{
 use sakuya_link::{ArrivalFacts, CopiedPayload, Link, MIN_DATAGRAM_SIZE, ReceivedDatagram};
 
 use sakuya_packet_protection_v1::version::VersionProtection;
-use sakuya_wire_v1::connection_id::{ConnectionId, ConnectionIdLength};
+use sakuya_wire_v1::connection_id::{ConnectionId, ConnectionIdLength, StatelessResetToken};
 use sakuya_wire_v1::{
     encryption_level::EncryptionLevel,
     header::{V1, VersionRecognizer},
@@ -445,6 +449,21 @@ pub(super) fn initial_path_input<T: Choices, V: VersionProtection<T::Crypto>>(
     }
 }
 
+/// The last bytes of the datagram `bytes` that `route` brought, read as a
+/// stateless reset token, when routing left the check to the receiver: it
+/// begins with a short header (RFC 9000 §10.3.1).
+fn unchecked_tail<Local>(
+    route: &DatagramRouteMatchInfo<Local>,
+    bytes: &[u8],
+) -> Option<StatelessResetToken> {
+    let FirstPacketInterpretation::Short { .. } = route.interpretation() else {
+        return None;
+    };
+    bytes
+        .last_chunk::<{ StatelessResetToken::LEN }>()
+        .map(|tail| StatelessResetToken::new(*tail))
+}
+
 /// What cutting the datagram being received came to.
 #[allow(clippy::large_enum_variant)] // packets stay with their owning receive call
 enum DatagramCut<'a, Lk: Link, V = V1> {
@@ -491,6 +510,7 @@ impl<Lk: Link, H: UnclaimedHandoff<DatagramOf<Lk>>, R: VersionRecognizer + Copy>
             counted: false,
             first_source: None,
             seen_open: false,
+            unchecked_tail: None,
         }
     }
 
@@ -523,8 +543,12 @@ impl<Lk: Link, H: UnclaimedHandoff<DatagramOf<Lk>>, R: VersionRecognizer + Copy>
         let dcid_len = short_dcid_len(delivery.route_match());
         let arrival = delivery.arrival().clone();
         let size = delivery.bytes().len();
+        let unchecked_tail = unchecked_tail(delivery.route_match(), delivery.bytes());
         delivery.claim();
-        Self::new(DatagramBytes::Record, arrival, size, dcid_len, recognizer)
+        Self {
+            unchecked_tail,
+            ..Self::new(DatagramBytes::Record, arrival, size, dcid_len, recognizer)
+        }
     }
 
     /// Claims `held`, a datagram held for the 1-RTT receive keys, to receive
@@ -533,14 +557,18 @@ impl<Lk: Link, H: UnclaimedHandoff<DatagramOf<Lk>>, R: VersionRecognizer + Copy>
         let dcid_len = short_dcid_len(held.route_match());
         let arrival = held.arrival().clone();
         let size = held.bytes().len();
+        let unchecked_tail = unchecked_tail(held.route_match(), held.bytes());
         held.delivery().claim();
-        Self::new(
-            DatagramBytes::Held(held),
-            arrival,
-            size,
-            dcid_len,
-            recognizer,
-        )
+        Self {
+            unchecked_tail,
+            ..Self::new(
+                DatagramBytes::Held(held),
+                arrival,
+                size,
+                dcid_len,
+                recognizer,
+            )
+        }
     }
 
     /// Whether the datagram is still the oldest record taken out, which
@@ -893,6 +921,10 @@ pub struct StoppedDatagram<Lk: Link, H: UnclaimedHandoff<DatagramOf<Lk>>, R: Ver
     /// The link path's role was read, and was not closing, at the last
     /// packet since the datagram stopped or the structure last settled.
     seen_open: bool,
+    /// The last bytes of a datagram that began with a short header, which
+    /// routing did not check for a stateless reset, until its first packet is
+    /// cut: opening it can overwrite them.
+    unchecked_tail: Option<StatelessResetToken>,
 }
 
 #[cfg(feature = "test-util")]

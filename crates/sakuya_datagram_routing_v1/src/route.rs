@@ -64,8 +64,11 @@
 //!
 //! # Stateless resets
 //!
-//! Before any of this, the last 16 bytes of every datagram are checked by the
-//! configured [`StatelessResetDetector`]; a hit ends ordinary routing.
+//! Before any of this, the last 16 bytes of a datagram are checked by the
+//! configured [`StatelessResetDetector`]; a hit ends ordinary routing. A
+//! datagram that begins with a short header an entry applies to is delivered
+//! **unchecked**: its receiver must check it when the first packet does not
+//! open ([`DatagramRouter::route`]).
 //!
 //! Sending a stateless reset is a separate matter: a short header datagram
 //! whose lookups found no entry, read with a non-empty destination connection

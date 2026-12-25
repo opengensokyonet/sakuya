@@ -331,6 +331,26 @@ impl Peer {
         self.pending();
     }
 
+    /// Whether the client was reset once it received `datagram`.
+    pub fn resets_client(&mut self, datagram: Bytes) -> bool {
+        self.client_routing.deliver(datagram, &self.client_link);
+        assert!(self.client_outer.poll(&mut self.client).is_pending());
+        self.client
+            .operate(&KeyAddress::<ClientRoot, ClientRoot>::here(), |view| {
+                let record =
+                    ViewField::<CloseReasonRecord<v1::CloseCauseOf<ClientChoices, Parts>>>::field(
+                        &view,
+                    );
+                match record.reason() {
+                    None => false,
+                    Some(sakuya_stream_v1::connection::CloseReason::StatelessReset) => true,
+                    Some(other) => panic!("closed by {other:?}"),
+                }
+            })
+            .unwrap()
+            .unwrap()
+    }
+
     pub fn poll(
         &mut self,
     ) -> Poll<sakuya_stream_v1::connection::CloseReason<v1::CloseCauseOf<ServerChoices, Parts>>>

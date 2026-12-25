@@ -1,4 +1,4 @@
-use std::time::Duration;
+use std::{sync::Arc, time::Duration};
 
 use bytes::Bytes;
 use nitori_crypto_aws_lc::AwsLcBackend;
@@ -9,8 +9,10 @@ use sakuya_connection::{
         close::LocalCloseCause,
         events::CloseTrigger,
         keys::{HandshakeKeys, InitialKeySlot, InitialKeys, OneRttKeys},
+        stateless_reset::StatelessResetSignal,
     },
 };
+use sakuya_datagram_routing_v1::route::reset::StatelessResetTokens as _;
 use sakuya_link::MIN_DATAGRAM_SIZE;
 use sakuya_recovery_v1::{
     packet_number_space::PacketNumberSpaceKind,
@@ -32,9 +34,9 @@ use sakuya_wire_v1::{
 };
 
 use crate::{
-    common::{self, AppClose, advance_to, events::Recorded, ms},
+    common::{self, AppClose, TestLinkId, advance_to, events::Recorded, ms},
     fixtures::{ObservedLinkPathRole, Server, ServerRoot},
-    handshake::{CLIENT_CID, cid, link},
+    handshake::{CLIENT_CID, SERVER_CID, cid, link},
     peer,
 };
 
@@ -64,7 +66,14 @@ fn with_reset_token() -> Server {
 }
 
 fn reset(server: &Server) {
+    reset_to(server, &[0x5c; 8]);
+}
+
+/// A stateless reset whose unpredictable bytes begin as a short header to
+/// `destination` would.
+fn reset_to(server: &Server, destination: &[u8; 8]) {
     let mut reset = vec![0x5c; 25];
+    reset[1..=destination.len()].copy_from_slice(destination);
     reset.extend_from_slice(&TOKEN);
     let before = server.outer.wakes();
     server.routing.deliver(Bytes::from(reset), &server.link);
@@ -150,6 +159,115 @@ fn a_closing_connection_drains_on_a_stateless_reset_keeping_its_reason_and_end()
     assert!(matches!(peer::reason(&server), CloseReason::Local(cause)
         if matches!(*cause, LocalCloseCause::Application(AppClose(7)))));
     assert_eq!(closed_events(), original);
+}
+
+/// Routing brings the datagram to the connection by its connection ID; its
+/// packet does not open.
+#[test]
+fn a_stateless_reset_that_names_a_local_connection_id_drains_the_link_paths() {
+    let mut server = with_reset_token();
+    advance_to(ms(10));
+    assert!(server.poll().is_pending());
+    reset_to(&server, &SERVER_CID);
+    advance_to(ms(11));
+    assert!(server.poll().is_pending());
+    assert!(matches!(
+        server.role(&server.link),
+        Some(ObservedLinkPathRole::Draining(_))
+    ));
+    assert!(matches!(peer::reason(&server), CloseReason::StatelessReset));
+}
+
+#[test]
+fn a_closing_connection_drains_on_a_stateless_reset_that_names_a_local_connection_id() {
+    let mut server = with_reset_token();
+    advance_to(ms(9));
+    server.handle.close(AppClose(7));
+    assert!(server.poll().is_pending());
+    assert!(server.poll().is_pending());
+    let Some(ObservedLinkPathRole::Closing(end)) = server.role(&server.link) else {
+        panic!("the application close started closing");
+    };
+    advance_to(ms(10));
+    reset_to(&server, &SERVER_CID);
+    advance_to(ms(11));
+    assert!(server.poll().is_pending());
+    assert_eq!(
+        server.role(&server.link),
+        Some(ObservedLinkPathRole::Draining(end))
+    );
+}
+
+/// Deliver `datagram` over `over` once its last 16 bytes are a token of another
+/// connection with the same peer: whether that connection was reset.
+fn resets_another(server: &mut Server, over: &TestLinkId, datagram: Bytes) -> bool {
+    let signal = Arc::new(StatelessResetSignal::new());
+    let tail = datagram.last_chunk::<16>().unwrap();
+    let _registration = server.routing.reset_tokens.register(
+        over.peer,
+        StatelessResetToken::new(*tail),
+        Arc::clone(&signal),
+    );
+    server.routing.deliver(datagram, over);
+    assert!(server.poll().is_pending());
+    signal.received()
+}
+
+/// A datagram with a packet that opens is no stateless reset, whatever it ends
+/// in. One that does not open resets the connection its token is of.
+#[test]
+fn only_a_datagram_that_does_not_open_resets_the_connection_of_its_token() {
+    let mut server = with_reset_token();
+    let known = server.link.clone();
+    let ping = |number| peer::client_one_rtt(0, number, peer::PING);
+    let damaged = |number| {
+        let mut datagram = ping(number).to_vec();
+        datagram[12] ^= 1;
+        Bytes::from(datagram)
+    };
+    assert!(!resets_another(&mut server, &known, ping(1)));
+    assert!(resets_another(&mut server, &known, damaged(2)));
+    // A packet that opened waits for the link path of a new address.
+    assert!(!resets_another(&mut server, &link(), ping(3)));
+    assert!(peer::live(&server), "this connection was not reset");
+
+    server.handle.close(AppClose(7));
+    assert!(server.poll().is_pending());
+    assert!(server.poll().is_pending());
+    assert!(!resets_another(&mut server, &known, ping(4)));
+    assert!(resets_another(&mut server, &known, damaged(5)));
+    assert!(matches!(
+        server.role(&known),
+        Some(ObservedLinkPathRole::Closing(_))
+    ));
+}
+
+/// Before the 1-RTT receive keys, no short header opens: a datagram is checked
+/// as it is held for them, and again once they do not open it.
+#[test]
+fn a_datagram_held_for_the_keys_is_checked_for_a_stateless_reset() {
+    let mut server = peer::server();
+    let known = server.link.clone();
+    assert!(resets_another(
+        &mut server,
+        &known,
+        peer::client_one_rtt(0, 0, peer::PING)
+    ));
+
+    let mut damaged = peer::client_one_rtt(0, 1, peer::PING).to_vec();
+    damaged[12] ^= 1;
+    let tail = *damaged.last_chunk::<16>().unwrap();
+    server.routing.deliver(Bytes::from(damaged), &server.link);
+    assert!(server.poll().is_pending());
+    let signal = Arc::new(StatelessResetSignal::new());
+    let _registration = server.routing.reset_tokens.register(
+        server.link.peer,
+        StatelessResetToken::new(tail),
+        Arc::clone(&signal),
+    );
+    peer::install_one_rtt(&server);
+    peer::receive(&mut server, 0, 2, peer::PING);
+    assert!(signal.received());
 }
 
 #[test]

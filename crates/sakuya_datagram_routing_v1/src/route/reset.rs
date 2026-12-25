@@ -1,17 +1,23 @@
-//! Detecting a received stateless reset before ordinary routing
+//! Detecting a received stateless reset
 //!
-//! Every datagram is checked for a stateless reset from the peer
-//! ([RFC 9000 §10.3]) before it is classified. The check uses the last 16
-//! bytes of the whole datagram, not of its first packet; a datagram shorter
-//! than that is never a hit. A hit ends ordinary routing: no candidates are
-//! built, and the datagram is released. Detection is not a deliverer that
-//! is given every datagram.
+//! A datagram is checked for a stateless reset from the peer
+//! ([RFC 9000 §10.3]) before it is routed, unless it begins with a short
+//! header that a route entry applies to. Such a datagram almost always opens,
+//! and one with a packet that was processed need not be checked
+//! ([RFC 9000 §10.3.1]), so it is delivered unchecked: the receiver compares it
+//! with the same table when its first packet cannot be opened.
+//!
+//! The check uses the last 16 bytes of the whole datagram, not of its first
+//! packet; a datagram shorter than that is never a hit. A hit ends ordinary
+//! routing: no candidates are built, and the datagram is released. Detection
+//! is not a deliverer that is given every datagram.
 //!
 //! This concerns resets this side **receives**, matched against tokens the
 //! peer provided; it is unrelated to sending a reset for unknown input, and to
 //! an ordinary candidate failing its judgment.
 //!
 //! [RFC 9000 §10.3]: https://www.rfc-editor.org/rfc/rfc9000.html#section-10.3
+//! [RFC 9000 §10.3.1]: https://www.rfc-editor.org/rfc/rfc9000.html#section-10.3.1
 
 use alloc::rc::{Rc, Weak};
 use alloc::sync::Arc;
@@ -28,8 +34,8 @@ use smallvec::SmallVec;
 pub trait StatelessResetTarget {
     /// Handles a valid stateless reset received for this target.
     ///
-    /// Routing calls it after detection returned, outside every access of
-    /// the detector and the index. The target may already be terminated; then it
+    /// Whoever checked the datagram, routing or a receiver, calls it after
+    /// detection returned, outside every access of the detector and the index. The target may already be terminated; then it
     /// need not do anything.
     fn stateless_reset_received(&self);
 }

@@ -35,6 +35,8 @@ mod number {
     pub struct ConnectionResetTokenRegistry;
     #[derive(nitori_driver::id::Numbered)]
     pub struct LinkPathResetTokenRegistrar;
+    #[derive(nitori_driver::id::Numbered)]
+    pub struct PathResetSignal;
 }
 
 impl<R> Numbered for ConnectionResetTokenRegistry<R> {
@@ -73,13 +75,21 @@ where
 {
 }
 
-/// The signal shared by the reset-token registrations of a logical path.
-#[derive(Numbered)]
-pub struct PathResetSignal(pub(in crate::v1) Arc<StatelessResetSignal>);
+/// The signal shared by the reset-token registrations of a logical path, and
+/// the registry a datagram whose first packet does not open is checked in,
+/// which outlives the open connection.
+pub struct PathResetSignal<R> {
+    pub(in crate::v1) signal: Arc<StatelessResetSignal>,
+    pub(in crate::v1) registry: R,
+}
+
+impl<R> Numbered for PathResetSignal<R> {
+    type Number = <number::PathResetSignal as Numbered>::Number;
+}
 
 #[nitori_driver::export_needs(export)]
 impl<T, P, L, Layout> Build<DriverPart<Part, T, P, Layout>, L, kind::LogicalPath<T, P>>
-    for PathResetSignal
+    for PathResetSignal<T::ResetTokenRegistry>
 where
     T: Choices,
     P: LogicalPathKeys + crate::start::PartStarts<T, P> + 'static,
@@ -89,17 +99,20 @@ where
 {
     fn build<I: Pos>(
         _: &mut crate::start::InitialPathStartOf<T, P>,
-        _: &DriverConnectionArgs<T, P>,
+        args: &DriverConnectionArgs<T, P>,
         _: &ArgsOf<L>,
         _: View<'_, List0, I>,
     ) -> Self {
-        Self(Arc::new(StatelessResetSignal::new()))
+        Self {
+            signal: Arc::new(StatelessResetSignal::new()),
+            registry: args.state.reset_token_registry.clone(),
+        }
     }
 }
 
 #[nitori_driver::export_needs(export)]
 impl<T, P, L, Layout> Component<DriverPart<Part, T, P, Layout>, L, kind::LogicalPath<T, P>>
-    for PathResetSignal
+    for PathResetSignal<T::ResetTokenRegistry>
 where
     T: Choices,
     P: LogicalPathKeys + crate::start::PartStarts<T, P> + 'static,
@@ -125,7 +138,7 @@ where
 {
     type BuildNeeds = ::nitori_driver::nitori_hetero::List![
         Under<DatagramAcceptance, Ref<ConnectionResetTokenRegistry<<T as StateMakerChoices>::ResetTokenRegistry>>>,
-        Ref<PathResetSignal>,
+        Ref<PathResetSignal<<T as StateMakerChoices>::ResetTokenRegistry>>,
         OwnKey<LinkIdOf<T>>,
     ];
 
@@ -145,7 +158,7 @@ where
             .next()
             .expect("link creation requires an open connection");
         Self {
-            registrar: registry.0.registrar(&link.peer, &signal.0),
+            registrar: registry.0.registrar(&link.peer, &signal.signal),
             peer_switched_local_id: start.initial.peer_switched_local_id,
         }
     }

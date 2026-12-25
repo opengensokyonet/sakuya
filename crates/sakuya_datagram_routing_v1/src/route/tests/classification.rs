@@ -105,6 +105,25 @@ fn stateless_reset_hit_ends_ordinary_routing() {
     assert_eq!(counts(&entries), [1, 0, 0]);
 }
 
+// Its receiver checks it when it does not open.
+#[test]
+fn a_short_header_an_entry_applies_to_is_delivered_unchecked() {
+    let domain = Domain::new(&[8]);
+    let end = local_end();
+    let entries = entries(&domain, 1, &end);
+    let datagram = short(&cid(1), 30);
+    let probe = ResetProbe::default();
+    let arrival = link(&end);
+    let _registration = domain.resets.register(
+        arrival.id().peer,
+        StatelessResetToken::new(*datagram.last_chunk().unwrap()),
+        probe.clone(),
+    );
+    domain.route(datagram, &arrival);
+    assert_eq!(counts(&entries), [1, 0, 0]);
+    assert_eq!(probe.0.load(Ordering::SeqCst), 0);
+}
+
 #[test]
 fn datagram_shorter_than_a_token_is_never_a_reset() {
     let domain = Domain::new(&[8]);

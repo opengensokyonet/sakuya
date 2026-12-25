@@ -22,13 +22,17 @@ use sakuya_datagram_routing_v1::{
     route::{
         acceptance::{ReflowHandoff, UnclaimedWork},
         index::RouteIndex,
-        interpretation::RecognizedInitial,
+        interpretation::{FirstPacketInterpretation, RecognizedInitial},
         recognizer::ConnectionIdRecognizer,
+        reset::{StatelessResetTarget as _, StatelessResetTokens as _},
     },
 };
-use sakuya_link::{CopiedPayload, ReceivedDatagram, byte_quota::ByteCharge};
+use sakuya_link::{CopiedPayload, Link as _, ReceivedDatagram, byte_quota::ByteCharge};
 use sakuya_packet_protection_v1::{backend::CryptoBackend, version::VersionProtection};
-use sakuya_wire_v1::header::{V1, VersionRecognizer};
+use sakuya_wire_v1::{
+    connection_id::StatelessResetToken,
+    header::{V1, VersionRecognizer},
+};
 
 mod attempt_match;
 
@@ -196,17 +200,56 @@ pub(crate) type ZeroLengthOccupancyOf<E> =
 pub struct EndpointDeliverer<E: EndpointChoices> {
     poster: ReceivePosterOf<E>,
     accounts: Arc<ReceiveAccounts>,
+    /// `None` for the entry of an incoming attempt, which no short header
+    /// matches.
+    reset_tokens: Option<ResetTokensOf<E>>,
+    /// The receiver opens no packets, so nothing after the deliverer checks a
+    /// datagram for a stateless reset.
+    forwards: bool,
     /// Only for the entry an incoming attempt was registered under.
     attempt: Option<AttemptMatch<E>>,
 }
 
 impl<E: EndpointChoices> EndpointDeliverer<E> {
-    pub(crate) fn new(poster: ReceivePosterOf<E>, accounts: Arc<ReceiveAccounts>) -> Self {
+    pub(crate) fn new(
+        poster: ReceivePosterOf<E>,
+        accounts: Arc<ReceiveAccounts>,
+        reset_tokens: Option<ResetTokensOf<E>>,
+    ) -> Self {
         Self {
             poster,
             accounts,
+            reset_tokens,
+            forwards: false,
             attempt: None,
         }
+    }
+
+    /// The deliverer of an entry whose receiver forwards datagrams as they
+    /// are: it checks each for a stateless reset before queueing it.
+    pub(crate) fn for_forwarding(self) -> Self {
+        Self {
+            forwards: true,
+            ..self
+        }
+    }
+
+    /// Runs the target `datagram` resets, if it is a stateless reset from its
+    /// peer.
+    fn check_stateless_reset(&self, datagram: &ReceivedDatagram<&[u8], LinkOf<E>>) -> bool {
+        let target = datagram
+            .payload()
+            .last_chunk::<{ StatelessResetToken::LEN }>()
+            .and_then(|tail| {
+                self.reset_tokens
+                    .as_ref()?
+                    .detect_from(&StatelessResetToken::new(*tail), &datagram.link().id().peer)
+            });
+        let Some(target) = target else {
+            return false;
+        };
+        target.stateless_reset_received();
+        true
     }
 
     /// The deliverer of the incoming attempt of `receiver`, whose first
@@ -221,7 +264,7 @@ impl<E: EndpointChoices> EndpointDeliverer<E> {
         receiver.reader = Some(reader.clone());
         Self {
             attempt: Some(AttemptMatch::new(link, initial, reader)),
-            ..Self::new(receiver.poster(), accounts)
+            ..Self::new(receiver.poster(), accounts, None)
         }
     }
 }
@@ -234,6 +277,15 @@ impl<E: EndpointChoices> DatagramDeliverer<DatagramOf<E>, LinkOf<E>> for Endpoin
         datagram: &ReceivedDatagram<&[u8], LinkOf<E>>,
         mut candidate: CandidateOf<E>,
     ) {
+        // Routing leaves the check of a short header to its receivers. A
+        // connection makes it when its first packet does not open.
+        let unchecked = matches!(
+            candidate.route_match().interpretation(),
+            FirstPacketInterpretation::Short { .. }
+        );
+        if unchecked && self.forwards && self.check_stateless_reset(datagram) {
+            return;
+        }
         let judgment = self
             .attempt
             .as_ref()
@@ -253,6 +305,10 @@ impl<E: EndpointChoices> DatagramDeliverer<DatagramOf<E>, LinkOf<E>> for Endpoin
             && posted != Err(PostRefusedError::Closed)
         {
             decision.claim();
+        }
+        // No receiver reads what was not queued.
+        if unchecked && !self.forwards && posted.is_err() {
+            self.check_stateless_reset(datagram);
         }
         // A closed queue has no receiver left to count for, and a refusal
         // of the incoming quota is counted where the quota is.

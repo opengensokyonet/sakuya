@@ -528,7 +528,11 @@ fn reset_on_a_draining_logical_path_checks_the_other_logical_paths() {
     driver
         .operate(&primary, |view: send_views::LogicalPathView<'_>| {
             ResetSignal {
-                signal: ViewField::<decl::PathResetSignal>::field(&view),
+                signal: ViewField::<
+                    decl::PathResetSignal<
+                        <RecordingChoices as sakuya_connection::v1::state_choices::StateMakerChoices>::ResetTokenRegistry,
+                    >,
+                >::field(&view),
             }
             .mark_received();
         })

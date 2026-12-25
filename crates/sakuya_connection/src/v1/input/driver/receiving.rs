@@ -499,6 +499,10 @@ where
         return apply_packet::<T, P, Ie>(phases, outcome, &arrival, Some(datagram));
     }
     let at = datagram.arrival.at();
+    // Only the first packet decides whether the datagram is checked for a
+    // stateless reset (RFC 9000 §10.3.1). A short header routing could read is
+    // always cut into a protected packet.
+    let unchecked = datagram.unchecked_tail.take();
     match datagram.next_packet(taken, <T::Side as CommonSide>::ROLE) {
         DatagramCut::Protected(packet) => {
             let arrival = arrival_of_packet::<T, VersionOf<P>>(&packet);
@@ -512,6 +516,16 @@ where
                 |_| true,
             );
             datagram.seen_open = seen_open;
+            if let Some(tail) = unchecked
+                && !matches!(
+                    outcome,
+                    Ok(PacketOutcome::Processed { .. }
+                        | PacketOutcome::Closing
+                        | PacketOutcome::AwaitingLinkPath(_))
+                )
+            {
+                phases.check_stateless_reset(&over, &tail);
+            }
             apply_packet::<T, P, Ie>(phases, outcome, &arrival, Some(datagram))
         }
         DatagramCut::Unprotected(packet) => {

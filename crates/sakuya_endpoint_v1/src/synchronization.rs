@@ -5,9 +5,9 @@
 //!
 //! The endpoint does not decide whether, nor with what, its state is
 //! synchronized; as for a connection, it is a property of the parts it is
-//! made of. The three tables every received datagram is looked up in, the
-//! route index, the stateless reset tokens and the local ends occupied by
-//! zero-length connection IDs, are traits whose handles each reach their own
+//! made of. The three tables received datagrams are looked up in, the route
+//! index and the local ends occupied by zero-length connection IDs for each,
+//! the stateless reset tokens for those not known to open, are traits whose handles each reach their own
 //! structure, as is the receive queue of each connection. The rest of the endpoint's state, reached less
 //! often than once per datagram, is kept in wrappers that are borrowed for
 //! one operation at a time. The endpoint names no lock: the locks are in the

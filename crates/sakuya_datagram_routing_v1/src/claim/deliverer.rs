@@ -48,6 +48,11 @@ pub trait DatagramDeliverer<Inner, L: Link> {
     /// this returns; it does not mean the datagram was processed. A deliverer
     /// that can no longer accept deliveries, or whose storage is full, copies
     /// nothing and drops the candidate.
+    ///
+    /// A datagram that begins with a short header was not checked for a
+    /// stateless reset. The deliverer checks one that no receiver will open,
+    /// and the receiver one whose first packet does not open
+    /// ([`DatagramRouter::route`](crate::route::router::DatagramRouter::route)).
     fn deliver(
         &self,
         datagram: &ReceivedDatagram<&[u8], L>,

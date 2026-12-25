@@ -314,7 +314,9 @@ impl<
     R,
 > DatagramRouter<Payload, Link, Index, Recognizer, Reset, Versions, Acceptance, ResetService, R>
 {
-    /// Checks every datagram with `reset` before ordinary routing.
+    /// Checks datagrams with `reset` before ordinary routing, except those
+    /// with a short header that an entry applies to, which their receivers
+    /// check ([`route`](DatagramRouter::route)).
     pub fn with_stateless_reset<Detector>(
         self,
         reset: Detector,
@@ -430,12 +432,23 @@ where
     /// Routes one datagram as it arrived from its link, its bytes still lent
     /// by the link.
     ///
-    /// The datagram is first checked for a received stateless reset; a hit
-    /// releases it and runs the target. Otherwise its first packet is
-    /// classified, every lookup completes, the complete set of candidates is
-    /// frozen, and only then is each deliverer given the datagram, to copy,
-    /// with its candidate. Everything is done before this returns, so the
-    /// link's buffer is not kept:
+    /// Its first packet is classified. Unless it is a short header that some
+    /// entry applies to, the datagram is then checked for a received stateless
+    /// reset; a hit releases it and runs the target. Otherwise every lookup
+    /// completes, the complete set of candidates is frozen, and only then is
+    /// each deliverer given the datagram, to copy, with its candidate.
+    /// Everything is done before this returns, so the link's buffer is not
+    /// kept.
+    ///
+    /// **A deliverer given a short header is given it unchecked.** Its receiver
+    /// must compare the datagram's last bytes with the tokens of the arrival
+    /// link's peer when the first packet cannot be opened ([RFC 9000
+    /// §10.3.1]), and so must a deliverer whose receiver opens no packets or
+    /// did not take the datagram; a reset is missed otherwise. The router's
+    /// detector finds the target
+    /// ([`StatelessResetTokens::detect_from`](super::reset::StatelessResetTokens::detect_from)).
+    ///
+    /// [RFC 9000 §10.3.1]: https://www.rfc-editor.org/rfc/rfc9000.html#section-10.3.1
     ///
     /// | First packet | Looked up | When no candidate is left |
     /// | --- | --- | --- |
@@ -482,10 +495,13 @@ where
     /// retain their input lifetime `'a`, so the loan can outlive the callback.
     /// Routing makes no copy for it.
     ///
-    /// Detection of a received stateless reset still comes first. A hit
-    /// runs the target and ends routing. An unreadable first packet, a
-    /// packet discarded during classification, or a short header without
-    /// a readable interpretation also produces no callback.
+    /// A received stateless reset is detected as [`route`](Self::route) says:
+    /// before anything else is done with the datagram, except that a short
+    /// header an entry applies to is delivered **unchecked**, and its receiver
+    /// must check it when the first packet does not open. A hit runs the
+    /// target and ends routing without a callback. An unreadable first packet,
+    /// a packet discarded during classification, or a short header without a
+    /// readable interpretation also produces none.
     ///
     /// For a supported Initial or 0-RTT without candidates, if the
     /// configured factory admits it, [`ReflowProvider::borrow_initial`]
@@ -500,6 +516,16 @@ where
     ) {
         let bytes = *datagram.payload();
         let link = datagram.link().id();
+        let classified = classify(bytes, link, &self.recognizer, &self.version_recognizer);
+        // A short header an entry applies to goes to its deliverers without
+        // the check: they make it when its first packet does not open.
+        if let Classification::RouteShort { queries, .. } = &classified {
+            let frozen = self.freeze(queries);
+            if !frozen.is_empty() {
+                dispatch(&datagram, DatagramFinishPolicy::LastTakes, frozen);
+                return;
+            }
+        }
         let reset = bytes
             .last_chunk::<{ StatelessResetToken::LEN }>()
             .and_then(|tail| self.reset.detect(&StatelessResetToken::new(*tail), link));
@@ -508,7 +534,7 @@ where
             target.stateless_reset_received();
             return;
         }
-        match classify(bytes, link, &self.recognizer, &self.version_recognizer) {
+        match classified {
             Classification::Release => {}
             Classification::Unsupported(version) => {
                 unmatched(Unmatched::UnsupportedVersion(version), datagram);
@@ -525,14 +551,9 @@ where
                 queries,
                 nonempty_dcid,
             } => {
-                let frozen = self.freeze(&queries);
-                if frozen.is_empty() {
-                    // No readable interpretation is not a lookup miss.
-                    if !queries.is_empty() {
-                        unmatched(Unmatched::Short { nonempty_dcid }, datagram);
-                    }
-                } else {
-                    dispatch(&datagram, DatagramFinishPolicy::LastTakes, frozen);
+                // No readable interpretation is not a lookup miss.
+                if !queries.is_empty() {
+                    unmatched(Unmatched::Short { nonempty_dcid }, datagram);
                 }
             }
             Classification::RouteInitial { queries, initial } => {

@@ -411,10 +411,29 @@ impl<E: EndpointChoices> Domain<E> {
     ) -> RegistrationOf<E> {
         self.router.index().register(
             RouteMatcher::for_versions(association, PacketForms::ALL, versions),
-            Arc::new(EndpointDeliverer::new(
-                poster,
-                Arc::clone(self.births.accounts()),
-            )),
+            Arc::new(self.deliverer(poster)),
+        )
+    }
+
+    /// Registers `association` as [`register_posting`](Self::register_posting)
+    /// does, for a receiver that forwards datagrams as they are.
+    pub(crate) fn register_forwarding(
+        &self,
+        association: MatchAssociation<LocalOf<E>>,
+        poster: ReceivePosterOf<E>,
+        versions: impl IntoIterator<Item = Version>,
+    ) -> RegistrationOf<E> {
+        self.router.index().register(
+            RouteMatcher::for_versions(association, PacketForms::ALL, versions),
+            Arc::new(self.deliverer(poster).for_forwarding()),
+        )
+    }
+
+    fn deliverer(&self, poster: ReceivePosterOf<E>) -> EndpointDeliverer<E> {
+        EndpointDeliverer::new(
+            poster,
+            Arc::clone(self.births.accounts()),
+            Some(self.reset_tokens.clone()),
         )
     }
 }

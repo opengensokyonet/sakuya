@@ -32,6 +32,16 @@ pub trait ResetTokenRegistry<Peer, Target> {
     /// The registrar of a link path whose link's peer is `peer`, for
     /// resets of `target`.
     fn registrar(&self, peer: &Peer, target: &Target) -> Self::Registrar;
+
+    /// The target `tail`, the last bytes of a datagram from `peer`, resets,
+    /// if it is a token registered for that peer. The caller runs it.
+    ///
+    /// Routing gives a connection the datagrams with a short header of its
+    /// connection IDs unchecked; the connection checks one when its first
+    /// packet does not open (RFC 9000 §10.3.1). It is compared with every
+    /// token of the peer, in constant time for each, so the target can be
+    /// another connection's.
+    fn target_reset_by(&self, peer: &Peer, tail: &StatelessResetToken) -> Option<Target>;
 }
 
 /// Routing's table of tokens, shared with the router that detects resets:
@@ -43,6 +53,11 @@ impl<Peer: Clone, Target: Clone, Tokens: StatelessResetTokens<Peer, Target>>
 
     fn registrar(&self, peer: &Peer, target: &Target) -> Self::Registrar {
         PeerGroupedResetTokenRegistrar::new(self.clone(), peer.clone(), target.clone())
+    }
+
+    fn target_reset_by(&self, peer: &Peer, tail: &StatelessResetToken) -> Option<Target> {
+        self.detect_from(tail, peer)
+            .map(|target| Target::clone(&target))
     }
 }
 

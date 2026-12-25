@@ -377,7 +377,7 @@ nitori_driver::part! { pub
             PathReceiveJournals<InstantOf<T>>,
             PathAckObligationsOf<T>,
             PathSendJournalsOf<T, P>,
-            PathResetSignal,
+            PathResetSignal<<T as StateMakerChoices>::ResetTokenRegistry>,
             PacketNumberSpaceRetirement,
             ZeroRttRejection,
         ],
