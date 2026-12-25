@@ -5,7 +5,7 @@ use core::{future::poll_fn, num::NonZeroUsize, pin::Pin};
 use bytes::{Buf as _, Bytes};
 use nitori_io::{
     ChunkSegment, PollWriteExt as _, ReadChunkHostExt as _, ReceiveItemHostExt as _,
-    calls::SendHostExt as _,
+    calls::{SendError, SendHostExt as _},
 };
 use sakuya_connection::{
     prelude::*, v1::application_handles::established_layer::EstablishedLayerHandle,
@@ -18,10 +18,11 @@ use sakuya_wire_v1::application_error::ApplicationErrorCode;
 use super::{
     super::{
         frames::stream_pattern_byte,
-        harness::{ClientComp, ServerComp, SharedConn},
+        harness::{ClientComp, QUEUED_DATAGRAMS, ServerComp, SharedConn},
         memory,
         model::OpenedStreams,
     },
+    datagrams::{TakenDatagrams, Ticketed},
     woken::WokenTask,
 };
 
@@ -45,7 +46,9 @@ pub(super) struct RoleApp<L, W, R, DgSend, DgRead, DgTicket> {
     pub(super) dg_writer: DgSend,
     pub(super) dg_reader: DgRead,
     pub(super) dg_recv_wait: Option<WokenTask<Option<Bytes>>>,
-    pub(super) dg_tickets: Vec<DgTicket>,
+    pub(super) dg_tickets: Vec<Ticketed<DgTicket>>,
+    /// The datagrams of the application that wait in the endpoint.
+    pub(super) taken_dgs: TakenDatagrams,
     /// Optional path-validation and sending-stopped waits (checked for R3 wakeup).
     pub(super) path_waits: Vec<WokenTask<()>>,
     /// Valid DATAGRAM payloads sent by the peer (for end-to-end payload integrity).
@@ -520,13 +523,21 @@ macro_rules! impl_role_app {
                 }
             }
 
-            pub(super) fn send_datagram(&mut self, payload: Bytes, keep_ticket: bool) {
-                let sent = memory::running(|| self.dg_writer.sync_send_unpin(payload, ()));
-                if let Ok(ticket) = sent
-                    && keep_ticket
-                    && self.dg_tickets.len() < MAX_DG_TICKETS
-                {
-                    memory::paused(|| self.dg_tickets.push(ticket));
+            pub(super) fn send_datagram(&mut self, len: usize, fill: u8, keep_ticket: bool) {
+                let payload = memory::paused(|| self.taken_dgs.payload(len, fill));
+                let copy = memory::paused(|| Bytes::copy_from_slice(&payload));
+                match memory::running(|| self.dg_writer.sync_send_unpin(copy, ())) {
+                    Ok(ticket) => {
+                        memory::paused(|| self.taken_dgs.take(payload.clone()));
+                        if keep_ticket && self.dg_tickets.len() < MAX_DG_TICKETS {
+                            memory::paused(|| self.dg_tickets.push(Ticketed { payload, ticket }));
+                        } else {
+                            // The datagram is still sent.
+                            memory::running(|| drop(ticket));
+                        }
+                    }
+                    Err(SendError::Receiver { source }) => self.taken_dgs.refused(&source),
+                    Err(_) => {}
                 }
             }
 
@@ -535,15 +546,14 @@ macro_rules! impl_role_app {
                     return;
                 }
                 let i = idx % self.dg_tickets.len();
-                let ticket = self.dg_tickets.swap_remove(i);
-                memory::running(|| {
-                    if withdraw {
-                        let _ = ticket.withdraw();
-                    } else {
-                        // The datagram is still sent.
-                        drop(ticket);
-                    }
-                });
+                let Ticketed { payload, ticket } = self.dg_tickets.swap_remove(i);
+                if withdraw {
+                    let report = memory::running(|| ticket.withdraw());
+                    memory::paused(|| self.taken_dgs.withdrawn(&payload, report));
+                } else {
+                    // The datagram is still sent.
+                    memory::running(|| drop(ticket));
+                }
             }
 
             /// Each datagram is delivered once at most.
@@ -564,7 +574,7 @@ macro_rules! impl_role_app {
                 if self.dg_recv_wait.is_some() {
                     return;
                 }
-                // Drain queued datagrams immediately and verify queue bounds (<= 16 items, <= 8192 B).
+                // Drain queued datagrams immediately and verify queue bounds (<= 8192 B).
                 let mut drained = 0usize;
                 let mut drained_bytes = 0usize;
                 loop {
@@ -579,7 +589,7 @@ macro_rules! impl_role_app {
                             drained += 1;
                             drained_bytes += payload.len();
                             assert!(
-                                drained <= 16 && drained_bytes <= 8 * 1024,
+                                drained <= QUEUED_DATAGRAMS && drained_bytes <= 8 * 1024,
                                 "R6 violation: DATAGRAM receive queue exceeded configured bounds ({drained} items, {drained_bytes} B)"
                             );
                             continue;

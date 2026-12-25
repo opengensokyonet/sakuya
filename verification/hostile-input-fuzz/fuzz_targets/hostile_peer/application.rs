@@ -1,5 +1,6 @@
 //! Fuzz-driven local application tasks with genuine per-task `Waker` discipline.
 
+mod datagrams;
 mod tasks;
 mod woken;
 
@@ -21,6 +22,7 @@ use super::{
     memory,
     model::OpenedStreams,
 };
+use datagrams::TakenDatagrams;
 use tasks::*;
 use woken::WokenTask;
 
@@ -102,6 +104,7 @@ impl SutApplication {
                     dg_reader,
                     dg_recv_wait: None,
                     dg_tickets: Vec::new(),
+                    taken_dgs: TakenDatagrams::default(),
                     path_waits: Vec::new(),
                     expected_dgs: Vec::new(),
                     verify_payload: true,
@@ -129,6 +132,7 @@ impl SutApplication {
                     dg_reader,
                     dg_recv_wait: None,
                     dg_tickets: Vec::new(),
+                    taken_dgs: TakenDatagrams::default(),
                     path_waits: Vec::new(),
                     expected_dgs: Vec::new(),
                     verify_payload: true,
@@ -304,10 +308,27 @@ impl SutApplication {
         }
     }
 
-    pub fn send_datagram(&mut self, payload: Bytes, keep_ticket: bool) {
+    pub fn send_datagram(&mut self, len: usize, fill: u8, keep_ticket: bool) {
         match &mut self.0 {
-            SutAppInner::Server { app, .. } => app.send_datagram(payload, keep_ticket),
-            SutAppInner::Client { app, .. } => app.send_datagram(payload, keep_ticket),
+            SutAppInner::Server { app, .. } => app.send_datagram(len, fill, keep_ticket),
+            SutAppInner::Client { app, .. } => app.send_datagram(len, fill, keep_ticket),
+        }
+    }
+
+    /// The endpoint sent the payload in a packet.
+    pub fn sent_datagram(&mut self, payload: &[u8]) {
+        memory::paused(|| self.taken_datagrams().sent(payload));
+    }
+
+    /// The endpoint sent a packet that the peer cannot open.
+    pub fn missed_a_packet(&mut self) {
+        self.taken_datagrams().missed_a_packet();
+    }
+
+    fn taken_datagrams(&mut self) -> &mut TakenDatagrams {
+        match &mut self.0 {
+            SutAppInner::Server { app, .. } => &mut app.taken_dgs,
+            SutAppInner::Client { app, .. } => &mut app.taken_dgs,
         }
     }
 

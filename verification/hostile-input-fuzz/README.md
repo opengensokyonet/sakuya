@@ -96,7 +96,9 @@ workspace and has its own dependency graph (no workspace crate depends on it).
     no unadvertised `DATAGRAM`/`RESET_STREAM_AT`, peer flow-control limits, no
     sends after `PATH_ABANDON`, and silence once the peer closed or no path is left. Stream bytes
     are compared as they are read, a stream ends where the peer ended it, and a
-    DATAGRAM is delivered once at most. An acknowledgment covers only packets
+    DATAGRAM is delivered once at most. A DATAGRAM of the application goes out once
+    at most, not after it was withdrawn, and stays in the send queue until then,
+    also when its ticket was dropped. An acknowledgment covers only packets
     that the peer sent and that open.
   - **R6 (Bounded memory & subsystem queues)**: a marked global allocator tracks
     the heap of the endpoint inside `memory::running`. The ceilings were measured

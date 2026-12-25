@@ -343,6 +343,7 @@ impl HostilePeer {
                     model.is_tainted(),
                     "R5 violation: SUT sent a packet that the peer cannot open"
                 );
+                app.missed_a_packet();
                 continue;
             };
             self.sut_send_gen = self.sut_send_gen.max(opened.generation);
@@ -362,6 +363,9 @@ impl HostilePeer {
             }
             model.note_link(target_pid, link_idx);
             let effects = model.sent.inspect_sut_packet(target_pid, link_idx, &opened);
+            for payload in &effects.datagrams {
+                app.sent_datagram(payload);
+            }
 
             if effects.path_response_count > 0 {
                 let slot = &mut path_responses_per_link[link_idx % path_responses_per_link.len()];

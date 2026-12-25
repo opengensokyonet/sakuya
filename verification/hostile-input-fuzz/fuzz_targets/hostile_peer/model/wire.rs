@@ -50,6 +50,7 @@ pub struct SutPacketEffects {
     pub acked_peer_pns: Vec<(PathId, u64)>,
     pub acked_peer_ranges: Vec<(PathId, u64, u64)>,
     pub abandoned_paths: Vec<PathId>,
+    pub datagrams: Vec<Vec<u8>>,
     pub saw_close: Option<WireClose>,
 }
 
@@ -294,6 +295,7 @@ impl SentPackets {
                         encoded_len <= usize::from(peer_limit),
                         "R5 violation: SUT sent DATAGRAM of {encoded_len} bytes exceeding peer limit {peer_limit}"
                     );
+                    effects.datagrams.push(dg_frame.into_data().to_vec());
                 }
                 Sum4::V3(reset) => {
                     // Must NOT send RESET_STREAM_AT when peer did not advertise it.

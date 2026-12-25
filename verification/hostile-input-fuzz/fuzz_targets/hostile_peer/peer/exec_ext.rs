@@ -378,8 +378,7 @@ impl HostilePeer {
                 match kind % 4 {
                     0 => {
                         let len = usize::from(*arg % 128);
-                        let payload = memory::paused(|| Bytes::from(vec![*arg; len]));
-                        app.send_datagram(payload, *arg & 1 == 0);
+                        app.send_datagram(len, *arg, *arg & 1 == 0);
                     }
                     1 => app.act_datagram_ticket(usize::from(*arg), true),
                     2 => app.act_datagram_ticket(usize::from(*arg), false),
