@@ -62,8 +62,6 @@ where
         ::nitori_driver::nitori_hetero::list_pat![handle, record]: View<'_, Self::Needs, I>,
         cause: EndCause<'_, EstablishedEnd>,
     ) {
-        if let Some(end) = record.established_end(cause) {
-            handle.layer_ended(end);
-        }
+        handle.layer_ended(record.established_end(cause));
     }
 }

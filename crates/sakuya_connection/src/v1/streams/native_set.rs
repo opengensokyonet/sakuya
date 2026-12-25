@@ -216,11 +216,8 @@ where
                 state.after_panic = None;
                 return false;
             };
-            let Some(end) = record.established_end(cause) else {
-                state.after_panic = None;
-                return false;
-            };
-            streams.layer_ended::<Intent, _>(publisher.publisher_mut(), end);
+            streams
+                .layer_ended::<Intent, _>(publisher.publisher_mut(), record.established_end(cause));
             state.after_panic = None;
             publisher.take_changed().is_some()
         });

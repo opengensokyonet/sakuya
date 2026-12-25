@@ -612,13 +612,14 @@ where
     fn end<I: Pos>(needs: View<'_, Self::Needs, I>, cause: EndCause<'_, EstablishedEnd>) {
         type Q<L> = <L as DriverComposition>::Composition;
         let (changed, next) = needs.next(|list_pat![queues, record, publish]| {
-            let Some(end) = record.established_end(cause) else {
-                return false;
-            };
             let Some(queues) = queues.initialized_mut() else {
                 return false;
             };
-            Bound::<Q<L>>::end(queues, publish.publisher_mut(), end);
+            Bound::<Q<L>>::end(
+                queues,
+                publish.publisher_mut(),
+                record.established_end(cause),
+            );
             publish.take_changed().is_some()
         });
         let next = if changed {
