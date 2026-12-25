@@ -8,7 +8,7 @@ use nitori_sync::{IntoShared, LocalShare};
 use sakuya_connection::connection_driver::ConnectionDriver;
 use sakuya_connection::shared::SharedConnection;
 use sakuya_connection::v1::application_handles::{
-    capabilities::{AwaitLayerEnd as _, CloseConnection as _, TakeEstablishedLayers as _},
+    capabilities::{CloseConnection as _, EstablishedLayerEnded as _, TakeEstablishedLayers as _},
     connection::ConnectionHandle,
     established_layer::{AcceptStreams, OpenStreams},
     stream::StreamWrite,

@@ -15,7 +15,7 @@ use sakuya_connection::{
     v1::{
         application_handles::{
             layer_call::{LayerCall, LayerLender},
-            stream::{AwaitReset as _, IsReadingEnded as _},
+            stream::{IsReadingEnded as _, ResetReceived as _},
             stream_layer::ApplicationStreams,
         },
         events::NoEvents,

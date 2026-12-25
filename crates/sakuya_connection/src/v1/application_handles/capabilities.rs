@@ -4,10 +4,10 @@
 //! that provides it, and brought in by the [prelude](crate::prelude).
 //!
 //! - [`CloseConnection`]: ask for the close and wait for its reason;
-//! - [`AwaitHandshake`]: wait for the handshake's facts and its exporter;
+//! - [`HandshakeCompleted`]: wait for the handshake's facts and its exporter;
 //! - [`TakeEstablishedLayers`]: take the handle of the established layer,
 //!   before the handshake completed or once it did;
-//! - [`AwaitLayerEnd`]: wait for the end of an established layer.
+//! - [`EstablishedLayerEnded`]: wait for the end of an established layer.
 //!
 //! The first three are implemented on [`ConnectionHandle`]. They, and what
 //! an established layer and its streams can do, share the type of the reason
@@ -93,8 +93,10 @@ pub trait CloseConnection: ConnectionCloseCause {
     fn closed(&self) -> Self::Closed<'_>;
 }
 
-/// Wait for the handshake of a connection to complete (`AwaitHandshake`).
-pub trait AwaitHandshake: ConnectionCloseCause {
+/// Waits for the handshake of a connection to complete
+/// (`HandshakeCompleted`): a handle that has this trait can wait for it, not
+/// one whose handshake has completed.
+pub trait HandshakeCompleted: ConnectionCloseCause {
     /// What the application learns of its handshake.
     type HandshakeFacts;
     /// The exporter of the handshake.
@@ -174,8 +176,12 @@ pub trait TakeEstablishedLayers: ConnectionCloseCause {
     fn established(&self) -> Self::Established<'_>;
 }
 
-/// Wait for the end of an established layer (`AwaitLayerEnd`).
-pub trait AwaitLayerEnd: ConnectionCloseCause {
+/// Waits for an established layer to end (`EstablishedLayerEnded`): a handle
+/// that has this trait can wait for it, not one whose layer has ended.
+///
+/// It is not [`LayerEnded`](super::entry::LayerEnded), which is what a loan of
+/// a layer gives once the layer has ended.
+pub trait EstablishedLayerEnded: ConnectionCloseCause {
     /// The future of [`ended`](Self::ended).
     type Ended<'a>: Future<Output = LayerEnd<Self::CloseCause>> + 'a
     where
@@ -228,7 +234,7 @@ where
     }
 }
 
-impl<S> AwaitHandshake for ConnectionHandle<S>
+impl<S> HandshakeCompleted for ConnectionHandle<S>
 where
     S: SharedConnection<Composition: ConnectionAccess>,
 {
@@ -279,7 +285,7 @@ where
     }
 }
 
-impl<S> AwaitLayerEnd for EstablishedLayerHandle<S>
+impl<S> EstablishedLayerEnded for EstablishedLayerHandle<S>
 where
     S: SharedConnection<Composition: ConnectionAccess>,
 {

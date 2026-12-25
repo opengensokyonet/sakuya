@@ -70,7 +70,7 @@ use crate::{
 /// the path opens over a candidate link path instead: it only probes until
 /// the address is validated (RFC 9000 §21.5.3), then becomes active. Its
 /// handle is given at once; wait with
-/// [`path_validated`](super::AwaitPathValidation::path_validated). If the
+/// [`path_validated`](super::PathValidated::path_validated). If the
 /// validation fails, the connection abandons the path.
 ///
 /// Once opened, the connection manages the path: dropping its handles

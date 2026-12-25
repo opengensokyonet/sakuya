@@ -21,7 +21,7 @@ use sakuya_connection::{
 };
 use sakuya_connection_multipath::{
     application::{
-        AbandonPaths, AwaitPathValidation, OpenPaths, ReadPathStatuses, ReadPathStatusesError,
+        AbandonPaths, OpenPaths, PathValidated, ReadPathStatuses, ReadPathStatusesError,
         SetPathStatuses,
     },
     paths::{ClaimPathCap, PathStatus, PathStatuses, SetPathStatusCap, SetPathStatusError},

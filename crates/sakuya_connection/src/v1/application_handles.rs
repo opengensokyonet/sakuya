@@ -21,8 +21,8 @@
 //! holder let go ([`stream::holder`]).
 //!
 //! What each handle can do is a trait ([`capabilities::CloseConnection`],
-//! [`capabilities::AwaitHandshake`], [`capabilities::TakeEstablishedLayers`],
-//! [`capabilities::AwaitLayerEnd`], [`established_layer::OpenStreams`],
+//! [`capabilities::HandshakeCompleted`], [`capabilities::TakeEstablishedLayers`],
+//! [`capabilities::EstablishedLayerEnded`], [`established_layer::OpenStreams`],
 //! [`established_layer::AcceptStreams`],
 //! [`established_layer::CloseLayerConnection`], [`stream::StreamWrite`],
 //! [`stream::StopStream`]), implemented on the handle; the [prelude](crate::prelude) brings them

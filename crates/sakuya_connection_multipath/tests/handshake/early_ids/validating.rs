@@ -19,7 +19,7 @@ use sakuya_connection::{
     v1::path_validation::{PathValidationOf, PathValidationOutcome},
 };
 use sakuya_connection_multipath::application::{
-    AbandonPaths, AwaitPathValidation, OpenPaths, PathHandle, PathValidationError,
+    AbandonPaths, OpenPaths, PathHandle, PathValidated, PathValidationError,
 };
 use sakuya_wire_multipath::error::{APPLICATION_ABANDON_PATH, PATH_UNSTABLE_OR_POOR};
 

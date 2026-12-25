@@ -18,7 +18,7 @@ use sakuya_connection::{
 };
 use sakuya_connection_multipath::{
     self as multipath,
-    application::AwaitPathValidation,
+    application::PathValidated,
     paths::{
         ClaimPathCap, PathIdStatus,
         claim::{

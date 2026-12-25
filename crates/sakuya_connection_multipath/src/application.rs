@@ -1,7 +1,7 @@
 //! What the host does with the paths of a connection through its
 //! connection handle: a client opens additional paths ([`OpenPaths`]) and
 //! is given the handle of each ([`PathHandle`]); either side waits for a
-//! path's validation ([`AwaitPathValidation`]), abandons a path and waits
+//! path's validation ([`PathValidated`]), abandons a path and waits
 //! until it stopped sending on it ([`AbandonPaths`]); either side sets the
 //! status of a path ([`SetPathStatuses`]) and reads the statuses both
 //! endpoints expressed ([`ReadPathStatuses`]).
@@ -91,9 +91,9 @@ impl<H> PathHandle<H> {
     }
 }
 
-impl<H: AwaitPathValidation> PathHandle<H> {
+impl<H: PathValidated> PathHandle<H> {
     /// Wait until the path is validated, as
-    /// [`AwaitPathValidation::path_validated`] for the path's ID.
+    /// [`PathValidated::path_validated`] for the path's ID.
     pub fn validated(&self) -> H::PathValidated<'_> {
         self.connection.path_validated(self.path)
     }
@@ -114,8 +114,9 @@ impl<H: AbandonPaths> PathHandle<H> {
     }
 }
 
-/// Wait for the validation of a path of a connection
-/// (`AwaitPathValidation`), on either side.
+/// Waits for a path of a connection to be validated (`PathValidated`), on
+/// either side: a handle that has this trait can wait for it, not one whose
+/// path has been validated.
 ///
 /// A path is validated once both its address and its ability to carry
 /// 1200-byte datagrams are (RFC 9000 §8.2.4, §14; RFC 10069 §3.1.2): the
@@ -123,7 +124,7 @@ impl<H: AbandonPaths> PathHandle<H> {
 /// while another link of the path can still validate it. A later validation
 /// of a validated path, such as one of a migration, changes nothing. The
 /// initial path is reported validated when the handshake is confirmed.
-pub trait AwaitPathValidation: ConnectionCloseCause {
+pub trait PathValidated: ConnectionCloseCause {
     /// The future of [`path_validated`](Self::path_validated).
     type PathValidated<'a>: Future<Output = Result<(), PathValidationError<Self::CloseCause>>> + 'a
     where
@@ -141,7 +142,7 @@ pub trait AwaitPathValidation: ConnectionCloseCause {
     fn path_validated(&self, path: PathId) -> Self::PathValidated<'_>;
 }
 
-/// The path waited for was not validated ([`AwaitPathValidation`]); `C`
+/// The path waited for was not validated ([`PathValidated`]); `C`
 /// is this endpoint's reason for closing, which the connection's close
 /// reason carries.
 #[derive(Debug, Clone, PartialEq, Eq, Snafu)]
@@ -406,7 +407,7 @@ type LinkOf<T> = <T as ConnectionChoices>::Link;
 
 /// Waiting for the validation of a path on the connection handle of
 /// either side: each poll borrows the connection once.
-impl<S> AwaitPathValidation for ConnectionHandle<S>
+impl<S> PathValidated for ConnectionHandle<S>
 where
     S: SharedConnection<Composition: PathAccess>,
     ChoicesOf<S>: Choices<Host: MultipathChoices>,

@@ -123,7 +123,7 @@ impl<S: SharedConnection<Composition: ConnectionAccess>> Future for ClosedFuture
 }
 
 /// The future of
-/// [`AwaitHandshake::handshake_completed`](super::AwaitHandshake::handshake_completed).
+/// [`HandshakeCompleted::handshake_completed`](super::HandshakeCompleted::handshake_completed).
 #[must_use = "futures do nothing unless polled"]
 pub struct HandshakeCompletedFuture<'a, S>(StateWait<'a, S>);
 
@@ -147,7 +147,7 @@ where
     }
 }
 
-/// The future of [`AwaitHandshake::exporter`](super::AwaitHandshake::exporter).
+/// The future of [`HandshakeCompleted::exporter`](super::HandshakeCompleted::exporter).
 #[must_use = "futures do nothing unless polled"]
 pub struct ExporterFuture<'a, S>(StateWait<'a, S>);
 
@@ -223,7 +223,7 @@ impl<S: SharedConnection<Composition: ConnectionAccess>> Future for EstablishedF
     }
 }
 
-/// The future of [`AwaitLayerEnd::ended`](super::AwaitLayerEnd::ended).
+/// The future of [`EstablishedLayerEnded::ended`](super::EstablishedLayerEnded::ended).
 #[must_use = "futures do nothing unless polled"]
 pub struct EndedFuture<'a, S> {
     layer: &'a SharedEstablishedLayer<S>,

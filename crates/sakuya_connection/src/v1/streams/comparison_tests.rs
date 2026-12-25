@@ -57,8 +57,8 @@ use crate::{
         application_handles::{
             layer_call::LayerLender,
             stream::{
-                AbortReading, AwaitReset, IsReadingEnded, ResetStream, StopStream, StreamIdAccess,
-                StreamWrite, lending::StreamWriteLent,
+                AbortReading, IsReadingEnded, ResetReceived, ResetStream, StopStream,
+                StreamIdAccess, StreamWrite, lending::StreamWriteLent,
             },
             stream_layer::ApplicationStreams,
         },
@@ -174,7 +174,7 @@ trait ComparedReader:
     + StopStream<CloseCause = ()>
     + AbortReading
     + IsReadingEnded
-    + AwaitReset<Error: Debug>
+    + ResetReceived<Error: Debug>
     + StreamIdAccess
     + Clone
     + Unpin
@@ -188,7 +188,7 @@ impl<R> ComparedReader for R where
         + StopStream<CloseCause = ()>
         + AbortReading
         + IsReadingEnded
-        + AwaitReset<Error: Debug>
+        + ResetReceived<Error: Debug>
         + StreamIdAccess
         + Clone
         + Unpin

@@ -5,7 +5,7 @@
 use super::*;
 use core::{pin::pin, task::Poll};
 use sakuya_connection_multipath::application::{
-    AbandonPaths, AwaitPathValidation, OpenPaths, PathHandle, PathValidationError,
+    AbandonPaths, OpenPaths, PathHandle, PathValidated, PathValidationError,
 };
 use sakuya_wire_multipath::error::APPLICATION_ABANDON_PATH;
 

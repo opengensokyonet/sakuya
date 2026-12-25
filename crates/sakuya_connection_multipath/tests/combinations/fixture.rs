@@ -44,7 +44,7 @@ use sakuya_connection::{
 };
 use sakuya_connection_multipath::{
     MultipathConnectionArgs,
-    application::AwaitPathValidation as _,
+    application::PathValidated as _,
     paths::{
         ClaimPathCap,
         budget::{OnePathAtATime, PathBudget},

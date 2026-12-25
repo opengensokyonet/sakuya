@@ -6,7 +6,7 @@ use sakuya_stream_v1::receive::read::ReadError;
 use sakuya_wire_v1::frame::reset_stream::ResetStreamFrame;
 
 use super::*;
-use crate::v1::application_handles::stream::{AbortReading, AwaitReset, IsReadingEnded};
+use crate::v1::application_handles::stream::{AbortReading, IsReadingEnded, ResetReceived};
 
 fn code(value: u32) -> ApplicationErrorCode {
     ApplicationErrorCode::new(v(value))

@@ -20,9 +20,7 @@ use sakuya_connection::{
         keys::{OneRttKeys, OneRttProtection},
     },
 };
-use sakuya_connection_multipath::application::{
-    AbandonPaths, AwaitPathValidation, PathValidationError,
-};
+use sakuya_connection_multipath::application::{AbandonPaths, PathValidated, PathValidationError};
 use sakuya_wire_v1::{
     connection_id::ConnectionId,
     frame::{

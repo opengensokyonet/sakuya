@@ -98,7 +98,7 @@ use crate::{
         application_handles::{
             capabilities::ConnectionCloseCause,
             stream::{
-                AbortReading, AllAcknowledgedError, AwaitReset, IsReadingEnded, ResetStream,
+                AbortReading, AllAcknowledgedError, IsReadingEnded, ResetReceived, ResetStream,
                 StopStream, StreamWrite, StreamWriter,
                 holder::{Exclusive, StreamHolder},
                 lending::StreamWriteLent,
@@ -571,7 +571,7 @@ where
         }
     }
 
-    /// See [`AwaitReset::poll_reset_received`], with `registration` empty.
+    /// See [`ResetReceived::poll_reset_received`], with `registration` empty.
     pub(super) fn poll_reset_received(
         &mut self,
         registration: &mut Option<WakerRegistration>,
@@ -724,7 +724,7 @@ pub struct LockedStreamReceiveShare<
     stream_id: StreamId,
     shared: Arc<StreamSetShare<Lc, K, H, Rs, P, E>>,
     holder: Option<C>,
-    /// Registration of this handle's last pending [`AwaitReset`] poll.
+    /// Registration of this handle's last pending [`ResetReceived`] poll.
     reset_wait: Option<WakerRegistration>,
     role: PhantomData<fn() -> Ro>,
 }
@@ -1099,7 +1099,7 @@ where
     }
 }
 
-impl<Lc, K, Rs: StreamResets, P, H, Ro, E, C> AwaitReset
+impl<Lc, K, Rs: StreamResets, P, H, Ro, E, C> ResetReceived
     for LockedStreamReceiveShare<Lc, K, Rs, P, H, Ro, E, C>
 where
     P: Clone + PartialEq + Default + SendUrgency,

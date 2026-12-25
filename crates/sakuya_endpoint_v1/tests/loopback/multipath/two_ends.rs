@@ -20,7 +20,7 @@ use sakuya_connection::{
     v1::connection_ids::{PathDestinationConnectionIdsOf, ResetTokenRegistrarOf},
 };
 use sakuya_connection_multipath::application::{
-    AbandonPaths as _, AwaitPathValidation as _, OpenPaths as _,
+    AbandonPaths as _, OpenPaths as _, PathValidated as _,
 };
 use sakuya_endpoint_v1::{choices::LinkOf, endpoint::BindingHandle};
 use sakuya_wire_multipath::error::APPLICATION_ABANDON_PATH;

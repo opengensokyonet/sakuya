@@ -17,7 +17,7 @@ use super::{
 use crate::v1::application_handles::{
     layer_call::{LayerCall, LayerLender, LayerOperation},
     stream::{
-        AbortReading, AwaitReset, IsReadingEnded, ResetStream, StopStream, StreamIdAccess,
+        AbortReading, IsReadingEnded, ResetReceived, ResetStream, StopStream, StreamIdAccess,
         StreamWrite, StreamWriter,
     },
     stream_layer::ApplicationStreams,

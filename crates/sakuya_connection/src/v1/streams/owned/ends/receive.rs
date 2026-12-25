@@ -30,7 +30,7 @@ use crate::v1::application_handles::{
     capabilities::ConnectionCloseCause,
     layer_call::LayerLender,
     stream::{
-        AbortReading, AwaitReset, IsReadingEnded, StopStream, StreamIdAccess,
+        AbortReading, IsReadingEnded, ResetReceived, StopStream, StreamIdAccess,
         holder::{ArcCounted, Exclusive, RcCounted, StreamHolder},
     },
 };
@@ -70,7 +70,7 @@ where
         }
     }
 
-    /// The wait of [`AwaitReset`] on the stream `id`, with `registration`
+    /// The wait of [`ResetReceived`] on the stream `id`, with `registration`
     /// empty.
     fn poll_held_reset_received(
         &mut self,
@@ -147,7 +147,7 @@ pub struct LentStreamReceive<A, Ij, Ro, H: StreamHolder = Exclusive> {
     stream_id: StreamId,
     /// `None` only once it was let go or moved on.
     holder: Option<H>,
-    /// Registration of this handle's last pending [`AwaitReset`] poll.
+    /// Registration of this handle's last pending [`ResetReceived`] poll.
     reset_wait: Option<WakerRegistration>,
     give_back: fn(&A, StreamId),
     places: PhantomData<fn() -> (Ij, Ro)>,
@@ -462,7 +462,7 @@ where
     }
 }
 
-impl<A, Lc, K, Rs, P, E, Ij, Ro, H: StreamHolder> AwaitReset for LentStreamReceive<A, Ij, Ro, H>
+impl<A, Lc, K, Rs, P, E, Ij, Ro, H: StreamHolder> ResetReceived for LentStreamReceive<A, Ij, Ro, H>
 where
     A: LayerLender<Set = OwnedStreamSet<Lc, K, Rs, P, E>, CloseCause = Lc>,
     A::Publisher: StrategyPublisherForTicket<StreamIntent<P>, Ij, K>,

@@ -11,9 +11,7 @@ use sakuya_connection::{
     send_strategy::LinkPathRoleKind,
 };
 use sakuya_connection_multipath::{
-    application::{
-        AbandonPaths, AwaitPathValidation, OpenPathWaitError, OpenPaths, TryOpenPathError,
-    },
+    application::{AbandonPaths, OpenPathWaitError, OpenPaths, PathValidated, TryOpenPathError},
     paths::claim::{OpenPathBlocked, OpenPathBlockedError},
 };
 use std::sync::Arc;

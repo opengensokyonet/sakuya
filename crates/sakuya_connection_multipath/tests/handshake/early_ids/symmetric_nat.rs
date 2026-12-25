@@ -25,7 +25,7 @@ use sakuya_connection::{
         input::driver::{PathInput, WakeValidation},
     },
 };
-use sakuya_connection_multipath::application::AwaitPathValidation;
+use sakuya_connection_multipath::application::PathValidated;
 use sakuya_wire_v1::{
     frame::{
         FrameRun,

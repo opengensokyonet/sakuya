@@ -1,6 +1,6 @@
 //! What a stream's parts can be asked besides reading and writing bytes, one
 //! trait for each kind of request ([`StreamWrite`], [`ResetStream`],
-//! [`StopStream`], [`AbortReading`], [`IsReadingEnded`], [`AwaitReset`]), and
+//! [`StopStream`], [`AbortReading`], [`IsReadingEnded`], [`ResetReceived`]), and
 //! the stream writer ([`StreamWriter`]), which holds what its writes send
 //! their data with. A handle of either part knows the stream's ID
 //! ([`StreamIdAccess`]). A sending part may lend storage to write into
@@ -205,10 +205,11 @@ pub trait IsReadingEnded {
     fn is_reading_ended(&self) -> bool;
 }
 
-/// What can wait for the peer to reset a stream without reading it
-/// (`AwaitReset`), for an upper protocol that has to stop reading until
-/// something else arrives.
-pub trait AwaitReset {
+/// Waits for the peer to reset a stream, without reading it
+/// (`ResetReceived`): an end that has this trait can wait for it, not one whose
+/// stream has been reset. It is for an upper protocol that has to stop reading
+/// until something else arrives.
+pub trait ResetReceived {
     /// The error of a read of the stream.
     type Error;
 
@@ -323,7 +324,7 @@ impl<E: IsReadingEnded + ?Sized> IsReadingEnded for &mut E {
 }
 
 /// A borrowed share waits as the share does.
-impl<E: AwaitReset + ?Sized> AwaitReset for &mut E {
+impl<E: ResetReceived + ?Sized> ResetReceived for &mut E {
     type Error = E::Error;
 
     fn poll_reset_received(&mut self, cx: &mut Context<'_>) -> Poll<E::Error> {
