@@ -1,7 +1,8 @@
 use nitori_driver::{driver::ViewField, structure::KeyAddress};
 use sakuya_connection::v1::{
-    amplification::AddressValidation, application_handles::connection::ConnectionHandleStateOf,
-    close::LocalCloseCause, error::ConnectionError, migration::SwitchTiming,
+    self, amplification::AddressValidation,
+    application_handles::connection::ConnectionHandleStateOf, close::LocalCloseCause,
+    error::ConnectionError, migration::SwitchTiming,
 };
 use sakuya_link::MIN_DATAGRAM_SIZE;
 use sakuya_recovery_v1::rtt::{INITIAL_RTT, RttEstimate};
@@ -18,8 +19,10 @@ use sakuya_wire_v1::{
 };
 
 use super::{
-    admission::credit,
+    admission::{credit, ping},
+    availability::deadline,
     connection::{ObservedLinkPathRole, Parts, Peer, Sent, ServerRoot},
+    fallback::{expanded, run_to},
 };
 use crate::{
     common::{self, TestAdmission, TestLinkId, advance_to, ms},
@@ -92,14 +95,7 @@ pub(super) fn moved_and_validated_short(answer_old: bool) -> (Peer, TestLinkId) 
 fn a_new_link_path_that_cannot_carry_1200_bytes_with_no_fallback_closes_with_no_viable_path() {
     let (mut peer, new) = moved_and_validated_short(false);
     let original = peer.original.clone();
-    let retained = peer
-        .server
-        .operate(&KeyAddress::<ServerRoot, ServerRoot>::here(), |view| {
-            ViewField::<ConnectionHandleStateOf<ServerChoices, Parts>>::into_field(view)
-                .retain_after_end()
-        })
-        .unwrap()
-        .expect("the established connection exists");
+    let retained = retained(&mut peer);
 
     // The peer saw the small datagram but cannot receive a minimum-sized one
     // on the new link. It is no longer present at the old address.
@@ -132,7 +128,26 @@ fn a_new_link_path_that_cannot_carry_1200_bytes_with_no_fallback_closes_with_no_
     assert!(close_at > minimum_abandon);
     advance_to(close_at);
     assert!(peer.poll().is_ready());
-    let Some(CloseReason::Local(cause)) = retained.closed() else {
+    assert_closed_for_no_viable_path(retained());
+}
+
+type Closed = Option<CloseReason<v1::CloseCauseOf<ServerChoices, Parts>>>;
+
+/// How the connection closed, to be asked also after it ended.
+pub(super) fn retained(peer: &mut Peer) -> impl Fn() -> Closed + use<> {
+    let retained = peer
+        .server
+        .operate(&KeyAddress::<ServerRoot, ServerRoot>::here(), |view| {
+            ViewField::<ConnectionHandleStateOf<ServerChoices, Parts>>::into_field(view)
+                .retain_after_end()
+        })
+        .unwrap()
+        .expect("the established connection exists");
+    move || retained.closed()
+}
+
+pub(super) fn assert_closed_for_no_viable_path(reason: Closed) {
+    let Some(CloseReason::Local(cause)) = reason else {
         panic!("the connection did not report a local transport close");
     };
     let LocalCloseCause::Connection(error) = &*cause else {
@@ -142,6 +157,38 @@ fn a_new_link_path_that_cannot_carry_1200_bytes_with_no_fallback_closes_with_no_
         sakuya_wire::parts::get::<_, sakuya_wire::parts::In<0>, _>(&error.0),
         Some(ConnectionError::NoViablePath)
     ));
+}
+
+#[test]
+fn a_new_link_path_that_cannot_carry_1200_bytes_waits_for_the_switch_to_the_next() {
+    let (mut peer, new) = moved_and_validated_short(false);
+    let original = peer.original.clone();
+    let old_abandon = peer.abandon_at(&original);
+    let minimum_abandon = peer.abandon_at(&new);
+    advance_to(old_abandon);
+    peer.pending();
+    assert_eq!(peer.role(&original), None, "nothing to revert to");
+    peer.sent();
+
+    common::set_migration(TestAdmission::Accept, SwitchTiming::AfterValidation);
+    let next = link();
+    peer.receive(&next, &expanded(ping()));
+    assert_eq!(peer.role(&next), Some(ObservedLinkPathRole::Candidate));
+    let (_, data) = challenge(&peer.sent(), &next);
+    let given_up = peer.abandon_at(&next);
+    assert!(minimum_abandon < given_up);
+
+    advance_to(minimum_abandon);
+    peer.pending();
+    assert_eq!(deadline(&mut peer), Some(given_up));
+    assert_eq!(peer.role(&new), None);
+    assert_eq!(peer.role(&next), Some(ObservedLinkPathRole::Candidate));
+
+    respond(&mut peer, &next, data);
+    assert_eq!(peer.role(&next), Some(ObservedLinkPathRole::Active));
+    assert_eq!(deadline(&mut peer), None);
+    run_to(&mut peer, given_up + ms(5_000));
+    assert_eq!(peer.role(&next), Some(ObservedLinkPathRole::Active));
 }
 
 #[test]
@@ -169,7 +216,7 @@ fn unanswered_active_validation() -> (Peer, TestLinkId) {
     let mut peer = Peer::with_live_initial_keys();
     let original = peer.original.clone();
     let candidate = link();
-    peer.receive(&candidate, &super::admission::ping());
+    peer.receive(&candidate, &ping());
     assert_eq!(peer.role(&candidate), Some(ObservedLinkPathRole::Active));
     assert!(matches!(
         peer.role(&original),

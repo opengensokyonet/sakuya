@@ -1,20 +1,24 @@
 //! The address of a link path left is validated only after that of the
 //! active one failed, while a switch waits for another's (RFC 9000 §9.3.2).
 
+use std::time::Duration;
+
 use sakuya_connection::v1::migration::SwitchTiming;
 use sakuya_link::MIN_DATAGRAM_SIZE;
 use sakuya_recovery_v1::rtt::RttEstimate;
+use sakuya_wire_v1::frame::Frame;
 
 use super::{
     admission::{path_challenge, ping},
+    availability::deadline,
     connection::{ObservedLinkPathRole, Peer},
-    fallback::{expanded, moves_to, run_to},
-    minimum::{challenge, respond},
+    fallback::{expanded, moves_to, new_connection_id_retiring, run_to},
+    minimum::{assert_closed_for_no_viable_path, challenge, respond, retained},
     two_fallbacks::Recovery,
     validation_node::has_validation,
 };
 use crate::{
-    common::{self, TestAdmission, TestLinkId, ms},
+    common::{self, TestAdmission, TestLinkId, advance_to, ms},
     fixtures::{link, link_to},
 };
 
@@ -241,4 +245,108 @@ fn the_other_failing_does_not_close_a_connection_back_on_the_failed_link_path() 
         waits.peer.role(&waits.failed),
         Some(ObservedLinkPathRole::Active)
     );
+}
+
+// The connection ID both used is retired, and only the active link path has
+// the new one.
+#[test]
+fn a_link_path_validated_late_takes_over_the_connection_id_of_the_one_that_failed() {
+    let mut waits = failed_active_on_new_networks();
+    let retiring = expanded(new_connection_id_retiring(4, 4));
+    waits.peer.receive(&waits.failed, &retiring);
+    waits.left_answers();
+    waits.peer.sent();
+    waits.peer.receive(&waits.left, &path_challenge());
+    assert!(
+        waits.peer.sent().iter().any(|packet| {
+            packet.link == waits.left
+                && packet
+                    .frames
+                    .iter()
+                    .any(|frame| matches!(frame, Frame::PathResponse(_)))
+        }),
+        "it answers"
+    );
+}
+
+/// Reverted to the link path left last, whose address alone is validated, and
+/// the peer now sends from one challenged after that link path was challenged
+/// for 1200 bytes.
+struct ShortReversion {
+    peer: Peer,
+    next: TestLinkId,
+    /// The challenge of `next`.
+    data: [u8; 8],
+    /// When the validation of `next` gives up.
+    given_up: Duration,
+}
+
+fn short_reversion_beside_a_later_switch() -> ShortReversion {
+    let mut waits = failed_active(
+        [link(), link(), link(), link(), link()],
+        Recovery::Stays,
+        ping(),
+    );
+    waits.peer.sent();
+    waits.left_answers();
+    let Waits {
+        mut peer,
+        left,
+        next: earlier,
+        ..
+    } = waits;
+    let minimum = peer.abandon_at(&left);
+    // the link path the peer sent from as the active one failed gives up
+    // before the challenge for 1200 bytes does
+    let earlier_given_up = peer.abandon_at(&earlier);
+    assert!(earlier_given_up < minimum);
+    run_to(&mut peer, earlier_given_up);
+    assert_eq!(peer.role(&earlier), None);
+
+    let next = link();
+    peer.sent();
+    peer.receive(&next, &expanded(ping()));
+    assert_eq!(peer.role(&next), Some(ObservedLinkPathRole::Candidate));
+    let (_, data) = challenge(&peer.sent(), &next);
+    let given_up = peer.abandon_at(&next);
+    assert!(minimum < given_up);
+
+    run_to(&mut peer, minimum);
+    assert_eq!(peer.role(&left), None);
+    assert_eq!(peer.role(&next), Some(ObservedLinkPathRole::Candidate));
+    assert_eq!(deadline(&mut peer), Some(given_up));
+    ShortReversion {
+        peer,
+        next,
+        data,
+        given_up,
+    }
+}
+
+#[test]
+fn a_link_path_validated_late_that_cannot_carry_1200_bytes_waits_for_the_next() {
+    let ShortReversion {
+        mut peer,
+        next,
+        data,
+        given_up,
+    } = short_reversion_beside_a_later_switch();
+    respond(&mut peer, &next, data);
+    assert_eq!(peer.role(&next), Some(ObservedLinkPathRole::Active));
+    assert_eq!(deadline(&mut peer), None);
+    run_to(&mut peer, given_up + ms(5_000));
+    assert_eq!(peer.role(&next), Some(ObservedLinkPathRole::Active));
+}
+
+#[test]
+fn the_connection_closes_once_the_link_path_waited_for_gives_up() {
+    let ShortReversion {
+        mut peer, given_up, ..
+    } = short_reversion_beside_a_later_switch();
+    let retained = retained(&mut peer);
+    run_to(&mut peer, given_up - ms(1));
+    assert!(retained().is_none());
+    advance_to(given_up);
+    assert!(peer.poll().is_ready());
+    assert_closed_for_no_viable_path(retained());
 }

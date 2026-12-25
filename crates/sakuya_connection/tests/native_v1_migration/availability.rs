@@ -23,7 +23,7 @@ use crate::{
 };
 
 // The instant the server waits for a usable path until, if it waits.
-fn deadline(peer: &mut Peer) -> Option<Duration> {
+pub(super) fn deadline(peer: &mut Peer) -> Option<Duration> {
     peer.server
         .operate(
             &sakuya_connection::kind::Open::<ServerChoices, Parts>::at(),
