@@ -60,11 +60,18 @@ impl HostilePeer {
         if packet.unreadable {
             return Fate::Unreadable;
         }
+        // Below the first packet of the current generation, the other Key Phase is
+        // that of the generation before (RFC 9001 §6.5): the endpoint cannot open
+        // a late packet number of the next one, which §6.4 forbids to the peer.
+        let late = path.last_arrived >= Some(packet.pn);
+        if late && generation > low && path.received_gen != Some(generation) {
+            return Fate::Unsure;
+        }
         let next = generation == low + 1;
         let readable = if !multipath {
             next || generation == low && low == high
         } else if path.received_gen == Some(generation) || path.tried_gen == Some(generation) {
-            generation == high
+            generation == high && high <= low + 1
         } else if high == 0 && generation == 0 {
             true
         } else {
@@ -94,11 +101,14 @@ impl HostilePeer {
         let mut effects = packet.effects.clone();
         if !packet.unreadable && generation > self.sut_recv_gen && generation > self.sut_send_gen {
             let certain = !self.peer_gen_doubtful && self.sut_recv_gen == self.sut_recv_gen_max;
+            let same_path = self
+                .peer_gen_trigger_pn
+                .is_some_and(|(path, _)| path == packet.path);
             if certain && self.peer_gen_acked_by_sut {
                 // Nothing forbids the update.
-            } else if certain && generation == self.sut_recv_gen + 1 {
+            } else if certain && same_path && generation == self.sut_recv_gen + 1 {
                 // RFC 9001 §6.2 forbids it to the peer, and lets the endpoint
-                // end the connection; sakuya always does.
+                // end the connection; sakuya does on the path of the last one.
                 effects.push(Effect::Breaks(
                     "a key update before the last one was acknowledged",
                     &[Code::KEY_UPDATE_ERROR],
@@ -115,6 +125,9 @@ impl HostilePeer {
                 packet.pn,
                 packet.raw.len()
             );
+        }
+        if fate != Fate::Unreadable {
+            model.note_link(packet.path, packet.link_idx);
         }
         model.arrives(&effects, fate);
         self.note_link(packet, fate);
@@ -133,8 +146,8 @@ impl HostilePeer {
                     self.peer_gen_acked_by_sut = false;
                 }
             }
-            Fate::Unsure if !packet.unreadable && generation == self.sut_recv_gen + 1 => {
-                self.sut_recv_gen_max = self.sut_recv_gen_max.max(generation);
+            Fate::Unsure if !packet.unreadable && generation == self.sut_recv_gen_max + 1 => {
+                self.sut_recv_gen_max = generation;
             }
             Fate::Unsure | Fate::Unreadable => {}
         }
@@ -160,6 +173,8 @@ impl HostilePeer {
                         if let Some(path) = self.paths.get_mut(path) {
                             path.cid_can_be_elsewhere |=
                                 path.active_links.iter().any(|link| *link != path.link_idx);
+                            path.links_with_new_cids
+                                .get_or_insert_with(|| path.active_links.clone());
                         }
                     }
                     _ => {}
@@ -200,6 +215,10 @@ impl HostilePeer {
                 path.active_links.clear();
             }
             path.active_links.insert(packet.link_idx);
+        }
+        if let Some(links) = &mut path.links_with_new_cids {
+            links.insert(packet.link_idx);
+            path.cid_can_be_elsewhere |= links.len() > 1;
         }
     }
 
@@ -256,6 +275,7 @@ impl HostilePeer {
         app: &mut SutApplication,
         model: &mut ProtocolModel,
     ) {
+        model.sent.now = session.clock.now();
         let mut all = session.drive_sut();
         app.poll_woken();
         // Drive SUT again in case woken application tasks queued new frames/intents.
@@ -264,6 +284,7 @@ impl HostilePeer {
         for (path, link_idx) in app.take_opened_paths() {
             self.note_opened(path, link_idx);
         }
+        model.let_go(app.take_let_go());
         for (id, offset) in app.take_ended() {
             model.stream_ended(id, offset);
         }
@@ -287,6 +308,8 @@ impl HostilePeer {
         let lost = core::mem::take(&mut self.drop_next_sut_batch);
         let mut path_responses_per_link = [0usize; 4];
 
+        // It can update its keys more than once before it sends again.
+        let newest = self.sut_recv_gen_max.max(self.sut_send_gen) + 2;
         for dg in &all {
             if dg.bytes.first().is_none_or(|b| b & 0x80 != 0) {
                 continue;
@@ -301,6 +324,7 @@ impl HostilePeer {
                 target_pid,
                 largest_pn,
                 self.sut_send_gen,
+                newest,
             ) else {
                 assert!(
                     model.is_tainted(),
@@ -323,6 +347,7 @@ impl HostilePeer {
                     dg.bytes.len()
                 );
             }
+            model.note_link(target_pid, link_idx);
             let effects = model.sent.inspect_sut_packet(target_pid, link_idx, &opened);
 
             if effects.path_response_count > 0 {

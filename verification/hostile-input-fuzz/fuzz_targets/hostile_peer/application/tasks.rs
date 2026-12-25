@@ -54,6 +54,8 @@ pub(super) struct RoleApp<L, W, R, DgSend, DgRead, DgTicket> {
     pub(super) verify_payload: bool,
     /// The streams that a reader read to their end, and where it was.
     pub(super) ended: Vec<(u64, u64)>,
+    /// The streams whose reader stopped reading, or was dropped.
+    pub(super) let_go: Vec<u64>,
 }
 
 pub(super) struct TrackedReader<R> {
@@ -72,8 +74,9 @@ pub(super) enum WriterSlot<W> {
 
 pub(super) enum ReaderSlot<R> {
     Idle(TrackedReader<R>),
-    /// Suspended `read_chunk_unpin` holding the reader until data/EOF/reset/close.
-    Reading(WokenTask<(TrackedReader<R>, bool)>),
+    /// Suspended `read_chunk_unpin` holding the reader until data/EOF/reset/close,
+    /// and its stream.
+    Reading(u64, WokenTask<(TrackedReader<R>, bool)>),
 }
 
 pub(super) type ServerLayer = EstablishedLayerHandle<SharedConn<ServerComp>>;
@@ -137,8 +140,8 @@ macro_rules! impl_role_app {
             }
 
             fn push_reader(&mut self, r: $reader) {
+                let stream_id = r.stream_id().get().get();
                 if self.readers.len() < MAX_READERS {
-                    let stream_id = r.stream_id().get().get();
                     memory::paused(|| {
                         self.readers.push(ReaderSlot::Idle(TrackedReader {
                             reader: r,
@@ -147,6 +150,7 @@ macro_rules! impl_role_app {
                         }));
                     });
                 } else {
+                    memory::paused(|| self.let_go.push(stream_id));
                     drop(r);
                 }
             }
@@ -240,7 +244,7 @@ macro_rules! impl_role_app {
 
                 // Suspended reads.
                 for slot in &mut self.readers {
-                    if let ReaderSlot::Reading(task) = slot
+                    if let ReaderSlot::Reading(_, task) = slot
                         && let Some((r, ended)) = task.poll_if_woken()
                     {
                         if ended {
@@ -448,6 +452,7 @@ macro_rules! impl_role_app {
                     unreachable!();
                 };
                 let verify = self.verify_payload;
+                let stream_id = tr.stream_id;
                 let max = NonZeroUsize::new(max_bytes.max(1)).expect("non-zero");
                 let mut task = WokenTask::new(async move {
                     let ended = match tr.reader.read_chunk_unpin(max).await {
@@ -482,7 +487,7 @@ macro_rules! impl_role_app {
                     }
                     memory::paused(|| self.readers.push(ReaderSlot::Idle(tr)));
                 } else {
-                    memory::paused(|| self.readers.push(ReaderSlot::Reading(task)));
+                    memory::paused(|| self.readers.push(ReaderSlot::Reading(stream_id, task)));
                 }
             }
 
@@ -493,6 +498,7 @@ macro_rules! impl_role_app {
                 let i = idx % self.readers.len();
                 let app_code = ApplicationErrorCode::new(VarInt::from_u32(code));
                 if let ReaderSlot::Idle(tr) = &mut self.readers[i] {
+                    memory::paused(|| self.let_go.push(tr.stream_id));
                     memory::running(|| {
                         if abort {
                             tr.reader.abort_reading(app_code);
@@ -507,6 +513,9 @@ macro_rules! impl_role_app {
                 if !self.readers.is_empty() {
                     let i = idx % self.readers.len();
                     let r = self.readers.swap_remove(i);
+                    let (ReaderSlot::Idle(TrackedReader { stream_id, .. })
+                    | ReaderSlot::Reading(stream_id, _)) = &r;
+                    memory::paused(|| self.let_go.push(*stream_id));
                     drop(r);
                 }
             }
@@ -612,7 +621,7 @@ macro_rules! impl_role_app {
                 for slot in self.readers.drain(..) {
                     match slot {
                         ReaderSlot::Idle(r) => drop(r),
-                        ReaderSlot::Reading(t) => {
+                        ReaderSlot::Reading(_, t) => {
                             let (r, _) = t.assert_finishes_on_close("stream_read");
                             drop(r);
                         }

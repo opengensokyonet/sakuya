@@ -100,6 +100,9 @@ impl Step {
 #[derive(Default)]
 struct PeerIds {
     active: BTreeSet<u64>,
+    /// The links on which packets of the path came or went. For each but one the
+    /// endpoint can have given up a connection ID before it says so.
+    links: BTreeSet<usize>,
     /// All that can have arrived.
     seen: BTreeSet<u64>,
     prior_to: u64,
@@ -205,6 +208,16 @@ impl ProtocolModel {
         ids.active.remove(&seq);
     }
 
+    /// A packet of the path came or went on the link.
+    pub fn note_link(&mut self, path: PathId, link: usize) {
+        self.ids.entry(path).or_default().links.insert(link);
+    }
+
+    /// The application stopped reading the streams.
+    pub fn let_go(&mut self, streams: Vec<u64>) {
+        self.streams.let_go.extend(streams);
+    }
+
     /// The application read the stream to its end, at `offset`.
     pub fn stream_ended(&self, id: u64, offset: u64) {
         assert!(
@@ -281,7 +294,8 @@ impl ProtocolModel {
                     ids.active.insert(seq);
                 }
                 ids.active.retain(|seq| *seq >= prior_to);
-                let limit = self.cfg.active_cid_limit as usize;
+                let given_up = ids.links.len().saturating_sub(1);
+                let limit = self.cfg.active_cid_limit as usize + given_up;
                 if ids.active.len() > limit && !ids.unsure {
                     // RFC 9000 §5.1.1.
                     let why = "more connection IDs than the limit";
@@ -366,14 +380,11 @@ impl ProtocolModel {
     }
 
     fn check_reason(&self, seen: &ObservedClose, step: &Step, idle: bool) {
-        // A step has one packet, so only the rule that it breaks can end the
-        // connection.
+        // A step has one packet, so only what it does can end the connection:
+        // the rule that it breaks, or one that it can have broken before that.
         if let Some((why, codes)) = step.must.first() {
-            let expected = step.must.iter().any(|(_, codes)| {
-                matches!(seen, ObservedClose::Transport { code, .. } if codes.contains(code))
-            });
             assert!(
-                expected,
+                matches!(seen, ObservedClose::Transport { code, .. } if step.may.contains(code)),
                 "R4 violation: SUT closed with {seen:?} after {why} (expected one of {codes:?})"
             );
         }

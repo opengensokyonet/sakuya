@@ -1,6 +1,6 @@
 //! What the endpoint sends (R5): its packets, and the limits that it gives the peer.
 
-use core::marker::PhantomData;
+use core::{marker::PhantomData, time::Duration};
 use std::collections::{BTreeMap, BTreeSet};
 
 use nitori_driver::nitori_hetero::sum::Sum4;
@@ -17,6 +17,18 @@ use super::super::{
     crypto::OpenedShortPacket,
     harness::{INITIAL_MAX_PATH_ID, Parts, SessionConfig},
 };
+
+/// The octets for a packet that the endpoint keeps: its records in the send journal
+/// (256) and in loss detection (64), in lists that double. The endpoint keeps 8000
+/// packets at most that do not elicit an acknowledgment, which is more than an input
+/// can bring about.
+const PER_SENT_PACKET: usize = 2 * (256 + 64);
+/// The octets for the record of a frame (80), in a list that doubles too.
+const PER_SENT_FRAME: usize = 2 * 80;
+
+/// Three probe timeouts of a path without an RTT sample (RFC 9002 §6.2.2), with the
+/// delay of an acknowledgment.
+const LOST_KEPT_WITHOUT_RTT: Duration = Duration::from_millis(3 * (999 + 25));
 
 /// Per-stream send accounting for R5 (peer-advertised flow-control bounds).
 #[derive(Default, Debug, Clone)]
@@ -100,8 +112,16 @@ pub struct SentPackets {
     sut_largest_pn: BTreeMap<(PathId, usize), u64>,
     /// The packet numbers of each path: none is used twice (RFC 9000 §12.3).
     sut_pns: BTreeSet<(PathId, u64)>,
-    unacknowledged: BTreeSet<(PathId, u64)>,
-    most_unacknowledged: usize,
+    /// The packets that the peer did not acknowledge, when they were sent, and how
+    /// many octets the endpoint keeps for them at most.
+    unacknowledged: BTreeMap<(PathId, u64), (Duration, usize)>,
+    /// The octets for those that count as lost, and until when the endpoint can keep
+    /// them.
+    lost: Vec<(Duration, usize)>,
+    /// The longest time from a packet to its acknowledgment.
+    slowest: Duration,
+    most_kept: usize,
+    pub now: Duration,
     /// Sealed `CONNECTION_CLOSE` payloads keyed by `(path_id, pn)` (one per closing link path).
     sealed_close_packets: BTreeMap<(PathId, u64), Vec<u8>>,
     /// Paths on which SUT has already sent or received `PATH_ABANDON` and stopped.
@@ -120,17 +140,30 @@ pub struct SentPackets {
 }
 
 impl SentPackets {
-    /// The most packets at one time that the peer had not acknowledged, up to
-    /// the largest that it had.
-    pub fn most_unacknowledged(&self) -> usize {
-        self.most_unacknowledged
+    /// The most octets that the endpoint can have kept for packets at one time.
+    pub fn most_kept(&self) -> usize {
+        self.most_kept
     }
 
-    /// The peer acknowledged `number` on the path. The endpoint forgets the
-    /// packets before it soon too, for they count as lost.
+    /// The peer acknowledged `number` on the path. The packets before it count
+    /// as lost soon, and the endpoint keeps those for three probe timeouts more,
+    /// in case that an acknowledgment comes late.
     pub fn note_acknowledged(&mut self, path: PathId, number: u64) {
-        self.unacknowledged
-            .retain(|&(on, sent)| on != path || sent > number);
+        if let Some((sent, _)) = self.unacknowledged.remove(&(path, number)) {
+            self.slowest = self.slowest.max(self.now.saturating_sub(sent));
+        }
+        let mut lost = 0;
+        self.unacknowledged.retain(|&(on, sent), &mut (_, octets)| {
+            let kept = on != path || sent > number;
+            lost += if kept { 0 } else { octets };
+            kept
+        });
+        if lost > 0 {
+            // RFC 9002 §6.1.2, §6.2.1: a probe timeout is at most the smoothed RTT,
+            // four times its variation and the delay of an acknowledgment.
+            let keep = LOST_KEPT_WITHOUT_RTT + self.slowest * (3 * 5 + 2);
+            self.lost.push((self.now + keep, lost));
+        }
     }
 
     /// Whether the endpoint sent anything on the stream, which exists then.
@@ -155,8 +188,11 @@ impl SentPackets {
                 .map(|pn| ((PathId::ZERO, 0), pn))
                 .collect(),
             sut_pns: BTreeSet::new(),
-            unacknowledged: BTreeSet::new(),
-            most_unacknowledged: 0,
+            unacknowledged: BTreeMap::new(),
+            lost: Vec::new(),
+            slowest: Duration::ZERO,
+            most_kept: 0,
+            now: Duration::ZERO,
             sealed_close_packets: BTreeMap::new(),
             abandoned_paths: BTreeSet::new(),
             peer_challenges_sent: BTreeSet::new(),
@@ -229,10 +265,10 @@ impl SentPackets {
         );
 
         let mut effects = SutPacketEffects::default();
-        let mut saw_any_frame = false;
+        let mut frames = 0;
 
         for item in Frames::new(&opened.payload[..], PhantomData::<Parts>) {
-            saw_any_frame = true;
+            frames += 1;
             let frame = item.unwrap_or_else(|e| {
                 panic!(
                     "R5 violation: SUT emitted malformed 1-RTT frame on path {} PN={}: {e:?}",
@@ -305,8 +341,13 @@ impl SentPackets {
                 opened.packet_number,
                 path_id.get()
             );
-            self.unacknowledged.insert((path_id, opened.packet_number));
-            self.most_unacknowledged = self.most_unacknowledged.max(self.unacknowledged.len());
+            let octets = PER_SENT_PACKET + frames * PER_SENT_FRAME;
+            self.unacknowledged
+                .insert((path_id, opened.packet_number), (self.now, octets));
+            self.lost.retain(|(until, _)| *until > self.now);
+            let of_lost = self.lost.iter().map(|(_, lost)| lost);
+            let kept = self.unacknowledged.values().map(|(_, octets)| octets);
+            self.most_kept = self.most_kept.max(of_lost.chain(kept).sum());
             self.sut_largest_pn
                 .insert((path_id, link_idx), opened.packet_number);
             if effects.saw_close.is_some() {
@@ -317,7 +358,7 @@ impl SentPackets {
 
         // A 1-RTT packet MUST contain at least one frame (RFC 9000 §12.4).
         assert!(
-            saw_any_frame,
+            frames > 0,
             "R5 violation: SUT emitted empty 1-RTT packet PN={} on path {}",
             opened.packet_number,
             path_id.get()

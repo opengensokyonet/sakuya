@@ -60,9 +60,11 @@ pub(super) struct PathWireState {
     pub(super) last_arrived: Option<u64>,
     /// The links that the endpoint can take for the one the peer uses.
     pub(super) active_links: BTreeSet<usize>,
-    /// A new connection ID arrived when the endpoint can have taken another
-    /// link for the one in use, and can have used the ID for that. It does not
-    /// have to keep one for a link that the peer comes to later.
+    /// The links that can have taken a connection ID since the first new one
+    /// arrived.
+    pub(super) links_with_new_cids: Option<BTreeSet<usize>>,
+    /// Another link than the one in use can have used the last connection ID. The
+    /// endpoint does not have to keep one for a link that the peer comes to later.
     pub(super) cid_can_be_elsewhere: bool,
     /// The last key generation of which the endpoint processed a packet here.
     pub(super) received_gen: Option<usize>,
@@ -115,6 +117,7 @@ impl PathWireState {
             unreadable: BTreeSet::new(),
             last_arrived: None,
             active_links: BTreeSet::from([link_idx]),
+            links_with_new_cids: None,
             cid_can_be_elsewhere: false,
             received_gen: Some(0),
             tried_gen: None,
@@ -144,6 +147,7 @@ impl PathWireState {
             unreadable: BTreeSet::new(),
             last_arrived: None,
             active_links: BTreeSet::new(),
+            links_with_new_cids: None,
             cid_can_be_elsewhere: false,
             received_gen: None,
             tried_gen: None,
@@ -195,9 +199,8 @@ pub struct HostilePeer {
     pub(super) streams: BTreeMap<u64, PeerStreamState>,
     pub(super) current_send_gen: usize,
     pub(super) sut_send_gen: usize,
-    /// Highest key generation SUT has actually received and promoted into its
-    /// receive keys (RFC 9001 §6.1: SUT only derives `g + 1` receive key after
-    /// receiving a packet protected with `g`).
+    /// The highest key generation of which the endpoint processed a packet in any
+    /// case, which made it the current one for what it receives.
     pub(super) sut_recv_gen: usize,
     /// The same, if a packet that can have been dropped was not.
     pub(super) sut_recv_gen_max: usize,

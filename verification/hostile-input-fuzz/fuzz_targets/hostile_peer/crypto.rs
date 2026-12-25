@@ -672,9 +672,9 @@ impl OneRttDirection {
 
     /// Attempts to open a 1-RTT short header packet sent by the SUT.
     ///
-    /// Tries candidate generations matching the unprotected Key Phase bit around
-    /// `hint_generation` (current, +1, -1, +2) so key updates initiated by the SUT
-    /// are decoded automatically.
+    /// Tries the generations that match the unprotected Key Phase bit: the last one
+    /// that was seen, `hint_generation`, those after it up to `newest`, and the
+    /// one before.
     pub fn open_short(
         &mut self,
         raw: &[u8],
@@ -682,6 +682,7 @@ impl OneRttDirection {
         path_id: PathId,
         largest_pn: Option<u64>,
         hint_generation: usize,
+        newest: usize,
     ) -> Option<OpenedShortPacket> {
         let pn_offset = 1 + dcid_len;
         if raw.len() < pn_offset + 4 + AEAD_TAG_LEN {
@@ -700,17 +701,9 @@ impl OneRttDirection {
         let header_len = pn_offset + trunc.encoded_len().get();
 
         let target_parity = usize::from(key_phase == KeyPhase::One);
-        let mut candidates = Vec::with_capacity(4);
-        for g in [
-            hint_generation,
-            hint_generation + 1,
-            hint_generation.saturating_sub(1),
-            hint_generation + 2,
-        ] {
-            if g & 1 == target_parity && !candidates.contains(&g) {
-                candidates.push(g);
-            }
-        }
+        let candidates = (hint_generation..=newest.max(hint_generation))
+            .chain(hint_generation.checked_sub(1))
+            .filter(|g| g & 1 == target_parity);
         for g in candidates {
             self.ensure_generation(g);
             let mut attempt = buf.clone();

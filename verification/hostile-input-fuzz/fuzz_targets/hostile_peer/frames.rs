@@ -344,7 +344,7 @@ impl FrameBuf {
         self.put_varint(max_path_id);
     }
 
-    /// Encodes `PATH_CIDS_BLOCKED` (`0x3e7c`, RFC 10069 §4.8).
+    /// Encodes `PATH_CIDS_BLOCKED` (`0x3e7c`, RFC 10069 §4.7).
     pub fn path_cids_blocked(&mut self, path_id: u64, next_seq: u64) {
         self.put_varint(0x3e7c);
         self.put_varint(path_id);

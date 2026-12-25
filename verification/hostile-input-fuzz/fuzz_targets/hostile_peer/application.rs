@@ -106,6 +106,7 @@ impl SutApplication {
                     expected_dgs: Vec::new(),
                     verify_payload: true,
                     ended: Vec::new(),
+                    let_go: Vec::new(),
                 };
                 app.arm_acceptors();
                 Self(SutAppInner::Server { conn, app })
@@ -132,6 +133,7 @@ impl SutApplication {
                     expected_dgs: Vec::new(),
                     verify_payload: true,
                     ended: Vec::new(),
+                    let_go: Vec::new(),
                 };
                 app.arm_acceptors();
                 Self(SutAppInner::Client {
@@ -172,6 +174,15 @@ impl SutApplication {
         match &mut self.0 {
             SutAppInner::Server { app, .. } => core::mem::take(&mut app.ended),
             SutAppInner::Client { app, .. } => core::mem::take(&mut app.ended),
+        }
+    }
+
+    /// The streams whose reader stopped reading, or was dropped, since the last
+    /// call.
+    pub fn take_let_go(&mut self) -> Vec<u64> {
+        match &mut self.0 {
+            SutAppInner::Server { app, .. } => core::mem::take(&mut app.let_go),
+            SutAppInner::Client { app, .. } => core::mem::take(&mut app.let_go),
         }
     }
 

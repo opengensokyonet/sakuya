@@ -575,7 +575,7 @@ pub fn establish(cfg: SessionConfig) -> EstablishedSession {
     let mut helper_handshake_cids: Vec<(PathId, u64, ConnectionId)> = Vec::new();
     for raw in &helper_wire {
         if let Some(pkt) =
-            peer_send.open_short(raw, sut_dcid_len, PathId::ZERO, helper_last_pn_path0, 0)
+            peer_send.open_short(raw, sut_dcid_len, PathId::ZERO, helper_last_pn_path0, 0, 1)
         {
             helper_last_pn_path0 =
                 Some(helper_last_pn_path0.map_or(pkt.packet_number, |p| p.max(pkt.packet_number)));
@@ -585,7 +585,8 @@ pub fn establish(cfg: SessionConfig) -> EstablishedSession {
     let mut sut_last_pn_path0: Option<u64> = None;
     let mut sut_handshake_cids: Vec<(PathId, u64, ConnectionId)> = Vec::new();
     for raw in &sut_wire {
-        if let Some(pkt) = peer_recv.open_short(raw, CID_LEN, PathId::ZERO, sut_last_pn_path0, 0) {
+        if let Some(pkt) = peer_recv.open_short(raw, CID_LEN, PathId::ZERO, sut_last_pn_path0, 0, 1)
+        {
             sut_last_pn_path0 =
                 Some(sut_last_pn_path0.map_or(pkt.packet_number, |p| p.max(pkt.packet_number)));
             collect_handshake_cids(&pkt.payload, &mut sut_handshake_cids);

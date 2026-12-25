@@ -54,11 +54,6 @@ const BASE_LIVE_LIMIT: usize = 192 * 1024;
 const PER_STREAM_HANDLE_LIMIT: usize = 16 * 1024;
 const PER_PATH_LIMIT: usize = 24 * 1024;
 const MAX_SINGLE_ALLOC: usize = 128 * 1024;
-/// A packet that the peer did not acknowledge yet: its records in the send journal
-/// (256 octets) and in loss detection (64), in lists that double. The endpoint
-/// keeps 8000 of them at most that do not elicit an acknowledgment, which is
-/// more than an input can bring about.
-const PER_SENT_PACKET: usize = 2 * (256 + 64);
 
 fuzz_target!(|data: &[u8]| {
     let stats_on = std::env::var_os("STATS").is_some();
@@ -214,7 +209,7 @@ fn check_r6(
     peak_live: &mut usize,
     max_single_alloc: &mut usize,
 ) {
-    let packets_budget = model.sent.most_unacknowledged() * PER_SENT_PACKET;
+    let packets_budget = model.sent.most_kept();
     let largest = memory::largest();
     let live = memory::live().saturating_sub(session.mem_before);
     if live > *peak_live {

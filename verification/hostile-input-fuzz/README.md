@@ -80,9 +80,9 @@ workspace and has its own dependency graph (no workspace crate depends on it).
   - **R4 (Close reasons)**: the reason that the connection reports, from the
     start of the closing period, is one that the step allows and one that a
     broken rule demands (RFC 9000 / 9001 / 9221 / 10069 and draft-11 of
-    RESET_STREAM_AT; stream, connection and stream-count limits, streams that
-    were not created or go one way, `active_connection_id_limit`, path IDs
-    above the limit). The `CONNECTION_CLOSE` frames that were sent carry the
+    RESET_STREAM_AT; stream, connection and stream-count limits, frames for
+    streams that were not created, where RFC 9000 demands an error, or that go
+    one way, `active_connection_id_limit`, path IDs above the limit). The `CONNECTION_CLOSE` frames that were sent carry the
     same code. `INTERNAL_ERROR` is never allowed.
   - **R5 (Wire invariants & payload integrity)**: every 1-RTT packet of the
     endpoint opens (until arbitrary frame bytes arrived); no packet number is
@@ -104,14 +104,29 @@ workspace and has its own dependency graph (no workspace crate depends on it).
   each rule above that must end the connection, and for failures of earlier
   versions of the target.
 - **Not checked (`hostile_peer`)**:
-  - a rule that must end the connection, once arbitrary frame bytes other than
-    PADDING and PING arrived;
+  - once arbitrary frame bytes other than PADDING and PING arrived: that a broken
+    rule ends the connection, the stream bytes and where a stream ends, that each
+    packet of the endpoint opens, and that it still answers;
+  - `RESET_STREAM` and `STREAM_DATA_BLOCKED` for a stream that the endpoint did not
+    create, and errors on a stream whose data arrived in full, or that nobody
+    reads and whose final size is known: RFC 9000 (§4.5) does not demand an error,
+    so one is allowed;
   - that the endpoint sends a `CONNECTION_CLOSE` when it closes, and that the
     idle timeout comes when it is due;
   - data that arrived in full and is not delivered, the errors that a reader
     gets, and what a reader that stopped early missed;
   - which address gets the only connection ID that is left (a test of
     `sakuya_connection` has that);
+  - that the endpoint answers `PATH_ABANDON` with one of its own (RFC 10069 §3.4),
+    that the connection ends once no path is left, and that no path is left when
+    it ends for that: the target asks only whether a path was abandoned;
+  - a breach in the first packet of the current key generation on a path that was
+    idle at the update, which the target takes for a packet that can be dropped;
+  - whether the endpoint keeps to the stream limits and the
+    `active_connection_id_limit` of the peer, and what it sends on its streams
+    (their bytes, and that a FIN and a final size agree);
+  - TLS messages other than a KeyUpdate at the start of the CRYPTO data to a
+    server;
   - long header packets after the handshake, and the packets that the endpoint
     sends while the target waits for the driver to end;
   - memory while the connection closes, and the bound of 8000 packets without an

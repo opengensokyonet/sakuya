@@ -60,9 +60,13 @@ impl Sent {
         self.arrived.push((start, end));
     }
 
-    /// Whether the endpoint can have forgotten the stream: nothing is missing,
-    /// so it does not have to report errors on it any more (RFC 9000 §4.5).
-    fn can_be_over(&self) -> bool {
+    /// Whether the endpoint can have forgotten the stream: nothing is missing, or
+    /// nobody reads it and its final size is known. It does not have to report
+    /// errors on it any more (RFC 9000 §4.5).
+    fn can_be_over(&self, let_go: bool) -> bool {
+        if let_go && !self.ends.is_empty() {
+            return true;
+        }
         let complete = |size: u64| {
             size == 0
                 || self
@@ -84,6 +88,8 @@ pub struct OpenedStreams {
 pub struct PeerStreams {
     sut_role: Role,
     streams: BTreeMap<u64, Sent>,
+    /// The streams that the application stopped reading.
+    pub let_go: BTreeSet<u64>,
 }
 
 impl PeerStreams {
@@ -91,6 +97,7 @@ impl PeerStreams {
         Self {
             sut_role,
             streams: BTreeMap::new(),
+            let_go: BTreeSet::new(),
         }
     }
 
@@ -138,7 +145,8 @@ impl PeerStreams {
         let limits = &sent.limits;
         let index = id >> 2;
         // A stream that the endpoint used exists. Whether the others do is known
-        // only when they cannot.
+        // only when they cannot: then the frame can end the connection, or change
+        // nothing where the RFC does not demand that it does.
         let mut doubtful = false;
         if own && one_way {
             if index >= opened.unidirectional {
@@ -154,7 +162,9 @@ impl PeerStreams {
         } else if own && !sent.used(id) {
             if index < opened.bidirectional {
                 step.may(&[Code::STREAM_STATE_ERROR]);
-                doubtful = true;
+                // RFC 9000 §19.8: STREAM ends the connection if the stream does not
+                // exist, and has to keep to the limits if it does.
+                doubtful = !matches!(frame, StreamFrame::Stream { .. });
             } else if matches!(
                 frame,
                 StreamFrame::Reset { .. } | StreamFrame::StreamDataBlocked
@@ -185,7 +195,7 @@ impl PeerStreams {
         };
         let (least, most) = self.total();
         let stream = self.streams.entry(id).or_default();
-        let forgotten = doubtful || stream.can_be_over();
+        let forgotten = doubtful || stream.can_be_over(self.let_go.contains(&id));
         let contradicts = |size: u64| end > size || fin && end != size;
         let changes = stream.ended.is_some_and(contradicts) || fin && end < stream.least;
         let over = end > limits.stream(id)
