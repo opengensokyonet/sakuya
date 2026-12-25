@@ -140,6 +140,15 @@ fn a_reader_of_the_locked_set_waits_until_another_read_the_reliable_part() {
     a_partial_reset_counts_once_the_reliable_part_was_read!(layer, ReliableSet, ());
 }
 
+/// Without events the set has small reads, which end no wait: after the reset
+/// no read is one.
+#[test]
+fn a_small_read_of_the_reliable_part_ends_the_wait() {
+    type Set = LockedStreamSet<(), TestTicket, TestPublish, ReliableStreamResets>;
+    let layer = Layer::new(LockedStreamSetConfig::default(), NoEvents, TestPublish);
+    a_partial_reset_counts_once_the_reliable_part_was_read!(layer, Set, ());
+}
+
 #[test]
 fn a_reader_of_the_owned_set_waits_until_another_read_the_reliable_part() {
     type Set = OwnedStreamSet<(), KeyIntentTicket, ReliableStreamResets>;

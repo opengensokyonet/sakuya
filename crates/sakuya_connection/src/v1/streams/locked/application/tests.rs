@@ -1413,6 +1413,7 @@ mod read_write;
 mod reclaimed_end;
 mod send_buffer_limit;
 mod sharing;
+mod small_reads;
 mod stop_sending;
 mod views;
 mod wakes;

@@ -39,7 +39,7 @@ use sakuya_stream_v1::{
         read::{ReadError, ReadOutcome},
         termination::{FollowingTermination, ReceiveTerminationPolicy},
     },
-    receive_buffer::StreamReceiveBuffer,
+    receive_buffer::{StreamReceiveBuffer, span},
     send::{
         SendEndState, SendStreamState, SendTerminalState, StreamEndFrame,
         composition::SendComposition,
@@ -1006,7 +1006,15 @@ pub(super) struct ReceivingEnd<Lc, K, Rs: StreamResets, P> {
     /// Who waits for the peer's reset or a read failure without reading, each
     /// until its registration is dropped; made with the first of them.
     reset_waits: Option<WakerRegistry>,
+    /// How far the data was read when the connection last heard what the
+    /// stream released; kept by the locked set, whose small reads do not
+    /// tell it.
+    reported_end: VarInt,
 }
+
+/// Reads of fewer bytes are small, as long as fewer were read since the
+/// connection last heard of it.
+const SMALL_READ_BELOW: usize = 512;
 
 impl<Lc, K, Rs: StreamResets, P> ReceivingEnd<Lc, K, Rs, P>
 where
@@ -1020,7 +1028,31 @@ where
             max_stream_data_lost: false,
             reader: PartWaiters::new(),
             reset_waits: None,
+            reported_end: VarInt::ZERO,
         }
+    }
+
+    /// Whether a read of at most `maximum` bytes may take them and leave the
+    /// rest to a later operation: telling the connection what was released,
+    /// the intents, and the wakes.
+    ///
+    /// A small read takes something and leaves data behind: the read that takes
+    /// the last of what arrived is never small, so the stream is not done after
+    /// one. After a reset no read is small, as one may bring the end somebody
+    /// waits for ([`readers_woken_by_read`](Self::readers_woken_by_read)).
+    pub(super) fn takes_small_read(&self, maximum: usize) -> bool {
+        let parts = self.receiver.parts();
+        let read_end = parts.delivered_end();
+        let unreported = span(self.reported_end, read_end).saturating_add(maximum);
+        maximum > 0
+            && unreported < SMALL_READ_BELOW
+            && maximum < span(read_end, parts.contiguous_end())
+            && self.receiver.remote_reset().is_none()
+    }
+
+    /// The connection was just told all that the stream released.
+    pub(super) fn note_reported(&mut self) {
+        self.reported_end = self.receiver.parts().delivered_end();
     }
 
     /// The limit to advertise in MAX_STREAM_DATA now: the policy's target,

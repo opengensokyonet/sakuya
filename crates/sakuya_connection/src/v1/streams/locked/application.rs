@@ -20,7 +20,9 @@
 //!   sent and waits for MAX_DATA or for credit another stream gives back.
 //! - A read updates the stream's and the connection's released data, and
 //!   so their MAX_STREAM_DATA and MAX_DATA; without data it waits for a
-//!   STREAM or RESET_STREAM frame of the stream.
+//!   STREAM or RESET_STREAM frame of the stream. A small read that leaves
+//!   data behind only takes its bytes, and the next read that is not small
+//!   does the rest for both.
 //! - Opening waits while the peer's limit allows no stream, and has
 //!   STREAMS_BLOCKED sent (RFC 9000 §4.6); accepting waits for the peer
 //!   to open a stream. Those who wait are woken in the order they began to,
@@ -60,6 +62,7 @@ use core::{
     marker::PhantomData,
     num::NonZeroUsize,
     pin::Pin,
+    sync::atomic::Ordering,
     task::{Context, Poll, Waker},
 };
 use sakuya_stream_sets::resets::StreamResets;
@@ -91,6 +94,7 @@ use crate::v1::streams::send::SendingEndedError;
 use crate::v1::streams::set_state::{
     ChunkOf, ConnectionReceive, MarkerOf, ReadErrorOf, ReaderWakes, ReceivingEnd, SendingEnd,
     WriteLimitReasonOf, WriterWakes, new_receiving_end, new_sending_end, read_block, read_count,
+    recorded,
 };
 use crate::{
     send_strategy::{HoldWakes, IntentPublisher},
@@ -525,21 +529,40 @@ where
         &mut self,
         change: impl FnOnce(&mut ReceivingEnd<Lc, K, Rs, P>) -> R,
     ) -> Result<R, LayerEndedError<Lc>> {
+        self.with_locked_part(self.part.lock(), change)
+    }
+
+    /// As [`with_part`](Self::with_part), with the part's lock held by `end`,
+    /// which is let go before the wakes.
+    fn with_locked_part<R>(
+        &mut self,
+        end: MutexGuard<'_, ReceivingEnd<Lc, K, Rs, P>>,
+        change: impl FnOnce(&mut ReceivingEnd<Lc, K, Rs, P>) -> R,
+    ) -> Result<R, LayerEndedError<Lc>> {
         let _hold = self.publish.hold_wakes();
-        let result = self.change_part(change)?;
+        let result = self.change_locked(end, change)?;
         self.shared
             .reclaim_if_done(self.part, self.stream_id, &mut self.publish);
         Ok(result)
     }
 
-    /// What [`with_part`](Self::with_part) does under the part's lock: the
-    /// change, the report of what was released, the intents, and the mark
-    /// of whether the part is done.
+    /// What [`with_part`](Self::with_part) does under the part's lock, taken
+    /// here.
     fn change_part<R>(
         &mut self,
         change: impl FnOnce(&mut ReceivingEnd<Lc, K, Rs, P>) -> R,
     ) -> Result<R, LayerEndedError<Lc>> {
-        let mut end = self.part.lock();
+        self.change_locked(self.part.lock(), change)
+    }
+
+    /// Change the part, whose lock `end` holds and lets go: the change, the
+    /// report of what was released, the intents, and the mark of whether the
+    /// part is done.
+    fn change_locked<R>(
+        &mut self,
+        mut end: MutexGuard<'_, ReceivingEnd<Lc, K, Rs, P>>,
+        change: impl FnOnce(&mut ReceivingEnd<Lc, K, Rs, P>) -> R,
+    ) -> Result<R, LayerEndedError<Lc>> {
         if let Some(marked) = self.shared.panic_end() {
             return Err(LayerEndedError::new(marked.clone()));
         }
@@ -557,6 +580,7 @@ where
             );
             connection.sync_intents(&mut self.publish);
         }
+        end.note_reported();
         end.sync_intents(self.stream_id, &mut self.publish);
         self.part.note_done(&end);
         self.shared
@@ -579,18 +603,34 @@ where
         readers.drop_without_waking();
     }
 
-    /// Read with `read`, which gives what the receiving part gives; keep
-    /// the waker of `cx` when it has to wait
+    /// Read at most `maximum` bytes with `read`, which gives what the
+    /// receiving part gives; keep the waker of `cx` when it has to wait
     /// ([`ReceivingEnd::poll_read_with`]).
+    ///
+    /// A small read changes the part alone
+    /// ([`ReceivingEnd::takes_small_read`]): the next other operation reports
+    /// what it released. While the peer is blocked at the connection's limit,
+    /// or the events are recorded, no read is small.
     fn poll_read_with<R>(
         &mut self,
         cx: &mut Context<'_>,
-        read: impl FnOnce(
+        maximum: usize,
+        mut read: impl FnMut(
             &mut ReceivingEnd<Lc, K, Rs, P>,
         ) -> Result<ReadOutcome<R>, ReadErrorOf<Lc, Rs>>,
     ) -> Poll<Result<ReadOutcome<R>, ReadErrorOf<Lc, Rs>>> {
-        let (shared, stream_id) = (self.shared, self.stream_id);
-        let result = self.with_part(|end| {
+        let (shared, stream_id, part) = (self.shared, self.stream_id, self.part);
+        let mut end = part.lock();
+        if end.takes_small_read(maximum)
+            && !shared.peer_blocked.load(Ordering::Relaxed)
+            && recorded(&shared.events).is_none()
+            && shared.panic_end().is_none()
+            // What gives no data gives the same again below.
+            && let Ok(data @ ReadOutcome::Data(_)) = read(&mut end)
+        {
+            return Poll::Ready(Ok(data));
+        }
+        let result = self.with_locked_part(end, |end| {
             let read = end.poll_read_with(stream_id, &shared.events, cx.waker(), read);
             let readers = match &read {
                 Poll::Ready(Ok(_)) => end.readers_woken_by_read(),
@@ -628,7 +668,8 @@ where
         cx: &mut Context<'_>,
         destination: &mut O,
     ) -> Poll<Result<usize, ReadErrorOf<Lc, Rs>>> {
-        read_count(self.poll_read_with(cx, |end| end.receiver.read_into(destination)))
+        let room = destination.remaining_mut();
+        read_count(self.poll_read_with(cx, room, |end| end.receiver.read_into(destination)))
     }
 
     /// Read a block of at most `maximum` bytes; `None` at the end of the
@@ -638,7 +679,7 @@ where
         cx: &mut Context<'_>,
         maximum: NonZeroUsize,
     ) -> Poll<Result<Option<ChunkOf>, ReadErrorOf<Lc, Rs>>> {
-        read_block(self.poll_read_with(cx, |end| end.receiver.read_chunk(maximum)))
+        read_block(self.poll_read_with(cx, maximum.get(), |end| end.receiver.read_chunk(maximum)))
     }
 
     /// See [`StopStream::stop`].

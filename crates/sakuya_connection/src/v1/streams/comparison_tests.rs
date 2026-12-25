@@ -13,10 +13,15 @@
 //! of its error, the wakers it woke, the frames written, and the intents
 //! published.
 //!
-//! The sets may differ in one thing: once the layer ended,
-//! [`all_acknowledged`](crate::v1::application_handles::stream::CloseStream::all_acknowledged)
-//! may tell of a stream that was acknowledged or reset before, or of the
-//! layer's end.
+//! The sets may differ in two things:
+//!
+//! - Once the layer ended,
+//!   [`all_acknowledged`](crate::v1::application_handles::stream::CloseStream::all_acknowledged)
+//!   may tell of a stream that was acknowledged or reset before, or of the
+//!   layer's end.
+//! - The locked set puts off what a small read makes due until the next read
+//!   that is not small. A read into no room comes after each read here: it is
+//!   never small, and so has both sets ask for the same.
 
 mod peer;
 mod steps;

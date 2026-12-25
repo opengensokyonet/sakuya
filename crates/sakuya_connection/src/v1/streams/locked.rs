@@ -454,6 +454,10 @@ struct StreamSetShare<Lc, K, H, Rs: StreamResets, P, E> {
     panic_end: OnceLock<LayerEnd<Lc>>,
     set: Mutex<SetStateOf<Lc, K, Rs, P>>,
     connection_receive: Mutex<ConnectionReceive<K, P>>,
+    /// Whether the peer said it is blocked at the connection's limit in
+    /// effect; changed under the lock of `connection_receive`, and read by
+    /// small reads, which do not take it.
+    peer_blocked: AtomicBool,
     connection_send: Arc<AtomicConnectionSendFlowController>,
     send_buffer_budget: SharedSendBufferBudget,
     facts: StreamSetFacts<Rs::PeerSupport>,
@@ -811,6 +815,7 @@ where
                 take(&mut end, &mut connection.flow)?;
                 connection.sync_intents(publish);
             }
+            end.note_reported();
             end.sync_intents(id, publish);
             part.note_done(&end);
             self.state_after(id, before, &*end, EventInitiator::Remote);
@@ -1017,6 +1022,7 @@ where
                     max_data_lost: false,
                     ended: false,
                 }),
+                peer_blocked: AtomicBool::new(false),
                 connection_send: Arc::new(
                     AtomicConnectionSendFlowController::with_deferred_release_wakes(
                         facts.granted_by_peer.initial_max_data.get(),
@@ -1190,10 +1196,13 @@ where
         _: &mut StrategyPublisherOf<I>,
         frame: DataBlockedFrame,
     ) -> Result<(), StreamSetFrameErrorOf<Rs>> {
-        self.shared
-            .with_connection_receive(&mut self.intake, |connection, _| {
-                connection.on_data_blocked(&frame);
-            });
+        let shared = &*self.shared;
+        shared.with_connection_receive(&mut self.intake, |connection, _| {
+            connection.on_data_blocked(&frame);
+            if frame.maximum_data().get() == connection.flow.limit() {
+                shared.peer_blocked.store(true, Ordering::Relaxed);
+            }
+        });
         Ok(())
     }
 
@@ -1410,10 +1419,15 @@ where
         Q: PacketPosition,
     {
         let publish = &mut self.intake;
-        self.shared
-            .with_connection_receive(publish, |connection, publish| {
-                connection.write_max_data(publish, packet)
-            })
+        let shared = &*self.shared;
+        shared.with_connection_receive(publish, |connection, publish| {
+            let before = connection.flow.limit();
+            let supplied = connection.write_max_data(publish, packet);
+            if connection.flow.limit() > before {
+                shared.peer_blocked.store(false, Ordering::Relaxed);
+            }
+            supplied
+        })
     }
 
     fn supply_max_stream_data<Ij, Kp, W, Q, Idx>(

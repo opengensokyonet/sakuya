@@ -10,7 +10,7 @@ use core::{
 };
 use std::{sync::Mutex, task::Wake};
 
-use bytes::{BufMut as _, Bytes};
+use bytes::{BufMut, Bytes};
 use nitori_sync::{IntoShared, LocalShare};
 use sakuya_stream_v1::{
     connection::{CloseReason, LayerEnd, LayerEndedError},
@@ -41,10 +41,10 @@ use super::{
             StopSendingSummary, StreamIntentKey, StreamSetFrameSummary, StreamSummary,
         },
     },
-    AbortReading as _, ApplicationStreams, CloseStream as _, ComparedSet, ComparedWriter,
-    IsReadingEnded as _, LayerLender as _, Lender, Lent, Place, Random, Rc, RefCell,
-    ResetReceived as _, ResetStream as _, SplitMix64, StopStream as _, StreamIdAccess as _,
-    StreamWrite as _, StreamWriteLent as _,
+    AbortReading as _, ApplicationStreams, CloseStream as _, ComparedReader, ComparedSet,
+    ComparedWriter, IsReadingEnded as _, LayerLender as _, Lender, Lent, Place, Random, Rc,
+    RefCell, ResetReceived as _, ResetStream as _, SplitMix64, StopStream as _,
+    StreamIdAccess as _, StreamWrite as _, StreamWriteLent as _,
     peer::{self, Peer, count, v},
     role,
 };
@@ -470,10 +470,12 @@ impl<S: ComparedSet> Run<S> {
         match self.random.below(14) {
             0..7 => {
                 let mut into = Vec::new().limit(len);
-                let view = pin!(nitori_call::Receiver::view(Pin::new(&mut *reader)));
-                let read = <Reader<S> as nitori_io::Read>::poll_read(view, cx, &mut into)
-                    .map_ok(|segment| segment.map(|segment| segment.count));
+                let read = read_into(reader, cx, &mut into);
                 note(&mut text, "read", (len, read, into.into_inner()));
+                // has a small read reported
+                let mut no_room: &mut [u8] = &mut [];
+                let read = read_into(reader, cx, &mut no_room);
+                note(&mut text, "nothing", read);
             }
             7 => note(&mut text, "stop", reader.stop(code)),
             8 if self.random.one_in(2) => {
@@ -755,6 +757,17 @@ fn write_once<W: ComparedWriter>(
 ) -> Poll<Result<WriteReport, WriteError<W::WriteLimitReason, W::CloseCause>>> {
     let options = SendOptions::new(Urgency::default(), AnyActiveLinkPath);
     W::poll_write(&mut writer.write_view(&options), cx, input)
+}
+
+/// Read into `into` through a view of `reader`; how many bytes came.
+fn read_into<R: ComparedReader>(
+    reader: &mut R,
+    cx: &mut Context<'_>,
+    into: &mut impl BufMut,
+) -> Poll<Result<Option<NonZeroUsize>, <R as nitori_io::Read>::Error>> {
+    let view = pin!(nitori_call::Receiver::view(Pin::new(reader)));
+    <R as nitori_io::Read>::poll_read(view, cx, into)
+        .map_ok(|segment| segment.map(|segment| segment.count))
 }
 
 /// Add what `what` gave to `text`.
