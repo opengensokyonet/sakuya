@@ -55,6 +55,13 @@ pub(super) fn install_one_rtt(driver: &mut Server) {
         })
         .unwrap()
         .unwrap();
+    driver
+        .operate_named(|mut operations| {
+            operations.one_rtt_keys_installed(&KeyAddress::here(), |mut firing| firing.fire(()))
+        })
+        .unwrap()
+        .unwrap()
+        .unwrap();
 }
 
 pub(super) fn client_one_rtt(number: u32, payload: &[u8]) -> Bytes {

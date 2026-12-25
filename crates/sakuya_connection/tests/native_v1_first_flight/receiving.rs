@@ -561,6 +561,13 @@ fn install_handshake_keys(driver: &mut Server, keys: PacketKeys) {
         })
         .unwrap()
         .unwrap();
+    driver
+        .operate_named(|mut operations| {
+            operations.handshake_keys_installed(&KeyAddress::here(), |mut firing| firing.fire(()))
+        })
+        .unwrap()
+        .unwrap()
+        .unwrap();
 }
 
 #[test]
@@ -592,7 +599,6 @@ fn a_packet_without_its_keys_is_held_until_they_come() {
     assert!(has_initial_keys(&mut driver));
 
     install_handshake_keys(&mut driver, keys);
-    // A fresh outer waker re-polls the receive call after the test installs keys.
     assert!(Outer::new().poll(&mut driver).is_pending());
     assert_eq!(held(&mut driver), 0);
     assert_eq!(

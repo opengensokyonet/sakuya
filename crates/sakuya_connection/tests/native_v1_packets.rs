@@ -186,6 +186,15 @@ impl Server {
             })
             .unwrap()
             .unwrap();
+        self.driver
+            .operate_named(|mut operations| {
+                operations.handshake_keys_installed(&KeyAddress::here(), |mut firing| {
+                    firing.fire(());
+                })
+            })
+            .unwrap()
+            .unwrap()
+            .unwrap();
     }
 
     fn initial_space(&mut self) -> (bool, bool) {

@@ -136,6 +136,12 @@ mod server {
                         Fire<PeerTransportParametersKnown>,
                     ]>
                 ];
+            handshake_keys_installed [HandshakeKeysInstalled]
+                on [kind::Connection<Choices, Protocol>] needs [Fire<KeysInstalled<Handshake>>];
+            one_rtt_keys_installed [OneRttKeysInstalled]
+                on [kind::Connection<Choices, Protocol>] needs [Fire<KeysInstalled<OneRtt>>];
+            early_keys_discarded [EarlyKeysDiscarded]
+                on [kind::Connection<Choices, Protocol>] needs [Fire<KeysDiscarded<ZeroRtt>>];
             [ReceiveFirstFlight] on [kind::Open<Choices, Protocol>] needs [List![
                 Mut<CryptoReceiver<CryptoReceiveBufferOf<Choices>>>,
                 Requests<NodeRequest<

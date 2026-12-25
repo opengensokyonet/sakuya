@@ -417,7 +417,6 @@ fn the_ack_delay_of_a_handshake_packet_counts_the_wait_for_its_keys() {
 
     advance_to(ms(8));
     server.install_handshake_keys();
-    server.outer = Outer::new(); // observe a receive pass after the supplied TLS keys
     server.poll();
     let sent = common::take_sent();
     let [(at, datagram)] = sent.as_slice() else {

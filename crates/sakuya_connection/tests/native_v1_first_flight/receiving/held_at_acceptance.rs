@@ -179,8 +179,13 @@ fn refuse_early_then_hold_again(accepted: Accepted) {
         })
         .unwrap()
         .unwrap();
-    // As when installing keys in this fixture, a fresh outer waker
-    // makes the receive call check the changed key state.
+    driver
+        .operate_named(|mut operations| {
+            operations.early_keys_discarded(&KeyAddress::here(), |mut firing| firing.fire(()))
+        })
+        .unwrap()
+        .unwrap()
+        .unwrap();
     let outer = Outer::new();
     assert!(outer.poll(&mut driver).is_pending());
     assert_eq!(held(&mut driver), 0);
