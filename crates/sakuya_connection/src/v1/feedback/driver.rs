@@ -80,6 +80,9 @@ impl<S, A> DispatchRun<EarlyFrameFeedback, SummaryFeedback<'_, S>, A, ()> for ()
 
 /// Regular v1 frame feedback with independent loans for the stream set and
 /// the surviving sources.
+///
+/// An ACK does not deliver the frames of the stream set through here: it
+/// returns consecutive ones to the set under one loan.
 #[doc(hidden)]
 #[allow(
     clippy::type_complexity,
@@ -424,11 +427,15 @@ pub fn restore_ack_fields<T: Choices<Clock: 'static>>(
 /// Whether this summary uses the established stream set.
 #[doc(hidden)]
 pub fn is_stream_feedback<I: Copy>(feedback: &SummaryFeedback<'_, FeedbackSummary<I>>) -> bool {
-    let summary = match feedback {
-        SummaryFeedback::Delivered(summary) => *summary,
-        SummaryFeedback::Lost(summary) => **summary,
-    };
-    matches!(source_summary(summary), SourceSummary::Streams(_))
+    match feedback {
+        SummaryFeedback::Delivered(summary) => is_stream_set_summary(summary),
+        SummaryFeedback::Lost(summary) => is_stream_set_summary(summary),
+    }
+}
+
+/// Whether the stream set wrote the frame of this summary.
+pub(crate) fn is_stream_set_summary<I: Copy>(summary: &FeedbackSummary<I>) -> bool {
+    matches!(source_summary(*summary), SourceSummary::Streams(_))
 }
 
 /// Return a summary to an established stream set if it belongs to that source.

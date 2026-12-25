@@ -6,6 +6,7 @@ pub use driver::EarlyFrameFeedback;
 #[doc(hidden)]
 #[nitori_driver::reexport_declarations(Capability)]
 pub use driver::ReturnSurvivingFeedback;
+pub(crate) use driver::is_stream_set_summary;
 #[doc(hidden)]
 pub use driver::{
     FeedbackAction, SurvivingFeedback, V1FeedbackFields, is_stream_feedback, restore_ack_fields,

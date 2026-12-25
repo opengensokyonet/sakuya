@@ -6,7 +6,7 @@ use crate::protocol::{OneRttKeyOf, ProtocolList, StreamResetsOf, StreamResetsOfP
 use nitori_driver::{
     call::Composition,
     capability::Capability,
-    need::{At, Cap, EachChild, EmptyPos, Members, Mut, OwnKey, Pos, Ref, Under, View},
+    need::{At, Cap, EachChild, EmptyPos, Fire, Members, Mut, OwnKey, Pos, Ref, Under, View},
 };
 use nitori_hetero::{List, list_pat, sum::Alternative};
 use sakuya_recovery_v1::{
@@ -42,10 +42,11 @@ use crate::{
             recovery_driver::{ApplyAckSizes, SettleAckRecovery, SettleAckSizes},
         },
         close_request::DatagramAcceptance,
+        component_events::SendIntentsChanged,
         confirmation::HandshakePhase,
         dispatch::frames_driver::ReceiveAck,
         driver_declarations::DispatchFeedbackCapability,
-        feedback::FeedbackSummary,
+        feedback::{FeedbackSummary, is_stream_set_summary, return_stream_feedback_fields},
         key_phase::KeyPhaseNumbers,
         keys::{OneRttKeys, OneRttProtection},
         migration::rules::LinkPathMigrationOf,
@@ -62,7 +63,7 @@ use crate::{
         send::{PendingProbePings, SendTypes},
         send_planning::{
             ComponentPublishing, DriverLinkPathPlannerOf, HostSendStrategyTypes, PublisherOf,
-            SendStrategyCore, SendStrategyOf, StrategyPublisherFor,
+            SendStrategyCore, SendStrategyOf, SendStrategyPublisher, StrategyPublisherFor,
         },
         spaces::{driver::PacketNumbers, send_journals_driver::PathSendJournalsOf},
         state_choices::{StateMakerChoices, StateSide},
@@ -237,7 +238,25 @@ crate::v1::input::driver::__v1_branch_tree! {
             ]>,
             Under<DatagramAcceptance, Ref<SendStrategyCore<SendStrategyOf<T, P>>>>,
         ]];
+        delivered_streams => [List![
+            Under<DatagramAcceptance, Mut<DriverStreamSetOf<T, P>>>,
+            Under<DatagramAcceptance, Mut<SendStrategyPublisher<PublisherOf<T, P>>>>,
+        ]];
+        stream_intents_changed => [At<DatagramAcceptance, Fire<SendIntentsChanged>>];
     }
+}
+
+/// The version 1 part of `summary`, if the stream set wrote its frame.
+fn stream_set_summary<T, P>(
+    summary: &FeedbackSummaryOf<T, P>,
+) -> Option<&FeedbackSummary<InstantOf<T>>>
+where
+    T: Choices,
+    P: FeedbackSummariesOf<
+        FeedbackSummaries<InstantOf<T>>: Alternative<FeedbackSummary<InstantOf<T>>, BasePartIndex>,
+    >,
+{
+    Alternative::<_, BasePartIndex>::get(summary).filter(|summary| is_stream_set_summary(summary))
 }
 
 type AckTail<P> = <P as Pos>::Tail;
@@ -469,8 +488,14 @@ where
         at: InstantOf<T>,
         space: PacketNumberSpaceKind,
     ) {
-        for record in packets {
-            for summary in record.summaries {
+        let mut summaries = packets
+            .into_iter()
+            .flat_map(|record| record.summaries)
+            .peekable();
+        while summaries.peek().is_some() {
+            if let Some(summary) =
+                summaries.next_if(|summary| stream_set_summary::<T, P>(summary).is_none())
+            {
                 self.delivered(|mut feedback| {
                     Feedback::dispatch_feedback(
                         &mut feedback,
@@ -478,6 +503,32 @@ where
                         (at, space),
                     );
                 });
+                continue;
+            }
+            // Consecutive frames of the stream set share one loan of it. The
+            // planners hear of its changes after the loan, before a frame of
+            // another source is returned.
+            let changed = self.delivered_streams(|list_pat![mut sets, mut publishers]| {
+                let mut target = sets.iter_mut().next().zip(publishers.iter_mut().next());
+                let mut changed = false;
+                while let Some(summary) = summaries
+                    .peek()
+                    .and_then(stream_set_summary::<T, P>)
+                    .copied()
+                {
+                    summaries.next();
+                    if let Some(((_, set), (_, publisher))) = &mut target {
+                        changed |= return_stream_feedback_fields::<T, P>(
+                            set,
+                            publisher,
+                            SummaryFeedback::Delivered(summary),
+                        );
+                    }
+                }
+                changed
+            });
+            if changed {
+                self.stream_intents_changed(|mut firing| firing.fire(()));
             }
         }
     }

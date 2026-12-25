@@ -4,25 +4,35 @@ use sakuya_connection_datagram::send::{DatagramSettlement, DatagramState};
 use std::time::Duration;
 
 use bytes::BytesMut;
+use common::events::SharedRecorded;
+use core::task::{Context, Waker};
 use datagram::{
     DatagramLayerRemains,
     send::{DatagramKey, DatagramSummary},
 };
-use kasen_handshake::crypto_stream::CryptoLevel;
+use kasen_handshake::{crypto_stream::CryptoLevel, role};
 use nitori_driver::{need::EmptyPos, nitori_hetero::list_pat};
 use sakuya_connection::{
     feedback::{FeedbackSummaryOf, InjectSummary},
     kind::{LinkPath, Recovery, start_initial_path},
+    prelude::*,
     send_strategy::AnyActiveLinkPath,
     v1::{
         driver_declarations::{
             CryptoReceiveBufferOf, CryptoReceiver, InitialKeySlot, PathSendJournalsOf,
             RecoveryLossDetection, StateMakerChoices,
         },
+        events::StreamStateChange,
         feedback::ProbePingSummary,
         keys::{DirectionKeys, InitialKeys},
         parameters::PeerTransportParameters,
         receive::{PacketOutcome, ReceivedPacket, process_driver::receive_packet},
+        send_planning::PublisherOf,
+        streams::{
+            StreamSet,
+            native_set::{DriverStreamSetOf, StreamSetPositions},
+            send::StreamSummary,
+        },
     },
     write::{NotLast, OpenPacket, PacketWriting},
 };
@@ -31,9 +41,13 @@ use sakuya_recovery_v1::{
     packet_number_space::PacketNumberSpaceKind::{ApplicationData, Initial},
     send_journals::{DequeSendAttempt, PacketSendAttempt, SendJournals},
 };
-use sakuya_stream_v1::connection::{CloseReason, LayerEnd};
+use sakuya_stream_v1::{
+    connection::{CloseReason, LayerEnd},
+    send::SendStreamState,
+};
+use sakuya_test_support::lent_layer::LentLayer;
 use sakuya_var_int::{VarIntField, VarIntWidth};
-use sakuya_wire::parts::{Lookup, Sum1, Sum2};
+use sakuya_wire::parts::{Lookup, Sum1, Sum2, get};
 use sakuya_wire_v1::{
     connection_id::ConnectionIdLength,
     frame::{
@@ -45,7 +59,13 @@ use sakuya_wire_v1::{
     header::VERSION,
     packet_number::PacketNumber,
     protected_packet::{Packet, into_packets},
-    transport_parameters::TransportParameterSlots,
+    role::Role,
+    stream_count::StreamCount,
+    stream_id::StreamId,
+    transport_parameters::{
+        TransportParameterSlots,
+        integer::{InitialMaxData, InitialMaxStreamDataBidiRemote, InitialMaxStreamsBidi},
+    },
 };
 
 use super::super::native_feedback::ReceiveBatch;
@@ -168,6 +188,12 @@ fn server() -> (Driver<NativeChoices>, TestLink) {
             let mut slots = Slots::default();
             *Lookup::<Option<MaxDatagramFrameSize>, _>::get_mut(&mut slots) =
                 Some(MaxDatagramFrameSize::new(VarInt::from_u32(1200)));
+            *Lookup::<Option<InitialMaxStreamsBidi>, _>::get_mut(&mut slots) =
+                Some(InitialMaxStreamsBidi::new(StreamCount::new(3).unwrap()));
+            *Lookup::<Option<InitialMaxData>, _>::get_mut(&mut slots) =
+                Some(InitialMaxData::new(VarInt::from_u32(1024)));
+            *Lookup::<Option<InitialMaxStreamDataBidiRemote>, _>::get_mut(&mut slots) =
+                Some(InitialMaxStreamDataBidiRemote::new(VarInt::from_u32(1024)));
             *peer = PeerTransportParameters::Known(slots);
         })
         .unwrap()
@@ -226,6 +252,89 @@ fn write_datagram(driver: &mut Driver<NativeChoices>) -> (DatagramKey, Summary) 
             if *sent == key
     ));
     (key, summaries.pop().unwrap())
+}
+
+/// Open a stream, write its data and FIN, and have the stream set write them
+/// into one STREAM frame.
+fn write_finished_stream(driver: &mut Driver<NativeChoices>) -> (StreamId, Summary) {
+    let mut bytes = BytesMut::new();
+    let mut summaries = Vec::new();
+    let stream_id = driver
+        .operate(&Layer::at(), |view| {
+            let list_pat![streams, publisher] = view.into_fields::<List![
+                DriverStreamSetOf<ServerChoices, ProtocolParts>,
+                PublisherComponent,
+            ]>();
+            let stream_id = {
+                let layer = LentLayer::<_, PublisherOf<ServerChoices, ProtocolParts>, Cause>::over(
+                    streams.streams_mut(),
+                    publisher.publisher_mut(),
+                );
+                let (mut writer, _reader) = layer
+                    .try_open_bi::<<ProtocolParts as StreamSetPositions>::Intent, role::Server>()
+                    .expect("the peer grants a bidirectional stream");
+                let mut data = &b"data"[..];
+                assert!(matches!(
+                    writer.poll_write_with(
+                        &mut Context::from_waker(Waker::noop()),
+                        &mut data,
+                        &Default::default(),
+                        &AnyActiveLinkPath,
+                    ),
+                    Poll::Ready(Ok(_))
+                ));
+                assert!(data.is_empty());
+                writer.close().unwrap();
+                writer.stream_id()
+            };
+            let packet = OpenPacket::<_, InFlightClass, NotLast>::new(
+                DatagramWrite {
+                    bytes: &mut bytes,
+                    summaries: &mut summaries,
+                },
+                &(),
+            );
+            let _ = StreamSet::<Cause, QueueTypes, _>::supply_stream::<_, _, _, _, _>(
+                streams.streams_mut(),
+                publisher.publisher_mut(),
+                stream_id,
+                Default::default(),
+                packet,
+            );
+            stream_id
+        })
+        .unwrap()
+        .unwrap();
+    let summary = summaries.pop().expect("the stream set wrote a frame");
+    assert!(summaries.is_empty());
+    let Sum2::V0(v1) = &summary else {
+        panic!("a STREAM frame is version 1's");
+    };
+    assert!(matches!(
+        get::<StreamSummary, _, _>(v1),
+        Some(StreamSummary { stream_id: written, len: 4, fin: true, .. }) if *written == stream_id
+    ));
+    (stream_id, summary)
+}
+
+/// The streams whose sent data the server has seen acknowledged in full, in
+/// the order it saw them.
+fn streams_with_all_data_received() -> Vec<StreamId> {
+    common::events::shared_recorded(Role::Server)
+        .into_iter()
+        .filter_map(|event| match event {
+            SharedRecorded::StreamState {
+                stream_id,
+                change:
+                    StreamStateChange::Sending {
+                        new: Some(SendStreamState::DataRecvd),
+                        ..
+                    },
+                ..
+            } => Some(stream_id),
+            _ => None,
+        })
+        .collect()
 }
 
 #[test]
@@ -410,6 +519,97 @@ fn an_ack_declares_the_earlier_datagram_lost_and_settles_its_ticket() {
                 tickets.ticket_state(acknowledged_key),
                 Some(DatagramState::Acknowledged)
             );
+        })
+        .unwrap()
+        .unwrap();
+}
+
+#[test]
+fn an_ack_delivers_stream_frames_and_other_frames_interleaved_across_packets() {
+    type LinkNode = LinkPath<ServerChoices, ProtocolParts>;
+    type RecoveryNode = Recovery<ServerChoices, ProtocolParts>;
+
+    let (mut driver, link) = server();
+    let path = Path::at(SoleLogicalPath);
+    let layer = Layer::at();
+    let recovery = Path::below(
+        SoleLogicalPath,
+        KeyAddress::<Path, Path>::below::<LinkNode, _, _>(
+            link.id().clone(),
+            KeyAddress::<LinkNode, LinkNode>::child::<RecoveryNode, _>(()),
+        ),
+    );
+    let (a, stream_a) = write_finished_stream(&mut driver);
+    let (first_key, first_datagram) = write_datagram(&mut driver);
+    let (b, stream_b) = write_finished_stream(&mut driver);
+    let (c, stream_c) = write_finished_stream(&mut driver);
+    let (second_key, second_datagram) = write_datagram(&mut driver);
+    let sent_at = ms(1);
+    let numbers = driver
+        .operate(&path, |view| {
+            let journals =
+                ViewField::<PathSendJournalsOf<ServerChoices, ProtocolParts>>::into_field(view);
+            let journal = journals.journals_mut().get_mut(ApplicationData).unwrap();
+            let ping = Summary::inject_summary(ProbePingSummary);
+            [
+                [stream_a, first_datagram, stream_b],
+                [stream_c, ping, second_datagram],
+            ]
+            .map(|summaries| {
+                let mut attempt = journal.start_attempt(link.id().clone());
+                let number = attempt.packet_number();
+                for summary in summaries {
+                    attempt.record_frame(summary, true, true);
+                }
+                let sealed = attempt
+                    .seal(MIN_DATAGRAM_SIZE, false, EcnMarking::NotEct)
+                    .unwrap();
+                journal.sent(sealed, sent_at);
+                number
+            })
+        })
+        .unwrap()
+        .unwrap();
+    driver
+        .operate(&recovery, |view| {
+            let losses =
+                ViewField::<RecoveryLossDetection<ServerChoices, ProtocolParts>>::into_field(view);
+            let detection = losses.0.get_mut(ApplicationData).unwrap();
+            for number in numbers {
+                detection.accept(number, sent_at, true, false, None);
+            }
+        })
+        .unwrap()
+        .unwrap();
+    assert_eq!(streams_with_all_data_received(), []);
+    let at = ms(15);
+    advance_to(at);
+    let facts = DispatchFacts::new(
+        ReceivedProtection::OneRtt { key_generation: 0 },
+        cid(&SERVER_CID),
+        at,
+        link.id().clone(),
+    );
+    let [first, last] = numbers;
+    let ack =
+        AckFrame::from_packet_ranges([first..=last], VarIntField::shortest(VarInt::ZERO), None)
+            .unwrap();
+    driver
+        .run_scoped::<Path, ReceiveFrameDispatch, _>(&path, |mut receivers| {
+            receivers.dispatch(Sum2::V0(FrameRun::Ack(ack)), (&facts, false))
+        })
+        .unwrap()
+        .unwrap()
+        .unwrap();
+
+    assert_eq!(streams_with_all_data_received(), [a, b, c]);
+    driver
+        .operate(&layer, |view| {
+            let queues = ViewField::<NativeQueues>::into_field(view).test_queues_mut();
+            let tickets = DatagramQueues::<Cause, QueueTypes>::remains(queues);
+            for key in [first_key, second_key] {
+                assert_eq!(tickets.ticket_state(key), Some(DatagramState::Acknowledged));
+            }
         })
         .unwrap()
         .unwrap();

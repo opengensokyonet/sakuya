@@ -38,6 +38,9 @@ where
 }
 
 /// Dispatches packet summary delivery or loss feedback through a composition's feedback capability.
+///
+/// The receipt of an ACK returns the frames of the version 1 stream set to
+/// the set itself, not through this capability.
 #[doc(hidden)]
 pub trait DispatchFeedbackCapability<T: Choices, P: FeedbackSummariesOf>: Capability
 where
