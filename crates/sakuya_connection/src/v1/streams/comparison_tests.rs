@@ -23,6 +23,7 @@
 //!   that is not small. A read into no room comes after each read here: it is
 //!   never small, and so has both sets ask for the same.
 
+mod events_panics;
 mod final_size;
 mod peer;
 mod publisher_panics;
@@ -70,7 +71,7 @@ use crate::{
             },
             stream_layer::ApplicationStreams,
         },
-        events::NoEvents,
+        events::SharedEvents,
     },
 };
 
@@ -219,13 +220,21 @@ impl<R> ComparedReader for R where
 {
 }
 
-impl ComparedSet for OwnedStreamSet<(), KeyIntentTicket, Rfc9000StreamResets> {
+impl<E> ComparedSet for OwnedStreamSet<(), KeyIntentTicket, Rfc9000StreamResets, Urgency, E>
+where
+    E: SharedEvents + Clone + Default + Send + Sync + 'static,
+{
     fn made(facts: StreamSetFacts, limit: SendBufferLimit, _: &Intake) -> Self {
         let config = OwnedStreamSetConfig {
             send_buffer_limit: limit,
             ..OwnedStreamSetConfig::default()
         };
-        <Self as StreamSet<(), TestTypes, Rfc9000StreamResets>>::new(facts, config, NoEvents, ())
+        <Self as StreamSet<(), TestTypes, Rfc9000StreamResets>>::new(
+            facts,
+            config,
+            E::default(),
+            (),
+        )
     }
 
     fn published(publish: &mut TestPublisher, _: &Intake) -> Vec<StreamIntentKey> {
@@ -238,7 +247,10 @@ impl ComparedSet for OwnedStreamSet<(), KeyIntentTicket, Rfc9000StreamResets> {
     }
 }
 
-impl ComparedSet for LockedStreamSet<(), Ticket, Intake, Rfc9000StreamResets> {
+impl<E> ComparedSet for LockedStreamSet<(), Ticket, Intake, Rfc9000StreamResets, Urgency, E>
+where
+    E: SharedEvents + Clone + Default + Send + Sync + 'static,
+{
     fn made(facts: StreamSetFacts, limit: SendBufferLimit, intake: &Intake) -> Self {
         let config = LockedStreamSetConfig {
             send_buffer_limit: limit,
@@ -247,7 +259,7 @@ impl ComparedSet for LockedStreamSet<(), Ticket, Intake, Rfc9000StreamResets> {
         <Self as StreamSet<(), TestTypes, Rfc9000StreamResets>>::new(
             facts,
             config,
-            NoEvents,
+            E::default(),
             intake.clone(),
         )
     }

@@ -472,8 +472,8 @@ where
             .ok_or_else(|| held_part_gone(id))
     }
 
-    /// Reclaim the stream `id` if each part it has is done: its parts leave
-    /// the tables, each giving its last state, and the ledger records the
+    /// Reclaim the stream `id` if each part it has is done: each part gives
+    /// its last state, then they leave the tables and the ledger records the
     /// reclaim, which lets the peer open one more stream of the type when
     /// the stream is the peer's; a part that is held goes into the table of
     /// the held parts. Then the connection's intents are brought to what is
@@ -506,17 +506,23 @@ where
         {
             return;
         }
-        if let Some(part) = set.senders.remove(&id) {
+        // Told while the parts are still in the tables, where the driver's
+        // panic finds who waits on them if the events' receiver panics.
+        if let Some(part) = sending {
             part_reclaimed(events, id, &part.end);
-            if part.held {
-                set.held_senders.insert(id, part);
-            }
         }
-        if let Some(part) = set.receivers.remove(&id) {
+        if let Some(part) = receiving {
             part_reclaimed(events, id, &part.end);
-            if part.held {
-                set.held_receivers.insert(id, part);
-            }
+        }
+        if let Some(part) = set.senders.remove(&id)
+            && part.held
+        {
+            set.held_senders.insert(id, part);
+        }
+        if let Some(part) = set.receivers.remove(&id)
+            && part.held
+        {
+            set.held_receivers.insert(id, part);
         }
         let reclaimed = set.ledger.reclaim(id);
         // invariant: a stream in the tables was opened and created, and is
@@ -588,16 +594,17 @@ where
         if self.set.end.is_some() {
             return Ok(false);
         }
-        let (stream, mut accepting) = self
+        let (stream, accepting) = self
             .set
             .identify(id, |ledger| ledger.on_receiving_part_frame(id, frame_type))
             .context(ReceivingPartFrameSnafu)?;
+        let accepting = OnPanic::new(accepting, wake_waiting);
         match stream {
             IdentifiedStream::Created => self.create_peer_stream(id),
             IdentifiedStream::Existing => {}
             IdentifiedStream::Reclaimed => return Ok(false),
         }
-        wake_all(&mut accepting);
+        wake_waiting(accepting.disarm());
         // invariant: a stream gets its parts when it is created or accepted,
         // and leaves the tables only when it is reclaimed
         debug_assert!(
@@ -618,10 +625,11 @@ where
         if self.set.end.is_some() {
             return Ok(false);
         }
-        let (stream, mut accepting) = self
+        let (stream, accepting) = self
             .set
             .identify(id, |ledger| ledger.on_sending_part_frame(id, frame_type))
             .context(SendingPartFrameSnafu)?;
+        let accepting = OnPanic::new(accepting, wake_waiting);
         match stream {
             // a bidirectional stream of the peer, opened by a frame for its
             // sending part (RFC 9000 §3.2, §19.5, §19.10)
@@ -629,7 +637,7 @@ where
             IdentifiedStream::Existing => {}
             IdentifiedStream::Reclaimed => return Ok(false),
         }
-        wake_all(&mut accepting);
+        wake_waiting(accepting.disarm());
         // invariant: as for the receiving part
         debug_assert!(
             self.set.senders.contains_key(&id),

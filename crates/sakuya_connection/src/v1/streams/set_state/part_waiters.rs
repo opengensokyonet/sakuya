@@ -9,11 +9,11 @@
 //!
 //! What was taken out is nowhere else: the driver's panic only finds the
 //! wakers still in the parts. The code called before they are woken, the
-//! strategy's publisher above all, is the host's and may panic, so whoever
-//! holds them across such a call keeps them in an [`OnPanic`], which wakes
-//! them as the panic unwinds. A task woken early polls again and keeps its
-//! waker anew. The guard is declared before the locks, which are then let go
-//! before it runs.
+//! strategy's publisher and the events' receiver above all, is the host's and
+//! may panic, so whoever holds them across such a call keeps them in an
+//! [`OnPanic`], which wakes them as the panic unwinds. A task woken early
+//! polls again and keeps its waker anew. The guard is declared before the
+//! locks, which are then let go before it runs.
 
 use alloc::{sync::Arc, task::Wake, vec::Vec};
 use core::{

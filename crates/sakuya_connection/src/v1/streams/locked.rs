@@ -579,13 +579,16 @@ where
         id: StreamId,
         frame_type: ReceivingPartFrameType,
     ) -> Result<Option<ReceivingPart<Lc, K, Rs, P>>, StreamSetFrameErrorOf<Rs>> {
+        // before the lock, which a panic then lets go before they are woken
+        let mut accepting = OnPanic::new(Vec::new(), wake_waiting);
         let mut set = lock(&self.set);
         if set.end.is_some() {
             return Ok(None);
         }
-        let (stream, mut accepting) = set
+        let (stream, waiting) = set
             .identify(id, |ledger| ledger.on_receiving_part_frame(id, frame_type))
             .context(ReceivingPartFrameSnafu)?;
+        *accepting.held() = waiting;
         match stream {
             IdentifiedStream::Created => self.create_peer_stream(&mut set, id),
             IdentifiedStream::Existing => {}
@@ -593,7 +596,7 @@ where
         }
         let part = set.receivers.get(&id).cloned();
         drop(set);
-        wake_all(&mut accepting);
+        wake_waiting(accepting.disarm());
         // invariant: a stream gets its parts when it is created or accepted,
         // and leaves the tables only when it is reclaimed
         debug_assert!(part.is_some(), "stream {id} has no receiving part");
@@ -608,13 +611,16 @@ where
         id: StreamId,
         frame_type: SendingPartFrameType,
     ) -> Result<Option<SendingPart<Lc, K, Rs, P>>, StreamSetFrameErrorOf<Rs>> {
+        // before the lock, which a panic then lets go before they are woken
+        let mut accepting = OnPanic::new(Vec::new(), wake_waiting);
         let mut set = lock(&self.set);
         if set.end.is_some() {
             return Ok(None);
         }
-        let (stream, mut accepting) = set
+        let (stream, waiting) = set
             .identify(id, |ledger| ledger.on_sending_part_frame(id, frame_type))
             .context(SendingPartFrameSnafu)?;
+        *accepting.held() = waiting;
         match stream {
             // a bidirectional stream of the peer, opened by a frame for its
             // sending part (RFC 9000 §3.2, §19.5, §19.10)
@@ -624,7 +630,7 @@ where
         }
         let part = set.senders.get(&id).cloned();
         drop(set);
-        wake_all(&mut accepting);
+        wake_waiting(accepting.disarm());
         // invariant: as for the receiving part
         debug_assert!(part.is_some(), "stream {id} has no sending part");
         Ok(part)

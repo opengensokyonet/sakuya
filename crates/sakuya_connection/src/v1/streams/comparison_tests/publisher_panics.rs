@@ -69,7 +69,7 @@ impl Wake for Seen {
 }
 
 /// A task that waits on the set.
-struct Task {
+pub(super) struct Task {
     seen: Arc<Seen>,
     waker: Waker,
 }
@@ -77,7 +77,7 @@ struct Task {
 impl Task {
     /// One that looks at the locks of the set of `harness`, and of the
     /// streams it has now.
-    fn new<S: ComparedSet>(harness: &Harness<S>) -> Self {
+    pub(super) fn new<S: ComparedSet>(harness: &Harness<S>) -> Self {
         let seen = Arc::new(Seen {
             wakes: AtomicUsize::new(0),
             under_a_lock: AtomicUsize::new(0),
@@ -87,12 +87,12 @@ impl Task {
         Self { seen, waker }
     }
 
-    fn cx(&self) -> Context<'_> {
+    pub(super) fn cx(&self) -> Context<'_> {
         Context::from_waker(&self.waker)
     }
 
     #[track_caller]
-    fn assert_woken(&self, waits: &str) {
+    pub(super) fn assert_woken(&self, waits: &str) {
         assert!(
             self.seen.wakes.load(Ordering::SeqCst) > 0,
             "the task that waits {waits} was not woken"
@@ -171,7 +171,7 @@ fn a_reset_of_the_application_wakes_who_waits_on_the_sending<S: ComparedSet>() {
 
 /// One read into no more than 64 bytes; how many it gave, or `None` while it
 /// waits.
-fn read<R>(reader: &mut R, task: &Task) -> Option<Result<usize, ()>>
+pub(super) fn read<R>(reader: &mut R, task: &Task) -> Option<Result<usize, ()>>
 where
     R: nitori_io::Read<Error: core::fmt::Debug> + nitori_call::Receiver<Family = R> + Unpin,
 {
