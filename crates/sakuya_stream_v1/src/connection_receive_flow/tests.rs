@@ -89,6 +89,44 @@ fn max_data_slides_with_released_progress() {
     assert_eq!(controller.advertisement(), Some(v(128 * KIB)));
 }
 
+/// Blocked at the limit in effect, the peer is given any higher target, now
+/// or once something is released, and only once.
+#[test]
+fn a_blocked_peer_is_given_what_is_released() {
+    let mut controller = ConnectionReceiveFlowController::new(v(100));
+    controller.record_usage(v(100)).unwrap();
+    controller.record_peer_blocked(v(100));
+    assert_eq!(controller.advertisement(), None);
+    controller.record_release(v(1)).unwrap();
+    assert_eq!(controller.advertisement(), Some(v(101)));
+    controller.record_release(v(9)).unwrap();
+    assert_eq!(controller.advertisement(), Some(v(110)));
+    // a limit that does not grow leaves the peer blocked
+    assert!(!controller.raise_limit(v(100)));
+    assert_eq!(controller.advertisement(), Some(v(110)));
+    assert!(controller.raise_limit(v(110)));
+    controller.record_usage(v(10)).unwrap();
+    controller.record_release(v(10)).unwrap();
+    assert_eq!(controller.advertisement(), None);
+    controller.record_peer_blocked(v(110));
+    assert_eq!(controller.advertisement(), Some(v(120)));
+}
+
+/// A report at any limit but the one in effect leaves the threshold at half
+/// a window.
+#[test]
+fn a_peer_blocked_at_another_limit_is_not_given_more() {
+    let mut controller = ConnectionReceiveFlowController::new(v(100));
+    controller.record_usage(v(100)).unwrap();
+    controller.record_release(v(49)).unwrap();
+    for limit in [0, 99, 101] {
+        controller.record_peer_blocked(v(limit));
+        assert_eq!(controller.advertisement(), None);
+    }
+    controller.record_release(v(1)).unwrap();
+    assert_eq!(controller.advertisement(), Some(v(150)));
+}
+
 /// Usage does not move the target; only released progress does.
 #[test]
 fn usage_alone_advertises_nothing() {
@@ -101,9 +139,12 @@ fn usage_alone_advertises_nothing() {
     assert_eq!(controller.advertisement(), Some(v(150)));
 }
 
-/// A zero initial limit is a zero window: nothing is ever advertised.
+/// A zero initial limit is a zero window: nothing is ever advertised, nor to
+/// a blocked peer.
 #[test]
 fn zero_window_advertises_nothing() {
-    let controller = ConnectionReceiveFlowController::new(VarInt::ZERO);
+    let mut controller = ConnectionReceiveFlowController::new(VarInt::ZERO);
+    assert_eq!(controller.advertisement(), None);
+    controller.record_peer_blocked(VarInt::ZERO);
     assert_eq!(controller.advertisement(), None);
 }

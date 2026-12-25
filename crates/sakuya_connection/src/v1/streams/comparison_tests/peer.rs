@@ -7,8 +7,8 @@ use sakuya_var_int::{VarInt, VarIntField};
 use sakuya_wire_v1::{
     application_error::ApplicationErrorCode,
     frame::{
-        max_stream_data::MaxStreamDataFrame, reset_stream::ResetStreamFrame,
-        stop_sending::StopSendingFrame, stream::StreamFrame,
+        data_blocked::DataBlockedFrame, max_stream_data::MaxStreamDataFrame,
+        reset_stream::ResetStreamFrame, stop_sending::StopSendingFrame, stream::StreamFrame,
     },
     stream_count::StreamCount,
     stream_id::{Directionality, Initiator, StreamId},
@@ -53,8 +53,10 @@ pub(super) struct Peer {
     stream_limits: BTreeMap<StreamId, u32>,
     bidirectional: u32,
     unidirectional: u32,
-    /// The bytes the peer may still send on the connection.
+    /// The bytes the peer may still send on the connection, and the limit it
+    /// was given last.
     credit: u32,
+    limit: u32,
     /// The streams the set opened.
     opened_here: Vec<StreamId>,
 }
@@ -67,6 +69,7 @@ impl Peer {
             bidirectional: STREAMS,
             unidirectional: STREAMS,
             credit,
+            limit: credit,
             opened_here: Vec::new(),
         }
     }
@@ -80,6 +83,13 @@ impl Peer {
     pub(super) fn stream_limit(&mut self, stream: StreamId, limit: VarInt) {
         let limit = u32::try_from(limit.get()).expect("a small limit");
         self.stream_limits.insert(stream, limit);
+    }
+
+    /// The peer read MAX_DATA.
+    pub(super) fn connection_limit(&mut self, limit: VarInt) {
+        let limit = u32::try_from(limit.get()).expect("a small limit");
+        self.credit += limit.saturating_sub(self.limit);
+        self.limit = self.limit.max(limit);
     }
 
     /// The peer read MAX_STREAMS.
@@ -190,6 +200,12 @@ impl Peer {
             VarIntField::shortest(ApplicationErrorCode::new(v(2))),
             VarIntField::shortest(v(final_size)),
         )
+    }
+
+    /// The peer is blocked at its limit, or, now and then, was at a lower one.
+    pub(super) fn data_blocked(&self, random: &mut Random) -> DataBlockedFrame {
+        let below = if random.one_in(4) { 10 } else { 0 };
+        DataBlockedFrame::new(VarIntField::shortest(v(self.limit - below)))
     }
 
     pub(super) fn stop(&self, random: &mut Random) -> StopSendingFrame {

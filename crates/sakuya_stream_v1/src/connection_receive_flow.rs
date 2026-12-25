@@ -12,7 +12,12 @@
 //! The controller also works out when to advertise a higher limit with
 //! `MAX_DATA`: a fixed window `W`, the limit sent as `initial_max_data`,
 //! slides with the released progress, the same way
-//! [`SlidingWindowAdvertisement`] slides a stream's window with delivery.
+//! [`SlidingWindowAdvertisement`] slides a stream's window with delivery. A
+//! peer that reports being blocked at the limit in effect is given whatever
+//! is released at once, without waiting for half a window: data kept unread
+//! on other streams could otherwise hold the released progress below that
+//! for as long as the application waits for the stream that is blocked. This
+//! is the default rule, and there is no policy to replace it with.
 //!
 //! [`SlidingWindowAdvertisement`]: crate::receive::flow_control::SlidingWindowAdvertisement
 //!
@@ -27,7 +32,8 @@ use snafu::{Snafu, ensure};
 /// When to raise the limit follows a fixed window `W`, the initial limit:
 /// [`advertisement`](Self::advertisement) gives the limit to send in
 /// `MAX_DATA`, and [`raise_limit`](Self::raise_limit) records it once it may
-/// be visible. Sending the frame is not part of this type.
+/// be visible. Sending the frame is not part of this type. A `DATA_BLOCKED`
+/// of the peer goes to [`record_peer_blocked`](Self::record_peer_blocked).
 ///
 /// Because `W` is fixed to the `initial_limit` given at construction, if
 /// `initial_limit` is zero (for example, when `initial_max_data` is configured
@@ -44,12 +50,15 @@ use snafu::{Snafu, ensure};
 /// - `released` is cumulative progress of data that no longer needs to be
 ///   held for the application, input to a window-growth policy. It is not
 ///   memory that was freed and is never subtracted from `used`.
+/// - `peer_blocked` is whether the peer reported being blocked at `limit`,
+///   the one in effect; raising the limit clears it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ConnectionReceiveFlowController {
     limit: VarInt,
     used: VarInt,
     released: VarInt,
     window: VarInt,
+    peer_blocked: bool,
 }
 
 impl ConnectionReceiveFlowController {
@@ -66,6 +75,7 @@ impl ConnectionReceiveFlowController {
             used: VarInt::ZERO,
             released: VarInt::ZERO,
             window: initial_limit,
+            peer_blocked: false,
         }
     }
 
@@ -93,21 +103,40 @@ impl ConnectionReceiveFlowController {
     ///
     /// The target is the released progress plus `W`, an absolute limit; it is
     /// returned once it lies at least `W / 2` (rounded down) above the
-    /// limit that may be visible to the peer. Querying changes nothing:
-    /// once a `MAX_DATA` carrying it may be visible, record it with
-    /// [`raise_limit`](Self::raise_limit), which withdraws it.
+    /// limit that may be visible to the peer, or above it at all while the
+    /// peer is [blocked](Self::record_peer_blocked) at that limit. Querying
+    /// changes nothing: once a `MAX_DATA` carrying it may be visible, record
+    /// it with [`raise_limit`](Self::raise_limit), which withdraws it.
     pub fn advertisement(&self) -> Option<VarInt> {
+        if self.peer_blocked {
+            let target = self.released.saturating_add(self.window);
+            return (target > self.limit).then_some(target);
+        }
         sliding_window_target(self.released, self.limit, self.window)
     }
 
     /// Records that `limit` may have become visible to the peer.
     ///
     /// The limit takes the larger of the old value and `limit`; returns
-    /// whether it grew.
+    /// whether it grew. When it did, the peer no longer counts as
+    /// [blocked](Self::record_peer_blocked).
     pub fn raise_limit(&mut self, limit: VarInt) -> bool {
         let grew = limit > self.limit;
         self.limit = self.limit.max(limit);
+        self.peer_blocked &= !grew;
         grew
+    }
+
+    /// Records that the peer sent `DATA_BLOCKED` at `limit`.
+    ///
+    /// At the [`limit`](Self::limit) in effect, the peer counts as blocked
+    /// until [`raise_limit`](Self::raise_limit) raises it, and
+    /// [`advertisement`](Self::advertisement) gives any higher target, now
+    /// or once more is released. A report at any other limit changes
+    /// nothing: at a lower one it was sent before the peer saw the limit in
+    /// effect. So each report brings about at most one higher limit.
+    pub fn record_peer_blocked(&mut self, limit: VarInt) {
+        self.peer_blocked |= limit == self.limit;
     }
 
     /// Adds `increase` to the usage.

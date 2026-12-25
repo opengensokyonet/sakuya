@@ -7,7 +7,7 @@ use std::{
 };
 
 use bytes::Bytes;
-use nitori_io::{ReadChunkHostExt as _, calls::WriteAllHostExt as _};
+use nitori_io::{ReadChunkHostExt as _, WriteHostExt as _, calls::WriteAllHostExt as _};
 use nitori_sync::{IntoShared, LocalShare};
 use sakuya_connection::prelude::*;
 use sakuya_connection::v1::{
@@ -605,6 +605,73 @@ fn answers_waiting_for_connection_credit_leave_no_waker_once_the_client_stops_th
             "the waker of answer {stream} is still kept"
         );
     }
+}
+
+/// The client reads the second of two answers to its end before it looks at
+/// the first. The first, which it leaves unread, takes more than half the
+/// window of the connection, so what it reads of the second never makes up
+/// half a window: the second goes on only as the server, blocked, is given
+/// what was read so far.
+#[test]
+fn an_answer_goes_on_while_another_that_fills_most_of_the_window_is_unread() {
+    const WINDOW: u32 = 1000;
+    const ANSWERS: [usize; 2] = [600, 1500];
+    let mut client_streams = Vec::new();
+    let mut server_layer = None;
+    let mut server_streams = Vec::new();
+    let mut answers = [Vec::new(), Vec::new()];
+    let mut done = false;
+    handshake(
+        Options {
+            client_max_data: Some(VarInt::from_u32(WINDOW)),
+            ..Options::default()
+        },
+        |run| {
+            if client_streams.is_empty()
+                && let Poll::Ready(layer) = poll_now(run.client_handle.established())
+            {
+                let layer = layer.expect("the client's handshake completed");
+                for _ in ANSWERS {
+                    let (mut writer, reader) =
+                        layer.try_open_bi().expect("the server grants streams");
+                    writer.close().expect("the request ends");
+                    client_streams.push((writer, reader));
+                }
+            }
+            if server_layer.is_none()
+                && let Poll::Ready(layer) = run.server_established()
+            {
+                server_layer = Some(layer);
+            }
+            if let Some(layer) = &server_layer
+                && let Some(len) = ANSWERS.get(server_streams.len())
+                && let Poll::Ready(stream) = poll_now(layer.accept_bi())
+            {
+                let stream = stream.expect("the client's stream is accepted");
+                server_streams.push((stream, Bytes::from(vec![7; *len])));
+            }
+            for ((writer, _), rest) in &mut server_streams {
+                while !rest.is_empty()
+                    && let Poll::Ready(written) = poll_now(writer.write_unpin(rest, &()))
+                {
+                    written.expect("the answer is written");
+                    if rest.is_empty() {
+                        writer.close().expect("the answer ends");
+                    }
+                }
+            }
+            if let [(_, first), (_, second)] = &mut client_streams[..] {
+                done = read_now!(second, answers[1]) && read_now!(first, answers[0]);
+            }
+            done
+        },
+    );
+    assert!(
+        done,
+        "the client read both answers within 3 s: {:?}",
+        answers.each_ref().map(Vec::len)
+    );
+    assert_eq!(answers.map(|answer| answer.len()), ANSWERS);
 }
 
 /// Over the tests' in-memory link, the server answers with as much as the

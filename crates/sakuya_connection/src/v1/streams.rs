@@ -39,6 +39,8 @@ pub mod access;
 #[cfg(test)]
 mod comparison_tests;
 pub mod control;
+#[cfg(test)]
+mod data_blocked_tests;
 pub(in crate::v1) mod driver;
 mod feedback;
 #[cfg(test)]

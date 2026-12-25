@@ -772,6 +772,9 @@ pub(in crate::v1::streams) enum Read {
         directionality: Directionality,
         limit: StreamCount,
     },
+    MaxData {
+        limit: VarInt,
+    },
     Other,
 }
 
@@ -948,6 +951,9 @@ where
             FrameRun::MaxStreams(frame) => Read::MaxStreams {
                 directionality: frame.directionality(),
                 limit: frame.maximum_streams().get(),
+            },
+            FrameRun::MaxData(frame) => Read::MaxData {
+                limit: frame.maximum_data().get(),
             },
             _ => Read::Other,
         });

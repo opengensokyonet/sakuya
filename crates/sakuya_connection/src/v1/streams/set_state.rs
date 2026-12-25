@@ -2128,6 +2128,14 @@ where
         Supplied::Open(packet)
     }
 
+    /// The peer is blocked at the limit of `frame`, which may make a MAX_DATA
+    /// due. One already due keeps its intent, and one already written has
+    /// raised the limit, so that a report sent before the peer saw it
+    /// changes nothing.
+    pub(super) fn on_data_blocked(&mut self, frame: &DataBlockedFrame) {
+        self.flow.record_peer_blocked(frame.maximum_data().get());
+    }
+
     /// A MAX_DATA of `maximum` was lost: the limit in effect is sent again
     /// while it is no lower (RFC 9000 §13.3).
     pub(super) fn max_data_lost(&mut self, maximum: VarInt) {

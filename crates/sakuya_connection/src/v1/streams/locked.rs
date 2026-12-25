@@ -1183,12 +1183,17 @@ where
         Ok(())
     }
 
-    /// The default policies send nothing for it; it changes nothing.
+    /// Blocked at the limit in effect, the peer is given what was released
+    /// since, or what is released next, without waiting for half a window.
     fn on_data_blocked<Ij, Kp>(
         &mut self,
         _: &mut StrategyPublisherOf<I>,
-        _: DataBlockedFrame,
+        frame: DataBlockedFrame,
     ) -> Result<(), StreamSetFrameErrorOf<Rs>> {
+        self.shared
+            .with_connection_receive(&mut self.intake, |connection, _| {
+                connection.on_data_blocked(&frame);
+            });
         Ok(())
     }
 

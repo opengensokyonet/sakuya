@@ -1539,12 +1539,19 @@ where
         Ok(())
     }
 
-    /// The default policies send nothing for it; it changes nothing.
+    /// Blocked at the limit in effect, the peer is given what was released
+    /// since, or what is released next, without waiting for half a window.
     fn on_data_blocked<Ij, Kp>(
         &mut self,
-        _: &mut StrategyPublisherOf<I>,
-        _: DataBlockedFrame,
-    ) -> Result<(), StreamSetFrameErrorOf<Rs>> {
+        publish: &mut StrategyPublisherOf<I>,
+        frame: DataBlockedFrame,
+    ) -> Result<(), StreamSetFrameErrorOf<Rs>>
+    where
+        StrategyPublisherOf<I>: StrategyPublisherForTicket<StreamIntent<P>, Ij, Kp>,
+    {
+        self.connection_receive.on_data_blocked(&frame);
+        self.connection_receive
+            .sync_intents(&mut placed::<_, P, Ij>(publish));
         Ok(())
     }
 

@@ -36,8 +36,8 @@ use super::{
         frame_release_tests::Intake,
         locked::tests::{Read, TestPublisher, publisher, written_through},
         send::{
-            MaxStreamDataSummary, MaxStreamsSummary, ResetStreamSummary, StopSendingSummary,
-            StreamIntentKey, StreamSetFrameSummary, StreamSummary,
+            MaxDataSummary, MaxStreamDataSummary, MaxStreamsSummary, ResetStreamSummary,
+            StopSendingSummary, StreamIntentKey, StreamSetFrameSummary, StreamSummary,
         },
     },
     AbortReading as _, ApplicationStreams, AwaitReset as _, ComparedSet, IsReadingEnded as _,
@@ -452,7 +452,7 @@ impl<S: ComparedSet> Run<S> {
     }
 
     fn driver(&mut self) -> String {
-        match self.random.below(24) {
+        match self.random.below(25) {
             0..7 => {
                 let frame = self.peer.data(&mut self.random);
                 let text = format!(
@@ -501,7 +501,12 @@ impl<S: ComparedSet> Run<S> {
                 self.drive(|set, _| set.update_congestion_window(window));
                 format!("the congestion window is {window}")
             }
-            15..20 => self.supply(),
+            15 => {
+                let frame = self.peer.data_blocked(&mut self.random);
+                let taken = self.drive(|set, publish| set.on_data_blocked(publish, frame));
+                self.taken(format!("{frame:?}"), taken)
+            }
+            16..21 => self.supply(),
             _ => {
                 if self.in_flight.is_empty() {
                     return self.supply();
@@ -600,6 +605,12 @@ impl<S: ComparedSet> Run<S> {
                 StreamSetFrameSummary::MaxStreams(MaxStreamsSummary {
                     directionality,
                     maximum_streams: limit,
+                })
+            }
+            (_, Read::MaxData { limit }) => {
+                self.peer.connection_limit(limit);
+                StreamSetFrameSummary::MaxData(MaxDataSummary {
+                    maximum_data: limit,
                 })
             }
             (StreamIntentKey::StopSending(stream_id), Read::Other) => {
