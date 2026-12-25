@@ -1607,9 +1607,11 @@ where
 
     /// Give `loan` back as `end` says; what was appended of it, with
     /// `marker`, moves from the application to the transport, given through
-    /// `events`. The writers that wait are woken, through `wakes`: some of
-    /// what it held may be free again, and if not, the peer's limit is what
-    /// holds them back from now on.
+    /// `events`, and so does the stream's end if a close waited for this
+    /// loan. The writers that wait are woken, through `wakes`: some of what
+    /// it held may be free again, and if not, the peer's limit is what holds
+    /// them back from now on. So are those that wait for the acknowledgments,
+    /// if giving it back ended the stream: the policy may have reset it.
     pub(super) fn give_loan_back<E: SharedEvents>(
         &mut self,
         events: &E,
@@ -1622,17 +1624,20 @@ where
         self.lent_budget = self.lent_budget.saturating_sub(held);
         let flow_control = &mut self.sender.composition_mut().flow_control;
         flow_control.resume_admission(held);
-        let report = self.appending(events, |sender| {
-            let report = match end {
-                LoanEnd::Append => sender.append_loan(loan, marker),
-                LoanEnd::TakeBack => {
-                    sender.take_back_loan(loan);
-                    None
-                }
-            };
-            (report, report)
+        let before = self.sender.end_state();
+        let report = self.closing(events, |part| {
+            part.appending(events, |sender| {
+                let report = match end {
+                    LoanEnd::Append => sender.append_loan(loan, marker),
+                    LoanEnd::TakeBack => {
+                        sender.take_back_loan(loan);
+                        None
+                    }
+                };
+                (report, report)
+            })
         });
-        if !self.writer.is_empty() {
+        if !self.writer.is_empty() || self.sender.end_state() != before {
             self.wake_writers(wakes);
         }
         report
@@ -1677,23 +1682,39 @@ where
 
     /// Whether no write can take data any more, whatever the peer grants.
     fn writing_ended(&self) -> bool {
-        self.sender.is_connection_closed() || !matches!(self.sender.end_state(), SendEndState::Open)
+        self.sender.is_connection_closed()
+            || self.sender.is_closing()
+            || !matches!(self.sender.end_state(), SendEndState::Open)
     }
 
     /// Close the stream: its end moves to the transport, given through
     /// `events`, when the close ends a stream that was open; closing again
-    /// moves nothing. The writers that wait are woken as
-    /// [`end_locally`](Self::end_locally) says.
+    /// moves nothing. While loans are out, the end moves once the last is
+    /// given back ([`give_loan_back`](Self::give_loan_back)). The writers
+    /// that wait are woken as [`end_locally`](Self::end_locally) and
+    /// [`after_change`](Self::after_change) say.
     pub(super) fn close_from<E: SharedEvents>(
         &mut self,
         events: &E,
         wakes: &mut WriterWakes,
     ) -> Result<(), CloseError<Lc>> {
+        self.closing(events, |part| {
+            part.end_locally(wakes, SenderOf::<Lc, Rs, P>::close)
+        })
+    }
+
+    /// Change the part with `change`, which may commit a close: then the
+    /// stream's end moves from the application to the transport, given
+    /// through `events`.
+    fn closing<R, E: SharedEvents>(
+        &mut self,
+        events: &E,
+        change: impl FnOnce(&mut Self) -> R,
+    ) -> R {
         let was_open =
             recorded(events).map(|_| matches!(self.sender.end_state(), SendEndState::Open));
-        let closed = self.end_locally(wakes, SenderOf::<Lc, Rs, P>::close);
+        let result = change(self);
         if was_open == Some(true)
-            && closed.is_ok()
             && let SendEndState::Closed { final_size, .. } = self.sender.end_state()
         {
             data_moved(
@@ -1708,7 +1729,7 @@ where
                 },
             );
         }
-        closed
+        result
     }
 
     /// One poll of a wait for every byte and the FIN to be acknowledged:
@@ -1787,7 +1808,7 @@ where
             Err(FlushError::Reset { source }) => return Err(source.into()),
             Ok(()) => {}
         }
-        if !matches!(self.sender.end_state(), SendEndState::Open) {
+        if self.sender.is_closing() || !matches!(self.sender.end_state(), SendEndState::Open) {
             return Err(SendingEndedError::Closed);
         }
         Ok(adapt(&mut self.sender.composition_mut().termination))

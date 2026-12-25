@@ -38,8 +38,10 @@ pub trait StreamWriteLent: StreamWrite {
     /// `fill` runs, unless this handle is itself a borrow of them: `fill` may
     /// read another stream of the connection. What happens to the stream in
     /// the meantime comes before this write: other writes are placed before
-    /// it, and when the stream was closed or reset, or its layer ended, this
-    /// is [`LentOutcome::NotKept`], and the next write fails with the reason.
+    /// it, and when the stream was reset, or its layer ended, this is
+    /// [`LentOutcome::NotKept`], and the next write fails with the reason.
+    /// When it was closed, through another handle, this write is still kept,
+    /// the stream ends after it, and the next write fails.
     ///
     /// Small writes through this are kept together as long as they wait to be
     /// sent, and count against the send buffer limit as one.

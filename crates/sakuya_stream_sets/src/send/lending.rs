@@ -16,7 +16,9 @@
 //! that whoever shares it can let go of its lock. Until the loan is given back,
 //! what it may append counts as used for other writes: the peer's limits hold
 //! whatever is written in between, and the data is placed where the stream has
-//! come to when it is appended.
+//! come to when it is appended. A close in between waits for it: the stream
+//! ends where it is once the last loan is back
+//! ([`StreamSender::is_closing`]).
 use super::StreamSender;
 use super::write::Admitted;
 use bytes::{Buf, BufMut};
@@ -40,7 +42,7 @@ use sakuya_var_int::VarInt;
 /// [`append_loan`](StreamSender::append_loan) or
 /// [`take_back_loan`](StreamSender::take_back_loan). One that is dropped
 /// instead gives back its connection credit only: the stream goes on counting
-/// its bytes as used.
+/// its bytes as used, and a close goes on waiting for it.
 #[derive(Debug)]
 #[must_use = "a loan is given back to its stream sender"]
 pub struct StreamLoan<S, R> {
@@ -145,9 +147,11 @@ where
     /// `marker`, and gives the rest of its credit back.
     ///
     /// Returns `None`, and keeps nothing, if nothing was put there or more
-    /// than was granted, or if the stream took no more data meanwhile: it was
-    /// closed or reset, its write limit narrowed below the data, or its layer
-    /// ended. The next write reports which.
+    /// than was granted, or if the stream takes no more data: it was reset,
+    /// its write limit narrowed below the data, or its layer ended. The next
+    /// write reports which. A stream that was closed meanwhile still takes
+    /// what was put there; if this was the last loan, that commits the close
+    /// ([`is_closing`](Self::is_closing)).
     pub fn append_loan(
         &mut self,
         loan: StreamLoan<C::Storage, K::Reservation>,
@@ -164,7 +168,7 @@ where
         let fits = put > 0
             && put <= loan.granted.get()
             && end.is_some_and(|end| self.write_limit_end().is_none_or(|limit| end <= limit));
-        if !fits || self.check_open().is_err() {
+        if !fits || self.is_connection_closed() || self.end.committed().is_some() {
             self.take_back_loan(loan);
             return None;
         }
@@ -185,7 +189,7 @@ where
         };
         match self.composition.append_lent(data) {
             Ok(()) => {}
-            // invariant: input is open, and the end was checked above. A send
+            // invariant: no end is committed, and the data was checked above. A send
             // buffer that still refuses the data breaks the
             // `LendingSendBuffer` contract.
             Err(error) => unreachable!("an open send buffer refused admitted data: {error}"),
@@ -196,11 +200,13 @@ where
         self.dispatch_termination(SendTerminationEvent::DataAppended {
             appended_range: offset..end,
         });
+        self.close_once_returned();
         Some(WriteReport::new(used))
     }
 
     /// Takes `loan` back without keeping what was put into its storage, and
-    /// gives all of its credit back.
+    /// gives all of its credit back. If a close waited for it as the last
+    /// loan, this commits the close ([`is_closing`](Self::is_closing)).
     pub fn take_back_loan(&mut self, loan: StreamLoan<C::Storage, K::Reservation>) {
         let StreamLoan {
             storage,
@@ -214,6 +220,7 @@ where
         self.composition.take_back(storage);
         let context = self.flow_context();
         self.composition.on_admission_abandoned(guard, &context);
+        self.close_once_returned();
     }
 }
 

@@ -274,6 +274,100 @@ macro_rules! stop_while_the_send_buffer_is_full {
     }};
 }
 
+/// Counts how often it is woken.
+#[derive(Default)]
+struct Wakes(std::sync::atomic::AtomicUsize);
+
+impl std::task::Wake for Wakes {
+    fn wake(self: std::sync::Arc<Self>) {
+        self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+/// The peer asked to stop, and the stream stays open for the rest of the
+/// prefix. It is closed while storage of it is filled, so the reset comes
+/// when that is given back, whether it completes the prefix or not: it wakes
+/// who waits for the acknowledgments since the close.
+macro_rules! closed_while_storage_is_filled {
+    ($client:ident) => {{
+        for filled in [true, false] {
+            let mut streams = None;
+            let mut server_layer: Option<ServerLayer> = None;
+            let mut accepted = None;
+            let mut ticks_since_stop = 0;
+            run!($client, true, 65_536, |client_handle, server_handle| {
+                if streams.is_none()
+                    && let Poll::Ready(layer) = poll_now(client_handle.established())
+                {
+                    let layer = layer.expect("the client's handshake completed");
+                    let (writer, reader) = layer.try_open_bi().expect("the server grants streams");
+                    let mut writer = IntoShared::<LocalShare>::into_shared(writer);
+                    writer.require_prefix(v(3)).expect("the stream is open");
+                    ready(writer.write_all_unpin(Bytes::from_static(b"a"), ()))
+                        .expect("the data is written");
+                    streams = Some((writer, reader));
+                }
+                if server_layer.is_none()
+                    && let Poll::Ready(layer) = poll_now(server_handle.established())
+                {
+                    server_layer = Some(layer.expect("the server's handshake completed"));
+                }
+                if accepted.is_none()
+                    && let Some(layer) = &server_layer
+                    && let Poll::Ready(stream) = poll_now(layer.accept_bi())
+                {
+                    let mut stream = stream.expect("the client's stream is accepted");
+                    stream.1.stop(code(9)).expect("the stream is open");
+                    accepted = Some(stream);
+                }
+                ticks_since_stop += u32::from(accepted.is_some());
+                if let Some((writer, _)) = &mut streams
+                    && ticks_since_stop > 50
+                {
+                    ready(writer.share.flush()).expect("open until the prefix is written");
+                    let mut other = writer.clone();
+                    let wakes = std::sync::Arc::new(Wakes::default());
+                    let waker = std::task::Waker::from(std::sync::Arc::clone(&wakes));
+                    let mut wait = None;
+                    let (closes, waits) = (&mut other, &mut wait);
+                    let outcome = writer.poll_write_lent_with(
+                        &mut std::task::Context::from_waker(std::task::Waker::noop()),
+                        NonZeroUsize::new(2).expect("not zero"),
+                        &Default::default(),
+                        &sakuya_stream_v1::send_options::destination::AnyActiveLinkPath,
+                        |lent| {
+                            closes.close().expect("open");
+                            let mut wait = Box::pin(closes.all_acknowledged());
+                            let polled = wait
+                                .as_mut()
+                                .poll(&mut std::task::Context::from_waker(&waker));
+                            assert!(polled.is_pending());
+                            *waits = Some(wait);
+                            if filled {
+                                bytes::BufMut::put_slice(lent.buffer(), b"bc");
+                                Ok(())
+                            } else {
+                                Err(())
+                            }
+                        },
+                    );
+                    assert!(outcome.is_ready());
+                    assert_eq!(wakes.0.load(std::sync::atomic::Ordering::Relaxed), 1);
+                    let mut wait = wait.expect("it was filled");
+                    assert!(matches!(
+                        wait.as_mut()
+                            .poll(&mut std::task::Context::from_waker(&waker)),
+                        Poll::Ready(Err(_))
+                    ));
+                    true
+                } else {
+                    false
+                }
+            });
+        }
+    }};
+}
+
 /// A prefix is refused once the stream has ended, and for a peer that does not
 /// take RESET_STREAM_AT.
 macro_rules! refusals {
@@ -339,6 +433,16 @@ fn a_lent_writer_completes_the_prefix_once_there_is_room_in_the_send_buffer() {
 #[test]
 fn a_locked_writer_completes_the_prefix_once_there_is_room_in_the_send_buffer() {
     stop_while_the_send_buffer_is_full!(locked_client);
+}
+
+#[test]
+fn a_lent_writer_wakes_who_waits_when_giving_storage_back_resets_the_stream() {
+    closed_while_storage_is_filled!(client);
+}
+
+#[test]
+fn a_locked_writer_wakes_who_waits_when_giving_storage_back_resets_the_stream() {
+    closed_while_storage_is_filled!(locked_client);
 }
 
 #[test]

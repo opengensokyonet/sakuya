@@ -155,6 +155,18 @@ impl Layer {
         lent.end = Some(end);
     }
 
+    /// The one STREAM frame of `stream` sent next.
+    pub(super) fn sent(&self, stream: StreamId) -> StreamSummary {
+        let lent = &mut *self.0.borrow_mut();
+        sent_stream(
+            &mut lent.set,
+            &mut lent.watched.publisher,
+            stream,
+            100,
+            false,
+        )
+    }
+
     /// The connection's credit the streams hold.
     pub(super) fn reserved(&self) -> VarInt {
         self.0.borrow().set.connection_send.reserved()

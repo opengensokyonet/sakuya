@@ -96,6 +96,10 @@ pub trait StreamWrite: ConnectionCloseCause {
 
     /// Ends the stream normally after what was written.
     ///
+    /// Writes into lent storage that are under way through other handles
+    /// ([`StreamWriteLent`](lending::StreamWriteLent)) still count: the
+    /// stream ends after the last of them, and nothing else is written.
+    ///
     /// # Errors
     ///
     /// The sending part's [`CloseError`].

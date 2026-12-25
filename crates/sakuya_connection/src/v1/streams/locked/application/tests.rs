@@ -1166,6 +1166,49 @@ fn supplied<E: SharedEvents>(set: &mut SetOf<E>, stream: u32) -> Vec<StreamSumma
         .collect()
 }
 
+/// A close that waits for a loan moves the stream's end after the data the
+/// loan brings.
+#[test]
+fn the_end_moves_after_the_data_a_close_waited_for() {
+    use DataLocation::Application;
+
+    let events = Recording::default();
+    let (_set, layer, _intake, _publish) = made_with(
+        Role::Client,
+        None::<kasen_handshake::extension::alpn::ProtocolName<Bytes>>,
+        100,
+        1000,
+        1000,
+        events.clone(),
+    );
+    let (writer, _reader) = layer.try_open_bi().expect("a stream");
+    let mut writer = IntoShared::<SyncShare>::into_shared(writer);
+    let mut other = writer.clone();
+    events.taken();
+    let options = *writer.send_options_mut();
+    let written = writer.poll_write_lent_with(
+        &mut Context::from_waker(Waker::noop()),
+        NonZeroUsize::new(10).expect("a few"),
+        options.parameters(),
+        options.destination(),
+        |lent| {
+            other.close().expect("open");
+            assert_eq!(events.taken(), [], "the end is not known yet");
+            lent.buffer().put_bytes(1, 4);
+            Ok::<_, ()>(())
+        },
+    );
+    assert!(matches!(written, Poll::Ready(Ok(LentOutcome::Kept(_)))));
+    let fin = Some(DataMovedAdditionalInfo::FinSet);
+    assert_eq!(
+        events.taken(),
+        [
+            moved(0, 0, 4, Application, None),
+            moved(0, 4, 0, Application, fin)
+        ]
+    );
+}
+
 /// The client's stream 0, from its opening to its reclaim: each part leaves
 /// idle as this side's; the write and the close move the data and the end
 /// to the transport; the first supply sends the data, the second the FIN,

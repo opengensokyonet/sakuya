@@ -5,7 +5,9 @@
 //! state before it returns; it never waits for the network, for congestion
 //! control or for acknowledgements, and it needs no new credit.
 //!
-//! - [`StreamSender::close`] ends at the written end.
+//! - [`StreamSender::close`] ends at the written end. While storage is lent
+//!   ([`lending`](super::lending)), it closes input at once and fixes the
+//!   final size when the last loan is back: what a loan appends counts.
 //! - [`StreamSender::request_reset`] resets as a request of the stream's
 //!   reset target type asks. While no final size is fixed, the request names
 //!   it or the termination policy chooses it, within
@@ -200,6 +202,12 @@ where
 {
     /// Closes the stream normally at the written end.
     ///
+    /// While storage is lent, no more is lent or written from now on, but
+    /// what is out may still be appended: the close is committed, with its
+    /// final size, once the last loan is given back
+    /// ([`is_closing`](Self::is_closing)). A reset before that takes effect
+    /// as on an open stream.
+    ///
     /// Succeeds without effect if a close is already in effect, also in a
     /// terminal state.
     ///
@@ -212,10 +220,9 @@ where
             Some(CommittedEnd::Reset { error, .. }) => Err(error.into()),
             Some(CommittedEnd::Closed { .. }) => Ok(()),
             None => {
-                self.commit_close(EndSource::Application);
-                self.dispatch_termination(SendTerminationEvent::EndCommitted {
-                    source: EndSource::Application,
-                });
+                if let Some(event) = self.close_input(EndSource::Application) {
+                    self.dispatch_termination(event);
+                }
                 Ok(())
             }
         }
@@ -340,6 +347,35 @@ where
         }
     }
 
+    /// Closes input for `source` while no end is committed. The close is
+    /// committed at once, and its event returned, unless storage is lent: then
+    /// [`close_once_returned`](Self::close_once_returned) commits it. Of
+    /// several closes that waited the first one is committed.
+    fn close_input(&mut self, source: EndSource) -> Option<SendTerminationEvent> {
+        let source = match self.end {
+            EndPhase::Closing { source: first } => first,
+            _ => source,
+        };
+        if self.lent > VarInt::ZERO {
+            self.end = EndPhase::Closing { source };
+            return None;
+        }
+        self.commit_close(source);
+        Some(SendTerminationEvent::EndCommitted { source })
+    }
+
+    /// Commits the close that waited for lent storage, once none is out. Once
+    /// the layer ended, no end is committed any more.
+    pub(super) fn close_once_returned(&mut self) {
+        if let EndPhase::Closing { source } = self.end
+            && self.lent == VarInt::ZERO
+            && !self.is_connection_closed()
+        {
+            self.commit_close(source);
+            self.dispatch_termination(SendTerminationEvent::EndCommitted { source });
+        }
+    }
+
     fn commit_close(&mut self, source: EndSource) {
         self.set_end(CommittedEnd::Closed {
             final_size: self.written_end(),
@@ -395,7 +431,7 @@ where
         let terminal = self.terminal_state();
         debug_assert!(terminal.is_none());
         let sent = match &self.end {
-            EndPhase::Open => SentEndFrames::none(),
+            EndPhase::Open | EndPhase::Closing { .. } => SentEndFrames::none(),
             EndPhase::Ended { sent, .. } => *sent,
         };
         self.end = EndPhase::Ended {
@@ -413,12 +449,7 @@ where
     ) -> Option<SendTerminationEvent> {
         match enforce_policy(self.check_termination_action(action)) {
             PolicyPlan::Keep => None,
-            PolicyPlan::Close => {
-                self.commit_close(EndSource::Policy);
-                Some(SendTerminationEvent::EndCommitted {
-                    source: EndSource::Policy,
-                })
-            }
+            PolicyPlan::Close => self.close_input(EndSource::Policy),
             PolicyPlan::NarrowWriteLimit {
                 write_limit_end,
                 reason,
@@ -482,6 +513,11 @@ where
                     self.stop_sending_code().is_some(),
                     policy_violation::NarrowWithoutStopSendingSnafu
                 );
+                if self.is_closing() {
+                    // no write is left to hold back: what the loans append
+                    // was granted before the close
+                    return Ok(PolicyPlan::Keep);
+                }
                 if let Some(current) = self.write_limit_end() {
                     ensure!(
                         write_limit_end <= current,

@@ -4,6 +4,8 @@
 use nitori_call::{Constructed, drive};
 use nitori_io::{LentBuffer, LentOutcome, LentSegment, ReadHostExt as _, calls::CopyIntoLent};
 
+use sakuya_stream_v1::send::SendEndState;
+
 use super::{wakes::every_lock_is_free, *};
 
 /// The first writer of a stream, its parts shared.
@@ -193,8 +195,7 @@ fn what_a_loan_leaves_wakes_who_waits_for_it() {
 /// is kept, and the next write tells why.
 #[test]
 fn a_stream_that_ends_while_it_is_filled_keeps_nothing() {
-    let ends: [fn(&mut Set, &mut SharedWriter); 3] = [
-        |_, writer| writer.close().expect("open"),
+    let ends: [fn(&mut Set, &mut SharedWriter); 2] = [
         |_, writer| {
             let code = ApplicationErrorCode::new(v(1));
             writer.reset(code).expect("open");
@@ -223,6 +224,39 @@ fn a_stream_that_ends_while_it_is_filled_keeps_nothing() {
         );
         assert!(matches!(next, Poll::Ready(Err(_))));
     }
+}
+
+/// A stream closed while storage of it is filled takes what was put there,
+/// and ends after it. Who waits for the room the loan holds is told of the
+/// close at once.
+#[test]
+fn a_stream_closed_while_it_is_filled_ends_after_the_write() {
+    let (_set, layer, intake, _publish) = client(10, 1000);
+    let mut writer = open_shared(&layer);
+    let mut other = writer.clone();
+    let (wakes, waker) = counting();
+    let outcome = poll_lent(&mut writer, 10, Waker::noop(), |lent| {
+        assert!(poll_write(&mut other, 1, &waker).is_pending());
+        other.close().expect("open");
+        assert_eq!(wakes.count(), 1);
+        let end = other.share.part.lock().sender.end_state();
+        assert_eq!(end, SendEndState::Open);
+        intake.published();
+        lent.buffer().put_bytes(1, 4);
+        Ok::<_, ()>(())
+    });
+    assert_eq!(outcome, kept(4, ()));
+    let end = writer.share.part.lock().sender.end_state();
+    assert_eq!(end.final_size(), Some(v(4)));
+    assert!(!intake.published().is_empty(), "the data and FIN are due");
+    let mut input = Bytes::from_static(b"x");
+    let next = writer.poll_write_with(
+        &mut Context::from_waker(Waker::noop()),
+        &mut input,
+        &Urgency::default(),
+        &AnyActiveLinkPath,
+    );
+    assert!(matches!(next, Poll::Ready(Err(WriteError::Closed))));
 }
 
 /// Writes of one byte that wait together take the overhead of one piece of

@@ -112,7 +112,8 @@ pub struct StreamSender<
 ///
 /// ```text
 /// Open ──close──▶ Closed
-/// Open, Closed ──reset──▶ Reset ──reset (as the target type allows)──▶ Reset
+/// Open ──close, while storage is lent──▶ Closing ──the last loan is back──▶ Closed
+/// Open, Closing, Closed ──reset──▶ Reset ──reset (as the target type allows)──▶ Reset
 /// ```
 ///
 /// A terminal state can be entered once an end is committed; afterwards the
@@ -120,6 +121,14 @@ pub struct StreamSender<
 enum EndPhase<T> {
     /// Input is open.
     Open,
+    /// The stream was closed while storage was lent ([`lending`]): input is
+    /// closed but for what those loans append, and the close is committed
+    /// once they are back. No end is committed yet, so a reset goes as from
+    /// `Open`.
+    Closing {
+        /// Who closed the stream.
+        source: EndSource,
+    },
     /// An end is committed.
     Ended {
         /// The committed end.
@@ -178,7 +187,7 @@ enum CommittedEnd<T> {
 impl<T: LocalResetTarget> EndPhase<T> {
     fn committed(&self) -> Option<CommittedEnd<T>> {
         match *self {
-            Self::Open => None,
+            Self::Open | Self::Closing { .. } => None,
             Self::Ended { end, .. } => Some(end),
         }
     }
@@ -197,7 +206,7 @@ impl<T: LocalResetTarget> EndPhase<T> {
 
     fn terminal_state(&self) -> Option<SendTerminalState> {
         match self {
-            Self::Open => None,
+            Self::Open | Self::Closing { .. } => None,
             Self::Ended { terminal, .. } => *terminal,
         }
     }
@@ -270,9 +279,18 @@ where
         self.peer_stream_limit
     }
 
-    /// The end state.
+    /// The end state: [`SendEndState::Open`] also while a close waits for
+    /// lent storage ([`is_closing`](Self::is_closing)).
     pub fn end_state(&self) -> SendEndState<T> {
         self.end.end_state()
+    }
+
+    /// Whether the stream was closed and no end is committed yet, since
+    /// storage it lent before is still out. Writes fail as on a closed
+    /// stream; what the loans append still counts, and the last of them
+    /// given back commits the close.
+    pub fn is_closing(&self) -> bool {
+        matches!(self.end, EndPhase::Closing { .. })
     }
 
     /// The write limit end, if a termination policy has set one.
@@ -357,7 +375,7 @@ where
                 };
             }
             EndPhase::Ended { sent, .. } => *sent,
-            EndPhase::Open => SentEndFrames::none(),
+            EndPhase::Open | EndPhase::Closing { .. } => SentEndFrames::none(),
         };
         match sent.last_reset.map(|target| target.acknowledged_state()) {
             Some(SendTerminalState::ResetRecvd) => SendStreamState::ResetSent,
@@ -419,8 +437,14 @@ where
     /// Records that the application gave up its stream writer.
     ///
     /// The termination policy decides what follows. Data already accepted and
-    /// its reliable delivery stay with the stream sender either way.
+    /// its reliable delivery stay with the stream sender either way. It is not
+    /// asked while a close waits for lent storage
+    /// ([`is_closing`](Self::is_closing)): the stream was closed before, and
+    /// that close stays.
     pub fn on_writer_abandoned(&mut self) {
+        if self.is_closing() {
+            return;
+        }
         self.dispatch_termination(SendTerminationEvent::WriterAbandoned);
     }
 

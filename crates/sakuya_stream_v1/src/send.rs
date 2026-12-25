@@ -38,7 +38,9 @@ pub mod write;
 /// any frame to be sent or acknowledged.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SendEndState<T = LocalReset> {
-    /// Input is open.
+    /// No end is committed: input is open, or it was closed while storage
+    /// the stream had lent was still out, which fixes the final size once
+    /// it is back.
     Open,
     /// A normal close is committed at the written end of that time.
     Closed {

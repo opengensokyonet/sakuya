@@ -123,13 +123,14 @@ where
         Ok(WriteOutcome::Written(WriteReport::new(used)))
     }
 
-    /// Checks that the stream takes data: the layer has not ended, and no
-    /// end is committed.
+    /// Checks that the stream takes new writes: the layer has not ended, no
+    /// end is committed and the stream was not closed.
     pub(super) fn check_open(&self) -> Result<(), WriteError<C::WriteLimitReason, Lc>> {
         self.check_connection_open()?;
         match self.end.committed() {
             Some(CommittedEnd::Reset { error, .. }) => Err(error.into()),
             Some(CommittedEnd::Closed { .. }) => write_error::ClosedSnafu.fail(),
+            None if self.is_closing() => write_error::ClosedSnafu.fail(),
             None => Ok(()),
         }
     }

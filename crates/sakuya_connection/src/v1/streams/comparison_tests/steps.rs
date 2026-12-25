@@ -365,12 +365,16 @@ impl<S: ComparedSet> Run<S> {
             6 | 7 => {
                 let wanted = some(len + 1);
                 let put = self.random.below(4) > 0;
+                // another handle may close the stream in the meantime
+                let mut other = self.random.one_in(4).then(|| writer.clone());
+                let mut closed = None;
                 let written = writer.poll_write_lent_with(
                     cx,
                     wanted,
                     &Urgency::default(),
                     &AnyActiveLinkPath,
                     |lent| {
+                        closed = other.as_mut().map(|other| other.close());
                         if put {
                             let granted = lent.granted().get();
                             lent.buffer().put_bytes(1, granted);
@@ -380,7 +384,7 @@ impl<S: ComparedSet> Run<S> {
                         }
                     },
                 );
-                note(&mut text, "write_lent", (wanted, written));
+                note(&mut text, "write_lent", (wanted, written, closed));
             }
             8 | 9 => note(&mut text, "close", writer.close()),
             10 if self.random.one_in(2) => note(&mut text, "reset", writer.reset(code)),

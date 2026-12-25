@@ -168,7 +168,6 @@ fn refuses_after(
 
 #[test]
 fn a_stream_that_ended_meanwhile_keeps_nothing() {
-    refuses_after(|sender| sender.close().unwrap());
     refuses_after(|sender| sender.reset(CODE).unwrap());
     refuses_after(|sender| sender.on_layer_ended(LayerEnd::ConnectionClosed(close_reason())));
 }
@@ -187,4 +186,178 @@ fn a_write_limit_that_narrowed_meanwhile_is_not_crossed() {
     assert_eq!(sender.append_loan(loan, &options()), report(5));
     let error = sender.lend(NonZeroUsize::MIN).unwrap_err();
     assert!(matches!(error, WriteError::WriteLimitReached { .. }));
+}
+
+/// The close takes effect at once for new writes, and counts what the loans
+/// that were out put into the stream: its end is committed once, after the
+/// last of them.
+#[test]
+fn a_close_waits_for_the_loans_that_are_out() {
+    let connection = new_connection(1000);
+    let mut sender = test_sender(&connection, 1000);
+    write_all(&mut sender, 20);
+    let mut first = lend(&mut sender, 10);
+    let mut second = lend(&mut sender, 10);
+    sender.close().unwrap();
+    assert!(sender.is_closing());
+    assert_eq!(sender.end_state(), SendEndState::Open);
+    assert!(sender.prepare_end_frame().is_none());
+    assert_eq!(end_commits(&sender), 0);
+    assert!(matches!(
+        sender.write(&mut source(1), &options()),
+        Err(WriteError::Closed)
+    ));
+    assert!(matches!(
+        sender.lend(NonZeroUsize::MIN),
+        Err(WriteError::Closed)
+    ));
+    sender.flush().unwrap();
+    sender.close().unwrap();
+
+    put(&mut second, 4);
+    assert_eq!(sender.append_loan(second, &options()), report(4));
+    assert!(sender.is_closing());
+    put(&mut first, 7);
+    assert_eq!(sender.append_loan(first, &options()), report(7));
+    assert!(!sender.is_closing());
+    assert_eq!(
+        sender.end_state(),
+        SendEndState::Closed {
+            final_size: v(31),
+            source: EndSource::Application
+        }
+    );
+    assert_eq!(end_commits(&sender), 1);
+    assert_eq!(connection.reserved(), v(31));
+    assert!(sender.prepare_end_frame().is_some());
+}
+
+/// A loan that keeps nothing lets the close go on too.
+#[test]
+fn a_close_goes_on_once_the_last_loan_is_taken_back() {
+    let connection = new_connection(1000);
+    let mut sender = test_sender(&connection, 1000);
+    let loan = lend(&mut sender, 10);
+    sender.close().unwrap();
+    sender.take_back_loan(loan);
+    assert_eq!(sender.end_state().final_size(), Some(VarInt::ZERO));
+    assert_eq!(connection.reserved(), VarInt::ZERO);
+
+    let mut sender = test_sender(&connection, 1000);
+    let loan = lend(&mut sender, 10);
+    sender.close().unwrap();
+    // nothing was put there
+    assert_eq!(sender.append_loan(loan, &options()), None);
+    assert_eq!(sender.end_state().final_size(), Some(VarInt::ZERO));
+}
+
+/// No end is committed yet, so a reset goes as on an open stream, and what
+/// is lent is dropped with it.
+#[test]
+fn a_reset_replaces_a_close_that_waits_for_a_loan() {
+    let connection = new_connection(1000);
+    let mut sender = test_sender(&connection, 1000);
+    write_all(&mut sender, 20);
+    let mut loan = lend(&mut sender, 10);
+    sender.close().unwrap();
+    sender.reset(CODE).unwrap();
+    assert!(!sender.is_closing());
+    let ended = sender.end_state();
+    assert!(matches!(ended, SendEndState::Reset { .. }));
+    put(&mut loan, 10);
+    assert_eq!(sender.append_loan(loan, &options()), None);
+    assert_eq!(sender.end_state(), ended);
+    assert_eq!(sender.written_end(), v(20));
+    assert_eq!(end_commits(&sender), 1);
+}
+
+/// The layer's end comes first: the close never commits, whether the loan is
+/// given back with data or without.
+#[test]
+fn a_layer_that_ends_drops_a_close_that_waits_for_a_loan() {
+    for append in [true, false] {
+        let connection = new_connection(1000);
+        let mut sender = test_sender(&connection, 1000);
+        let mut loan = lend(&mut sender, 10);
+        put(&mut loan, 10);
+        sender.close().unwrap();
+        sender.on_layer_ended(LayerEnd::ConnectionClosed(close_reason()));
+        if append {
+            assert_eq!(sender.append_loan(loan, &options()), None);
+        } else {
+            sender.take_back_loan(loan);
+        }
+        assert_eq!(sender.written_end(), VarInt::ZERO);
+        assert_eq!(sender.end_state(), SendEndState::Open);
+        assert_eq!(end_commits(&sender), 0);
+        assert_eq!(connection.reserved(), VarInt::ZERO);
+    }
+}
+
+/// The writer given up after a close that waits leaves the close: a policy
+/// that resets an abandoned stream is not asked.
+#[test]
+fn a_writer_abandoned_after_a_close_that_waits_leaves_the_close() {
+    let connection = new_connection(1000);
+    let mut sender = scripted_sender(&connection, 1000, |event, _| match event {
+        SendTerminationEvent::WriterAbandoned => TerminationAction::Close,
+        _ => TerminationAction::Keep,
+    });
+    let mut loan = lend(&mut sender, 10);
+    sender.close().unwrap();
+    sender.on_writer_abandoned();
+    assert!(
+        !sender
+            .composition
+            .termination
+            .events
+            .contains(&SendTerminationEvent::WriterAbandoned)
+    );
+    put(&mut loan, 10);
+    assert_eq!(sender.append_loan(loan, &options()), report(10));
+    assert_eq!(
+        sender.end_state(),
+        SendEndState::Closed {
+            final_size: v(10),
+            source: EndSource::Application
+        }
+    );
+}
+
+/// A policy that closes when the last loan is appended does not take the
+/// close of the application over.
+#[test]
+fn the_first_close_that_waited_is_the_one_committed() {
+    let connection = new_connection(1000);
+    let mut sender = scripted_sender(&connection, 1000, |event, _| match event {
+        SendTerminationEvent::DataAppended { .. } => TerminationAction::Close,
+        _ => TerminationAction::Keep,
+    });
+    let mut loan = lend(&mut sender, 10);
+    sender.close().unwrap();
+    put(&mut loan, 4);
+    assert_eq!(sender.append_loan(loan, &options()), report(4));
+    assert_eq!(
+        sender.end_state(),
+        SendEndState::Closed {
+            final_size: v(4),
+            source: EndSource::Application
+        }
+    );
+    assert_eq!(end_commits(&sender), 1);
+}
+
+/// A policy that narrows the write limit while a close waits holds back no
+/// write: what the loans append still counts.
+#[test]
+fn a_write_limit_narrowed_after_a_close_that_waits_drops_nothing() {
+    let connection = new_connection(1000);
+    let mut sender = scripted_sender(&connection, 1000, narrow_on_stop_sending(5));
+    let mut loan = lend(&mut sender, 10);
+    sender.close().unwrap();
+    sender.on_stop_sending(CODE);
+    assert_eq!(sender.write_limit_end(), None);
+    put(&mut loan, 10);
+    assert_eq!(sender.append_loan(loan, &options()), report(10));
+    assert_eq!(sender.end_state().final_size(), Some(v(10)));
 }

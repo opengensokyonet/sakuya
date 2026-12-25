@@ -1,21 +1,29 @@
 //! Writing into storage the set lends: the connection is not borrowed while
 //! it is filled.
 
-use bytes::{BufMut as _, BytesMut};
+use bytes::BufMut as _;
 use kasen_handshake::role;
 use nitori_io::{LentBuffer, LentOutcome, ReadHostExt as _};
+use nitori_sync::{IntoShared, LocalShare};
 
-use super::{
-    ends::{Layer, Writer},
-    *,
+use super::{ends::Layer, *};
+use crate::v1::application_handles::stream::{
+    StreamWrite as _, StreamWriter, lending::StreamWriteLent,
 };
-use crate::v1::application_handles::stream::{StreamWrite as _, lending::StreamWriteLent as _};
 
-fn poll_lent<T, A>(
-    writer: &mut Writer,
+fn poll_lent<T, A, E>(
+    writer: &mut StreamWriter<E>,
     waker: &Waker,
-    fill: impl for<'l> FnOnce(&mut LentBuffer<&'l mut BytesMut>) -> Result<T, A>,
-) -> Poll<LentOutcome<(), T, A>> {
+    fill: impl for<'l> FnOnce(&mut LentBuffer<E::Buffer<'l>>) -> Result<T, A>,
+) -> Poll<LentOutcome<(), T, A>>
+where
+    E: StreamWriteLent<
+            Parameters: Copy,
+            Destination: Copy,
+            WriteLimitReason: core::fmt::Debug,
+            CloseCause: core::fmt::Debug,
+        >,
+{
     let options = *writer.send_options_mut();
     writer
         .poll_write_lent_with(
@@ -70,8 +78,36 @@ fn a_fill_that_panics_or_gives_up_leaves_nothing() {
     assert_eq!(layer.reserved(), VarInt::ZERO);
 }
 
-/// The layer ends, or the stream is closed through a clone, while the storage
-/// is filled.
+/// A stream closed through a copy of the writer while the storage is filled
+/// takes what was put there, and ends after it.
+#[test]
+fn a_stream_closed_while_it_is_filled_ends_after_the_write() {
+    let layer = Layer::new();
+    let (writer, _reader) = layer.try_open_bi().expect("a stream");
+    let mut writer = IntoShared::<LocalShare>::into_shared(writer);
+    let mut other = writer.clone();
+    let outcome = poll_lent(&mut writer, Waker::noop(), |lent| {
+        other.close().expect("open");
+        lent.buffer().put_bytes(1, 5);
+        Ok::<_, ()>(())
+    });
+    assert_eq!(count(outcome), Some(5));
+    let sent = layer.sent(writer.stream_id());
+    assert_eq!((sent.offset, sent.len, sent.fin), (VarInt::ZERO, 5, true));
+    assert!(matches!(
+        core::pin::pin!(writer.flush()).poll(&mut Context::from_waker(Waker::noop())),
+        Poll::Ready(Ok(()))
+    ));
+    let next = writer.poll_write_with(
+        &mut Context::from_waker(Waker::noop()),
+        &mut Bytes::from_static(b"x"),
+        &Urgency::default(),
+        &AnyActiveLinkPath,
+    );
+    assert!(matches!(next, Poll::Ready(Err(WriteError::Closed))));
+}
+
+/// The layer ends while the storage is filled.
 #[test]
 fn what_ends_while_it_is_filled_keeps_nothing() {
     let layer = Layer::new();

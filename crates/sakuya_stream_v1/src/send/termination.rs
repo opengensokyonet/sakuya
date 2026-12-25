@@ -80,7 +80,8 @@ pub enum TerminationAction<R, T = LocalReset> {
     ///
     /// Legal while input is open and after a `STOP_SENDING` arrived. The new
     /// end must not exceed the current one; an equal end keeps the original
-    /// reason.
+    /// reason. It changes nothing once the stream was closed and the close
+    /// waits for storage the stream lent: what is put there still counts.
     NarrowWriteLimit {
         /// The new write limit end; it may lie below the written end.
         write_limit_end: VarInt,
