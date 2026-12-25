@@ -13,11 +13,11 @@ description = "Differential and robustness checks of sakuya_wire and sakuya_pack
 [dependencies]
 bytes = "1.12.1"
 either = { version = "1.17.0", default-features = false }
-nitori_bytes = { git = "https://github.com/opengensokyonet/nitori", rev = "ddb5d19bf969d50b612e8685971d13f6028bf379" }
-nitori_crypto = { git = "https://github.com/opengensokyonet/nitori", rev = "ddb5d19bf969d50b612e8685971d13f6028bf379" }
-nitori_crypto_aws_lc = { git = "https://github.com/opengensokyonet/nitori", rev = "ddb5d19bf969d50b612e8685971d13f6028bf379" }
-nitori_io = { git = "https://github.com/opengensokyonet/nitori", rev = "ddb5d19bf969d50b612e8685971d13f6028bf379" }
-kasen_handshake = { git = "https://github.com/opengensokyonet/kasen", rev = "7c953f4f1d22fc6723b7dc9b87aa663576931638" }
+nitori_bytes = { git = "https://github.com/opengensokyonet/nitori", rev = "5ce7e3c50714dc15eef2ab213f4c4b0a8c8b599c" }
+nitori_crypto = { git = "https://github.com/opengensokyonet/nitori", rev = "5ce7e3c50714dc15eef2ab213f4c4b0a8c8b599c" }
+nitori_crypto_aws_lc = { git = "https://github.com/opengensokyonet/nitori", rev = "5ce7e3c50714dc15eef2ab213f4c4b0a8c8b599c" }
+nitori_io = { git = "https://github.com/opengensokyonet/nitori", rev = "5ce7e3c50714dc15eef2ab213f4c4b0a8c8b599c" }
+kasen_handshake = { git = "https://github.com/opengensokyonet/kasen", rev = "3e3d86b83264abf2c6104e35b1a29f9e3e4fc6bb" }
 proptest = "1.12.0"
 quinn-proto = { version = "=0.11.19", default-features = false, features = ["rustls-ring"] }
 rustls = { version = "0.23.46", default-features = false, features = ["ring", "std"] }
