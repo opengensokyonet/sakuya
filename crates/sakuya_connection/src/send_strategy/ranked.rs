@@ -1980,8 +1980,10 @@ where
         } else {
             (&[][..], &[][..])
         };
-        // usually one or two, inline; more go to the heap
+        // usually one or two, inline; more go to the heap, in one allocation
         let mut candidates: SmallVec<[Candidate<'_, _>; 2]> = SmallVec::new();
+        // not `with_capacity`, which was measured to move the inline room
+        candidates.reserve_exact(driver.intents.len() + keyed.len() + celled.len());
         let held = driver
             .intents
             .iter()
@@ -2078,6 +2080,7 @@ where
         let pace_stream = pacing_limits_stream(&limits);
         let mut packets = PacketPlans::new();
         let mut items = PlannedEntries::new();
+        items.reserve_exact(candidates.len());
         // content that only rides along, planned once the rest is
         let mut riders: SmallVec<[(PlannedPacketKind, PlannedEntry); 1]> = SmallVec::new();
         let mut highest: Option<EncryptionLevel> = None;
