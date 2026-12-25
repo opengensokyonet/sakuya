@@ -134,6 +134,10 @@ pub trait PathValidated: ConnectionCloseCause {
     ///
     /// Dropping the future only stops this wait: the validation goes on.
     ///
+    /// The wait has no time limit of its own: the validation goes on while
+    /// packets of at least 1200 bytes are acknowledged over the path, even if no
+    /// response to a challenge of that size arrives.
+    ///
     /// # Errors
     ///
     /// [`PathValidationError`] when the path was not validated: its

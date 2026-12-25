@@ -327,7 +327,9 @@ impl<Lo, P> fmt::Debug for SameNetworkAddressChange<Lo, P> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct PathChallengeContext {
-    /// Which PATH_CHALLENGE of the link path this is: 1 for the first.
+    /// Which PATH_CHALLENGE of the validation this is: 1 for the first. It
+    /// counts anew for the validation of the path's ability to carry 1200
+    /// bytes, and each time that goes on.
     pub attempt: u8,
     /// The probe timeout of the link path, when it has a recovery layer.
     pub path_pto: Option<Duration>,
@@ -345,8 +347,10 @@ pub struct PathChallengeTiming {
     /// comes. The fixed part keeps it at least the link path's probe
     /// timeout (RFC 9000 §9.4, §8.2.1).
     pub resend_after: Duration,
-    /// How long after the link path's first challenge validation gives up;
-    /// taken at the first challenge only.
+    /// How long after its first challenge a validation gives up; taken at
+    /// that challenge only. The validation of the path's ability to carry
+    /// 1200 bytes goes on for as long again whenever a packet of at least
+    /// that size was acknowledged in the meantime.
     pub abandon_after: Duration,
 }
 

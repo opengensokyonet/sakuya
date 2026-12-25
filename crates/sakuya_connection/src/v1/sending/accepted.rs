@@ -40,8 +40,9 @@ impl UntrackedPackets {
     /// usually sends two challenges of each of its two sizes, and the peer's
     /// own asks for as many answers: eight. The rest is room for a
     /// validation that lasts longer because the active link path is slower.
-    /// Dropping a record has no effect on a validation, which keeps its
-    /// challenges itself.
+    /// A validation keeps its challenges itself, so a dropped record costs it
+    /// little: only that the acknowledgment of the packet does not let the
+    /// validation of the path's ability to carry 1200 bytes go on.
     const LIMIT: usize = 16;
 
     /// The link accepted `number`. The packet it leaves no room for.

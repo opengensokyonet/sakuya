@@ -57,6 +57,7 @@ use crate::{
         keys::{OneRttKeys, OneRttProtection},
         migration::rules::LinkPathMigrationOf,
         parameters::PeerTransportParameters,
+        path_validation::PathValidationOf,
         recovery::{
             CongestionPartOf, OthersOf, RecoveryFactoryOf, RttOf,
             congestion_driver::{WindowMember, congestion_windows},
@@ -249,6 +250,12 @@ crate::v1::input::driver::__v1_branch_tree! {
             Under<DatagramAcceptance, Mut<SendStrategyPublisher<PublisherOf<T, P>>>>,
         ]];
         stream_intents_changed => [At<DatagramAcceptance, Fire<SendIntentsChanged>>];
+        path_validations => [List![
+            At<PathEntryKey<P>, OwnKey<PathKey<P>>>,
+            Under<PacketNumbers, List![
+                At<PendingProbePings, OwnKey<LinkIdOf<T>>>, Mut<PathValidationOf<T>>,
+            ]>,
+        ]];
     }
 }
 
@@ -486,6 +493,17 @@ where
             }
             Some(identifier)
         })
+    }
+
+    fn tell_path_validations(&mut self, packets: &[DeliveredPacket<T, P>]) {
+        self.path_validations(|list_pat![path, mut validations]| {
+            for (_, list_pat![link, validation]) in validations.iter_mut() {
+                let identifier = P::link_path_identifier(&path, link);
+                for record in packets.iter().filter(|r| r.link_path == identifier) {
+                    validation.packet_acknowledged(record.bytes);
+                }
+            }
+        });
     }
 
     fn report_delivered(

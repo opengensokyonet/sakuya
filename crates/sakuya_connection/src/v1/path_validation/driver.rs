@@ -132,7 +132,13 @@ enum ValidationNotice<I> {
         hold_fallback_at: Option<I>,
         outcome: PathValidationOutcome,
     },
-    ChallengeDue,
+    /// The validation goes on.
+    GoesOn {
+        /// The instant it gives up at, when that was put off on the active
+        /// link path.
+        hold_fallback_at: Option<I>,
+        challenge_due: bool,
+    },
 }
 
 #[nitori_driver::export_needs(export)]
@@ -201,30 +207,31 @@ macro_rules! validation_wake_branches {
                         )
                     },
                 );
+                let Some(notice) = notice else { return };
+                let (ValidationNotice::Failed { hold_fallback_at, .. }
+                | ValidationNotice::GoesOn { hold_fallback_at, .. }) = notice;
+                let target = hold_fallback_at.and_then(|when| {
+                    wake.fallback_target(|list_pat![sides, thresholds, clock]| {
+                        // An abandoned path has no fallbacks to hold.
+                        let (_, migration) = sides.iter().next()?;
+                        fallback_targets::<T>(migration, thresholds, clock, when)
+                    })
+                });
+                if let Some((fallbacks, until)) = target {
+                    wake.fallback_links(|links| {
+                        hold_validation_fallbacks::<T, _>(links, &fallbacks, until);
+                    });
+                }
                 match notice {
-                    Some(ValidationNotice::Failed {
-                        hold_fallback_at,
-                        outcome,
-                    }) => {
-                        let target = hold_fallback_at.and_then(|when| {
-                            wake.fallback_target(|list_pat![sides, thresholds, clock]| {
-                                // An abandoned path has no fallbacks to hold.
-                                let (_, migration) = sides.iter().next()?;
-                                fallback_targets::<T>(migration, thresholds, clock, when)
-                            })
-                        });
-                        if let Some((fallbacks, until)) = target {
-                            wake.fallback_links(|links| {
-                                hold_validation_fallbacks::<T, _>(links, &fallbacks, until);
-                            });
-                        }
+                    ValidationNotice::Failed { outcome, .. } => {
                         wake.validation_concluded(|mut firing| firing.fire(()));
                         wake.validation_outcome(|mut firing| firing.fire(outcome));
                     }
-                    Some(ValidationNotice::ChallengeDue) => {
-                        wake.challenge_pending_changed(|mut firing| firing.fire(()));
+                    ValidationNotice::GoesOn { challenge_due, .. } => {
+                        if challenge_due {
+                            wake.challenge_pending_changed(|mut firing| firing.fire(()));
+                        }
                     }
-                    None => {}
                 }
             }
 
@@ -275,12 +282,13 @@ fn expire_validation<T: Choices<Clock: 'static>>(
     }
     let armed = validation.armed?;
     let now = clock.now().max(armed);
+    let gives_up_at = validation.abandon_at();
     let (failed, challenge) = if is_closing {
         validation.dropped();
         (None, false)
     } else if validation.deadline().is_some_and(|at| at <= now) {
         let failed = validation
-            .expired(now)
+            .expired(now, |at, by| clock.checked_add(at, by))
             .then(|| validation.latest_outcome())
             .flatten();
         (failed, validation.is_due())
@@ -293,10 +301,14 @@ fn expire_validation<T: Choices<Clock: 'static>>(
             hold_fallback_at: is_active.then_some(now),
             outcome,
         })
-    } else if challenge {
-        Some(ValidationNotice::ChallengeDue)
     } else {
-        None
+        let hold_fallback_at = validation
+            .abandon_at()
+            .filter(|at| is_active && Some(*at) != gives_up_at);
+        (challenge || hold_fallback_at.is_some()).then_some(ValidationNotice::GoesOn {
+            hold_fallback_at,
+            challenge_due: challenge,
+        })
     }
 }
 
@@ -486,6 +498,7 @@ where
             clock.now(),
             timing.resend_after,
             timing.abandon_after,
+            least_resend_after(rtts, thresholds.0.granularity(), max_ack_delay),
             |at, by| clock.checked_add(at, by),
         );
         if is_active {
@@ -520,6 +533,7 @@ where
     let initial_pto = pto_of(&RttEstimate::initial(INITIAL_RTT), granularity, delay);
     let path_pto = rtts.own.map(|rtt| pto_of(&rtt, granularity, delay));
     let active_pto = rtts.active.map(|rtt| pto_of(&rtt, granularity, delay));
+    let least = least_resend_after(rtts, granularity, max_ack_delay);
     let timing = migration.policy().challenge_timing(&PathChallengeContext {
         attempt,
         path_pto,
@@ -527,9 +541,25 @@ where
         initial_pto,
     });
     PathChallengeTiming {
-        resend_after: timing.resend_after.max(path_pto.unwrap_or(initial_pto)),
+        resend_after: timing.resend_after.max(least),
         abandon_after: timing.abandon_after,
     }
+}
+
+/// The least time from a PATH_CHALLENGE of a link path to the next: its
+/// probe timeout, or a new path's without a recovery layer (RFC 9000 §9.4,
+/// §8.2.1).
+fn least_resend_after(
+    rtts: ValidationRtts,
+    granularity: Duration,
+    max_ack_delay: Option<Duration>,
+) -> Duration {
+    let rtt = rtts.own.unwrap_or(RttEstimate::initial(INITIAL_RTT));
+    pto_of(
+        &rtt,
+        granularity,
+        max_ack_delay.unwrap_or(DEFAULT_MAX_ACK_DELAY),
+    )
 }
 
 /// The fallbacks, when there are any, and the instant they keep until.

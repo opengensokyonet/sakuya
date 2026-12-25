@@ -3,13 +3,13 @@
 //! The driver consults the policy before releasing the path's state, also
 //! when link paths still being validated remain: the policy sees the link
 //! paths that remain, and can wait for one of them. The default waits until
-//! the latest instant a remaining candidate's validation gives up at, and
-//! closes at once when no candidate is being validated. A wait ends when a
-//! path becomes usable again; at its end the connection closes as
-//! appropriate to the cause of the loss. The driver still enforces idle
-//! timeout and mandatory termination independently. In particular, an
-//! address validation failure requiring a silent close (RFC 9000 §9.3.2)
-//! is never a reason to ask this policy.
+//! the latest instant a remaining candidate's validation gives up at, as
+//! it stands when the policy is asked, and closes at once when no candidate
+//! is being validated. A wait ends when a path becomes usable again; at its
+//! end the connection closes as appropriate to the cause of the loss. The
+//! driver still enforces idle timeout and mandatory termination
+//! independently. In particular, an address validation failure requiring a
+//! silent close (RFC 9000 §9.3.2) is never a reason to ask this policy.
 
 #[doc(hidden)]
 pub mod driver;
@@ -50,7 +50,9 @@ pub struct RemainingLinkPath<'a, K, Id, I> {
     pub path_abandoned: bool,
     /// When its path validation gives up unless a response comes: for one
     /// whose first challenge is yet to be sent, when it would give up were
-    /// the challenge sent now. `None` when no validation is under way.
+    /// the challenge sent now. The validation of its ability to carry 1200
+    /// bytes may go on beyond it, which does not prolong a wait until this
+    /// instant. `None` when no validation is under way.
     pub validation_gives_up_at: Option<I>,
 }
 

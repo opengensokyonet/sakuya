@@ -185,6 +185,9 @@ where
         packets: &[DeliveredPacket<T, P>],
         at: InstantOf<T>,
     ) -> Option<LinkPathIdentifierOf<T, P>>;
+    /// Tell the path validations of this logical path's link paths which of
+    /// their packets were acknowledged.
+    fn tell_path_validations(&mut self, packets: &[DeliveredPacket<T, P>]);
     fn report_delivered(
         &mut self,
         packets: Vec<DeliveredPacket<T, P>>,
@@ -303,6 +306,7 @@ where
         },
     );
     let active = needs.record_new_acks_on_active_link(&packets.acknowledged, at);
+    needs.tell_path_validations(&packets.acknowledged);
     let facts = RecoveryFacts {
         packet,
         active,

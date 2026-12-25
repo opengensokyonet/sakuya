@@ -39,10 +39,17 @@
 //! the response came back over the link path that sent it (RFC 9002
 //! §6.2.2). A validation that reaches the instant it gives up at fails;
 //! the second one failing says the path cannot carry 1200 bytes, and is
-//! unusable (§8.2.4, §14). The conclusions wait in the link path, in
-//! order, for the logical path's receiving call to apply the
-//! [migration rules](super::migration::rules); each is told as it is
-//! reached, with what it concluded, at the point
+//! unusable (§8.2.4, §14). The second one goes on for as long again instead
+//! when a packet of at least 1200 bytes sent on the link path was
+//! acknowledged since it began or last went on: datagrams of that size have
+//! been arriving, so it may be only the challenges or their responses that
+//! were lost. The next challenge is then due at once, but no sooner than
+//! the probe timeout after the one before. The acknowledgment validates
+//! nothing: the path is validated by a response alone.
+//!
+//! The conclusions wait in the link path, in order, for the logical path's
+//! receiving call to apply the [migration rules](super::migration::rules);
+//! each is told as it is reached, with what it concluded, at the point
 //! [`ValidationOutcomeReached`], for other parts to follow a path's
 //! validation.
 
@@ -254,7 +261,7 @@ pub struct PathValidation<I> {
     due: bool,
     challenges: VecDeque<Challenge<I>>,
     /// The challenges of the validation under way, written or without data to
-    /// write.
+    /// write, since it began or last went on.
     attempts: u8,
     /// Whether `attempts` grew since the timing was last taken.
     untimed: bool,
@@ -262,6 +269,19 @@ pub struct PathValidation<I> {
     resend_after: Duration,
     resend_at: Option<I>,
     abandon_at: Option<I>,
+    /// How long a validation goes on before it gives up, as taken at its
+    /// first challenge.
+    abandon_after: Duration,
+    /// When the last challenge timed was sent, or not drawn: the time to the
+    /// next counts from it.
+    timed_from: Option<I>,
+    /// The probe timeout the last challenge was timed with, which the next
+    /// one is never due before.
+    least_resend_after: Duration,
+    /// Whether a packet of at least 1200 bytes sent on the link path was
+    /// acknowledged since the validation of its ability to carry them began
+    /// or last went on.
+    minimum_acknowledged: bool,
     armed: Option<I>,
     progress: Progress,
     /// What it concluded, oldest first, until the rules of connection
@@ -282,6 +302,10 @@ impl<I> Default for PathValidation<I> {
             resend_after: Duration::ZERO,
             resend_at: None,
             abandon_at: None,
+            abandon_after: Duration::ZERO,
+            timed_from: None,
+            least_resend_after: Duration::ZERO,
+            minimum_acknowledged: false,
             armed: None,
             progress: Progress::Nothing,
             conclusions: VecDeque::new(),
@@ -298,7 +322,7 @@ impl<I: Copy + Ord + core::ops::Sub<Output = Duration>> PathValidation<I> {
     /// Whether a validation is under way: a challenge is due, awaits its
     /// response, or had no data to be written with.
     pub fn is_validating(&self) -> bool {
-        self.due || self.attempts > 0
+        self.due || self.attempts > 0 || self.abandon_at.is_some()
     }
 
     /// Whether the validation under way is still validating the path's
@@ -308,7 +332,9 @@ impl<I: Copy + Ord + core::ops::Sub<Output = Duration>> PathValidation<I> {
     }
 
     /// The instant the validation under way gives up at, once its first
-    /// challenge was written, or had no data to be written with.
+    /// challenge was written, or had no data to be written with. The
+    /// validation of the path's ability to carry 1200 bytes may go on then
+    /// for as long again.
     pub fn abandon_at(&self) -> Option<I> {
         self.abandon_at
     }
@@ -353,6 +379,7 @@ impl<I: Copy + Ord + core::ops::Sub<Output = Duration>> PathValidation<I> {
         self.untimed = false;
         self.resend_at = None;
         self.abandon_at = None;
+        self.minimum_acknowledged = false;
         self.progress = Progress::Nothing;
     }
 
@@ -401,6 +428,9 @@ impl<I: Copy + Ord + core::ops::Sub<Output = Duration>> PathValidation<I> {
                 sent = true;
             }
         }
+        if sent {
+            self.timed_from = self.timed_from.max(Some(at));
+        }
         if sent && let Some(resend_at) = self.resend_at {
             // a time past what the instant type represents keeps the one
             // there is
@@ -421,6 +451,7 @@ impl<I: Copy + Ord + core::ops::Sub<Output = Duration>> PathValidation<I> {
         now: I,
         resend_after: Duration,
         abandon_after: Duration,
+        least_resend_after: Duration,
         checked_add: impl Fn(I, Duration) -> Option<I>,
     ) {
         // from when the link accepted the challenge, when that is later
@@ -431,9 +462,20 @@ impl<I: Copy + Ord + core::ops::Sub<Output = Duration>> PathValidation<I> {
         self.untimed = false;
         self.resend_after = resend_after;
         self.resend_at = checked_add(from, resend_after);
+        self.timed_from = Some(from);
+        self.least_resend_after = least_resend_after;
         if self.abandon_at.is_none() {
             self.abandon_at = checked_add(from, abandon_after);
+            self.abandon_after = abandon_after;
         }
+    }
+
+    /// The peer acknowledged a packet of `len` bytes sent on the link path.
+    /// It validates nothing (RFC 9000 §8.2.3), but one of at least 1200 bytes
+    /// keeps the validation of the path's ability to carry them, when that is
+    /// under way, from giving up the next time it would.
+    pub(crate) fn packet_acknowledged(&mut self, len: usize) {
+        self.minimum_acknowledged |= self.progress == Progress::Address && len >= EXPANDED;
     }
 
     /// A PATH_RESPONSE with `data` arrived at `at`, over this link path
@@ -492,10 +534,33 @@ impl<I: Copy + Ord + core::ops::Sub<Output = Duration>> PathValidation<I> {
         }
     }
 
-    /// The deadline came at `now`: the validation under way gives up, or
-    /// the next challenge is due. Whether it gave up.
-    fn expired(&mut self, now: I) -> bool {
+    /// The deadline came at `now`: the validation under way gives up or
+    /// goes on for as long again, or the next challenge is due. Whether it
+    /// gave up.
+    fn expired(&mut self, now: I, checked_add: impl Fn(I, Duration) -> Option<I>) -> bool {
         if self.abandon_at.is_some_and(|at| at <= now) {
+            // a time past what the instant type represents gives up now
+            if core::mem::take(&mut self.minimum_acknowledged)
+                && let Some(abandon_at) = checked_add(now, self.abandon_after)
+            {
+                // the challenges written before may still be answered
+                self.attempts = 0;
+                self.untimed = false;
+                self.abandon_at = Some(abandon_at);
+                self.resend_after = self.least_resend_after;
+                // no sooner than the probe timeout after the last challenge
+                // (RFC 9000 §9.4), which is yet to be sent when the link
+                // has not accepted its datagram
+                let unsent = self.challenges.iter().any(|challenge| {
+                    matches!(challenge.datagram, ChallengeDatagram::Sealed { .. })
+                });
+                let from = if unsent { Some(now) } else { self.timed_from };
+                self.resend_at = from
+                    .and_then(|from| checked_add(from, self.least_resend_after))
+                    .filter(|at| !self.due && *at > now);
+                self.due = self.resend_at.is_none();
+                return false;
+            }
             let conclusion = match self.progress {
                 Progress::Nothing => PathValidationConclusion::Failed,
                 Progress::Address => PathValidationConclusion::MinimumUnsupported,

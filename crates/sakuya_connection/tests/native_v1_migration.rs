@@ -44,6 +44,8 @@ mod late_ce;
 mod late_validation;
 #[path = "native_v1_migration/minimum.rs"]
 mod minimum;
+#[path = "native_v1_migration/minimum_goes_on.rs"]
+mod minimum_goes_on;
 #[path = "native_v1_migration/moved_recovery.rs"]
 mod moved_recovery;
 #[path = "native_v1_migration/peer_close.rs"]
