@@ -415,6 +415,48 @@ fn receiving_notifies_acceptors_and_receivers_after_releasing_locks() {
     });
 }
 
+/// A receive that finds a datagram queued sets up no wait, and leaves the
+/// permit of its arrival behind. The receives that wait after it are still
+/// woken once for each datagram.
+#[test]
+fn each_receive_that_waits_after_queued_datagrams_were_taken_is_woken() {
+    run(async {
+        let (server, client) = (bind(), bind());
+        let link = link_to(&server, client.local_address());
+        let shared = server.shared();
+        let to_server = client.connect(shared.sockets.bound).await.unwrap();
+        // The receives below only wait for what is read here.
+        let _permit = shared.reader.acquire().await.unwrap();
+        for payload in [b"one", b"two"] {
+            send(&to_server, payload).await;
+            within(shared.read(Some(link.entry()))).await;
+            assert_eq!(&within(link.recv()).await.unwrap().payload()[..], payload);
+        }
+
+        let mut first = pin!(link.recv());
+        let mut second = pin!(link.recv());
+        let first_wake = pending(first.as_mut());
+        let second_wake = pending(second.as_mut());
+        send(&to_server, b"three").await;
+        send(&to_server, b"four").await;
+        let mut read = pin!(shared.read(None));
+        within(poll_fn(|cx| {
+            assert!(read.as_mut().poll(cx).is_pending());
+            if lock(&link.entry().queue).len() == 2 {
+                Poll::Ready(())
+            } else {
+                Poll::Pending
+            }
+        }))
+        .await;
+
+        assert!(first_wake.0.load(Ordering::Relaxed));
+        assert!(second_wake.0.load(Ordering::Relaxed));
+        assert_eq!(&within(first).await.unwrap().payload()[..], b"three");
+        assert_eq!(&within(second).await.unwrap().payload()[..], b"four");
+    });
+}
+
 #[test]
 fn ending_interrupts_the_reader_while_a_socket_rests_and_wakes_each_wait_queue() {
     run(async {

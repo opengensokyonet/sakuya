@@ -198,20 +198,32 @@ impl<C: MonotonicClock + 'static> UdpLink<C> {
         }
     }
 
+    /// The end of the link, or the next datagram queued; `None` when a
+    /// receive has to wait.
+    fn queued(&self) -> Option<Result<Arrived<C::Instant>, LinkEndedError>> {
+        if let Some(end) = self.shared.link_end(&self.entry) {
+            return Some(Err(end));
+        }
+        self.entry.pop().map(Ok)
+    }
+
     async fn receive(&self) -> Result<ReceivedDatagram<UdpLentPayload<'_>, Self>, LinkEndedError> {
         let shared = &self.shared;
         let entry = &*self.entry;
         loop {
-            let mut arrived = pin!(entry.arrived.notified());
-            // In the queue before looking at the datagrams: two that arrive
-            // before the wait is first polled would leave one permit, and
-            // wake one of two receives.
-            arrived.as_mut().enable();
-            if let Some(end) = shared.link_end(entry) {
-                return Err(end);
+            // One system call can queue many datagrams; those after the first
+            // are taken without a wait being set up. The permit that their
+            // arrival leaves makes a later wait look once more.
+            if let Some(queued) = self.queued() {
+                return queued.map(|datagram| self.arrived(datagram));
             }
-            if let Some(datagram) = entry.pop() {
-                return Ok(self.arrived(datagram));
+            let mut arrived = pin!(entry.arrived.notified());
+            // In the queue before looking at the datagrams again: two that
+            // arrive before the wait is first polled would leave one permit,
+            // and wake one of two receives.
+            arrived.as_mut().enable();
+            if let Some(queued) = self.queued() {
+                return queued.map(|datagram| self.arrived(datagram));
             }
             let turn = pin!(shared.reader.acquire());
             if let Either::Right((Ok(permit), _)) = select(arrived, turn).await {
