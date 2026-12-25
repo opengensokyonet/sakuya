@@ -23,6 +23,7 @@
 //!   that is not small. A read into no room comes after each read here: it is
 //!   never small, and so has both sets ask for the same.
 
+mod final_size;
 mod peer;
 mod steps;
 
@@ -62,8 +63,9 @@ use crate::{
         application_handles::{
             layer_call::LayerLender,
             stream::{
-                AbortReading, CloseStream, IsReadingEnded, ResetReceived, ResetStream, StopStream,
-                StreamIdAccess, StreamWrite, lending::StreamWriteLent,
+                AbortReading, AccountedEnd, CloseStream, IsReadingEnded, RemoteFinalSize,
+                ResetReceived, ResetStream, StopStream, StreamIdAccess, StreamWrite,
+                lending::StreamWriteLent,
             },
             stream_layer::ApplicationStreams,
         },
@@ -134,7 +136,9 @@ trait ComparedSet:
         Place,
         role::Client,
         SendStream: IntoShared<LocalShare, Shared: ComparedWriter>,
-        ReceiveStream: IntoShared<LocalShare, Shared: ComparedReader>,
+        ReceiveStream: RemoteFinalSize<CloseCause = ()>
+                           + AccountedEnd
+                           + IntoShared<LocalShare, Shared: ComparedReader>,
     > + 'static
 {
     fn made(facts: StreamSetFacts, limit: SendBufferLimit, intake: &Intake) -> Self;
@@ -180,6 +184,8 @@ trait ComparedReader:
     + AbortReading
     + IsReadingEnded
     + ResetReceived<Error: Debug>
+    + RemoteFinalSize<CloseCause = ()>
+    + AccountedEnd
     + StreamIdAccess
     + Clone
     + Unpin
@@ -194,6 +200,8 @@ impl<R> ComparedReader for R where
         + AbortReading
         + IsReadingEnded
         + ResetReceived<Error: Debug>
+        + RemoteFinalSize<CloseCause = ()>
+        + AccountedEnd
         + StreamIdAccess
         + Clone
         + Unpin

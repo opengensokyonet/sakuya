@@ -24,6 +24,7 @@ use sakuya_stream_v1::{
     send_options::{SendOptions, destination::AnyActiveLinkPath},
     waker_registration::WakerRegistration,
 };
+use sakuya_var_int::VarInt;
 use sakuya_wire_v1::{
     application_error::ApplicationErrorCode,
     stream_id::{Directionality, StreamId},
@@ -31,7 +32,10 @@ use sakuya_wire_v1::{
 
 use super::{StreamSet, StreamWaiter, StreamWaiterToken, lending::LoanOf, send::StreamIntent};
 use crate::v1::{
-    application_handles::{established_layer::TryOpenStreamError, stream::AllAcknowledgedError},
+    application_handles::{
+        established_layer::TryOpenStreamError,
+        stream::{AllAcknowledgedError, RemoteTermination},
+    },
     send_planning::{HostSendStrategyTypes, StrategyPublisherForTicket, StrategyPublisherOf},
 };
 
@@ -235,6 +239,47 @@ pub trait HeldEnds<Lc, I: HostSendStrategyTypes, X: StreamResets>: StreamSet<Lc,
         registration: &mut Option<WakerRegistration>,
         cx: &mut Context<'_>,
     ) -> Poll<Result<(), AllAcknowledgedError<Lc>>>;
+
+    /// Waits for the peer's end of the receiving part of `id` to differ from
+    /// `known`, as [`RemoteFinalSize`] says, with the waker of `cx` kept in
+    /// the part: the wait goes on once this call returned, until the next such
+    /// call or until the half is given up. It changes no intent.
+    ///
+    /// # Errors
+    ///
+    /// As [`RemoteFinalSize`].
+    ///
+    /// [`RemoteFinalSize`]: crate::v1::application_handles::stream::RemoteFinalSize
+    fn poll_remote_final_size(
+        &mut self,
+        id: StreamId,
+        cx: &mut Context<'_>,
+        known: Option<RemoteTermination>,
+    ) -> Poll<Result<RemoteTermination, LayerEndedError<Lc>>>;
+
+    /// The accounted end of the receiving part of `id`.
+    ///
+    /// # Errors
+    ///
+    /// How the layer ended, once it did.
+    fn accounted_end(&self, id: StreamId) -> Result<VarInt, LayerEndedError<Lc>>;
+
+    /// Waits for the accounted end of the receiving part of `id` to be beyond
+    /// `offset`, as [`AccountedEnd`] says, with the waker kept as by
+    /// [`poll_remote_final_size`](Self::poll_remote_final_size). It changes no
+    /// intent.
+    ///
+    /// # Errors
+    ///
+    /// As [`AccountedEnd`].
+    ///
+    /// [`AccountedEnd`]: crate::v1::application_handles::stream::AccountedEnd
+    fn poll_accounted_beyond(
+        &mut self,
+        id: StreamId,
+        cx: &mut Context<'_>,
+        offset: VarInt,
+    ) -> Poll<Result<VarInt, LayerEndedError<Lc>>>;
 
     /// Reads from the receiving part of `id` into `destination`; `Ok(0)`
     /// at the end of the stream or for no room, as nitori_io's `Read` has

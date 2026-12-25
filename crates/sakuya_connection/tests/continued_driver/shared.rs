@@ -564,6 +564,52 @@ fn the_borrowed_halves_reset_stop_and_abandon_a_stream() {
         .unwrap();
 }
 
+/// A wait for where a stream ends stays with the stream once the borrow of
+/// the connection ends, as a read's does.
+#[test]
+fn a_borrowed_halfs_wait_for_an_end_outlasts_the_borrow() {
+    use sakuya_connection::prelude::{AccountedEnd as _, RemoteFinalSize as _};
+    use sakuya_var_int::VarInt;
+
+    let (mut client, handle, network, _server) = connected();
+    let (end, further) = (Outer::new(), Outer::new());
+    let zero = VarInt::from_u32(0);
+    let (writer, reader) = client
+        .with_stream_access(|access| {
+            let HeldStream::Bidirectional { writer, reader } = access
+                .open_held(Directionality::Bidirectional, None)
+                .unwrap()
+            else {
+                panic!("a local bidirectional stream gives both halves");
+            };
+            let mut read = access.reader(&reader).unwrap();
+            assert!(matches!(read.accounted_end(), Ok(accounted) if accounted == zero));
+            assert!(
+                read.poll_final_size(&mut Context::from_waker(end.waker()), None)
+                    .is_pending()
+            );
+            assert!(
+                read.poll_accounted_beyond(&mut Context::from_waker(further.waker()), zero)
+                    .is_pending()
+            );
+            (writer, reader)
+        })
+        .unwrap();
+    assert_eq!((end.wakes(), further.wakes()), (0, 0));
+
+    handle.close(common::AppClose(73));
+    let mut cx = Context::from_waker(network.client_outer.waker());
+    for _ in 0..100 {
+        advance_to(common::now() + ms(10));
+        let result = client.poll_step(&mut cx);
+        if end.wakes() > 0 || result.is_ready() {
+            break;
+        }
+    }
+    assert_eq!((end.wakes(), further.wakes()), (1, 1));
+    drop((writer, reader));
+}
+
 /// A wait for the acknowledgments is polled again with what its last poll
 /// left, and leaves nothing once it is over.
 #[test]

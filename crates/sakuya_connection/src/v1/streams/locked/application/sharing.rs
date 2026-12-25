@@ -132,6 +132,8 @@ where
             shared: Arc::clone(&self.shared),
             holder: self.holder.take().map(C::from),
             reset_wait: self.reset_wait.take(),
+            final_size_wait: self.final_size_wait.take(),
+            accounted_wait: self.accounted_wait.take(),
             role: PhantomData,
         }
     }

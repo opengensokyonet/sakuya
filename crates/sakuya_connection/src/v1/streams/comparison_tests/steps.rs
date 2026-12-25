@@ -41,10 +41,10 @@ use super::{
             StopSendingSummary, StreamIntentKey, StreamSetFrameSummary, StreamSummary,
         },
     },
-    AbortReading as _, ApplicationStreams, CloseStream as _, ComparedReader, ComparedSet,
-    ComparedWriter, IsReadingEnded as _, LayerLender as _, Lender, Lent, Place, Random, Rc,
-    RefCell, ResetReceived as _, ResetStream as _, SplitMix64, StopStream as _,
-    StreamIdAccess as _, StreamWrite as _, StreamWriteLent as _,
+    AbortReading as _, AccountedEnd as _, ApplicationStreams, CloseStream as _, ComparedReader,
+    ComparedSet, ComparedWriter, IsReadingEnded as _, LayerLender as _, Lender, Lent, Place,
+    Random, Rc, RefCell, RemoteFinalSize as _, ResetReceived as _, ResetStream as _, SplitMix64,
+    StopStream as _, StreamIdAccess as _, StreamWrite as _, StreamWriteLent as _,
     peer::{self, Peer, count, v},
     role,
 };
@@ -467,7 +467,23 @@ impl<S: ComparedSet> Run<S> {
         let (code, len) = (self.code(), 1 + self.random.below(40) as usize);
         let reader = &mut self.readers[place];
         let mut text = format!("{:?} ", reader.stream_id());
-        match self.random.below(14) {
+        match self.random.below(17) {
+            14 => {
+                let answer = reader.poll_final_size(cx, None);
+                if let Poll::Ready(Ok(known)) = answer {
+                    // wait for the next change
+                    let next = reader.poll_final_size(cx, Some(known));
+                    note(&mut text, "final size after", (known, next));
+                } else {
+                    note(&mut text, "peer's final size", answer);
+                }
+            }
+            15 => {
+                let offset = v(self.random.below(80));
+                let beyond = reader.poll_accounted_beyond(cx, offset);
+                note(&mut text, "accounted beyond", (offset, beyond));
+            }
+            16 => note(&mut text, "accounted end", reader.accounted_end()),
             0..7 => {
                 let mut into = Vec::new().limit(len);
                 let read = read_into(reader, cx, &mut into);

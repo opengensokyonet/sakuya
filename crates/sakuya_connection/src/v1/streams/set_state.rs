@@ -97,6 +97,8 @@ use crate::{
 
 use super::lending::LoanOf;
 
+mod final_size;
+use final_size::KeptEndWaits;
 mod part_waiters;
 use part_waiters::{PartWaiters, SharedWait, keep_part_waiter};
 pub(super) use part_waiters::{ReaderWakes, WriterWakes};
@@ -358,8 +360,9 @@ impl<Lc, K, Rs: StreamResets, P> ReceivingEnd<Lc, K, Rs, P> {
     }
 
     /// The wakers to wake after a peer frame for this part: always any reader
-    /// waiting for data or an end, and those waiting for a reset only once
-    /// [`StreamReceiver::reset_received`] has a result.
+    /// waiting for data or an end, those waiting for a reset only once
+    /// [`StreamReceiver::reset_received`] has a result, and those waiting for
+    /// where the stream ends once the frame changed what they wait for.
     pub(super) fn take_frame_readers(&mut self) -> ReaderWakes {
         let reset_waits = self
             .receiver
@@ -367,7 +370,9 @@ impl<Lc, K, Rs: StreamResets, P> ReceivingEnd<Lc, K, Rs, P> {
             .is_some()
             .then(|| self.reset_waits.take())
             .flatten();
-        ReaderWakes::from_parts(core::mem::take(&mut self.reader), reset_waits)
+        let mut wakes = ReaderWakes::from_parts(core::mem::take(&mut self.reader), reset_waits);
+        self.take_changed_end_waits(&mut wakes);
+        wakes
     }
 }
 
@@ -996,7 +1001,8 @@ where
 /// The receiving part of a stream with the tickets of the intents of its
 /// frames, STOP_SENDING and MAX_STREAM_DATA, whether a lost
 /// MAX_STREAM_DATA waits to be sent again, the wakers of readers waiting for
-/// data or an end, and the registered waits for a peer reset without reading.
+/// data or an end, the registered waits for a peer reset without reading, and
+/// those for where the stream ends.
 pub(super) struct ReceivingEnd<Lc, K, Rs: StreamResets, P> {
     pub(super) receiver: ReceiverOf<Lc, Rs>,
     pub(super) stop: Option<Ticketed<K, P>>,
@@ -1010,6 +1016,8 @@ pub(super) struct ReceivingEnd<Lc, K, Rs: StreamResets, P> {
     /// stream released; kept by the locked set, whose small reads do not
     /// tell it.
     reported_end: VarInt,
+    /// Who waits for where the stream ends; made with the first of them.
+    end_waits: KeptEndWaits,
 }
 
 /// Reads of fewer bytes are small, as long as fewer were read since the
@@ -1029,6 +1037,7 @@ where
             reader: PartWaiters::new(),
             reset_waits: None,
             reported_end: VarInt::ZERO,
+            end_waits: None,
         }
     }
 
@@ -1973,7 +1982,7 @@ where
     /// those who did, for the caller to drop once it let the part's lock go.
     pub(super) fn give_up(&mut self) -> ReaderWakes {
         self.receiver.reader_dropped();
-        self.take_readers()
+        self.take_every_waiter()
     }
 }
 
@@ -2157,7 +2166,7 @@ impl<Lc, K, Rs: StreamResets, P> ReceivingEnd<Lc, K, Rs, P> {
         self.receiver.layer_ended(end);
         forget_ticket(&mut self.stop, publish);
         forget_ticket(&mut self.max_stream_data, publish);
-        self.take_readers()
+        self.take_every_waiter()
     }
 
     /// A MAX_STREAM_DATA of `maximum` was lost: the limit in effect is sent

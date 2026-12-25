@@ -11,6 +11,7 @@ use bytes::{Buf, BufMut, BytesMut};
 use nitori_io::{LentBuffer, LentOutcome};
 use sakuya_stream_sets::resets::StreamResets;
 use sakuya_stream_v1::{
+    connection::LayerEndedError,
     receive::{read::ReadError, stop::StopError},
     send::{
         finish::{CloseError, ResetError},
@@ -19,6 +20,7 @@ use sakuya_stream_v1::{
     send_options::{SendOptions, destination::AnyActiveLinkPath},
     waker_registration::WakerRegistration,
 };
+use sakuya_var_int::VarInt;
 use sakuya_wire_v1::{application_error::ApplicationErrorCode, stream_id::StreamId};
 
 use super::SelectedSetOf;
@@ -30,8 +32,9 @@ use crate::{
         application_handles::{
             capabilities::ConnectionCloseCause,
             stream::{
-                AbortReading, AllAcknowledgedError, CloseStream, ResetStream, StopStream,
-                StreamIdAccess, StreamWrite, lending::StreamWriteLent,
+                AbortReading, AccountedEnd, AllAcknowledgedError, CloseStream, RemoteFinalSize,
+                RemoteTermination, ResetStream, StopStream, StreamIdAccess, StreamWrite,
+                lending::StreamWriteLent,
             },
         },
         send::SendTypes,
@@ -474,6 +477,64 @@ where
     /// (RFC 9001 §9.2).
     pub fn received_zero_rtt(&self) -> bool {
         self.streams.received_zero_rtt(self.id)
+    }
+}
+
+/// The waker stays with the stream once the borrow ends, as that of a read
+/// does, until the holder polls again or its
+/// [`HeldReader`](super::HeldReader) is dropped.
+impl<T, P, F> RemoteFinalSize for SelectedReader<'_, T, P, F>
+where
+    T: Choices,
+    P: ConnectionErrorsOf + StreamSetPositions,
+    SendTypes<T, P>: HostSendStrategyTypes,
+    F: StreamSetFamily<SendParameters = SendParametersOf<T>>
+        + ComponentPublishing<SendTypes<T, P>, StreamIntent<SendParametersOf<T>>>,
+    PublisherOf<T, P>: StrategyPublisherFor<StreamIntent<SendParametersOf<T>>, P::Intent> + 'static,
+    SelectedSetOf<T, P, F>: HeldEnds<
+            CloseCauseOf<T, P>,
+            SendTypes<T, P>,
+            StreamResetsOfParts<P>,
+            SendParameters = SendParametersOf<T>,
+        >,
+{
+    fn poll_final_size(
+        &mut self,
+        cx: &mut Context<'_>,
+        known: Option<RemoteTermination>,
+    ) -> Poll<Result<RemoteTermination, LayerEndedError<CloseCauseOf<T, P>>>> {
+        self.streams.poll_remote_final_size(self.id, cx, known)
+    }
+}
+
+/// The waker stays with the stream once the borrow ends, as that of a read
+/// does, until the holder polls again or its
+/// [`HeldReader`](super::HeldReader) is dropped.
+impl<T, P, F> AccountedEnd for SelectedReader<'_, T, P, F>
+where
+    T: Choices,
+    P: ConnectionErrorsOf + StreamSetPositions,
+    SendTypes<T, P>: HostSendStrategyTypes,
+    F: StreamSetFamily<SendParameters = SendParametersOf<T>>
+        + ComponentPublishing<SendTypes<T, P>, StreamIntent<SendParametersOf<T>>>,
+    PublisherOf<T, P>: StrategyPublisherFor<StreamIntent<SendParametersOf<T>>, P::Intent> + 'static,
+    SelectedSetOf<T, P, F>: HeldEnds<
+            CloseCauseOf<T, P>,
+            SendTypes<T, P>,
+            StreamResetsOfParts<P>,
+            SendParameters = SendParametersOf<T>,
+        >,
+{
+    fn accounted_end(&self) -> Result<VarInt, LayerEndedError<CloseCauseOf<T, P>>> {
+        HeldEnds::accounted_end(&*self.streams, self.id)
+    }
+
+    fn poll_accounted_beyond(
+        &mut self,
+        cx: &mut Context<'_>,
+        offset: VarInt,
+    ) -> Poll<Result<VarInt, LayerEndedError<CloseCauseOf<T, P>>>> {
+        self.streams.poll_accounted_beyond(self.id, cx, offset)
     }
 }
 

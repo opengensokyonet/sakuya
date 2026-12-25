@@ -64,6 +64,16 @@ impl ReaderWakes {
         out
     }
 
+    /// Wake each of `readers` too.
+    pub(super) fn wake_readers(&mut self, mut readers: PartWaiters) {
+        self.readers.append(&mut readers);
+    }
+
+    /// Wake the waits registered in `registry` too.
+    pub(super) fn wake_also(&mut self, registry: Option<WakerRegistry>) {
+        self.registered.extend(registry);
+    }
+
     /// Append `other`'s wakers and registries to `self`.
     pub(in crate::v1::streams) fn extend(&mut self, mut other: Self) {
         self.readers.append(&mut other.readers);

@@ -4,6 +4,8 @@
 
 #[path = "locked_set/await_reset.rs"]
 mod await_reset;
+#[path = "locked_set/final_size.rs"]
+mod final_size;
 #[path = "locked_set/reliable_acknowledged.rs"]
 mod reliable_acknowledged;
 

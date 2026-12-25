@@ -20,6 +20,7 @@ use sakuya_stream_v1::{
     send_options::{destination::AnyActiveLinkPath, urgency::SendUrgency},
     waker_registration::WakerRegistration,
 };
+use sakuya_var_int::VarInt;
 use sakuya_wire_v1::{
     application_error::ApplicationErrorCode,
     stream_id::{Directionality, StreamId},
@@ -30,7 +31,8 @@ use crate::{
     send_strategy::{HoldWakes, IntentPublisher, IntentTicketWithdraw},
     v1::{
         application_handles::{
-            established_layer::TryOpenStreamError, stream::AllAcknowledgedError,
+            established_layer::TryOpenStreamError,
+            stream::{AllAcknowledgedError, RemoteTermination},
         },
         events::SharedEvents,
         send_planning::{HostSendStrategyTypes, StrategyPublisherOf},
@@ -204,6 +206,43 @@ where
                 .sending_access(&part)
                 .poll_all_acknowledged(registration, cx),
             None => Poll::Ready(Err(held_part_gone(id).into())),
+        }
+    }
+
+    fn poll_remote_final_size(
+        &mut self,
+        id: StreamId,
+        cx: &mut Context<'_>,
+        known: Option<RemoteTermination>,
+    ) -> Poll<Result<RemoteTermination, LayerEndedError<Lc>>> {
+        match self.shared.held_receiving(id) {
+            Some(part) => self
+                .shared
+                .receiving_access(&part, id)
+                .poll_borrowed_remote_final_size(cx, known),
+            None => Poll::Ready(Err(held_part_gone(id))),
+        }
+    }
+
+    fn accounted_end(&self, id: StreamId) -> Result<VarInt, LayerEndedError<Lc>> {
+        match self.shared.held_receiving(id) {
+            Some(part) => self.shared.receiving_access(&part, id).accounted_end(),
+            None => Err(held_part_gone(id)),
+        }
+    }
+
+    fn poll_accounted_beyond(
+        &mut self,
+        id: StreamId,
+        cx: &mut Context<'_>,
+        offset: VarInt,
+    ) -> Poll<Result<VarInt, LayerEndedError<Lc>>> {
+        match self.shared.held_receiving(id) {
+            Some(part) => self
+                .shared
+                .receiving_access(&part, id)
+                .poll_borrowed_accounted_beyond(cx, offset),
+            None => Poll::Ready(Err(held_part_gone(id))),
         }
     }
 

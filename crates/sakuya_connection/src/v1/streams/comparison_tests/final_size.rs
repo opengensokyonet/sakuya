@@ -1,0 +1,631 @@
+//! Where a stream ends, asked and waited for, on both sets: the peer's final
+//! size and how it was stated, and the accounted end.
+
+use alloc::sync::Arc;
+use core::{
+    future::Future as _,
+    pin::{Pin, pin},
+    sync::atomic::{AtomicUsize, Ordering},
+    task::{Context, Poll, Waker},
+};
+use std::task::Wake;
+
+use bytes::BufMut as _;
+use nitori_sync::{IntoShared as _, LocalShare};
+use sakuya_stream_sets::resets::Rfc9000StreamResets;
+use sakuya_stream_v1::{
+    connection::{CloseReason, LayerEnd},
+    send_options::urgency::Urgency,
+};
+use sakuya_var_int::{VarInt, VarIntField};
+use sakuya_wire_v1::{
+    application_error::ApplicationErrorCode,
+    encryption_level::EncryptionLevel,
+    frame::{reset_stream::ResetStreamFrame, stream::StreamFrame},
+    role::Role,
+    stream_count::StreamCount,
+    stream_id::{Directionality, StreamId},
+    transport_parameters::integer::{
+        InitialMaxData, InitialMaxStreamDataBidiLocal, InitialMaxStreamDataBidiRemote,
+        InitialMaxStreamDataUni, InitialMaxStreamsBidi, InitialMaxStreamsUni,
+    },
+};
+
+use super::{
+    super::{
+        FlowControlParameters, SendBufferLimit, StreamSetFacts, StreamWaiter,
+        frame_release_tests::Intake,
+        held_ends::HeldEnds,
+        locked::tests::{TestPublisher, TestTypes, publisher},
+        send::StreamIntentKey,
+    },
+    ComparedSet, Lender, Lent, Locked, Owned, Place, Rc, RefCell, role,
+};
+use crate::v1::application_handles::{
+    layer_call::LayerCall,
+    stream::{
+        AbortReading as _, AccountedEnd, IsReadingEnded as _, RemoteFinalSize, RemoteTermination,
+        ResetReceived as _, StopStream as _,
+    },
+    stream_layer::ApplicationStreams,
+};
+
+type Receiving<S> = <S as ApplicationStreams<Lender<S>, Place, role::Client>>::ReceiveStream;
+type Reader<S> = <Receiving<S> as nitori_sync::IntoShared<LocalShare>>::Shared;
+
+/// Run `scenario`, generic over the set, on both sets.
+macro_rules! on_both_sets {
+    ($($scenario:ident),* $(,)?) => {
+        mod owned {
+            $(#[test]
+            fn $scenario() {
+                super::$scenario::<super::Owned>();
+            })*
+        }
+
+        mod locked {
+            $(#[test]
+            fn $scenario() {
+                super::$scenario::<super::Locked>();
+            })*
+        }
+    };
+}
+
+on_both_sets!(
+    a_fin_behind_a_gap_is_told_and_leaves_the_reading_as_it_is,
+    a_reset_after_the_fin_changes_the_answer,
+    a_reset_owes_nothing,
+    the_waits_go_on_once_reading_is_given_up,
+    the_accounted_end_is_the_farthest_data,
+    a_known_final_size_leaves_the_wait_beyond_it_to_the_layers_end,
+    each_share_keeps_one_waker_for_each_wait,
+    a_dropped_share_withdraws_its_waits,
+    a_share_takes_along_the_waits_of_the_handle_it_was,
+    the_layers_end_ends_every_wait,
+    a_drivers_panic_ends_every_wait,
+    a_reclaimed_stream_still_answers,
+    the_borrowed_halves_keep_their_waits_in_the_stream,
+    the_layers_end_ends_the_waits_of_borrowed_halves,
+);
+
+// ---- the set and its peer ----
+
+fn v(value: u32) -> VarInt {
+    VarInt::from_u32(value)
+}
+
+fn field(stream: u32) -> VarIntField<StreamId> {
+    VarIntField::shortest(StreamId::from(v(stream)))
+}
+
+/// The first unidirectional stream of the peer, a server.
+const PEER_UNI: u32 = 3;
+
+static SEVENS: [u8; 64] = [7; 64];
+
+/// A set of a client and what its peer sends it.
+struct Harness<S> {
+    lender: Lender<S>,
+    intake: Intake,
+}
+
+impl<S: ComparedSet> Harness<S> {
+    fn new() -> Self {
+        let flow = FlowControlParameters {
+            initial_max_data: InitialMaxData::new(v(1000)),
+            initial_max_stream_data_bidi_local: InitialMaxStreamDataBidiLocal::new(v(100)),
+            initial_max_stream_data_bidi_remote: InitialMaxStreamDataBidiRemote::new(v(100)),
+            initial_max_stream_data_uni: InitialMaxStreamDataUni::new(v(100)),
+            initial_max_streams_bidi: InitialMaxStreamsBidi::new(
+                StreamCount::new(4).expect("a small count"),
+            ),
+            initial_max_streams_uni: InitialMaxStreamsUni::new(
+                StreamCount::new(4).expect("a small count"),
+            ),
+        };
+        let facts = StreamSetFacts {
+            role: Role::Client,
+            granted_to_peer: flow,
+            granted_by_peer: flow,
+            peer_reset_support: (),
+        };
+        let intake = Intake::default();
+        let lent = Lent {
+            set: S::made(facts, SendBufferLimit::default(), &intake),
+            publish: publisher(),
+            end: None,
+        };
+        Self {
+            lender: Lender(Rc::new(RefCell::new(lent))),
+            intake,
+        }
+    }
+
+    fn drive<R>(&self, op: impl FnOnce(&mut S, &mut TestPublisher) -> R) -> R {
+        let lent = &mut *self.lender.0.borrow_mut();
+        op(&mut lent.set, &mut lent.publish)
+    }
+
+    /// A STREAM frame of the peer with `len` bytes of `stream` at `offset`.
+    fn data(&self, stream: u32, offset: u32, len: usize, fin: bool) {
+        let at = (offset > 0).then(|| VarIntField::shortest(v(offset)));
+        let frame = StreamFrame::new(field(stream), at, &SEVENS[..len], fin)
+            .expect("a short frame")
+            .into_without_length()
+            .into();
+        self.drive(|set, publish| set.on_stream_frame(publish, EncryptionLevel::OneRtt, frame))
+            .expect("within the limits");
+    }
+
+    fn reset(&self, stream: u32, final_size: u32) {
+        let frame = ResetStreamFrame::new(
+            field(stream),
+            VarIntField::shortest(ApplicationErrorCode::new(v(2))),
+            VarIntField::shortest(v(final_size)),
+        );
+        self.drive(|set, publish| set.on_reset_stream(publish, frame))
+            .expect("the final size stands");
+    }
+
+    fn end(&self, panicked: bool) {
+        let end: LayerEnd<()> = LayerEnd::ConnectionClosed(CloseReason::IdleTimeout);
+        self.drive(|set, publish| {
+            if panicked {
+                set.driver_panicked(end.clone());
+            } else {
+                set.layer_ended(publish, end.clone());
+            }
+        });
+        self.lender.0.borrow_mut().end = Some(end);
+    }
+
+    /// Accept the peer's unidirectional stream, which it has opened.
+    fn accept_uni(&self) -> Receiving<S> {
+        let call = LayerCall::new(self.lender.clone(), S::accept_uni());
+        match pin!(call).poll(&mut Context::from_waker(Waker::noop())) {
+            Poll::Ready(Ok(reader)) => reader,
+            _ => panic!("the peer opened a stream"),
+        }
+    }
+
+    /// A reader of the peer's unidirectional stream, opened by ten bytes at
+    /// `offset`.
+    fn reader(&self, offset: u32) -> Reader<S> {
+        self.data(PEER_UNI, offset, 10, false);
+        self.accept_uni().into_shared()
+    }
+
+    /// The reads of the peer's unidirectional stream give MAX_STREAMS once
+    /// the stream is reclaimed.
+    fn reclaimed_a_peer_stream(&self) -> bool {
+        let lent = &mut *self.lender.0.borrow_mut();
+        S::published(&mut lent.publish, &self.intake)
+            .iter()
+            .any(|key| matches!(key, StreamIntentKey::MaxStreams(_)))
+    }
+}
+
+/// A waker that counts its wakes. Its clones beside the test's are those a
+/// part or a registry keeps.
+#[derive(Default)]
+struct Wakes(AtomicUsize);
+
+impl Wake for Wakes {
+    fn wake(self: Arc<Self>) {
+        self.0.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
+struct Task {
+    wakes: Arc<Wakes>,
+    waker: Waker,
+}
+
+impl Task {
+    fn new() -> Self {
+        let wakes = Arc::new(Wakes::default());
+        let waker = Waker::from(Arc::clone(&wakes));
+        Self { wakes, waker }
+    }
+
+    fn cx(&self) -> Context<'_> {
+        Context::from_waker(&self.waker)
+    }
+
+    fn woken(&self) -> usize {
+        self.wakes.0.load(Ordering::SeqCst)
+    }
+
+    /// Whether something else keeps the waker.
+    fn kept(&self) -> bool {
+        // the task's own two
+        Arc::strong_count(&self.wakes) > 2
+    }
+}
+
+fn fin(final_size: u32) -> RemoteTermination {
+    RemoteTermination::Fin {
+        final_size: v(final_size),
+    }
+}
+
+fn reset(final_size: u32) -> RemoteTermination {
+    RemoteTermination::Reset {
+        final_size: v(final_size),
+        owed_end: v(0),
+    }
+}
+
+/// The answer of a wait for the peer's end that is there at once, or `None`
+/// while it waits.
+fn answer<R: RemoteFinalSize<CloseCause = ()>>(
+    reader: &mut R,
+    task: &Task,
+    known: Option<RemoteTermination>,
+) -> Option<RemoteTermination> {
+    match reader.poll_final_size(&mut task.cx(), known) {
+        Poll::Ready(answer) => Some(answer.expect("the layer goes on")),
+        Poll::Pending => None,
+    }
+}
+
+fn beyond<R: AccountedEnd<CloseCause = ()>>(
+    reader: &mut R,
+    task: &Task,
+    offset: u32,
+) -> Option<VarInt> {
+    match reader.poll_accounted_beyond(&mut task.cx(), v(offset)) {
+        Poll::Ready(end) => Some(end.expect("the layer goes on")),
+        Poll::Pending => None,
+    }
+}
+
+fn accounted<R: AccountedEnd<CloseCause = ()>>(reader: &R) -> VarInt {
+    reader.accounted_end().expect("the layer goes on")
+}
+
+/// One read of at most 64 bytes: the bytes it gave, zero at the end of the
+/// stream, or `None` while it waits.
+fn read<R>(reader: &mut R, task: &Task) -> Option<usize>
+where
+    R: nitori_io::Read<Error: core::fmt::Debug> + nitori_call::Receiver<Family = R> + Unpin,
+{
+    let mut into = Vec::new().limit(64);
+    let view = pin!(nitori_call::Receiver::view(Pin::new(reader)));
+    match <R as nitori_io::Read>::poll_read(view, &mut task.cx(), &mut into) {
+        Poll::Ready(read) => {
+            read.expect("no failure");
+            Some(into.into_inner().len())
+        }
+        Poll::Pending => None,
+    }
+}
+
+// ---- receiving ----
+
+fn a_fin_behind_a_gap_is_told_and_leaves_the_reading_as_it_is<S: ComparedSet>() {
+    let harness = Harness::<S>::new();
+    let mut reader = harness.reader(10);
+    let task = Task::new();
+    assert_eq!(answer(&mut reader, &task, None), None);
+    harness.data(PEER_UNI, 20, 5, false);
+    assert_eq!(task.woken(), 0, "more data says nothing of the end");
+    harness.data(PEER_UNI, 25, 5, true);
+    assert_eq!(task.woken(), 1);
+    assert_eq!(answer(&mut reader, &task, None), Some(fin(30)));
+    assert_eq!(answer(&mut reader, &task, Some(fin(30))), None);
+    assert!(!reader.is_reading_ended());
+    assert_eq!(
+        read(&mut reader, &Task::new()),
+        None,
+        "the gap is still there"
+    );
+
+    harness.data(PEER_UNI, 0, 10, false);
+    let mut read_all = 0;
+    while let Some(len) = read(&mut reader, &Task::new()) {
+        if len == 0 {
+            break;
+        }
+        read_all += len;
+    }
+    assert_eq!(read_all, 20 + 10, "the data, then the normal end");
+    assert!(reader.is_reading_ended());
+}
+
+fn a_reset_after_the_fin_changes_the_answer<S: ComparedSet>() {
+    let harness = Harness::<S>::new();
+    let mut reader = harness.reader(10);
+    harness.data(PEER_UNI, 20, 10, true);
+    let task = Task::new();
+    assert_eq!(answer(&mut reader, &task, None), Some(fin(30)));
+    assert_eq!(answer(&mut reader, &task, Some(fin(30))), None);
+    harness.data(PEER_UNI, 20, 10, true);
+    assert_eq!(task.woken(), 0, "the FIN again says nothing new");
+    harness.reset(PEER_UNI, 30);
+    assert_eq!(task.woken(), 1);
+    assert_eq!(answer(&mut reader, &task, Some(fin(30))), Some(reset(30)));
+    assert_eq!(answer(&mut reader, &task, Some(reset(30))), None);
+    harness.reset(PEER_UNI, 30);
+    assert_eq!(task.woken(), 1, "the reset again says nothing new");
+    assert_eq!(answer(&mut reader, &task, Some(reset(30))), None);
+}
+
+fn a_reset_owes_nothing<S: ComparedSet>() {
+    let harness = Harness::<S>::new();
+    let mut reader = harness.reader(0);
+    let task = Task::new();
+    assert_eq!(answer(&mut reader, &task, None), None);
+    harness.reset(PEER_UNI, 40);
+    assert_eq!(task.woken(), 1);
+    assert_eq!(answer(&mut reader, &task, None), Some(reset(40)));
+    assert_eq!(accounted(&reader), v(40));
+}
+
+fn the_waits_go_on_once_reading_is_given_up<S: ComparedSet>() {
+    for abandon in [false, true] {
+        let harness = Harness::<S>::new();
+        let mut reader = harness.reader(0);
+        let (end, further) = (Task::new(), Task::new());
+        assert_eq!(answer(&mut reader, &end, None), None);
+        assert_eq!(beyond(&mut reader, &further, 10), None);
+        if abandon {
+            reader.abort_reading(ApplicationErrorCode::new(v(7)));
+        } else {
+            reader.stop(ApplicationErrorCode::new(v(7))).expect("open");
+        }
+        assert_eq!((end.woken(), further.woken()), (0, 0));
+        assert!(end.kept() && further.kept());
+        harness.data(PEER_UNI, 10, 10, false);
+        assert_eq!(further.woken(), 1);
+        assert_eq!(beyond(&mut reader, &further, 10), Some(v(20)));
+        harness.reset(PEER_UNI, 30);
+        assert_eq!(end.woken(), 1);
+        assert_eq!(answer(&mut reader, &end, None), Some(reset(30)));
+        assert_eq!(accounted(&reader), v(30));
+    }
+}
+
+fn the_accounted_end_is_the_farthest_data<S: ComparedSet>() {
+    let harness = Harness::<S>::new();
+    let mut reader = harness.reader(10);
+    assert_eq!(accounted(&reader), v(20), "gaps before the data count");
+    let task = Task::new();
+    assert_eq!(beyond(&mut reader, &task, 19), Some(v(20)));
+    assert_eq!(beyond(&mut reader, &task, 20), None, "equal is not beyond");
+    harness.data(PEER_UNI, 0, 10, false);
+    harness.data(PEER_UNI, 10, 10, false);
+    assert_eq!(task.woken(), 0);
+    assert_eq!(read(&mut reader, &Task::new()), Some(20));
+    assert_eq!(accounted(&reader), v(20), "reading does not change it");
+    assert_eq!(task.woken(), 0);
+    harness.data(PEER_UNI, 30, 1, false);
+    assert_eq!(task.woken(), 1);
+    assert_eq!(beyond(&mut reader, &task, 20), Some(v(31)));
+
+    // two shares wait for different offsets
+    let mut other = reader.clone();
+    let (near, far) = (Task::new(), Task::new());
+    assert_eq!(beyond(&mut other, &near, 40), None);
+    assert_eq!(beyond(&mut reader, &far, 60), None);
+    harness.data(PEER_UNI, 40, 1, false);
+    assert_eq!(near.woken(), 1);
+    assert_eq!(beyond(&mut other, &near, 40), Some(v(41)));
+    assert_eq!(beyond(&mut reader, &far, 60), None, "it registers again");
+    harness.data(PEER_UNI, 60, 1, false);
+    assert_eq!(beyond(&mut reader, &far, 60), Some(v(61)));
+}
+
+fn a_known_final_size_leaves_the_wait_beyond_it_to_the_layers_end<S: ComparedSet>() {
+    let harness = Harness::<S>::new();
+    let mut reader = harness.reader(0);
+    harness.data(PEER_UNI, 10, 10, true);
+    let task = Task::new();
+    assert_eq!(beyond(&mut reader, &task, 20), None);
+    harness.reset(PEER_UNI, 20);
+    assert_eq!(task.woken(), 0);
+    assert!(task.kept());
+    harness.end(false);
+    assert_eq!(task.woken(), 1);
+    assert!(matches!(
+        reader.poll_accounted_beyond(&mut task.cx(), v(20)),
+        Poll::Ready(Err(_))
+    ));
+}
+
+fn each_share_keeps_one_waker_for_each_wait<S: ComparedSet>() {
+    let harness = Harness::<S>::new();
+    let mut reader = harness.reader(0);
+    assert_eq!(read(&mut reader, &Task::new()), Some(10));
+    let [data, reset_wait, replaced, end, further] = core::array::from_fn(|_| Task::new());
+    assert_eq!(read(&mut reader, &data), None);
+    assert!(
+        reader
+            .poll_reset_received(&mut reset_wait.cx())
+            .is_pending()
+    );
+    assert_eq!(answer(&mut reader, &replaced, None), None);
+    assert_eq!(beyond(&mut reader, &further, 10), None);
+    assert_eq!(answer(&mut reader, &end, None), None);
+    assert!(!replaced.kept(), "a later poll takes its place");
+    assert!(data.kept() && reset_wait.kept() && end.kept() && further.kept());
+
+    harness.data(PEER_UNI, 10, 10, false);
+    assert_eq!((data.woken(), further.woken()), (1, 1));
+    assert_eq!((reset_wait.woken(), end.woken()), (0, 0));
+    harness.reset(PEER_UNI, 20);
+    assert_eq!((reset_wait.woken(), end.woken()), (1, 1));
+    assert_eq!(replaced.woken(), 0);
+}
+
+fn a_dropped_share_withdraws_its_waits<S: ComparedSet>() {
+    let harness = Harness::<S>::new();
+    let mut reader = harness.reader(0);
+    let mut other = reader.clone();
+    let [end, further, other_end, other_further] = core::array::from_fn(|_| Task::new());
+    assert_eq!(answer(&mut reader, &end, None), None);
+    assert_eq!(beyond(&mut reader, &further, 10), None);
+    // a clone starts with no registration: dropping it takes none
+    drop(reader.clone());
+    assert!(end.kept() && further.kept());
+    assert_eq!(answer(&mut other, &other_end, None), None);
+    assert_eq!(beyond(&mut other, &other_further, 10), None);
+    drop(reader);
+    assert!(!end.kept() && !further.kept());
+    harness.data(PEER_UNI, 10, 10, true);
+    assert_eq!((end.woken(), further.woken()), (0, 0));
+    assert_eq!((other_end.woken(), other_further.woken()), (1, 1));
+}
+
+fn a_share_takes_along_the_waits_of_the_handle_it_was<S: ComparedSet>() {
+    let harness = Harness::<S>::new();
+    harness.data(PEER_UNI, 0, 10, false);
+    let mut reader = harness.accept_uni();
+    let (end, further) = (Task::new(), Task::new());
+    assert_eq!(answer(&mut reader, &end, None), None);
+    assert_eq!(beyond(&mut reader, &further, 10), None);
+    let _shared: Reader<S> = reader.into_shared();
+    assert!(end.kept() && further.kept());
+    harness.data(PEER_UNI, 10, 10, true);
+    assert_eq!((end.woken(), further.woken()), (1, 1));
+}
+
+// ---- the borrowed halves of a selected set ----
+
+/// The halves keep no registration: the stream keeps their waker once the
+/// borrow of the set ends, one for each wait, until the next poll or until
+/// the holder gives the half back.
+fn the_borrowed_halves_keep_their_waits_in_the_stream<S>()
+where
+    S: ComparedSet + HeldEnds<(), TestTypes, Rfc9000StreamResets, SendParameters = Urgency>,
+{
+    let harness = Harness::<S>::new();
+    harness.data(PEER_UNI, 0, 10, false);
+    let accepted = harness.drive(|set, _| {
+        set.poll_accept_held(
+            Directionality::Unidirectional,
+            StreamWaiter::new(&mut None, Waker::noop()),
+        )
+    });
+    let Poll::Ready(Ok(receiving)) = accepted else {
+        panic!("the peer opened a stream");
+    };
+    let remote = |task: &Task| {
+        harness.drive(|set, _| set.poll_remote_final_size(receiving, &mut task.cx(), None))
+    };
+    let further = |task: &Task, offset| {
+        harness.drive(|set, _| set.poll_accounted_beyond(receiving, &mut task.cx(), v(offset)))
+    };
+    let [replaced, end, beyond] = core::array::from_fn(|_| Task::new());
+    assert!(remote(&replaced).is_pending());
+    assert!(remote(&end).is_pending());
+    assert!(further(&beyond, 10).is_pending());
+    assert!(!replaced.kept(), "a later poll takes its place");
+    assert!(end.kept() && beyond.kept());
+
+    harness.data(PEER_UNI, 10, 10, false);
+    assert_eq!((end.woken(), beyond.woken()), (0, 1));
+    harness.data(PEER_UNI, 20, 10, true);
+    assert_eq!(end.woken(), 1);
+    assert!(matches!(remote(&end), Poll::Ready(Ok(answer)) if answer == fin(30)));
+    // given back with a wait under way: nobody is woken, nothing is kept
+    let abandoned = Task::new();
+    assert!(further(&abandoned, 30).is_pending());
+    harness.drive(|set, publish| set.reclaim_reader::<_, _>(publish, receiving));
+    assert_eq!(abandoned.woken(), 0);
+    assert!(!abandoned.kept());
+}
+
+/// The end of the layer wakes the waits the streams keep for borrowed halves.
+fn the_layers_end_ends_the_waits_of_borrowed_halves<S>()
+where
+    S: ComparedSet + HeldEnds<(), TestTypes, Rfc9000StreamResets, SendParameters = Urgency>,
+{
+    for panicked in [false, true] {
+        let harness = Harness::<S>::new();
+        harness.data(PEER_UNI, 0, 10, false);
+        let accepted = harness.drive(|set, _| {
+            set.poll_accept_held(
+                Directionality::Unidirectional,
+                StreamWaiter::new(&mut None, Waker::noop()),
+            )
+        });
+        let Poll::Ready(Ok(receiving)) = accepted else {
+            panic!("the peer opened a stream");
+        };
+        let [end, beyond] = core::array::from_fn(|_| Task::new());
+        harness.drive(|set, _| {
+            assert!(
+                set.poll_remote_final_size(receiving, &mut end.cx(), None)
+                    .is_pending()
+            );
+            assert!(
+                set.poll_accounted_beyond(receiving, &mut beyond.cx(), v(10))
+                    .is_pending()
+            );
+        });
+        harness.end(panicked);
+        assert_eq!((end.woken(), beyond.woken()), (1, 1));
+        // the lent halves come from a layer that goes on: the set answers
+        // with its end all the same
+        harness.drive(|set, _| {
+            assert!(matches!(
+                set.poll_remote_final_size(receiving, &mut end.cx(), None),
+                Poll::Ready(Err(_))
+            ));
+            assert!(set.accounted_end(receiving).is_err());
+        });
+    }
+}
+
+// ---- the end of the layer ----
+
+fn ends_every_wait<S: ComparedSet>(panicked: bool) {
+    let harness = Harness::<S>::new();
+    let mut reader = harness.reader(0);
+    let [end, further] = core::array::from_fn(|_| Task::new());
+    assert_eq!(answer(&mut reader, &end, None), None);
+    assert_eq!(beyond(&mut reader, &further, 10), None);
+    harness.end(panicked);
+    assert_eq!((end.woken(), further.woken()), (1, 1));
+    assert!(matches!(
+        reader.poll_final_size(&mut end.cx(), None),
+        Poll::Ready(Err(_))
+    ));
+    assert!(matches!(
+        reader.poll_accounted_beyond(&mut further.cx(), v(10)),
+        Poll::Ready(Err(_))
+    ));
+    assert!(reader.accounted_end().is_err());
+    assert!(!end.kept() && !further.kept());
+}
+
+fn the_layers_end_ends_every_wait<S: ComparedSet>() {
+    ends_every_wait::<S>(false);
+}
+
+fn a_drivers_panic_ends_every_wait<S: ComparedSet>() {
+    ends_every_wait::<S>(true);
+}
+
+fn a_reclaimed_stream_still_answers<S: ComparedSet>() {
+    for panicked in [false, true] {
+        let harness = Harness::<S>::new();
+        harness.data(PEER_UNI, 0, 10, true);
+        let mut reader: Reader<S> = harness.accept_uni().into_shared();
+        let mut kept = reader.clone();
+        assert_eq!(read(&mut reader, &Task::new()), Some(10));
+        assert_eq!(read(&mut reader, &Task::new()), Some(0));
+        assert!(harness.reclaimed_a_peer_stream());
+        let task = Task::new();
+        assert_eq!(answer(&mut kept, &task, None), Some(fin(10)));
+        assert_eq!(accounted(&kept), v(10));
+        assert_eq!(beyond(&mut kept, &task, 9), Some(v(10)));
+        assert_eq!(answer(&mut kept, &task, Some(fin(10))), None);
+        let further = Task::new();
+        assert_eq!(beyond(&mut kept, &further, 10), None);
+        harness.end(panicked);
+        assert_eq!((task.woken(), further.woken()), (1, 1));
+    }
+}

@@ -20,6 +20,7 @@ use sakuya_stream_v1::{
     send_options::{destination::AnyActiveLinkPath, urgency::SendUrgency},
     waker_registration::WakerRegistration,
 };
+use sakuya_var_int::VarInt;
 use sakuya_wire_v1::{
     application_error::ApplicationErrorCode,
     stream_id::{Directionality, StreamId},
@@ -30,7 +31,8 @@ use crate::{
     send_strategy::PublishOutcome,
     v1::{
         application_handles::{
-            established_layer::TryOpenStreamError, stream::AllAcknowledgedError,
+            established_layer::TryOpenStreamError,
+            stream::{AllAcknowledgedError, RemoteTermination},
         },
         events::SharedEvents,
         send_planning::{
@@ -185,6 +187,36 @@ where
         cx: &mut Context<'_>,
     ) -> Poll<Result<(), AllAcknowledgedError<Lc>>> {
         self.poll_held_all_acknowledged(id, registration, cx.waker())
+    }
+
+    fn poll_remote_final_size(
+        &mut self,
+        id: StreamId,
+        cx: &mut Context<'_>,
+        known: Option<RemoteTermination>,
+    ) -> Poll<Result<RemoteTermination, LayerEndedError<Lc>>> {
+        let (polled, earlier) = self
+            .held_receiving(id)?
+            .poll_borrowed_remote_final_size(cx.waker(), known);
+        drop(earlier);
+        polled
+    }
+
+    fn accounted_end(&self, id: StreamId) -> Result<VarInt, LayerEndedError<Lc>> {
+        self.held_accounted_end(id)
+    }
+
+    fn poll_accounted_beyond(
+        &mut self,
+        id: StreamId,
+        cx: &mut Context<'_>,
+        offset: VarInt,
+    ) -> Poll<Result<VarInt, LayerEndedError<Lc>>> {
+        let (polled, earlier) = self
+            .held_receiving(id)?
+            .poll_borrowed_accounted_beyond(cx.waker(), offset);
+        drop(earlier);
+        polled
     }
 
     fn poll_read_into<Ij, Kp, O: BufMut + ?Sized>(

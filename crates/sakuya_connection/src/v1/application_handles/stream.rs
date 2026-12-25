@@ -1,6 +1,7 @@
 //! What a stream's parts can be asked besides reading and writing bytes, one
 //! trait for each kind of request ([`CloseStream`], [`ResetStream`],
-//! [`StopStream`], [`AbortReading`], [`IsReadingEnded`], [`ResetReceived`]), and
+//! [`StopStream`], [`AbortReading`], [`IsReadingEnded`], [`ResetReceived`],
+//! [`RemoteFinalSize`], [`AccountedEnd`]), and
 //! the stream writer ([`StreamWriter`]), which holds what its writes send
 //! their data with. A handle of either part knows the stream's ID
 //! ([`StreamIdAccess`]). The share a writer holds takes the bytes
@@ -18,8 +19,11 @@
 //! active link path. A reader is the stream set's own type, with nothing
 //! around it.
 
+mod final_size;
 pub mod holder;
 pub mod lending;
+
+pub use final_size::{AccountedEnd, RemoteFinalSize, RemoteTermination};
 
 use core::{
     fmt,

@@ -308,7 +308,7 @@ impl<Lc, K, H, Rs: StreamResets, P, E> StreamSetShare<Lc, K, H, Rs, P, E> {
             wakes.settle(&shared.send_buffer_budget, &shared.connection_send);
         }
         for receiver in receivers {
-            let readers = receiver.lock().take_readers();
+            let readers = receiver.lock().take_every_waiter();
             readers.wake();
         }
         shared.send_buffer_budget.wake_all();

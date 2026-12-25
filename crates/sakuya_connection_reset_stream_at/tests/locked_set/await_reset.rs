@@ -27,7 +27,7 @@ use sakuya_stream_v1::{receive::read::ReadError, send_options::urgency::Urgency}
 use super::*;
 
 #[derive(Default)]
-struct Wakes(AtomicUsize);
+pub(super) struct Wakes(pub(super) AtomicUsize);
 
 impl Wake for Wakes {
     fn wake(self: Arc<Self>) {
@@ -36,7 +36,7 @@ impl Wake for Wakes {
 }
 
 /// The entry to the layer of a set the test shares with it.
-struct Layer<S>(Rc<RefCell<S>>);
+pub(super) struct Layer<S>(pub(super) Rc<RefCell<S>>);
 
 impl<S> Clone for Layer<S> {
     fn clone(&self) -> Self {
@@ -58,7 +58,7 @@ impl<S> LayerLender for Layer<S> {
 }
 
 impl<S: StreamSet<(), TestTypes, ReliableStreamResets, SendParameters = Urgency>> Layer<S> {
-    fn new(config: S::Config, events: S::Events, intake: S::Intake) -> Self {
+    pub(super) fn new(config: S::Config, events: S::Events, intake: S::Intake) -> Self {
         let flow = flow();
         let facts = StreamSetFacts {
             role: Role::Client,
@@ -70,7 +70,7 @@ impl<S: StreamSet<(), TestTypes, ReliableStreamResets, SendParameters = Urgency>
     }
 
     /// Ten bytes of the peer on its first stream.
-    fn data(&self) {
+    pub(super) fn data(&self) {
         self.0
             .borrow_mut()
             .on_stream_frame(
@@ -82,7 +82,7 @@ impl<S: StreamSet<(), TestTypes, ReliableStreamResets, SendParameters = Urgency>
     }
 
     /// The peer's reset at 20 bytes, of which it owes eight.
-    fn partial_reset(&self) {
+    pub(super) fn partial_reset(&self) {
         self.0
             .borrow_mut()
             .on_reset_frame(&mut publisher(), reset_stream_at(1, 3, 20, 8))

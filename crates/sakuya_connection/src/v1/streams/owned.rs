@@ -881,7 +881,7 @@ where
             .values_mut()
             .chain(self.set.held_receivers.values_mut())
         {
-            readers.extend(part.end.take_readers());
+            readers.extend(part.end.take_every_waiter());
         }
         wake_all(&mut waiting);
         wakes.settle(&self.send_buffer_budget, &self.connection_send);

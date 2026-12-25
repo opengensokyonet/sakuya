@@ -20,17 +20,19 @@ use sakuya_stream_v1::{
     send_options::{destination::AnyActiveLinkPath, urgency::SendUrgency},
     waker_registration::WakerRegistration,
 };
+use sakuya_var_int::VarInt;
 use sakuya_wire_v1::{application_error::ApplicationErrorCode, stream_id::StreamId};
 
 use super::super::{
     ChunkOf, IntentPublisher, OwnedStreamSet, PlacedPublisher, ReadErrorOf, SharedEvents,
-    StrategyPublisherForTicket, StreamIntent, placed,
+    StrategyPublisherForTicket, StreamIntent, held_part_gone, placed,
 };
 use crate::v1::application_handles::{
     capabilities::ConnectionCloseCause,
     layer_call::LayerLender,
     stream::{
-        AbortReading, IsReadingEnded, ResetReceived, StopStream, StreamIdAccess,
+        AbortReading, AccountedEnd, IsReadingEnded, RemoteFinalSize, RemoteTermination,
+        ResetReceived, StopStream, StreamIdAccess,
         holder::{ArcCounted, Exclusive, RcCounted, StreamHolder},
     },
 };
@@ -82,6 +84,48 @@ where
             Ok(end) => end.poll_reset_received(registration, waker),
             Err(ended) => Poll::Ready(ended.into()),
         }
+    }
+
+    /// The wait of [`RemoteFinalSize`] on the stream `id`, with
+    /// `registration` empty.
+    pub(in crate::v1::streams::owned) fn poll_held_remote_final_size(
+        &mut self,
+        id: StreamId,
+        registration: &mut Option<WakerRegistration>,
+        waker: &Waker,
+        known: Option<RemoteTermination>,
+    ) -> Poll<Result<RemoteTermination, LayerEndedError<Lc>>> {
+        self.held_receiving(id)?
+            .poll_remote_final_size(registration, waker, known)
+    }
+
+    /// The accounted end of the stream `id`, whose receiving part is held.
+    pub(in crate::v1::streams::owned) fn held_accounted_end(
+        &self,
+        id: StreamId,
+    ) -> Result<VarInt, LayerEndedError<Lc>> {
+        self.panicked()?;
+        self.set
+            .receivers
+            .get(&id)
+            .or_else(|| self.set.held_receivers.get(&id))
+            .filter(|part| part.held)
+            .ok_or_else(|| held_part_gone(id))?
+            .end
+            .accounted_end()
+    }
+
+    /// The wait of [`AccountedEnd`] on the stream `id`, with `registration`
+    /// empty.
+    pub(in crate::v1::streams::owned) fn poll_held_accounted_beyond(
+        &mut self,
+        id: StreamId,
+        registration: &mut Option<WakerRegistration>,
+        waker: &Waker,
+        offset: VarInt,
+    ) -> Poll<Result<VarInt, LayerEndedError<Lc>>> {
+        self.held_receiving(id)?
+            .poll_accounted_beyond(registration, waker, offset)
     }
 
     /// Whether the reading of the stream `id`, whose receiving part is held,
@@ -149,6 +193,10 @@ pub struct LentStreamReceive<A, Ij, Ro, H: StreamHolder = Exclusive> {
     holder: Option<H>,
     /// Registration of this handle's last pending [`ResetReceived`] poll.
     reset_wait: Option<WakerRegistration>,
+    /// Registration of this handle's last pending [`RemoteFinalSize`] poll.
+    final_size_wait: Option<WakerRegistration>,
+    /// Registration of this handle's last pending [`AccountedEnd`] poll.
+    accounted_wait: Option<WakerRegistration>,
     give_back: fn(&A, StreamId),
     places: PhantomData<fn() -> (Ij, Ro)>,
 }
@@ -169,6 +217,8 @@ impl<A, Ij, Ro> LentStreamReceive<A, Ij, Ro> {
             stream_id,
             holder: Some(Exclusive::default()),
             reset_wait: None,
+            final_size_wait: None,
+            accounted_wait: None,
             // once the layer ended there is nothing to give back to
             give_back: |lender, id| {
                 let _ = lender.with(|set, publish| {
@@ -272,6 +322,8 @@ impl<A, Ij, Ro> LentStreamReceive<A, Ij, Ro> {
             stream_id: self.stream_id,
             holder: self.holder.take().map(H::from),
             reset_wait: self.reset_wait.take(),
+            final_size_wait: self.final_size_wait.take(),
+            accounted_wait: self.accounted_wait.take(),
             give_back: self.give_back,
             places: PhantomData,
         }
@@ -312,6 +364,8 @@ impl<A: Clone, Ij, Ro, H: StreamHolder + Clone> Clone for LentStreamReceive<A, I
             stream_id: self.stream_id,
             holder: self.holder.clone(),
             reset_wait: None,
+            final_size_wait: None,
+            accounted_wait: None,
             give_back: self.give_back,
             places: PhantomData,
         }
@@ -329,6 +383,8 @@ impl<A, Ij, Ro, H: StreamHolder> IsExclusive for LentStreamReceive<A, Ij, Ro, H>
 impl<A, Ij, Ro, H: StreamHolder> Drop for LentStreamReceive<A, Ij, Ro, H> {
     fn drop(&mut self) {
         drop(self.reset_wait.take());
+        drop(self.final_size_wait.take());
+        drop(self.accounted_wait.take());
         if self.holder.take().is_some_and(H::let_go) {
             (self.give_back)(&self.lender, self.stream_id);
         }
@@ -493,6 +549,65 @@ where
                 set.poll_held_reset_received(*stream_id, reset_wait, cx.waker())
             })
             .unwrap_or_else(|ended| Poll::Ready(ended.into()));
+        drop(earlier);
+        polled
+    }
+}
+
+impl<A, Lc, K, Rs, P, E, Ij, Ro, H: StreamHolder> RemoteFinalSize
+    for LentStreamReceive<A, Ij, Ro, H>
+where
+    A: LayerLender<Set = OwnedStreamSet<Lc, K, Rs, P, E>, CloseCause = Lc>,
+    A::Publisher: StrategyPublisherForTicket<StreamIntent<P>, Ij, K>,
+    Rs: StreamResets,
+    P: Clone + PartialEq + Default + SendUrgency,
+    E: SharedEvents,
+{
+    fn poll_final_size(
+        &mut self,
+        cx: &mut Context<'_>,
+        known: Option<RemoteTermination>,
+    ) -> Poll<Result<RemoteTermination, LayerEndedError<Lc>>> {
+        // dropped while nothing is borrowed
+        let earlier = self.final_size_wait.take();
+        let mut registration = None;
+        let polled = self
+            .with_set(|set, _, id| {
+                set.poll_held_remote_final_size(id, &mut registration, cx.waker(), known)
+            })
+            .unwrap_or_else(|ended| Poll::Ready(Err(ended)));
+        self.final_size_wait = registration;
+        drop(earlier);
+        polled
+    }
+}
+
+impl<A, Lc, K, Rs, P, E, Ij, Ro, H: StreamHolder> AccountedEnd for LentStreamReceive<A, Ij, Ro, H>
+where
+    A: LayerLender<Set = OwnedStreamSet<Lc, K, Rs, P, E>, CloseCause = Lc>,
+    A::Publisher: StrategyPublisherForTicket<StreamIntent<P>, Ij, K>,
+    Rs: StreamResets,
+    P: Clone + PartialEq + Default + SendUrgency,
+    E: SharedEvents,
+{
+    fn accounted_end(&self) -> Result<VarInt, LayerEndedError<Lc>> {
+        self.with_set(|set, _, id| set.held_accounted_end(id))?
+    }
+
+    fn poll_accounted_beyond(
+        &mut self,
+        cx: &mut Context<'_>,
+        offset: VarInt,
+    ) -> Poll<Result<VarInt, LayerEndedError<Lc>>> {
+        // dropped while nothing is borrowed
+        let earlier = self.accounted_wait.take();
+        let mut registration = None;
+        let polled = self
+            .with_set(|set, _, id| {
+                set.poll_held_accounted_beyond(id, &mut registration, cx.waker(), offset)
+            })
+            .unwrap_or_else(|ended| Poll::Ready(Err(ended)));
+        self.accounted_wait = registration;
         drop(earlier);
         polled
     }

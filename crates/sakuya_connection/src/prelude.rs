@@ -13,7 +13,8 @@ pub use crate::v1::application_handles::{
     },
     established_layer::{AcceptStreams, CloseLayerConnection, OpenStreams},
     stream::{
-        AbortReading, CloseStream, IsReadingEnded, ResetReceived, ResetStream, StopStream,
-        StreamIdAccess, StreamWrite, lending::StreamWriteLent,
+        AbortReading, AccountedEnd, CloseStream, IsReadingEnded, RemoteFinalSize,
+        RemoteTermination, ResetReceived, ResetStream, StopStream, StreamIdAccess, StreamWrite,
+        lending::StreamWriteLent,
     },
 };

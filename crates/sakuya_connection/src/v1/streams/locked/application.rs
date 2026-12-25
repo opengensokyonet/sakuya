@@ -102,8 +102,9 @@ use crate::{
         application_handles::{
             capabilities::ConnectionCloseCause,
             stream::{
-                AbortReading, AllAcknowledgedError, CloseStream, IsReadingEnded, ResetReceived,
-                ResetStream, StopStream, StreamWrite, StreamWriter,
+                AbortReading, AccountedEnd, AllAcknowledgedError, CloseStream, IsReadingEnded,
+                RemoteFinalSize, RemoteTermination, ResetReceived, ResetStream, StopStream,
+                StreamWrite, StreamWriter,
                 holder::{Exclusive, StreamHolder},
                 lending::StreamWriteLent,
             },
@@ -660,6 +661,78 @@ where
         end.poll_reset_received(registration, cx.waker())
     }
 
+    /// One poll of [`RemoteFinalSize`], with `registration` empty.
+    pub(super) fn poll_remote_final_size(
+        &mut self,
+        registration: &mut Option<WakerRegistration>,
+        cx: &mut Context<'_>,
+        known: Option<RemoteTermination>,
+    ) -> Poll<Result<RemoteTermination, LayerEndedError<Lc>>> {
+        let mut end = self.part.lock();
+        if let Some(marked) = self.shared.panic_end() {
+            return Poll::Ready(Err(LayerEndedError::new(marked.clone())));
+        }
+        end.poll_remote_final_size(registration, cx.waker(), known)
+    }
+
+    /// [`poll_remote_final_size`](Self::poll_remote_final_size) for a holder
+    /// that keeps no registration.
+    pub(super) fn poll_borrowed_remote_final_size(
+        &mut self,
+        cx: &mut Context<'_>,
+        known: Option<RemoteTermination>,
+    ) -> Poll<Result<RemoteTermination, LayerEndedError<Lc>>> {
+        let mut end = self.part.lock();
+        if let Some(marked) = self.shared.panic_end() {
+            return Poll::Ready(Err(LayerEndedError::new(marked.clone())));
+        }
+        let (polled, earlier) = end.poll_borrowed_remote_final_size(cx.waker(), known);
+        drop(end);
+        drop(earlier);
+        polled
+    }
+
+    /// [`poll_accounted_beyond`](Self::poll_accounted_beyond) for a holder
+    /// that keeps no registration.
+    pub(super) fn poll_borrowed_accounted_beyond(
+        &mut self,
+        cx: &mut Context<'_>,
+        offset: VarInt,
+    ) -> Poll<Result<VarInt, LayerEndedError<Lc>>> {
+        let mut end = self.part.lock();
+        if let Some(marked) = self.shared.panic_end() {
+            return Poll::Ready(Err(LayerEndedError::new(marked.clone())));
+        }
+        let (polled, earlier) = end.poll_borrowed_accounted_beyond(cx.waker(), offset);
+        drop(end);
+        drop(earlier);
+        polled
+    }
+
+    /// See [`AccountedEnd::accounted_end`].
+    pub(super) fn accounted_end(&self) -> Result<VarInt, LayerEndedError<Lc>> {
+        let end = self.part.lock();
+        if let Some(marked) = self.shared.panic_end() {
+            return Err(LayerEndedError::new(marked.clone()));
+        }
+        end.accounted_end()
+    }
+
+    /// One poll of [`AccountedEnd::poll_accounted_beyond`], with
+    /// `registration` empty.
+    pub(super) fn poll_accounted_beyond(
+        &mut self,
+        registration: &mut Option<WakerRegistration>,
+        cx: &mut Context<'_>,
+        offset: VarInt,
+    ) -> Poll<Result<VarInt, LayerEndedError<Lc>>> {
+        let mut end = self.part.lock();
+        if let Some(marked) = self.shared.panic_end() {
+            return Poll::Ready(Err(LayerEndedError::new(marked.clone())));
+        }
+        end.poll_accounted_beyond(registration, cx.waker(), offset)
+    }
+
     /// Read into `destination` and return the number of bytes read: 0 at the
     /// end of the stream or for no room, which the `Read` implementations
     /// report as `None`.
@@ -803,6 +876,10 @@ pub struct LockedStreamReceiveShare<
     holder: Option<C>,
     /// Registration of this handle's last pending [`ResetReceived`] poll.
     reset_wait: Option<WakerRegistration>,
+    /// Registration of this handle's last pending [`RemoteFinalSize`] poll.
+    final_size_wait: Option<WakerRegistration>,
+    /// Registration of this handle's last pending [`AccountedEnd`] poll.
+    accounted_wait: Option<WakerRegistration>,
     role: PhantomData<fn() -> Ro>,
 }
 
@@ -861,6 +938,8 @@ where
             shared: Arc::clone(&self.shared),
             holder: self.holder.clone(),
             reset_wait: None,
+            final_size_wait: None,
+            accounted_wait: None,
             role: PhantomData,
         }
     }
@@ -1169,6 +1248,8 @@ where
     /// changed any more.
     fn drop(&mut self) {
         drop(self.reset_wait.take());
+        drop(self.final_size_wait.take());
+        drop(self.accounted_wait.take());
         if self.holder.take().is_some_and(C::let_go) {
             self.access().give_up();
         }
@@ -1243,6 +1324,58 @@ where
             .shared
             .receiving_access(&self.part, self.stream_id)
             .poll_reset_received(&mut self.reset_wait, cx);
+        drop(earlier);
+        polled
+    }
+}
+
+impl<Lc, K, Rs: StreamResets, P, H, Ro, E, C> RemoteFinalSize
+    for LockedStreamReceiveShare<Lc, K, Rs, P, H, Ro, E, C>
+where
+    P: Clone + PartialEq + Default + SendUrgency,
+    H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K> + HoldWakes + Clone,
+    E: SharedEvents,
+    C: StreamHolder,
+{
+    fn poll_final_size(
+        &mut self,
+        cx: &mut Context<'_>,
+        known: Option<RemoteTermination>,
+    ) -> Poll<Result<RemoteTermination, LayerEndedError<Lc>>> {
+        // dropped under no lock of the set
+        let earlier = self.final_size_wait.take();
+        let polled = self
+            .shared
+            .receiving_access(&self.part, self.stream_id)
+            .poll_remote_final_size(&mut self.final_size_wait, cx, known);
+        drop(earlier);
+        polled
+    }
+}
+
+impl<Lc, K, Rs: StreamResets, P, H, Ro, E, C> AccountedEnd
+    for LockedStreamReceiveShare<Lc, K, Rs, P, H, Ro, E, C>
+where
+    P: Clone + PartialEq + Default + SendUrgency,
+    H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K> + HoldWakes + Clone,
+    E: SharedEvents,
+    C: StreamHolder,
+{
+    fn accounted_end(&self) -> Result<VarInt, LayerEndedError<Lc>> {
+        self.access().accounted_end()
+    }
+
+    fn poll_accounted_beyond(
+        &mut self,
+        cx: &mut Context<'_>,
+        offset: VarInt,
+    ) -> Poll<Result<VarInt, LayerEndedError<Lc>>> {
+        // dropped under no lock of the set
+        let earlier = self.accounted_wait.take();
+        let polled = self
+            .shared
+            .receiving_access(&self.part, self.stream_id)
+            .poll_accounted_beyond(&mut self.accounted_wait, cx, offset);
         drop(earlier);
         polled
     }
@@ -1575,6 +1708,8 @@ where
         shared: Arc::clone(shared),
         holder: Some(Exclusive::default()),
         reset_wait: None,
+        final_size_wait: None,
+        accounted_wait: None,
         role: PhantomData,
     });
     (writer, reader)
