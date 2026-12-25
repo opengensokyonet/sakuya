@@ -146,9 +146,11 @@ pub trait HeldEnds<Lc, I: HostSendStrategyTypes, X: StreamResets>: StreamSet<Lc,
         StrategyPublisherOf<I>:
             StrategyPublisherForTicket<StreamIntent<Self::SendParameters>, Ij, Kp>;
 
-    /// Lends storage of the sending part of `id` for at most `wanted` bytes,
-    /// waiting as a write does. `back`, a loan of an earlier call, is given
-    /// back first, as [`give_loan_back`](Self::give_loan_back) does.
+    /// Lends storage of the sending part of `id` for at most `wanted` bytes
+    /// into `loan`, waiting as a write does. What is in it, a loan of an
+    /// earlier call, is given back first, as
+    /// [`give_loan_back`](Self::give_loan_back) does; it is empty when nothing
+    /// is lent.
     ///
     /// # Errors
     ///
@@ -162,10 +164,10 @@ pub trait HeldEnds<Lc, I: HostSendStrategyTypes, X: StreamResets>: StreamSet<Lc,
         publish: &mut StrategyPublisherOf<I>,
         id: StreamId,
         cx: &mut Context<'_>,
-        back: Option<LoanOf>,
+        loan: &mut Option<LoanOf>,
         options: &SendOptions<Self::SendParameters, AnyActiveLinkPath>,
         wanted: NonZeroUsize,
-    ) -> Poll<Result<LoanOf, WriteError<Self::WriteLimitReason, Lc>>>
+    ) -> Poll<Result<(), WriteError<Self::WriteLimitReason, Lc>>>
     where
         StrategyPublisherOf<I>:
             StrategyPublisherForTicket<StreamIntent<Self::SendParameters>, Ij, Kp>;

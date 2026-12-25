@@ -43,12 +43,13 @@ fn write(view: &mut View<'_>, count: usize) {
 }
 
 /// Small writes go out in one frame, and are published once, when the view
-/// ends.
+/// ends; what the stream has due is looked at only then.
 #[test]
 fn small_writes_of_a_view_reach_the_stream_as_one_piece() {
     let layer = Layer::new();
     let mut writer = open_shared(&layer);
     layer.seen();
+    DATA_DUE_CALLS.set(0);
     {
         let mut view = view(&mut writer);
         for _ in 0..10 {
@@ -62,7 +63,9 @@ fn small_writes_of_a_view_reach_the_stream_as_one_piece() {
             assert!(matches!(lent, Poll::Ready(Ok(LentOutcome::Kept(_)))));
         }
         assert!(layer.seen().is_empty());
+        assert_eq!(DATA_DUE_CALLS.get(), 0);
     }
+    assert_eq!(DATA_DUE_CALLS.get(), 1);
     assert_eq!(layer.seen().len(), 1);
     assert_eq!(layer.reserved(), v(30));
     let sent = layer.sent(writer.stream_id());

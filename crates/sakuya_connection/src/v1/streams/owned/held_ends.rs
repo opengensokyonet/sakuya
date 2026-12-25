@@ -128,15 +128,15 @@ where
         publish: &mut StrategyPublisherOf<I>,
         id: StreamId,
         cx: &mut Context<'_>,
-        back: Option<LoanOf>,
+        loan: &mut Option<LoanOf>,
         options: &MarkerOf<P>,
         wanted: NonZeroUsize,
-    ) -> Poll<Result<LoanOf, WriteError<WriteLimitReasonOf<Rs, P>, Lc>>>
+    ) -> Poll<Result<(), WriteError<WriteLimitReasonOf<Rs, P>, Lc>>>
     where
         StrategyPublisherOf<I>: StrategyPublisherForTicket<StreamIntent<P>, Ij, Kp>,
     {
         let publish = &mut placed::<_, P, Ij>(publish);
-        self.poll_lend_through(publish, id, cx, back, options, wanted)
+        self.poll_lend_through(publish, id, cx, loan, options, wanted)
     }
 
     fn give_loan_back<Ij, Kp>(
@@ -167,7 +167,10 @@ where
     {
         let publish = &mut placed::<_, P, Ij>(publish);
         let marker = SendOptions::new(parameters.clone(), *destination);
-        let loan = ready!(self.poll_lend_through(publish, id, cx, None, &marker, wanted))?;
+        let mut loan = None;
+        ready!(self.poll_lend_through(publish, id, cx, &mut loan, &marker, wanted))?;
+        // invariant: what was lent is in `loan`.
+        let loan = loan.expect("storage was lent");
         Poll::Ready(Ok(fill_loan(loan, fill, |loan, end| {
             self.give_loan_back_through(publish, id, loan, end, &marker)
         })))

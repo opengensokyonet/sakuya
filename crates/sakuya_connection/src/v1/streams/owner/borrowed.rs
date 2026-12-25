@@ -307,12 +307,12 @@ where
     fn poll_lend(
         &mut self,
         cx: &mut Context<'_>,
-        back: Option<LoanOf>,
+        loan: &mut Option<LoanOf>,
         options: &SendOptions<SendParametersOf<T>, AnyActiveLinkPath>,
         wanted: NonZeroUsize,
-    ) -> Poll<Result<LoanOf, WriteError<WriteLimitReasonOf<T, P, F>, CloseCauseOf<T, P>>>> {
+    ) -> Poll<Result<(), WriteError<WriteLimitReasonOf<T, P, F>, CloseCauseOf<T, P>>>> {
         self.streams
-            .poll_lend::<P::Intent, _>(self.publisher, self.id, cx, back, options, wanted)
+            .poll_lend::<P::Intent, _>(self.publisher, self.id, cx, loan, options, wanted)
     }
 
     fn poll_write_after<B: Buf + ?Sized>(

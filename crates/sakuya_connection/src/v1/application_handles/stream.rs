@@ -111,10 +111,11 @@ pub trait StreamWrite: ConnectionCloseCause {
     /// stream's storage and the credit for it, and those after it only put
     /// their bytes there. A write that does not fit hands over what was
     /// written and takes room again. Bytes that do not fit that either are
-    /// handed over as they are, not copied. If such a view is leaked
-    /// (`core::mem::forget`), what it had not handed over is lost, a close
-    /// goes on waiting until the stream is reset or its layer ends, and the
-    /// credit it took is never given back to the connection.
+    /// handed over as they are, not copied; more than 1024 bytes that do not
+    /// fit are handed over so at once, without taking room again. If such a
+    /// view is leaked (`core::mem::forget`), what it had not handed over is
+    /// lost, a close goes on waiting until the stream is reset or its layer
+    /// ends, and the credit it took is never given back to the connection.
     type WriteView<'v>: Unpin
     where
         Self: 'v;

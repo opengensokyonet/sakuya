@@ -43,7 +43,7 @@ use core::{
     num::NonZeroUsize,
     task::{Context, Poll, Waker},
 };
-use sakuya_stream_sets::{resets::StreamResets, send::lending::LendOutcome};
+use sakuya_stream_sets::resets::StreamResets;
 use sakuya_wire_v1::frame::write::InFlightClass;
 
 use bytes::{Buf, BufMut, Bytes};
@@ -355,11 +355,15 @@ where
             let mut data_sync = DataIntentSync::Refresh;
             let result = change(end, events, publish, &mut data_sync, &mut wakes);
             end.after_change(&mut wakes);
-            end.sync_intents_after(publish, data_sync);
+            if !wakes.only_lent {
+                end.sync_intents_after(publish, data_sync);
+            }
             state_after(events, id, before, end, trigger);
             result
         };
-        self.reclaim_if_done(id, publish);
+        if !wakes.only_lent {
+            self.reclaim_if_done(id, publish);
+        }
         wakes.settle(&self.send_buffer_budget, &self.connection_send);
         Some(result)
     }
@@ -1050,8 +1054,8 @@ where
         Ok(waits)
     }
 
-    /// Writes from `input` into the held part of `id`; `back` is given back
-    /// first, as [`poll_lend_through`](Self::poll_lend_through) does.
+    /// Writes from `input` into the held part of `id`; `back`, a loan of
+    /// [`poll_lend_through`](Self::poll_lend_through), is given back first.
     #[allow(clippy::too_many_arguments)] // the write's own, and the publisher
     #[allow(clippy::type_complexity)] // the write's result
     fn poll_write_through<H, B: Buf + ?Sized>(
@@ -1077,9 +1081,9 @@ where
         })
     }
 
-    /// Lends storage for a write of `wanted` bytes into the held part of
-    /// `id`, waiting as a write does. `back`, a loan the part gave before, is
-    /// given back first, what was put into it appended with `marker`.
+    /// Lends storage of the held part of `id` into `loan` for a write of
+    /// `wanted` bytes, waiting as a write does. What is in it is given back
+    /// first ([`SendingEnd::lend_into`]).
     #[allow(clippy::too_many_arguments)] // the write's own, and the publisher
     #[allow(clippy::type_complexity)] // the write's result
     fn poll_lend_through<H>(
@@ -1087,21 +1091,15 @@ where
         publish: &mut H,
         id: StreamId,
         cx: &mut Context<'_>,
-        mut back: Option<LoanOf>,
+        loan: &mut Option<LoanOf>,
         marker: &MarkerOf<P>,
         wanted: NonZeroUsize,
-    ) -> Poll<Result<LoanOf, WriteError<WriteLimitReasonOf<Rs, P>, Lc>>>
+    ) -> Poll<Result<(), WriteError<WriteLimitReasonOf<Rs, P>, Lc>>>
     where
         H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K>,
     {
         self.poll_admitted(publish, id, cx, |end, events, waker, wakes| {
-            if let Some(loan) = back.take() {
-                end.give_loan_back(events, loan, LoanEnd::Append, marker, wakes);
-            }
-            Ok(match end.lend_from(wanted, waker, wakes)? {
-                LendOutcome::Lent(loan) => Ok(loan),
-                LendOutcome::Wait(wait) => Err(wait),
-            })
+            end.lend_into(events, loan, marker, wanted, waker, wakes)
         })
     }
 

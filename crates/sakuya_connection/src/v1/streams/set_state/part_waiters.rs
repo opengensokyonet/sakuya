@@ -106,6 +106,9 @@ pub(in crate::v1::streams) struct WriterWakes {
     registered: SmallVec<[WakerRegistry; 1]>,
     /// Whether bytes of the send buffer budget were given back.
     pub(super) budget_released: bool,
+    /// Whether the change only lent storage: what the stream has due, and
+    /// whether it is done, are as before it.
+    pub(in crate::v1::streams) only_lent: bool,
 }
 
 impl WriterWakes {
@@ -137,11 +140,36 @@ impl WriterWakes {
     /// Wake and drop what was taken out, and wake who waits for `budget` or
     /// for the credit of `connection` if some of it was given back. Called
     /// under no lock of the set.
+    #[inline]
     pub(in crate::v1::streams) fn settle(
         self,
         budget: &SharedSendBufferBudget,
         connection: &AtomicConnectionSendFlowController,
     ) {
+        let budget_released = self.budget_released;
+        // most changes leave nobody to wake and nothing to drop
+        if !self.is_empty() {
+            self.settle_waiters();
+        }
+        if budget_released {
+            budget.wake_all();
+        }
+        connection.settle_release_wakes();
+    }
+
+    /// Whether no waker and no registration was taken out.
+    #[inline]
+    fn is_empty(&self) -> bool {
+        self.woken.is_empty()
+            && self.dropped.is_empty()
+            && self.ended.is_empty()
+            && self.released.is_empty()
+            && self.registered.is_empty()
+    }
+
+    /// Wake and drop what was taken out.
+    #[inline(never)]
+    fn settle_waiters(self) {
         // before anything is woken, so that nothing wakes the same writer
         // again through them
         drop(self.released);
@@ -153,10 +181,6 @@ impl WriterWakes {
             wait.end();
         }
         drop(self.dropped);
-        if self.budget_released {
-            budget.wake_all();
-        }
-        connection.settle_release_wakes();
     }
 }
 

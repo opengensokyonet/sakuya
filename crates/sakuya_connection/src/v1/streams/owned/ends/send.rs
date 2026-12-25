@@ -480,15 +480,15 @@ where
     fn poll_lend(
         &mut self,
         cx: &mut Context<'_>,
-        back: Option<LoanOf>,
+        loan: &mut Option<LoanOf>,
         options: &MarkerOf<P>,
         wanted: NonZeroUsize,
-    ) -> Poll<Result<LoanOf, WriteError<WriteLimitReasonOf<Rs, P>, Lc>>> {
+    ) -> Poll<Result<(), WriteError<WriteLimitReasonOf<Rs, P>, Lc>>> {
         let id = self.stream_id;
         self.lender
             .with(|set, publish| {
                 let publish = &mut placed::<_, P, Ij>(publish);
-                set.poll_lend_through(publish, id, cx, back, options, wanted)
+                set.poll_lend_through(publish, id, cx, loan, options, wanted)
             })
             .unwrap_or_else(|ended| Poll::Ready(Err(ended.into())))
     }
@@ -544,7 +544,10 @@ where
     {
         let id = self.stream_id;
         let marker = SendOptions::new(parameters.clone(), *destination);
-        let loan = ready!(self.poll_lend(cx, None, &marker, wanted))?;
+        let mut loan = None;
+        ready!(self.poll_lend(cx, &mut loan, &marker, wanted))?;
+        // invariant: what was lent is in `loan`.
+        let loan = loan.expect("storage was lent");
         Poll::Ready(Ok(fill_loan(loan, fill, |loan, end| {
             // once the layer ended, nothing takes it back
             self.lender

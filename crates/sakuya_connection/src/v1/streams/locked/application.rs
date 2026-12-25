@@ -62,7 +62,7 @@ use core::{
     pin::Pin,
     task::{Context, Poll, Waker, ready},
 };
-use sakuya_stream_sets::{resets::StreamResets, send::lending::LendOutcome};
+use sakuya_stream_sets::resets::StreamResets;
 use sakuya_stream_v1::waker_registration::WakerRegistration;
 
 use bytes::{Buf, BufMut, BytesMut};
@@ -180,13 +180,13 @@ where
 
     /// What [`with_part`](Self::with_part) does under the part's lock: the
     /// change, the intents and the mark of whether the part is done; the
-    /// stream's ID with what `change` came to, and what is to be woken once
-    /// the stream is reclaimed.
-    #[allow(clippy::type_complexity)] // what the change leaves
-    fn change_part<R>(
+    /// stream's ID with what `change` came to. What is to be woken once the
+    /// stream is reclaimed is left in `wakes`, which come empty.
+    fn change_part<'w, R>(
         &mut self,
+        wakes: &'w mut WriterWakes,
         change: impl FnOnce(&mut SendingEnd<Lc, K, Rs, P>, &mut WriterWakes) -> R,
-    ) -> Result<(R, StreamId, WriterWakes), LayerEndedError<Lc>> {
+    ) -> Result<(R, StreamId), LayerEndedError<Lc>> {
         self.end_once_done()?;
         let (part, shared) = (self.part, self.shared);
         let end = part.lock();
@@ -196,20 +196,25 @@ where
         }
         let before = shared.state_before(&*end);
         let publish = &mut self.publish;
-        type Locked<'a, Lc, K, Rs, P> = (MutexGuard<'a, SendingEnd<Lc, K, Rs, P>>, WriterWakes);
+        type Locked<'a, 'w, Lc, K, Rs, P> = (
+            MutexGuard<'a, SendingEnd<Lc, K, Rs, P>>,
+            &'w mut WriterWakes,
+        );
         // The lock goes first: a waker runs the code of its task.
-        let let_go = |(end, wakes): Locked<'a, Lc, K, Rs, P>| {
+        let let_go = |(end, wakes): Locked<'a, 'w, Lc, K, Rs, P>| {
             drop(end);
-            wakes.settle(&shared.send_buffer_budget, &shared.connection_send);
+            core::mem::take(wakes).settle(&shared.send_buffer_budget, &shared.connection_send);
         };
         // The publisher may panic too, and then nobody else is left to wake
         // who waits.
-        let mut finish = |changed: Locked<'a, Lc, K, Rs, P>| {
+        let mut finish = |changed: Locked<'a, 'w, Lc, K, Rs, P>| {
             let mut changed = OnPanic::new(changed, let_go);
             let (end, wakes) = changed.held();
             end.after_change(wakes);
-            end.sync_intents(publish);
-            part.note_done(end);
+            if !wakes.only_lent {
+                end.sync_intents(publish);
+                part.note_done(end);
+            }
             let id = end.sender.stream_id();
             shared.state_after(id, before, &**end, EventInitiator::Local);
             (id, changed.disarm())
@@ -218,16 +223,16 @@ where
         // What the change did before stays: an earlier write of the same
         // view is in the stream then, and is to be sent. What the write had
         // reserved is given back, for those who wait.
-        let mut changed = OnPanic::new((end, WriterWakes::default()), |changed| {
+        let mut changed = OnPanic::new((end, wakes), |changed| {
             let (_, changed) = finish(changed);
             let_go(changed);
         });
         let (end, wakes) = changed.held();
         let result = change(end, wakes);
         let changed = changed.disarm();
-        let (id, (end, wakes)) = finish(changed);
+        let (id, (end, _)) = finish(changed);
         drop(end);
-        Ok((result, id, wakes))
+        Ok((result, id))
     }
 
     /// Change the part with `change` under its lock, and bring its intents
@@ -242,9 +247,12 @@ where
         change: impl FnOnce(&mut SendingEnd<Lc, K, Rs, P>, &mut WriterWakes) -> R,
     ) -> Result<R, LayerEndedError<Lc>> {
         let _hold = self.publish.hold_wakes();
-        let (result, id, wakes) = self.change_part(change)?;
-        self.shared
-            .reclaim_if_done(self.part, id, &mut self.publish);
+        let mut wakes = WriterWakes::default();
+        let (result, id) = self.change_part(&mut wakes, change)?;
+        if !wakes.only_lent {
+            self.shared
+                .reclaim_if_done(self.part, id, &mut self.publish);
+        }
         wakes.settle(
             &self.shared.send_buffer_budget,
             &self.shared.connection_send,
@@ -258,7 +266,8 @@ where
     /// with the part done, nothing changes.
     pub(super) fn give_up(&mut self) {
         let _hold = self.publish.hold_wakes();
-        let Ok(((), id, wakes)) = self.change_part(SendingEnd::give_up) else {
+        let mut wakes = WriterWakes::default();
+        let Ok(((), id)) = self.change_part(&mut wakes, SendingEnd::give_up) else {
             return;
         };
         self.part.let_go();
@@ -315,26 +324,20 @@ where
         })
     }
 
-    /// Lends storage for a write of `wanted` bytes, waiting as a write does.
-    /// `back`, a loan the part gave before, is given back first, what was put
-    /// into it appended with `marker`, under the same lock.
+    /// Lends storage into `loan` for a write of `wanted` bytes, waiting as a
+    /// write does. What is in it is given back first, under the same lock
+    /// ([`SendingEnd::lend_into`]).
     #[allow(clippy::type_complexity)] // the write's result
     pub(super) fn poll_lend(
         &mut self,
         cx: &mut Context<'_>,
-        mut back: Option<LoanOf>,
+        loan: &mut Option<LoanOf>,
         marker: &MarkerOf<P>,
         wanted: NonZeroUsize,
-    ) -> Poll<Result<LoanOf, WriteError<WriteLimitReasonOf<Rs, P>, Lc>>> {
+    ) -> Poll<Result<(), WriteError<WriteLimitReasonOf<Rs, P>, Lc>>> {
         let events = &self.shared.events;
         self.poll_admitted(cx, |end, waker, wakes| {
-            if let Some(loan) = back.take() {
-                end.give_loan_back(events, loan, LoanEnd::Append, marker, wakes);
-            }
-            Ok(match end.lend_from(wanted, waker, wakes)? {
-                LendOutcome::Lent(loan) => Ok(loan),
-                LendOutcome::Wait(wait) => Err(wait),
-            })
+            end.lend_into(events, loan, marker, wanted, waker, wakes)
         })
     }
 
@@ -365,7 +368,10 @@ where
         fill: impl for<'l> FnOnce(&mut LentBuffer<&'l mut BytesMut>) -> Result<T, A>,
     ) -> Poll<Result<LentOutcome<(), T, A>, WriteError<WriteLimitReasonOf<Rs, P>, Lc>>> {
         let marker = SendOptions::new(parameters.clone(), *destination);
-        let loan = ready!(self.poll_lend(cx, None, &marker, wanted))?;
+        let mut loan = None;
+        ready!(self.poll_lend(cx, &mut loan, &marker, wanted))?;
+        // invariant: what was lent is in `loan`.
+        let loan = loan.expect("storage was lent");
         Poll::Ready(Ok(fill_loan(loan, fill, |loan, end| {
             self.give_loan_back(loan, end, &marker)
         })))
@@ -1065,11 +1071,11 @@ where
     fn poll_lend(
         &mut self,
         cx: &mut Context<'_>,
-        back: Option<LoanOf>,
+        loan: &mut Option<LoanOf>,
         options: &MarkerOf<P>,
         wanted: NonZeroUsize,
-    ) -> Poll<Result<LoanOf, WriteError<WriteLimitReasonOf<Rs, P>, Lc>>> {
-        self.access().poll_lend(cx, back, options, wanted)
+    ) -> Poll<Result<(), WriteError<WriteLimitReasonOf<Rs, P>, Lc>>> {
+        self.access().poll_lend(cx, loan, options, wanted)
     }
 
     fn poll_write_after<B: Buf + ?Sized>(

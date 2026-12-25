@@ -36,27 +36,33 @@ const LARGEST_LOAN: NonZeroUsize = NonZeroUsize::new(
 )
 .expect("a block holds something");
 
+/// The longest write that takes a loan when the one at hand has no room for
+/// it. The smallest block has room for as much. A longer write is handed over
+/// as it is: a loan costs as much as the copy saves, and may not fit it either.
+const LONGEST_LENT_FOR: usize = 1024;
+
 type OptionsOf<L> = SendOptions<<L as StreamWrite>::Parameters, <L as StreamWrite>::Destination>;
 
 type ErrorOf<L> =
     WriteError<<L as StreamWrite>::WriteLimitReason, <L as ConnectionCloseCause>::CloseCause>;
 
 /// A share of a sending part that lends storage which goes on being filled
-/// after the call. Each operation reaches the part once: `back`, a loan taken
-/// before, is given back first, what was put into it appended with
-/// `options`.
+/// after the call. Each operation reaches the part once: a loan taken before is
+/// given back first, what was put into it appended with `options`.
 ///
 /// The writers of the stream sets of this crate implement it; it is not named
 /// outside the crate.
 pub trait StorageLender: StreamWrite {
-    /// Lends storage for at most `wanted` bytes, waiting as a write does.
+    /// Lends storage for at most `wanted` bytes into `loan`, waiting as a
+    /// write does. What is in it is given back first; it is empty when nothing
+    /// is lent.
     fn poll_lend(
         &mut self,
         cx: &mut Context<'_>,
-        back: Option<LoanOf>,
+        loan: &mut Option<LoanOf>,
         options: &OptionsOf<Self>,
         wanted: NonZeroUsize,
-    ) -> Poll<Result<LoanOf, ErrorOf<Self>>>;
+    ) -> Poll<Result<(), ErrorOf<Self>>>;
 
     /// Writes from `input` as [`StreamWrite::poll_write_with`] does.
     fn poll_write_after<B: Buf + ?Sized>(
@@ -108,18 +114,24 @@ impl<'v, L: StorageLender> LentStorageView<'v, L> {
         {
             return Poll::Ready(Ok(copy(loan, input, len)));
         }
+        if (1..=LONGEST_LENT_FOR).contains(&len) {
+            let loan = ready!(self.poll_lend(cx))?;
+            if len <= room_of(loan) {
+                return Poll::Ready(Ok(copy(loan, input, len)));
+            }
+        }
         let back = self.loan.take();
-        // nothing to copy, or more than any loan has room for
-        if len == 0 || len > LARGEST_LOAN.get() {
-            return self.lender.poll_write_after(cx, back, self.options, input);
-        }
-        let mut loan = ready!(self.lender.poll_lend(cx, back, self.options, LARGEST_LOAN))?;
-        if len > room_of(&mut loan) {
-            return self
-                .lender
-                .poll_write_after(cx, Some(loan), self.options, input);
-        }
-        Poll::Ready(Ok(copy(self.loan.insert(loan), input, len)))
+        self.lender.poll_write_after(cx, back, self.options, input)
+    }
+
+    /// Takes the next loan, the one before given back.
+    fn poll_lend(&mut self, cx: &mut Context<'_>) -> Poll<Result<&mut LoanOf, ErrorOf<L>>> {
+        ready!(
+            self.lender
+                .poll_lend(cx, &mut self.loan, self.options, LARGEST_LOAN)
+        )?;
+        // invariant: what was lent is in `loan`.
+        Poll::Ready(Ok(self.loan.as_mut().expect("storage was lent")))
     }
 
     /// See [`StreamWriteLent::poll_write_lent_view`].
@@ -133,15 +145,13 @@ impl<'v, L: StorageLender> LentStorageView<'v, L> {
         fill: impl for<'l> FnOnce(&mut LentBuffer<&'l mut BytesMut>) -> Result<T, A>,
     ) -> Poll<Result<LentOutcome<(), T, A>, ErrorOf<L>>> {
         let room = self.loan.as_mut().map_or(0, room_of);
-        let (loan, granted) = match (&mut self.loan, NonZeroUsize::new(room)) {
-            (Some(loan), Some(room)) => (loan, room.min(wanted)),
-            (loan, _) => {
-                let back = loan.take();
-                let lent = ready!(self.lender.poll_lend(cx, back, self.options, LARGEST_LOAN))?;
-                let granted = lent.granted().min(wanted);
-                (loan.insert(lent), granted)
-            }
-        };
+        if let Some(loan) = &mut self.loan
+            && let Some(room) = NonZeroUsize::new(room)
+        {
+            return Poll::Ready(Ok(fill_behind(loan.storage_mut(), room.min(wanted), fill)));
+        }
+        let loan = ready!(self.poll_lend(cx))?;
+        let granted = loan.granted().min(wanted);
         Poll::Ready(Ok(fill_behind(loan.storage_mut(), granted, fill)))
     }
 }

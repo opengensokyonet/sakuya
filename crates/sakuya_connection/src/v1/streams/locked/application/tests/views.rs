@@ -10,6 +10,7 @@ use super::{
     wakes::{PanickingInput, every_lock_is_free, probe},
     *,
 };
+use crate::v1::streams::set_state::DATA_DUE_CALLS;
 
 /// The first writer of a stream, its parts shared.
 type SharedWriter = <Writer as IntoShared<SyncShare>>::Shared;
@@ -78,7 +79,7 @@ fn final_size(writer: &SharedWriter) -> Option<VarInt> {
 
 /// Many small writes, both ways, become one piece that moves to the transport
 /// once: between the first and the end of the view the stream sees nothing,
-/// and no lock is held.
+/// and no lock is held; what it has due is looked at once, at the end.
 #[test]
 fn small_writes_of_a_view_reach_the_stream_as_one_piece() {
     let events = Recording::default();
@@ -94,6 +95,7 @@ fn small_writes_of_a_view_reach_the_stream_as_one_piece() {
     let mut writer = writer.with_send_options(Urgency::default(), AnyActiveLinkPath);
     events.taken();
     intake.published();
+    DATA_DUE_CALLS.set(0);
     let cx = &mut Context::from_waker(Waker::noop());
     {
         let mut view = nitori_call::Receiver::view(Pin::new(&mut writer));
@@ -117,7 +119,10 @@ fn small_writes_of_a_view_reach_the_stream_as_one_piece() {
         }
         assert_eq!(events.taken(), []);
         assert_eq!(intake.published(), []);
+        // lending changes nothing that is due
+        assert_eq!(DATA_DUE_CALLS.get(), 0);
     }
+    assert_eq!(DATA_DUE_CALLS.get(), 1);
     let moved = moved(0, 0, 150, DataLocation::Application, None);
     assert_eq!(events.taken(), [moved]);
     assert_eq!(intake.published(), [StreamIntentKey::Stream(id(0))]);
@@ -142,8 +147,8 @@ fn a_view_without_a_write_does_not_touch_the_stream() {
     assert_eq!(intake.published(), []);
 }
 
-/// What does not fit the block goes on in the next, and what is larger than a
-/// block is not copied: all of it stays in the order it was written.
+/// What does not fit the block goes on in the next, and what is large is not
+/// copied: all of it stays in the order it was written.
 #[test]
 fn writes_across_blocks_and_large_ones_stay_in_order() {
     let (_set, layer, _intake, _publish) = client(100_000, 100_000);
@@ -174,6 +179,42 @@ fn writes_across_blocks_and_large_ones_stay_in_order() {
             .any(|(_, bytes)| bytes.as_ptr() == large.as_ptr()),
         "the large write is not copied"
     );
+}
+
+/// A write of more than 1024 bytes is copied only into room the view has
+/// already; without that it is handed over as it is, though a new block would
+/// have room for it.
+#[test]
+fn a_long_write_takes_no_room_of_its_own() {
+    let copied = |before: &[usize], len: usize| {
+        let (_set, layer, _intake, _publish) = client(100_000, 100_000);
+        let mut writer = open_shared(&layer);
+        let long = Bytes::from(vec![9; len]);
+        {
+            let mut view = view(&mut writer);
+            for count in before {
+                write(&mut view, 1, *count);
+            }
+            let mut input = long.clone();
+            let written = try_write(&mut view, &mut input, Waker::noop());
+            assert!(matches!(written, Poll::Ready(Ok(taken)) if taken == len));
+            write(&mut view, 2, 3);
+        }
+        let mut expected = vec![1; before.iter().sum()];
+        expected.extend_from_slice(&long);
+        expected.extend_from_slice(&[2; 3]);
+        assert_eq!(pieces(&writer).concat(), expected);
+        let end = writer.share.part.lock();
+        let mut kept = end.sender.composition().buffer.retained();
+        !kept.any(|(_, bytes)| bytes.as_ptr() == long.as_ptr())
+    };
+    assert!(copied(&[], 1024));
+    assert!(!copied(&[], 1025));
+    // what is left of the first block is lent again, and does not fit it
+    assert!(copied(&[3], 1021));
+    assert!(!copied(&[3], 1022));
+    // the second write took a block of 2 KiB, and left more than half of it
+    assert!(copied(&[1000, 1000], 1025));
 }
 
 /// Without room a write of the view waits as any write: what the view wrote

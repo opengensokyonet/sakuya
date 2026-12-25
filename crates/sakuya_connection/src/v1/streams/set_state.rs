@@ -1587,7 +1587,7 @@ where
     /// One try to lend storage for a write of `wanted` bytes, which waits as
     /// [`write_from`](Self::write_from) does.
     #[allow(clippy::type_complexity)] // the write's result
-    pub(super) fn lend_from(
+    fn lend_from(
         &mut self,
         wanted: NonZeroUsize,
         waker: &Waker,
@@ -1603,6 +1603,36 @@ where
             Err(_) => self.write_had_result(waker, wakes),
         }
         outcome
+    }
+
+    /// Lends into `loan` for a write of `wanted` bytes, as
+    /// [`lend_from`](Self::lend_from) does. What is in it, a loan the part gave
+    /// before, is given back first, what was put there appended with `marker`
+    /// ([`give_loan_back`](Self::give_loan_back)). It is empty when nothing is
+    /// lent.
+    #[allow(clippy::type_complexity)] // the write's result
+    pub(super) fn lend_into<E: SharedEvents>(
+        &mut self,
+        events: &E,
+        loan: &mut Option<LoanOf>,
+        marker: &MarkerOf<P>,
+        wanted: NonZeroUsize,
+        waker: &Waker,
+        wakes: &mut WriterWakes,
+    ) -> Result<Result<(), WriteWait>, WriteError<WriteLimitReasonOf<Rs, P>, Lc>> {
+        let back = loan.take();
+        let only_lends = back.is_none();
+        if let Some(back) = back {
+            self.give_loan_back(events, back, LoanEnd::Append, marker, wakes);
+        }
+        Ok(match self.lend_from(wanted, waker, wakes)? {
+            LendOutcome::Lent(lent) => {
+                *loan = Some(lent);
+                wakes.only_lent = only_lends;
+                Ok(())
+            }
+            LendOutcome::Wait(wait) => Err(wait),
+        })
     }
 
     /// Give `loan` back as `end` says; what was appended of it, with

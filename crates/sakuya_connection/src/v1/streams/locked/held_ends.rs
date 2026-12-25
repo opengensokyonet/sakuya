@@ -136,15 +136,15 @@ where
         _: &mut StrategyPublisherOf<I>,
         id: StreamId,
         cx: &mut Context<'_>,
-        back: Option<LoanOf>,
+        loan: &mut Option<LoanOf>,
         options: &MarkerOf<P>,
         wanted: NonZeroUsize,
-    ) -> Poll<Result<LoanOf, WriteError<WriteLimitReasonOf<Rs, P>, Lc>>> {
+    ) -> Poll<Result<(), WriteError<WriteLimitReasonOf<Rs, P>, Lc>>> {
         match self.shared.held_sending(id) {
             Some(part) => self
                 .shared
                 .sending_access(&part)
-                .poll_lend(cx, back, options, wanted),
+                .poll_lend(cx, loan, options, wanted),
             None => Poll::Ready(Err(held_part_gone(id).into())),
         }
     }
