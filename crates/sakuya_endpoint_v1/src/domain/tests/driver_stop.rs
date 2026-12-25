@@ -174,3 +174,17 @@ fn a_driver_whose_binding_ended_waits_for_the_close_no_more() {
     assert!(poll(&mut driver, &task.waker()).is_ready());
     assert_eq!(waiting_for_close(&endpoint), 0);
 }
+
+/// The handle of a binding, and its links, may outlive the driver.
+#[test]
+fn a_driver_that_ended_leaves_no_waker_with_the_handle() {
+    let endpoint = bare_endpoint();
+    let (handle, mut driver) = endpoint
+        .add_accepting_binding(MemoryBinding::new(), BindingDeclarations::default())
+        .unwrap();
+    let task = TwoTableTask::default();
+    assert!(poll(&mut driver, &task.waker()).is_pending());
+    drop(driver);
+    assert_eq!(task.wakers(), 0);
+    drop(handle);
+}

@@ -165,8 +165,8 @@ impl<M: LinkSum, Y: EndpointSynchronization> LinkRegistry<M, Y> {
         link
     }
 
-    /// Lets go of every admitted link: nobody receives on them any more,
-    /// and no link is admitted after.
+    /// Lets go of every admitted link and of the driver's waker: nobody
+    /// receives on them any more, and no link is admitted after.
     pub(crate) fn release_all(&self) {
         let released = self.links.with(|links| {
             if self.driver_ended() {
@@ -176,6 +176,7 @@ impl<M: LinkSum, Y: EndpointSynchronization> LinkRegistry<M, Y> {
             Some((
                 core::mem::take(&mut links.inbox),
                 core::mem::take(&mut links.dispatched),
+                links.driver_waker.take(),
             ))
         });
         drop(released);
@@ -263,12 +264,19 @@ impl<B: LinkBinding, M: LinkSum, Y: EndpointSynchronization> BindingShared<B, M,
 
     /// Arranges for `waker` to be woken when a link is put in the inbox.
     pub(super) fn register_driver(&self, waker: &Waker) {
-        self.registry
-            .links
-            .with(|links| match &mut links.driver_waker {
-                Some(registered) if registered.will_wake(waker) => {}
-                registered => *registered = Some(waker.clone()),
-            });
+        let links = &self.registry.links;
+        let registered = links.with(|links| {
+            let registered = links.driver_waker.as_ref();
+            registered.is_some_and(|registered| registered.will_wake(waker))
+        });
+        if registered {
+            return;
+        }
+        // cloned and dropped outside the borrow: both run code of whoever
+        // made the waker
+        let waker = waker.clone();
+        let earlier = links.with(|links| links.driver_waker.replace(waker));
+        drop(earlier);
     }
 
     /// Whether no link waits in the inbox.
