@@ -100,9 +100,9 @@ impl Sending {
             &mut publisher(),
             id,
             &mut Context::from_waker(Waker::noop()),
+            None,
             &mut Bytes::from(vec![1; len]),
-            &Urgency::default(),
-            &AnyActiveLinkPath,
+            &SendOptions::default(),
         );
         match written {
             Poll::Ready(Ok(_)) => true,

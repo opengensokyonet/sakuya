@@ -41,7 +41,7 @@ use crate::{
         streams::{
             StreamWaiter, StreamWaiterToken,
             held_ends::HeldEnds,
-            lending::fill_loan,
+            lending::{LoanEnd, LoanOf, fill_loan},
             send::StreamIntent,
             set_state::{
                 ChunkOf, MarkerOf, ReadErrorOf, ReceiveTerminationReasonOf, WriteLimitReasonOf,
@@ -112,21 +112,44 @@ where
         publish: &mut StrategyPublisherOf<I>,
         id: StreamId,
         cx: &mut Context<'_>,
+        back: Option<LoanOf>,
         input: &mut B,
-        parameters: &P,
-        destination: &AnyActiveLinkPath,
+        options: &MarkerOf<P>,
     ) -> Poll<Result<WriteReport, WriteError<WriteLimitReasonOf<Rs, P>, Lc>>>
     where
         StrategyPublisherOf<I>: StrategyPublisherForTicket<StreamIntent<P>, Ij, Kp>,
     {
-        self.poll_write_through(
-            &mut placed::<_, P, Ij>(publish),
-            id,
-            cx,
-            input,
-            parameters,
-            destination,
-        )
+        let publish = &mut placed::<_, P, Ij>(publish);
+        self.poll_write_through(publish, id, cx, back, input, options)
+    }
+
+    fn poll_lend<Ij, Kp>(
+        &mut self,
+        publish: &mut StrategyPublisherOf<I>,
+        id: StreamId,
+        cx: &mut Context<'_>,
+        back: Option<LoanOf>,
+        options: &MarkerOf<P>,
+        wanted: NonZeroUsize,
+    ) -> Poll<Result<LoanOf, WriteError<WriteLimitReasonOf<Rs, P>, Lc>>>
+    where
+        StrategyPublisherOf<I>: StrategyPublisherForTicket<StreamIntent<P>, Ij, Kp>,
+    {
+        let publish = &mut placed::<_, P, Ij>(publish);
+        self.poll_lend_through(publish, id, cx, back, options, wanted)
+    }
+
+    fn give_loan_back<Ij, Kp>(
+        &mut self,
+        publish: &mut StrategyPublisherOf<I>,
+        id: StreamId,
+        loan: LoanOf,
+        options: &MarkerOf<P>,
+    ) where
+        StrategyPublisherOf<I>: StrategyPublisherForTicket<StreamIntent<P>, Ij, Kp>,
+    {
+        let publish = &mut placed::<_, P, Ij>(publish);
+        self.give_loan_back_through(publish, id, loan, LoanEnd::Append, options);
     }
 
     fn poll_write_lent<Ij, Kp, T, A>(
@@ -144,7 +167,7 @@ where
     {
         let publish = &mut placed::<_, P, Ij>(publish);
         let marker = SendOptions::new(parameters.clone(), *destination);
-        let loan = ready!(self.poll_lend_through(publish, id, cx, wanted))?;
+        let loan = ready!(self.poll_lend_through(publish, id, cx, None, &marker, wanted))?;
         Poll::Ready(Ok(fill_loan(loan, fill, |loan, end| {
             self.give_loan_back_through(publish, id, loan, end, &marker)
         })))

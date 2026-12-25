@@ -16,7 +16,7 @@ use sakuya_stream_v1::{
         finish::{CloseError, ResetError},
         write::{FlushError, WriteError, WriteReport},
     },
-    send_options::destination::AnyActiveLinkPath,
+    send_options::{SendOptions, destination::AnyActiveLinkPath},
     waker_registration::WakerRegistration,
 };
 use sakuya_wire_v1::{application_error::ApplicationErrorCode, stream_id::StreamId};
@@ -39,7 +39,10 @@ use crate::{
             ComponentPublishing, HostSendStrategyTypes, PublisherOf, StrategyPublisherFor,
         },
         streams::{
-            StreamSetFamily, held_ends::HeldEnds, native_set::StreamSetPositions,
+            StreamSetFamily,
+            held_ends::HeldEnds,
+            lending::{LentStorageView, LoanOf, StorageLender},
+            native_set::StreamSetPositions,
             send::StreamIntent,
         },
     },
@@ -240,14 +243,31 @@ where
         destination: &AnyActiveLinkPath,
     ) -> Poll<Result<WriteReport, WriteError<WriteLimitReasonOf<T, P, F>, CloseCauseOf<T, P>>>>
     {
-        self.streams.poll_write::<P::Intent, _, _>(
-            self.publisher,
-            self.id,
-            cx,
-            input,
-            parameters,
-            destination,
-        )
+        let options = SendOptions::new(parameters.clone(), *destination);
+        self.poll_write_after(cx, None, &options, input)
+    }
+
+    type WriteView<'v>
+        = LentStorageView<'v, Self>
+    where
+        Self: 'v;
+
+    fn write_view<'v>(
+        &'v mut self,
+        options: &'v SendOptions<SendParametersOf<T>, AnyActiveLinkPath>,
+    ) -> LentStorageView<'v, Self> {
+        LentStorageView::new(self, options)
+    }
+
+    fn poll_write_view<'v, B: Buf + ?Sized>(
+        view: &mut LentStorageView<'v, Self>,
+        cx: &mut Context<'_>,
+        input: &mut B,
+    ) -> Poll<Result<WriteReport, WriteError<WriteLimitReasonOf<T, P, F>, CloseCauseOf<T, P>>>>
+    where
+        Self: 'v,
+    {
+        view.poll_write(cx, input)
     }
 
     fn close(&mut self) -> Result<(), CloseError<CloseCauseOf<T, P>>> {
@@ -265,6 +285,61 @@ where
             self.streams
                 .poll_all_acknowledged(self.id, &mut registration, cx)
         })
+    }
+}
+
+/// The connection stays borrowed all along, as it is by this half.
+impl<T, P, F> StorageLender for SelectedWriter<'_, T, P, F>
+where
+    T: Choices,
+    P: ConnectionErrorsOf + StreamSetPositions,
+    SendTypes<T, P>: HostSendStrategyTypes,
+    F: StreamSetFamily<SendParameters = SendParametersOf<T>>
+        + ComponentPublishing<SendTypes<T, P>, StreamIntent<SendParametersOf<T>>>,
+    PublisherOf<T, P>: StrategyPublisherFor<StreamIntent<SendParametersOf<T>>, P::Intent> + 'static,
+    SelectedSetOf<T, P, F>: HeldEnds<
+            CloseCauseOf<T, P>,
+            SendTypes<T, P>,
+            StreamResetsOfParts<P>,
+            SendParameters = SendParametersOf<T>,
+        >,
+{
+    fn poll_lend(
+        &mut self,
+        cx: &mut Context<'_>,
+        back: Option<LoanOf>,
+        options: &SendOptions<SendParametersOf<T>, AnyActiveLinkPath>,
+        wanted: NonZeroUsize,
+    ) -> Poll<Result<LoanOf, WriteError<WriteLimitReasonOf<T, P, F>, CloseCauseOf<T, P>>>> {
+        self.streams
+            .poll_lend::<P::Intent, _>(self.publisher, self.id, cx, back, options, wanted)
+    }
+
+    fn poll_write_after<B: Buf + ?Sized>(
+        &mut self,
+        cx: &mut Context<'_>,
+        back: Option<LoanOf>,
+        options: &SendOptions<SendParametersOf<T>, AnyActiveLinkPath>,
+        input: &mut B,
+    ) -> Poll<Result<WriteReport, WriteError<WriteLimitReasonOf<T, P, F>, CloseCauseOf<T, P>>>>
+    {
+        self.streams.poll_write::<P::Intent, _, _>(
+            self.publisher,
+            self.id,
+            cx,
+            back,
+            input,
+            options,
+        )
+    }
+
+    fn give_back(
+        &mut self,
+        loan: LoanOf,
+        options: &SendOptions<SendParametersOf<T>, AnyActiveLinkPath>,
+    ) {
+        self.streams
+            .give_loan_back::<P::Intent, _>(self.publisher, self.id, loan, options);
     }
 }
 
@@ -309,6 +384,21 @@ where
             destination,
             fill,
         )
+    }
+
+    fn poll_write_lent_view<'v, R, A, Fill>(
+        view: &mut LentStorageView<'v, Self>,
+        cx: &mut Context<'_>,
+        wanted: NonZeroUsize,
+        fill: Fill,
+    ) -> Poll<
+        Result<LentOutcome<(), R, A>, WriteError<WriteLimitReasonOf<T, P, F>, CloseCauseOf<T, P>>>,
+    >
+    where
+        Self: 'v,
+        Fill: for<'l> FnOnce(&mut LentBuffer<&'l mut BytesMut>) -> Result<R, A>,
+    {
+        view.poll_write_lent(cx, wanted, fill)
     }
 }
 

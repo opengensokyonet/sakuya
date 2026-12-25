@@ -60,6 +60,34 @@ pub trait StreamWriteLent: StreamWrite {
     ) -> Poll<Result<LentOutcome<(), T, A>, WriteError<Self::WriteLimitReason, Self::CloseCause>>>
     where
         Fill: for<'l> FnOnce(&mut LentBuffer<Self::Buffer<'l>>) -> Result<T, A>;
+
+    /// Has `fill` put at most `wanted` bytes into the room `view` has, and
+    /// writes them with the options of the view; it takes room as
+    /// [`poll_write_view`](StreamWrite::poll_write_view) does when there is
+    /// none left. `fill` is called at most once, with neither the stream nor
+    /// its connection locked or borrowed, as
+    /// [`poll_write_lent_with`](Self::poll_write_lent_with) says. It gets what
+    /// is left of the room, which may be less than would be there after it.
+    ///
+    /// What was written through the view before stays when `fill` gives up or
+    /// panics. What `fill` puts there is [`LentOutcome::Kept`] at once, also
+    /// when the stream was reset or its layer ended in the meantime: it is in
+    /// the stream, or dropped, as
+    /// [`poll_write_view`](StreamWrite::poll_write_view) says.
+    ///
+    /// # Errors
+    ///
+    /// As [`poll_write_with`](StreamWrite::poll_write_with).
+    #[allow(clippy::type_complexity)]
+    fn poll_write_lent_view<'v, T, A, Fill>(
+        view: &mut Self::WriteView<'v>,
+        cx: &mut Context<'_>,
+        wanted: NonZeroUsize,
+        fill: Fill,
+    ) -> Poll<Result<LentOutcome<(), T, A>, WriteError<Self::WriteLimitReason, Self::CloseCause>>>
+    where
+        Self: 'v,
+        Fill: for<'l> FnOnce(&mut LentBuffer<Self::Buffer<'l>>) -> Result<T, A>;
 }
 
 /// A borrowed share lends as the share does.
@@ -78,6 +106,19 @@ impl<E: StreamWriteLent + ?Sized> StreamWriteLent for &mut E {
         Fill: for<'l> FnOnce(&mut LentBuffer<E::Buffer<'l>>) -> Result<T, A>,
     {
         (**self).poll_write_lent_with(cx, wanted, parameters, destination, fill)
+    }
+
+    fn poll_write_lent_view<'v, T, A, Fill>(
+        view: &mut E::WriteView<'v>,
+        cx: &mut Context<'_>,
+        wanted: NonZeroUsize,
+        fill: Fill,
+    ) -> Poll<Result<LentOutcome<(), T, A>, WriteError<E::WriteLimitReason, E::CloseCause>>>
+    where
+        Self: 'v,
+        Fill: for<'l> FnOnce(&mut LentBuffer<E::Buffer<'l>>) -> Result<T, A>,
+    {
+        E::poll_write_lent_view(view, cx, wanted, fill)
     }
 }
 
@@ -102,11 +143,28 @@ impl<E: StreamWriteLent> StreamWriteLent for StreamWriter<E> {
         self.share
             .poll_write_lent_with(cx, wanted, parameters, destination, fill)
     }
+
+    fn poll_write_lent_view<'v, T, A, Fill>(
+        view: &mut E::WriteView<'v>,
+        cx: &mut Context<'_>,
+        wanted: NonZeroUsize,
+        fill: Fill,
+    ) -> Poll<Result<LentOutcome<(), T, A>, WriteError<E::WriteLimitReason, E::CloseCause>>>
+    where
+        Self: 'v,
+        Fill: for<'l> FnOnce(&mut LentBuffer<E::Buffer<'l>>) -> Result<T, A>,
+    {
+        E::poll_write_lent_view(view, cx, wanted, fill)
+    }
 }
 
 /// The writer lends with its send options. A stream that takes no more fails
 /// with the reason, so there is always storage to lend or something to wait
 /// for: this never answers `None`.
+///
+/// What is kept is in the stream once the visit ends, unless the stream was
+/// reset or its layer ended during the visit: it is dropped then, and a later
+/// write fails with the reason.
 impl<E> nitori_io::WriteLent<()> for StreamWriter<E>
 where
     E: StreamWriteLent<Parameters: Unpin, Destination: Unpin> + Unpin,
@@ -123,15 +181,9 @@ where
         Self: 'visit,
         Fill: for<'l> FnOnce(&mut LentBuffer<E::Buffer<'l>>) -> Result<Filled<T, ()>, A>,
     {
-        let this = host.get_pin_mut().get_mut();
-        this.share
-            .poll_write_lent_with(
-                cx,
-                wanted,
-                this.options.parameters(),
-                this.options.destination(),
-                |buffer| fill(buffer).map(|filled| filled.value),
-            )
-            .map_ok(Some)
+        E::poll_write_lent_view(host.get_mut(), cx, wanted, |buffer| {
+            fill(buffer).map(|filled| filled.value)
+        })
+        .map_ok(Some)
     }
 }

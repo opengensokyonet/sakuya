@@ -198,8 +198,34 @@ fn deliver_to_server(routing: &Routing, link: &TestLinkId) {
 #[path = "continued_driver/in_flight.rs"]
 mod in_flight;
 
+/// Writes `data` through one view of `writer`: a piece from a buffer, and the
+/// rest into storage it lends.
+fn write_through_a_view<W>(writer: &mut W, cx: &mut Context<'_>, data: &[u8])
+where
+    W: StreamWriteLent<
+            Parameters: Default,
+            Destination = sakuya_stream_v1::send_options::destination::AnyActiveLinkPath,
+        >,
+{
+    let (mut first, rest) = data.split_at(7);
+    let options = Default::default();
+    let mut view = writer.write_view(&options);
+    let written = W::poll_write_view(&mut view, cx, &mut first);
+    assert!(matches!(written, Poll::Ready(Ok(_))));
+    assert!(first.is_empty());
+    let wanted = std::num::NonZeroUsize::new(rest.len()).expect("there is a rest");
+    let lent = W::poll_write_lent_view(&mut view, cx, wanted, |lent| {
+        bytes::BufMut::put_slice(lent.buffer(), rest);
+        Ok::<_, std::convert::Infallible>(())
+    });
+    assert!(matches!(
+        lent,
+        Poll::Ready(Ok(nitori_io::LentOutcome::Kept(kept))) if kept.count == wanted
+    ));
+}
+
 #[test]
-fn a_direct_client_selects_owned_streams_and_receives_the_servers_first_stream() {
+fn a_direct_client_selects_owned_streams_and_answers_the_servers_first_stream() {
     common::reset_links();
     events::reset();
     advance_to(ms(0));
@@ -289,8 +315,9 @@ fn a_direct_client_selects_owned_streams_and_receives_the_servers_first_stream()
     let mut shared = server.into_shared();
     let handle = ConnectionHandle::new(shared.connection);
     let layer = ready(handle.established()).unwrap();
-    let (mut writer, _reader) = layer.try_open_bi().unwrap();
+    let (mut writer, mut answers) = layer.try_open_bi().unwrap();
     const DATA: &[u8] = b"late choice";
+    const ANSWER: &[u8] = b"an answer in two writes";
     let mut input = DATA;
     assert!(matches!(
         writer.poll_write_with(
@@ -351,10 +378,42 @@ fn a_direct_client_selects_owned_streams_and_receives_the_servers_first_stream()
                 reader.poll_read_chunk(&mut cx, NonZeroUsize::MIN),
                 Poll::Ready(Ok(None))
             ));
+            let mut writer = access
+                .writer(&writer)
+                .expect("the writer belongs to this layer");
+            write_through_a_view(&mut writer, &mut cx, ANSWER);
+            writer.close().expect("open");
         })
         .expect("the selected layer is still active");
     #[cfg(feature = "test-util")]
     assert_eq!(count.load(std::sync::atomic::Ordering::Relaxed), 1);
+
+    use nitori_io::ReadChunkHostExt as _;
+    let mut received = Vec::new();
+    let start = common::now();
+    for tick in 0..=100 {
+        advance_to(start + ms(tick));
+        assert!(poll_client!(client, flow, cx).is_pending());
+        deliver_to_server(&server_routing, &server_link);
+        poll_and_deliver(
+            &server_outer,
+            &mut shared.driver,
+            &client_routing,
+            &client_link,
+        );
+        let most = std::num::NonZeroUsize::new(ANSWER.len()).unwrap();
+        match poll_now(answers.read_chunk_unpin(most)) {
+            Poll::Ready(Ok(Some(data))) => received.extend_from_slice(&data.chunk),
+            Poll::Ready(Ok(None)) => break,
+            Poll::Ready(Err(error)) => panic!("the answer fails: {error:?}"),
+            Poll::Pending => {}
+        }
+        assert!(
+            tick < 100,
+            "the server did not receive the answer and its end"
+        );
+    }
+    assert_eq!(received, ANSWER);
 }
 
 #[path = "continued_driver/shared.rs"]

@@ -2,7 +2,7 @@ use std::{
     pin::pin,
     sync::{
         Mutex,
-        atomic::{AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
         mpsc,
     },
     task::Wake,
@@ -76,6 +76,8 @@ impl IntentTicketWithdraw for Ticket {
 #[derive(Debug, Clone, Default)]
 struct Intake {
     published: Arc<Mutex<Vec<StreamIntentKey>>>,
+    /// Whether to panic instead.
+    panics: Arc<AtomicBool>,
 }
 
 impl Intake {
@@ -95,6 +97,7 @@ impl IntentPublisher<StreamIntent<Urgency>, AnyActiveLinkPath> for Intake {
     type Ticket = Ticket;
 
     fn publish_to(&mut self, intent: StreamIntent<Urgency>, _: AnyActiveLinkPath) -> Ticket {
+        assert!(!self.panics.load(Ordering::Relaxed), "the intake panics");
         self.published
             .lock()
             .expect("not poisoned")
@@ -1414,6 +1417,7 @@ mod reclaimed_end;
 mod send_buffer_limit;
 mod sharing;
 mod stop_sending;
+mod views;
 mod wakes;
 
 /// A fixed send buffer limit of `bytes`.
@@ -1708,11 +1712,11 @@ fn every_writer_of_a_stream_that_waits_for_connection_credit_is_woken() {
             writer
                 .share
                 .access()
-                .poll_write_with(
+                .poll_write_after(
                     &mut Context::from_waker(waker),
+                    None,
+                    &SendOptions::default(),
                     &mut Bytes::from_static(b"data"),
-                    &Urgency::default(),
-                    &AnyActiveLinkPath,
                 )
                 .is_pending()
         );

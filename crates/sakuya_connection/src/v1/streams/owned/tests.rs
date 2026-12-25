@@ -10,7 +10,9 @@ use alloc::task::Wake;
 use bytes::Bytes;
 use nitori_hetero::sum::Sum1;
 use sakuya_stream_v1::{
-    receive::read::ReadError, send::write::WriteError, send_options::urgency::Urgency,
+    receive::read::ReadError,
+    send::write::WriteError,
+    send_options::{SendOptions, urgency::Urgency},
 };
 use sakuya_var_int::{VarInt, VarIntField};
 use sakuya_wire_v1::{
@@ -183,9 +185,9 @@ fn write(
         &mut watched.publisher,
         held,
         &mut Context::from_waker(waker),
+        None,
         &mut input,
-        &Urgency::default(),
-        &AnyActiveLinkPath,
+        &SendOptions::default(),
     ) {
         Poll::Ready(Ok(report)) => Poll::Ready(report.new_bytes.get() as usize),
         Poll::Ready(Err(_)) => panic!("the write fails"),
@@ -748,9 +750,9 @@ fn a_reclaimed_stream_keeps_its_last_results_for_its_holders() {
             &mut watched.publisher,
             id(1),
             &mut Context::from_waker(Waker::noop()),
+            None,
             &mut Bytes::from_static(b"late"),
-            &Urgency::default(),
-            &AnyActiveLinkPath,
+            &SendOptions::default(),
         ),
         Poll::Ready(Err(WriteError::Closed))
     ));
@@ -1122,6 +1124,7 @@ mod acknowledged;
 mod ends;
 mod lending;
 mod send_buffer_limit;
+mod views;
 
 /// A fixed send buffer limit of `bytes`.
 fn fixed(bytes: usize) -> SendBufferLimit {

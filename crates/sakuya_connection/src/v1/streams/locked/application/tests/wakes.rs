@@ -10,7 +10,7 @@ use super::*;
 
 /// The shared state of a set whose intents are published through `H`, with
 /// the tickets `K`.
-type SharedOf<K, H> = StreamSetShare<(), K, H, Rfc9000StreamResets, Urgency, NoEvents>;
+type SharedOf<K, H, E = NoEvents> = StreamSetShare<(), K, H, Rfc9000StreamResets, Urgency, E>;
 
 /// What a [`Probe`] saw.
 #[derive(Default)]
@@ -73,7 +73,7 @@ fn is_free<X>(taken: &std::sync::TryLockResult<X>) -> bool {
     !matches!(taken, Err(std::sync::TryLockError::WouldBlock))
 }
 
-pub(super) fn every_lock_is_free<K, H>(set: &SharedOf<K, H>) -> bool {
+pub(super) fn every_lock_is_free<K, H, E>(set: &SharedOf<K, H, E>) -> bool {
     let Ok(state) = set.set.try_lock() else {
         return false;
     };
@@ -85,7 +85,7 @@ pub(super) fn every_lock_is_free<K, H>(set: &SharedOf<K, H>) -> bool {
         && receivers.iter().all(|part| is_free(&part.end.try_lock()))
 }
 
-fn probe(layer: &Layer) -> (Arc<Seen>, Waker) {
+pub(super) fn probe(layer: &Layer) -> (Arc<Seen>, Waker) {
     probe_of(&layer.shared)
 }
 
@@ -382,7 +382,7 @@ fn giving_a_stream_up_drops_its_wakers_outside_the_locks() {
 }
 
 /// An input that runs its first part as it is read, and then panics.
-struct PanickingInput<F: FnMut()>(F, Bytes);
+pub(super) struct PanickingInput<F: FnMut()>(pub(super) F, pub(super) Bytes);
 
 impl<F: FnMut()> Buf for PanickingInput<F> {
     fn remaining(&self) -> usize {

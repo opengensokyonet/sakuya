@@ -61,7 +61,6 @@ use sakuya_stream_v1::{
     },
     send_buffer::{StreamSendBuffer, offset_map::OffsetMapStreamSendBuffer},
     send_options::{
-        SendOptions,
         destination::{AnyActiveLinkPath, Unfulfilled},
         urgency::{SendUrgency, Urgency},
     },
@@ -1051,6 +1050,8 @@ where
         Ok(waits)
     }
 
+    /// Writes from `input` into the held part of `id`; `back` is given back
+    /// first, as [`poll_lend_through`](Self::poll_lend_through) does.
     #[allow(clippy::too_many_arguments)] // the write's own, and the publisher
     #[allow(clippy::type_complexity)] // the write's result
     fn poll_write_through<H, B: Buf + ?Sized>(
@@ -1058,38 +1059,45 @@ where
         publish: &mut H,
         id: StreamId,
         cx: &mut Context<'_>,
+        mut back: Option<LoanOf>,
         input: &mut B,
-        parameters: &P,
-        destination: &AnyActiveLinkPath,
+        marker: &MarkerOf<P>,
     ) -> Poll<Result<WriteReport, WriteError<WriteLimitReasonOf<Rs, P>, Lc>>>
     where
         H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K>,
     {
-        let marker = SendOptions::new(parameters.clone(), *destination);
         self.poll_admitted(publish, id, cx, |end, events, waker, wakes| {
-            Ok(
-                match end.write_from(events, input, &marker, waker, wakes)? {
-                    WriteOutcome::Written(report) => Ok(report),
-                    WriteOutcome::Wait(wait) => Err(wait),
-                },
-            )
+            if let Some(loan) = back.take() {
+                end.give_loan_back(events, loan, LoanEnd::Append, marker, wakes);
+            }
+            Ok(match end.write_from(events, input, marker, waker, wakes)? {
+                WriteOutcome::Written(report) => Ok(report),
+                WriteOutcome::Wait(wait) => Err(wait),
+            })
         })
     }
 
     /// Lends storage for a write of `wanted` bytes into the held part of
-    /// `id`, waiting as a write does.
+    /// `id`, waiting as a write does. `back`, a loan the part gave before, is
+    /// given back first, what was put into it appended with `marker`.
+    #[allow(clippy::too_many_arguments)] // the write's own, and the publisher
     #[allow(clippy::type_complexity)] // the write's result
     fn poll_lend_through<H>(
         &mut self,
         publish: &mut H,
         id: StreamId,
         cx: &mut Context<'_>,
+        mut back: Option<LoanOf>,
+        marker: &MarkerOf<P>,
         wanted: NonZeroUsize,
     ) -> Poll<Result<LoanOf, WriteError<WriteLimitReasonOf<Rs, P>, Lc>>>
     where
         H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K>,
     {
-        self.poll_admitted(publish, id, cx, |end, _, waker, wakes| {
+        self.poll_admitted(publish, id, cx, |end, events, waker, wakes| {
+            if let Some(loan) = back.take() {
+                end.give_loan_back(events, loan, LoanEnd::Append, marker, wakes);
+            }
             Ok(match end.lend_from(wanted, waker, wakes)? {
                 LendOutcome::Lent(loan) => Ok(loan),
                 LendOutcome::Wait(wait) => Err(wait),

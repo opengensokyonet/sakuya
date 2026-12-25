@@ -351,7 +351,6 @@ fn the_selected_locked_set_accepts_a_stream_and_wakes_on_application_close() {
     assert!(local_reader.end().is_none());
     {
         use nitori_io::ReadChunkHostExt as _;
-        use sakuya_stream_v1::send_options::destination::AnyActiveLinkPath;
         use std::num::NonZeroUsize;
         const REPLY: &[u8] = b"locked reply";
         client
@@ -369,17 +368,7 @@ fn the_selected_locked_set_accepts_a_stream_and_wakes_on_application_close() {
                     Poll::Ready(Ok(0))
                 ));
                 let mut writer = access.writer(&local_writer).unwrap();
-                let mut reply = REPLY;
-                assert!(matches!(
-                    writer.poll_write_with(
-                        &mut cx,
-                        &mut reply,
-                        &Default::default(),
-                        &AnyActiveLinkPath,
-                    ),
-                    Poll::Ready(Ok(_))
-                ));
-                assert!(reply.is_empty());
+                write_through_a_view(&mut writer, &mut cx, REPLY);
                 writer.close().unwrap();
             })
             .unwrap();

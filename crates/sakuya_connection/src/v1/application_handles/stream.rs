@@ -30,6 +30,7 @@ use core::{
 };
 
 use bytes::Buf;
+use nitori_call::{Receiver, ReceiverFamily};
 use nitori_io::WriteSegment;
 use nitori_sync::{IntoShared, IsExclusive, SatisfiesShare};
 use sakuya_stream_v1::{
@@ -94,11 +95,67 @@ pub trait StreamWrite: ConnectionCloseCause {
         destination: &Self::Destination,
     ) -> Poll<Result<WriteReport, WriteError<Self::WriteLimitReason, Self::CloseCause>>>;
 
+    /// The writes of one poll, which can share what each write takes
+    /// otherwise.
+    ///
+    /// Making a view takes nothing, waits for nothing and does not fail.
+    /// Dropping it hands over what was reported as written and is not in the
+    /// stream yet, in the order it was written, and does not fail either;
+    /// a close beside it waits for that. In between neither the stream nor
+    /// its connection is locked or borrowed, unless this handle is itself a
+    /// borrow of them. Whether the writes share anything is up to the
+    /// implementation: one that writes each into the stream at once, as
+    /// [`poll_write_with`](Self::poll_write_with) does, meets all of this.
+    ///
+    /// The handles of this crate do share. The first write takes room in the
+    /// stream's storage and the credit for it, and those after it only put
+    /// their bytes there. A write that does not fit hands over what was
+    /// written and takes room again. Bytes that do not fit that either are
+    /// handed over as they are, not copied. If such a view is leaked
+    /// (`core::mem::forget`), what it had not handed over is lost, a close
+    /// goes on waiting until the stream is reset or its layer ends, and the
+    /// credit it took is never given back to the connection.
+    type WriteView<'v>: Unpin
+    where
+        Self: 'v;
+
+    /// A view whose writes carry a copy of `options`
+    /// ([`WriteView`](Self::WriteView)).
+    fn write_view<'v>(
+        &'v mut self,
+        options: &'v SendOptions<Self::Parameters, Self::Destination>,
+    ) -> Self::WriteView<'v>;
+
+    /// Writes from `input` through `view`, as
+    /// [`poll_write_with`](Self::poll_write_with) does, after what was
+    /// written through it before.
+    ///
+    /// What is reported as written is in the stream once the view is dropped.
+    /// It comes after what other handles wrote or gave back until then, and
+    /// the bytes of several writes stay together only as long as the view
+    /// does not take room again. A close through another handle waits for it.
+    /// When the stream is reset or its layer ends while the view is there,
+    /// what was not handed over yet is dropped; the view learns the reason
+    /// when it next has to take room, not before.
+    ///
+    /// # Errors
+    ///
+    /// As [`poll_write_with`](Self::poll_write_with).
+    #[allow(clippy::type_complexity)]
+    fn poll_write_view<'v, B: Buf + ?Sized>(
+        view: &mut Self::WriteView<'v>,
+        cx: &mut Context<'_>,
+        input: &mut B,
+    ) -> Poll<Result<WriteReport, WriteError<Self::WriteLimitReason, Self::CloseCause>>>
+    where
+        Self: 'v;
+
     /// Ends the stream normally after what was written.
     ///
     /// Writes into lent storage that are under way through other handles
-    /// ([`StreamWriteLent`](lending::StreamWriteLent)) still count: the
-    /// stream ends after the last of them, and nothing else is written.
+    /// ([`StreamWriteLent`](lending::StreamWriteLent),
+    /// [`WriteView`](Self::WriteView)) still count: the stream ends after the
+    /// last of them, and nothing else is written.
     ///
     /// # Errors
     ///
@@ -282,6 +339,29 @@ impl<E: StreamWrite + ?Sized> StreamWrite for &mut E {
         (**self).poll_write_with(cx, input, parameters, destination)
     }
 
+    type WriteView<'v>
+        = E::WriteView<'v>
+    where
+        Self: 'v;
+
+    fn write_view<'v>(
+        &'v mut self,
+        options: &'v SendOptions<E::Parameters, E::Destination>,
+    ) -> E::WriteView<'v> {
+        (**self).write_view(options)
+    }
+
+    fn poll_write_view<'v, B: Buf + ?Sized>(
+        view: &mut E::WriteView<'v>,
+        cx: &mut Context<'_>,
+        input: &mut B,
+    ) -> Poll<Result<WriteReport, WriteError<E::WriteLimitReason, E::CloseCause>>>
+    where
+        Self: 'v,
+    {
+        E::poll_write_view(view, cx, input)
+    }
+
     fn close(&mut self) -> Result<(), CloseError<E::CloseCause>> {
         (**self).close()
     }
@@ -462,10 +542,12 @@ impl<E: StreamWrite> ConnectionCloseCause for StreamWriter<E> {
     type CloseCause = E::CloseCause;
 }
 
-/// The writer writes through its share; [`poll_write_with`] is given the
-/// parameters and destination of each call, not the writer's own.
+/// The writer writes through its share; [`poll_write_with`] and
+/// [`write_view`] are given the parameters and destination of each call, not
+/// the writer's own.
 ///
 /// [`poll_write_with`]: StreamWrite::poll_write_with
+/// [`write_view`]: StreamWrite::write_view
 impl<E: StreamWrite> StreamWrite for StreamWriter<E> {
     type Parameters = E::Parameters;
     type Destination = E::Destination;
@@ -488,6 +570,29 @@ impl<E: StreamWrite> StreamWrite for StreamWriter<E> {
     ) -> Poll<Result<WriteReport, WriteError<E::WriteLimitReason, E::CloseCause>>> {
         self.share
             .poll_write_with(cx, input, parameters, destination)
+    }
+
+    type WriteView<'v>
+        = E::WriteView<'v>
+    where
+        Self: 'v;
+
+    fn write_view<'v>(
+        &'v mut self,
+        options: &'v SendOptions<E::Parameters, E::Destination>,
+    ) -> E::WriteView<'v> {
+        self.share.write_view(options)
+    }
+
+    fn poll_write_view<'v, B: Buf + ?Sized>(
+        view: &mut E::WriteView<'v>,
+        cx: &mut Context<'_>,
+        input: &mut B,
+    ) -> Poll<Result<WriteReport, WriteError<E::WriteLimitReason, E::CloseCause>>>
+    where
+        Self: 'v,
+    {
+        E::poll_write_view(view, cx, input)
     }
 
     fn close(&mut self) -> Result<(), CloseError<E::CloseCause>> {
@@ -521,10 +626,36 @@ where
     }
 }
 
-nitori_call::family_receiver!(impl [E: StreamWrite] for StreamWriter<E>);
+/// The writes of one poll share what each takes otherwise
+/// ([`StreamWrite::WriteView`]).
+impl<E: StreamWrite> ReceiverFamily for StreamWriter<E> {
+    type ReceiverView<'visit>
+        = E::WriteView<'visit>
+    where
+        Self: 'visit;
+}
+
+impl<E> Receiver for StreamWriter<E>
+where
+    E: StreamWrite<Parameters: Unpin, Destination: Unpin> + Unpin,
+{
+    type Family = Self;
+
+    fn view<'visit>(self: Pin<&'visit mut Self>) -> E::WriteView<'visit>
+    where
+        Self: 'visit,
+    {
+        let this = self.get_mut();
+        this.share.write_view(&this.options)
+    }
+}
 
 /// The writer writes with its send options, counted as nitori_io counts it:
-/// the bytes the input was advanced by, with no report.
+/// the bytes the input was advanced by, with no report. The writes of one
+/// visit go through one [`StreamWrite::WriteView`]: they are in the stream
+/// once the visit ends, which is before the poll of an operation returns,
+/// unless the stream was reset or its layer ended during the visit. Then they
+/// are dropped, and a later write fails with the reason.
 impl<E> nitori_io::Write<()> for StreamWriter<E>
 where
     E: StreamWrite<Parameters: Unpin, Destination: Unpin> + Unpin,
@@ -541,23 +672,15 @@ where
     where
         Self: 'visit,
     {
-        let this = host.get_pin_mut().get_mut();
         let before = input.remaining();
-        this.share
-            .poll_write_with(
-                cx,
-                input,
-                this.options.parameters(),
-                this.options.destination(),
-            )
-            .map_ok(|report| {
-                let taken = before - input.remaining();
-                debug_assert_eq!(
-                    u64::try_from(taken).ok(),
-                    Some(report.new_bytes.get()),
-                    "the report counts the bytes taken"
-                );
-                NonZeroUsize::new(taken).map(|count| WriteSegment { count, report: () })
-            })
+        E::poll_write_view(host.get_mut(), cx, input).map_ok(|report| {
+            let taken = before - input.remaining();
+            debug_assert_eq!(
+                u64::try_from(taken).ok(),
+                Some(report.new_bytes.get()),
+                "the report counts the bytes taken"
+            );
+            NonZeroUsize::new(taken).map(|count| WriteSegment { count, report: () })
+        })
     }
 }

@@ -26,8 +26,8 @@ use sakuya_var_int::VarInt;
 use sakuya_wire_v1::{application_error::ApplicationErrorCode, stream_id::StreamId};
 
 use super::super::{
-    IntentPublisher, OwnedStreamSet, SharedEvents, StrategyPublisherForTicket, StreamIntent,
-    WriteLimitReasonOf, placed,
+    IntentPublisher, MarkerOf, OwnedStreamSet, SharedEvents, StrategyPublisherForTicket,
+    StreamIntent, WriteLimitReasonOf, placed,
 };
 use crate::v1::application_handles::{
     capabilities::ConnectionCloseCause,
@@ -38,7 +38,7 @@ use crate::v1::application_handles::{
         lending::StreamWriteLent,
     },
 };
-use crate::v1::streams::lending::fill_loan;
+use crate::v1::streams::lending::{LentStorageView, LoanEnd, LoanOf, StorageLender, fill_loan};
 use crate::v1::streams::send::SendingEndedError;
 
 /// What the holder of a sending part has the set do, besides writing.
@@ -388,7 +388,7 @@ where
     A: LayerLender<Set = OwnedStreamSet<Lc, K, Rs, P, E>, CloseCause = Lc>,
     A::Publisher: StrategyPublisherForTicket<StreamIntent<P>, Ij, K>,
     Rs: StreamResets,
-    P: Clone + PartialEq + Default + SendUrgency,
+    P: Clone + PartialEq + Default + SendUrgency + 'static,
     E: SharedEvents,
 {
     type Parameters = P;
@@ -410,13 +410,28 @@ where
         parameters: &P,
         destination: &AnyActiveLinkPath,
     ) -> Poll<Result<WriteReport, WriteError<WriteLimitReasonOf<Rs, P>, Lc>>> {
-        let id = self.stream_id;
-        self.lender
-            .with(|set, publish| {
-                let publish = &mut placed::<_, P, Ij>(publish);
-                set.poll_write_through(publish, id, cx, input, parameters, destination)
-            })
-            .unwrap_or_else(|ended| Poll::Ready(Err(ended.into())))
+        let options = SendOptions::new(parameters.clone(), *destination);
+        self.poll_write_after(cx, None, &options, input)
+    }
+
+    type WriteView<'v>
+        = LentStorageView<'v, Self>
+    where
+        Self: 'v;
+
+    fn write_view<'v>(&'v mut self, options: &'v MarkerOf<P>) -> LentStorageView<'v, Self> {
+        LentStorageView::new(self, options)
+    }
+
+    fn poll_write_view<'v, B: Buf + ?Sized>(
+        view: &mut LentStorageView<'v, Self>,
+        cx: &mut Context<'_>,
+        input: &mut B,
+    ) -> Poll<Result<WriteReport, WriteError<WriteLimitReasonOf<Rs, P>, Lc>>>
+    where
+        Self: 'v,
+    {
+        view.poll_write(cx, input)
     }
 
     fn close(&mut self) -> Result<(), CloseError<Lc>> {
@@ -453,6 +468,57 @@ where
     }
 }
 
+/// The connection is borrowed once for each.
+impl<A, Lc, K, Rs, P, E, Ij, H: StreamHolder> StorageLender for LentStreamSend<A, Ij, H>
+where
+    A: LayerLender<Set = OwnedStreamSet<Lc, K, Rs, P, E>, CloseCause = Lc>,
+    A::Publisher: StrategyPublisherForTicket<StreamIntent<P>, Ij, K>,
+    Rs: StreamResets,
+    P: Clone + PartialEq + Default + SendUrgency + 'static,
+    E: SharedEvents,
+{
+    fn poll_lend(
+        &mut self,
+        cx: &mut Context<'_>,
+        back: Option<LoanOf>,
+        options: &MarkerOf<P>,
+        wanted: NonZeroUsize,
+    ) -> Poll<Result<LoanOf, WriteError<WriteLimitReasonOf<Rs, P>, Lc>>> {
+        let id = self.stream_id;
+        self.lender
+            .with(|set, publish| {
+                let publish = &mut placed::<_, P, Ij>(publish);
+                set.poll_lend_through(publish, id, cx, back, options, wanted)
+            })
+            .unwrap_or_else(|ended| Poll::Ready(Err(ended.into())))
+    }
+
+    fn poll_write_after<B: Buf + ?Sized>(
+        &mut self,
+        cx: &mut Context<'_>,
+        back: Option<LoanOf>,
+        options: &MarkerOf<P>,
+        input: &mut B,
+    ) -> Poll<Result<WriteReport, WriteError<WriteLimitReasonOf<Rs, P>, Lc>>> {
+        let id = self.stream_id;
+        self.lender
+            .with(|set, publish| {
+                let publish = &mut placed::<_, P, Ij>(publish);
+                set.poll_write_through(publish, id, cx, back, input, options)
+            })
+            .unwrap_or_else(|ended| Poll::Ready(Err(ended.into())))
+    }
+
+    fn give_back(&mut self, loan: LoanOf, options: &MarkerOf<P>) {
+        let id = self.stream_id;
+        // once the layer ended, nothing takes it back
+        let _ = self.lender.with(|set, publish| {
+            let publish = &mut placed::<_, P, Ij>(publish);
+            set.give_loan_back_through(publish, id, loan, LoanEnd::Append, options)
+        });
+    }
+}
+
 /// The connection is borrowed to lend and again to take the loan back, not
 /// while `fill` runs: it may use the connection.
 impl<L, Lc, K, Rs, P, E, Ij, H: StreamHolder> StreamWriteLent for LentStreamSend<L, Ij, H>
@@ -460,7 +526,7 @@ where
     L: LayerLender<Set = OwnedStreamSet<Lc, K, Rs, P, E>, CloseCause = Lc>,
     L::Publisher: StrategyPublisherForTicket<StreamIntent<P>, Ij, K>,
     Rs: StreamResets,
-    P: Clone + PartialEq + Default + SendUrgency,
+    P: Clone + PartialEq + Default + SendUrgency + 'static,
     E: SharedEvents,
 {
     type Buffer<'l> = &'l mut BytesMut;
@@ -478,13 +544,7 @@ where
     {
         let id = self.stream_id;
         let marker = SendOptions::new(parameters.clone(), *destination);
-        let loan = ready!(
-            self.lender
-                .with(|set, publish| {
-                    set.poll_lend_through(&mut placed::<_, P, Ij>(publish), id, cx, wanted)
-                })
-                .unwrap_or_else(|ended| Poll::Ready(Err(ended.into())))
-        )?;
+        let loan = ready!(self.poll_lend(cx, None, &marker, wanted))?;
         Poll::Ready(Ok(fill_loan(loan, fill, |loan, end| {
             // once the layer ended, nothing takes it back
             self.lender
@@ -495,6 +555,19 @@ where
                 .ok()
                 .flatten()
         })))
+    }
+
+    fn poll_write_lent_view<'v, T, A, Fill>(
+        view: &mut LentStorageView<'v, Self>,
+        cx: &mut Context<'_>,
+        wanted: NonZeroUsize,
+        fill: Fill,
+    ) -> Poll<Result<LentOutcome<(), T, A>, WriteError<WriteLimitReasonOf<Rs, P>, Lc>>>
+    where
+        Self: 'v,
+        Fill: for<'l> FnOnce(&mut LentBuffer<&'l mut BytesMut>) -> Result<T, A>,
+    {
+        view.poll_write_lent(cx, wanted, fill)
     }
 }
 

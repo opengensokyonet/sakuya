@@ -1455,9 +1455,9 @@ fn acknowledging_a_prefix_preserves_the_locked_intent_and_releases_budget_once()
                 publish,
                 other,
                 &mut Context::from_waker(&waker),
+                None,
                 &mut input,
-                &Urgency::default(),
-                &AnyActiveLinkPath,
+                &SendOptions::default(),
             )
             .map(|result| match result {
                 Ok(report) => report.new_bytes.get(),

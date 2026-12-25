@@ -39,6 +39,7 @@ use crate::{
             StreamWaiter, StreamWaiterToken,
             held_ends::HeldEnds,
             held_part_gone,
+            lending::{LoanEnd, LoanOf},
             send::StreamIntent,
             set_state::{
                 ChunkOf, MarkerOf, ReadErrorOf, ReceiveTerminationReasonOf, WriteLimitReasonOf,
@@ -117,18 +118,48 @@ where
         _: &mut StrategyPublisherOf<I>,
         id: StreamId,
         cx: &mut Context<'_>,
+        back: Option<LoanOf>,
         input: &mut B,
-        parameters: &P,
-        destination: &AnyActiveLinkPath,
+        options: &MarkerOf<P>,
     ) -> Poll<Result<WriteReport, WriteError<WriteLimitReasonOf<Rs, P>, Lc>>> {
         match self.shared.held_sending(id) {
-            Some(part) => self.shared.sending_access(&part).poll_write_with(
-                cx,
-                input,
-                parameters,
-                destination,
-            ),
+            Some(part) => self
+                .shared
+                .sending_access(&part)
+                .poll_write_after(cx, back, options, input),
             None => Poll::Ready(Err(held_part_gone(id).into())),
+        }
+    }
+
+    fn poll_lend<Ij, Kp>(
+        &mut self,
+        _: &mut StrategyPublisherOf<I>,
+        id: StreamId,
+        cx: &mut Context<'_>,
+        back: Option<LoanOf>,
+        options: &MarkerOf<P>,
+        wanted: NonZeroUsize,
+    ) -> Poll<Result<LoanOf, WriteError<WriteLimitReasonOf<Rs, P>, Lc>>> {
+        match self.shared.held_sending(id) {
+            Some(part) => self
+                .shared
+                .sending_access(&part)
+                .poll_lend(cx, back, options, wanted),
+            None => Poll::Ready(Err(held_part_gone(id).into())),
+        }
+    }
+
+    fn give_loan_back<Ij, Kp>(
+        &mut self,
+        _: &mut StrategyPublisherOf<I>,
+        id: StreamId,
+        loan: LoanOf,
+        options: &MarkerOf<P>,
+    ) {
+        if let Some(part) = self.shared.held_sending(id) {
+            self.shared
+                .sending_access(&part)
+                .give_loan_back(loan, LoanEnd::Append, options);
         }
     }
 

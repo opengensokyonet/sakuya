@@ -14,7 +14,7 @@ use bytes::{BufMut as _, Bytes};
 use nitori_sync::{IntoShared, LocalShare};
 use sakuya_stream_v1::{
     connection::{CloseReason, LayerEnd, LayerEndedError},
-    send_options::{destination::AnyActiveLinkPath, urgency::Urgency},
+    send_options::{SendOptions, destination::AnyActiveLinkPath, urgency::Urgency},
 };
 use sakuya_var_int::VarIntField;
 use sakuya_wire_v1::{
@@ -133,6 +133,8 @@ struct Run<S: ComparedSet> {
     in_flight: Vec<StreamSetFrameSummary>,
     acknowledged: Acknowledged,
     joined: usize,
+    /// The intents taken in the middle of a step.
+    published: Vec<StreamIntentKey>,
     /// The connection limit the peer sent last.
     send_credit: u32,
     /// The step the layer ends in, if it does not before.
@@ -200,6 +202,7 @@ impl<S: ComparedSet> Run<S> {
             in_flight: Vec::new(),
             acknowledged,
             joined: 0,
+            published: Vec::new(),
             send_credit,
             ends_in,
             ended: false,
@@ -220,13 +223,12 @@ impl<S: ComparedSet> Run<S> {
         // which of those it woke is woken first is the executor's to use
         let mut woken = core::mem::take(&mut *self.woken.lock().expect("not poisoned"));
         woken.sort_unstable();
-        let mut published: Vec<_> = {
+        let mut published = core::mem::take(&mut self.published);
+        {
             let publish = &mut self.lender.0.borrow_mut().publish;
-            S::published(publish, &self.intake)
+            published.extend(S::published(publish, &self.intake));
         }
-        .iter()
-        .map(|key| format!("{key:?}"))
-        .collect();
+        let mut published: Vec<_> = published.iter().map(|key| format!("{key:?}")).collect();
         published.sort_unstable();
         Step {
             text,
@@ -355,7 +357,58 @@ impl<S: ComparedSet> Run<S> {
         let (code, len) = (self.code(), self.random.below(40) as usize);
         let writer = &mut self.writers[place];
         let mut text = format!("{:?} ", writer.stream_id());
-        match self.random.below(16) {
+        match self.random.below(19) {
+            16.. => {
+                let writes: Vec<_> = (0..1 + self.random.below(4))
+                    .map(|_| (self.random.one_in(3), self.random.below(40) as usize))
+                    .collect();
+                // another handle may write, close or reset the stream after the
+                // first write
+                let mut other = (writer.clone(), self.random.below(8));
+                let options = SendOptions::new(Urgency::default(), AnyActiveLinkPath);
+                let mut view = writer.write_view(&options);
+                for (at, (lend, len)) in writes.into_iter().enumerate() {
+                    if lend {
+                        let written = Writer::<S>::poll_write_lent_view(
+                            &mut view,
+                            cx,
+                            some(len + 1),
+                            |lent| {
+                                let granted = lent.granted().get();
+                                lent.buffer().put_bytes(3, granted);
+                                Ok::<_, ()>(granted)
+                            },
+                        );
+                        note(&mut text, "lend in a view", (len, written));
+                    } else {
+                        let mut input = Bytes::from(vec![4; len]);
+                        let written = Writer::<S>::poll_write_view(&mut view, cx, &mut input);
+                        note(&mut text, "write in a view", (len, written));
+                    }
+                    // taken at once: the strategy's publisher forgets an
+                    // intent that is withdrawn before it is taken
+                    {
+                        let publish = &mut self.lender.0.borrow_mut().publish;
+                        self.published.extend(S::published(publish, &self.intake));
+                    }
+                    let (other, does) = &mut other;
+                    match (at, *does) {
+                        (0, 0) => note(&mut text, "close beside it", other.close()),
+                        (0, 1) => note(&mut text, "reset beside it", other.reset(code)),
+                        (0, 2 | 3) => {
+                            let mut input = Bytes::from(vec![5; 3]);
+                            let written = other.poll_write_with(
+                                cx,
+                                &mut input,
+                                &Urgency::default(),
+                                &AnyActiveLinkPath,
+                            );
+                            note(&mut text, "write beside it", written);
+                        }
+                        _ => {}
+                    }
+                }
+            }
             0..6 => {
                 let mut input = Bytes::from(vec![1; len]);
                 let written =

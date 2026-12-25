@@ -42,7 +42,7 @@ where
     A: LayerLender<Set = Self, CloseCause = Lc>,
     A::Publisher: StrategyPublisherForTicket<StreamIntent<P>, Ij, K>,
     Rs: StreamResets,
-    P: Clone + PartialEq + Default + SendUrgency,
+    P: Clone + PartialEq + Default + SendUrgency + 'static,
     E: SharedEvents,
 {
     type SendStream = LentStreamSend<A, Ij>;
@@ -105,7 +105,7 @@ where
     A: LayerLender<Set = OwnedStreamSet<Lc, K, Rs, P, E>, CloseCause = Lc>,
     A::Publisher: StrategyPublisherForTicket<StreamIntent<P>, Ij, K>,
     Rs: StreamResets,
-    P: Clone + PartialEq + Default + SendUrgency,
+    P: Clone + PartialEq + Default + SendUrgency + 'static,
     E: SharedEvents,
 {
     StreamWriter::new(LentStreamSend::new(lender, id))
@@ -117,7 +117,7 @@ where
     A: LayerLender<Set = OwnedStreamSet<Lc, K, Rs, P, E>, CloseCause = Lc>,
     A::Publisher: StrategyPublisherForTicket<StreamIntent<P>, Ij, K>,
     Rs: StreamResets,
-    P: Clone + PartialEq + Default + SendUrgency,
+    P: Clone + PartialEq + Default + SendUrgency + 'static,
     E: SharedEvents,
 {
     // The host's wrapper makes both clones before there is a handle: one
@@ -142,7 +142,7 @@ where
     A: LayerLender<Set = OwnedStreamSet<Lc, K, Rs, P, E>, CloseCause = Lc>,
     A::Publisher: StrategyPublisherForTicket<StreamIntent<P>, Ij, K>,
     Rs: StreamResets,
-    P: Clone + PartialEq + Default + SendUrgency,
+    P: Clone + PartialEq + Default + SendUrgency + 'static,
     E: SharedEvents,
 {
     type Output = BothEnds<A, Ij, Ro>;
@@ -186,7 +186,7 @@ where
     A: LayerLender<Set = OwnedStreamSet<Lc, K, Rs, P, E>, CloseCause = Lc>,
     A::Publisher: StrategyPublisherForTicket<StreamIntent<P>, Ij, K>,
     Rs: StreamResets,
-    P: Clone + PartialEq + Default + SendUrgency,
+    P: Clone + PartialEq + Default + SendUrgency + 'static,
     E: SharedEvents,
 {
     type Output = StreamWriter<LentStreamSend<A, Ij>>;
@@ -230,7 +230,7 @@ where
     A: LayerLender<Set = OwnedStreamSet<Lc, K, Rs, P, E>, CloseCause = Lc>,
     A::Publisher: StrategyPublisherForTicket<StreamIntent<P>, Ij, K>,
     Rs: StreamResets,
-    P: Clone + PartialEq + Default + SendUrgency,
+    P: Clone + PartialEq + Default + SendUrgency + 'static,
     E: SharedEvents,
 {
     type Output = BothEnds<A, Ij, Ro>;
@@ -277,7 +277,7 @@ where
     A: LayerLender<Set = OwnedStreamSet<Lc, K, Rs, P, E>, CloseCause = Lc>,
     A::Publisher: StrategyPublisherForTicket<StreamIntent<P>, Ij, K>,
     Rs: StreamResets,
-    P: Clone + PartialEq + Default + SendUrgency,
+    P: Clone + PartialEq + Default + SendUrgency + 'static,
     E: SharedEvents,
 {
     type Output = LentStreamReceive<A, Ij, Ro>;

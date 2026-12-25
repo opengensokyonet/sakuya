@@ -22,7 +22,7 @@ use sakuya_stream_v1::{
         finish::{CloseError, ResetError},
         write::{FlushError, WriteError, WriteReport},
     },
-    send_options::destination::AnyActiveLinkPath,
+    send_options::{SendOptions, destination::AnyActiveLinkPath},
     waker_registration::WakerRegistration,
 };
 use sakuya_wire_v1::{
@@ -30,7 +30,7 @@ use sakuya_wire_v1::{
     stream_id::{Directionality, StreamId},
 };
 
-use super::{StreamSet, StreamWaiter, StreamWaiterToken, send::StreamIntent};
+use super::{StreamSet, StreamWaiter, StreamWaiterToken, lending::LoanOf, send::StreamIntent};
 use crate::v1::{
     application_handles::{established_layer::TryOpenStreamError, stream::AllAcknowledgedError},
     send_planning::{HostSendStrategyTypes, StrategyPublisherForTicket, StrategyPublisherOf},
@@ -122,9 +122,9 @@ pub trait HeldEnds<Lc, I: HostSendStrategyTypes, X: StreamResets>: StreamSet<Lc,
         StrategyPublisherOf<I>:
             StrategyPublisherForTicket<StreamIntent<Self::SendParameters>, Ij, Kp>;
 
-    /// Writes from `input` into the sending part of `id`, with the
-    /// parameters `parameters` for `destination`, as
-    /// [`StreamWrite::poll_write_with`] does.
+    /// Writes from `input` into the sending part of `id`, with `options`, as
+    /// [`StreamWrite::poll_write_with`] does. `back`, a loan of
+    /// [`poll_lend`](Self::poll_lend), is given back first.
     ///
     /// # Errors
     ///
@@ -138,11 +138,47 @@ pub trait HeldEnds<Lc, I: HostSendStrategyTypes, X: StreamResets>: StreamSet<Lc,
         publish: &mut StrategyPublisherOf<I>,
         id: StreamId,
         cx: &mut Context<'_>,
+        back: Option<LoanOf>,
         input: &mut B,
-        parameters: &Self::SendParameters,
-        destination: &AnyActiveLinkPath,
+        options: &SendOptions<Self::SendParameters, AnyActiveLinkPath>,
     ) -> Poll<Result<WriteReport, WriteError<Self::WriteLimitReason, Lc>>>
     where
+        StrategyPublisherOf<I>:
+            StrategyPublisherForTicket<StreamIntent<Self::SendParameters>, Ij, Kp>;
+
+    /// Lends storage of the sending part of `id` for at most `wanted` bytes,
+    /// waiting as a write does. `back`, a loan of an earlier call, is given
+    /// back first, as [`give_loan_back`](Self::give_loan_back) does.
+    ///
+    /// # Errors
+    ///
+    /// As [`StreamWrite::poll_write_with`].
+    ///
+    /// [`StreamWrite::poll_write_with`]: crate::v1::application_handles::stream::StreamWrite::poll_write_with
+    #[allow(clippy::too_many_arguments)] // the write's own, and the publisher
+    #[allow(clippy::type_complexity)] // the write's result
+    fn poll_lend<Ij, Kp>(
+        &mut self,
+        publish: &mut StrategyPublisherOf<I>,
+        id: StreamId,
+        cx: &mut Context<'_>,
+        back: Option<LoanOf>,
+        options: &SendOptions<Self::SendParameters, AnyActiveLinkPath>,
+        wanted: NonZeroUsize,
+    ) -> Poll<Result<LoanOf, WriteError<Self::WriteLimitReason, Lc>>>
+    where
+        StrategyPublisherOf<I>:
+            StrategyPublisherForTicket<StreamIntent<Self::SendParameters>, Ij, Kp>;
+
+    /// Gives `loan` back to the sending part of `id`: what was put into it is
+    /// appended with `options`, unless the stream takes no more.
+    fn give_loan_back<Ij, Kp>(
+        &mut self,
+        publish: &mut StrategyPublisherOf<I>,
+        id: StreamId,
+        loan: LoanOf,
+        options: &SendOptions<Self::SendParameters, AnyActiveLinkPath>,
+    ) where
         StrategyPublisherOf<I>:
             StrategyPublisherForTicket<StreamIntent<Self::SendParameters>, Ij, Kp>;
 

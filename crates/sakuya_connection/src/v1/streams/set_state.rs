@@ -492,7 +492,7 @@ where
 
     /// Reconciles the budget and returns whether released bytes require waking
     /// budget waiters once external locks are dropped.
-    pub(super) fn take_budget_wake(&mut self) -> bool {
+    fn take_budget_wake(&mut self) -> bool {
         self.sync_budget();
         core::mem::take(&mut self.budget_wake_pending)
     }

@@ -86,10 +86,10 @@ use sakuya_wire_v1::{
 use super::{
     LockedStreamEnd, MutexGuard, ReceivingPart, SendingPart, SetStateOf, StreamSetShare, lock,
 };
-use crate::v1::streams::lending::fill_loan;
+use crate::v1::streams::lending::{LentStorageView, LoanEnd, LoanOf, StorageLender, fill_loan};
 use crate::v1::streams::send::SendingEndedError;
 use crate::v1::streams::set_state::{
-    ChunkOf, ConnectionReceive, ReadErrorOf, ReaderWakes, ReceivingEnd, SendingEnd,
+    ChunkOf, ConnectionReceive, MarkerOf, ReadErrorOf, ReaderWakes, ReceivingEnd, SendingEnd,
     WriteLimitReasonOf, WriterWakes, new_receiving_end, new_sending_end, read_block, read_count,
 };
 use crate::{
@@ -129,16 +129,36 @@ pub(super) struct SendingAccess<'a, Lc, K, Rs: StreamResets, P, H, E> {
     publish: H,
 }
 
-/// Runs its closure when it is dropped, as a panic unwinds.
-struct OnPanic<F: FnMut()>(F);
+/// Holds a value, which its closure gets when this is dropped, as a panic
+/// unwinds.
+struct OnPanic<T, F: FnOnce(T)>(Option<(T, F)>);
 
-impl<F: FnMut()> Drop for OnPanic<F> {
-    fn drop(&mut self) {
-        (self.0)();
+impl<T, F: FnOnce(T)> OnPanic<T, F> {
+    fn new(held: T, settle: F) -> Self {
+        Self(Some((held, settle)))
+    }
+
+    fn held(&mut self) -> &mut T {
+        // invariant: only `disarm` and the drop take it, which end `self`.
+        &mut self.0.as_mut().expect("held until it ends").0
+    }
+
+    /// The value, with nothing left to be run.
+    fn disarm(mut self) -> T {
+        // invariant: as in `held`.
+        self.0.take().expect("held until it ends").0
     }
 }
 
-impl<Lc, K, Rs: StreamResets, P, H, E> SendingAccess<'_, Lc, K, Rs, P, H, E>
+impl<T, F: FnOnce(T)> Drop for OnPanic<T, F> {
+    fn drop(&mut self) {
+        if let Some((held, settle)) = self.0.take() {
+            settle(held);
+        }
+    }
+}
+
+impl<'a, Lc, K, Rs: StreamResets, P, H, E> SendingAccess<'a, Lc, K, Rs, P, H, E>
 where
     P: Clone + PartialEq + Default + SendUrgency,
     H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K> + HoldWakes + Clone,
@@ -169,35 +189,44 @@ where
     ) -> Result<(R, StreamId, WriterWakes), LayerEndedError<Lc>> {
         self.end_once_done()?;
         let (part, shared) = (self.part, self.shared);
-        // The input of a write is the application's code, which may panic:
-        // what the write had reserved of the budget and of the connection's
-        // credit is given back then, and nobody else is left to wake who
-        // waits for it. Dropped after the part's lock is let go.
-        let settles = OnPanic(|| {
-            let released = part.lock().take_budget_wake();
-            if released {
-                shared.send_buffer_budget.wake_all();
-            }
-            shared.connection_send.settle_release_wakes();
-        });
-        let mut wakes = WriterWakes::default();
-        let mut end = self.part.lock();
-        if let Some(marked) = self.shared.panic_end() {
+        let end = part.lock();
+        if let Some(marked) = shared.panic_end() {
             // nothing changed, and what the driver left is not settled
-            core::mem::forget(settles);
             return Err(LayerEndedError::new(marked.clone()));
         }
-        let before = self.shared.state_before(&*end);
-        let result = change(&mut end, &mut wakes);
-        end.after_change(&mut wakes);
-        end.sync_intents(&mut self.publish);
-        self.part.note_done(&end);
-        let id = end.sender.stream_id();
-        self.shared
-            .state_after(id, before, &*end, EventInitiator::Local);
+        let before = shared.state_before(&*end);
+        let publish = &mut self.publish;
+        type Locked<'a, Lc, K, Rs, P> = (MutexGuard<'a, SendingEnd<Lc, K, Rs, P>>, WriterWakes);
+        // The lock goes first: a waker runs the code of its task.
+        let let_go = |(end, wakes): Locked<'a, Lc, K, Rs, P>| {
+            drop(end);
+            wakes.settle(&shared.send_buffer_budget, &shared.connection_send);
+        };
+        // The publisher may panic too, and then nobody else is left to wake
+        // who waits.
+        let mut finish = |changed: Locked<'a, Lc, K, Rs, P>| {
+            let mut changed = OnPanic::new(changed, let_go);
+            let (end, wakes) = changed.held();
+            end.after_change(wakes);
+            end.sync_intents(publish);
+            part.note_done(end);
+            let id = end.sender.stream_id();
+            shared.state_after(id, before, &**end, EventInitiator::Local);
+            (id, changed.disarm())
+        };
+        // The input of a write is the application's code, which may panic.
+        // What the change did before stays: an earlier write of the same
+        // view is in the stream then, and is to be sent. What the write had
+        // reserved is given back, for those who wait.
+        let mut changed = OnPanic::new((end, WriterWakes::default()), |changed| {
+            let (_, changed) = finish(changed);
+            let_go(changed);
+        });
+        let (end, wakes) = changed.held();
+        let result = change(end, wakes);
+        let changed = changed.disarm();
+        let (id, (end, wakes)) = finish(changed);
         drop(end);
-        // the caller settles `wakes`, and this with them
-        core::mem::forget(settles);
         Ok((result, id, wakes))
     }
 
@@ -264,25 +293,64 @@ where
     }
 
     /// See [`StreamWrite::poll_write_with`] and the
-    /// [module documentation](self).
+    /// [module documentation](self). `back` is given back first, as
+    /// [`poll_lend`](Self::poll_lend) does.
     #[allow(clippy::type_complexity)] // the write's result
-    pub(super) fn poll_write_with<B: Buf + ?Sized>(
+    pub(super) fn poll_write_after<B: Buf + ?Sized>(
         &mut self,
         cx: &mut Context<'_>,
+        mut back: Option<LoanOf>,
+        marker: &MarkerOf<P>,
         input: &mut B,
-        parameters: &P,
-        destination: &AnyActiveLinkPath,
     ) -> Poll<Result<WriteReport, WriteError<WriteLimitReasonOf<Rs, P>, Lc>>> {
-        let marker = SendOptions::new(parameters.clone(), *destination);
         let events = &self.shared.events;
         self.poll_admitted(cx, |end, waker, wakes| {
-            Ok(
-                match end.write_from(events, input, &marker, waker, wakes)? {
-                    WriteOutcome::Written(report) => Ok(report),
-                    WriteOutcome::Wait(wait) => Err(wait),
-                },
-            )
+            if let Some(loan) = back.take() {
+                end.give_loan_back(events, loan, LoanEnd::Append, marker, wakes);
+            }
+            Ok(match end.write_from(events, input, marker, waker, wakes)? {
+                WriteOutcome::Written(report) => Ok(report),
+                WriteOutcome::Wait(wait) => Err(wait),
+            })
         })
+    }
+
+    /// Lends storage for a write of `wanted` bytes, waiting as a write does.
+    /// `back`, a loan the part gave before, is given back first, what was put
+    /// into it appended with `marker`, under the same lock.
+    #[allow(clippy::type_complexity)] // the write's result
+    pub(super) fn poll_lend(
+        &mut self,
+        cx: &mut Context<'_>,
+        mut back: Option<LoanOf>,
+        marker: &MarkerOf<P>,
+        wanted: NonZeroUsize,
+    ) -> Poll<Result<LoanOf, WriteError<WriteLimitReasonOf<Rs, P>, Lc>>> {
+        let events = &self.shared.events;
+        self.poll_admitted(cx, |end, waker, wakes| {
+            if let Some(loan) = back.take() {
+                end.give_loan_back(events, loan, LoanEnd::Append, marker, wakes);
+            }
+            Ok(match end.lend_from(wanted, waker, wakes)? {
+                LendOutcome::Lent(loan) => Ok(loan),
+                LendOutcome::Wait(wait) => Err(wait),
+            })
+        })
+    }
+
+    /// Gives `loan` back to the part ([`SendingEnd::give_loan_back`]). Once
+    /// the driver panicked, or the layer ended with the part done, the part
+    /// is not changed any more, and nothing is appended.
+    pub(super) fn give_loan_back(
+        &mut self,
+        loan: LoanOf,
+        end: LoanEnd,
+        marker: &MarkerOf<P>,
+    ) -> Option<WriteReport> {
+        let events = &self.shared.events;
+        self.with_part(|part, wakes| part.give_loan_back(events, loan, end, marker, wakes))
+            .ok()
+            .flatten()
     }
 
     /// See [`StreamWriteLent::poll_write_lent_with`]: no lock is held while
@@ -297,19 +365,9 @@ where
         fill: impl for<'l> FnOnce(&mut LentBuffer<&'l mut BytesMut>) -> Result<T, A>,
     ) -> Poll<Result<LentOutcome<(), T, A>, WriteError<WriteLimitReasonOf<Rs, P>, Lc>>> {
         let marker = SendOptions::new(parameters.clone(), *destination);
-        let loan = ready!(self.poll_admitted(cx, |end, waker, wakes| {
-            Ok(match end.lend_from(wanted, waker, wakes)? {
-                LendOutcome::Lent(loan) => Ok(loan),
-                LendOutcome::Wait(wait) => Err(wait),
-            })
-        }))?;
-        let events = &self.shared.events;
+        let loan = ready!(self.poll_lend(cx, None, &marker, wanted))?;
         Poll::Ready(Ok(fill_loan(loan, fill, |loan, end| {
-            // once the driver panicked, or the layer ended with the part
-            // done, the part is not changed any more
-            self.with_part(|part, wakes| part.give_loan_back(events, loan, end, &marker, wakes))
-                .ok()
-                .flatten()
+            self.give_loan_back(loan, end, &marker)
         })))
     }
 
@@ -947,8 +1005,28 @@ where
         parameters: &P,
         destination: &AnyActiveLinkPath,
     ) -> Poll<Result<WriteReport, WriteError<WriteLimitReasonOf<Rs, P>, Lc>>> {
-        self.access()
-            .poll_write_with(cx, input, parameters, destination)
+        let options = SendOptions::new(parameters.clone(), *destination);
+        self.poll_write_after(cx, None, &options, input)
+    }
+
+    type WriteView<'v>
+        = LentStorageView<'v, Self>
+    where
+        Self: 'v;
+
+    fn write_view<'v>(&'v mut self, options: &'v MarkerOf<P>) -> LentStorageView<'v, Self> {
+        LentStorageView::new(self, options)
+    }
+
+    fn poll_write_view<'v, B: Buf + ?Sized>(
+        view: &mut LentStorageView<'v, Self>,
+        cx: &mut Context<'_>,
+        input: &mut B,
+    ) -> Poll<Result<WriteReport, WriteError<WriteLimitReasonOf<Rs, P>, Lc>>>
+    where
+        Self: 'v,
+    {
+        view.poll_write(cx, input)
     }
 
     /// The end moves to the transport when the close ends a stream that
@@ -972,6 +1050,40 @@ where
             drop(earlier);
             polled
         })
+    }
+}
+
+/// The part's lock is taken once for each, unless it has to wait.
+impl<Lc, K, Rs: StreamResets, P, H, E, C> StorageLender
+    for LockedStreamSendShare<Lc, K, Rs, P, H, E, C>
+where
+    P: Clone + PartialEq + Default + SendUrgency,
+    H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K> + HoldWakes + Clone,
+    E: SharedEvents,
+    C: StreamHolder,
+{
+    fn poll_lend(
+        &mut self,
+        cx: &mut Context<'_>,
+        back: Option<LoanOf>,
+        options: &MarkerOf<P>,
+        wanted: NonZeroUsize,
+    ) -> Poll<Result<LoanOf, WriteError<WriteLimitReasonOf<Rs, P>, Lc>>> {
+        self.access().poll_lend(cx, back, options, wanted)
+    }
+
+    fn poll_write_after<B: Buf + ?Sized>(
+        &mut self,
+        cx: &mut Context<'_>,
+        back: Option<LoanOf>,
+        options: &MarkerOf<P>,
+        input: &mut B,
+    ) -> Poll<Result<WriteReport, WriteError<WriteLimitReasonOf<Rs, P>, Lc>>> {
+        self.access().poll_write_after(cx, back, options, input)
+    }
+
+    fn give_back(&mut self, loan: LoanOf, options: &MarkerOf<P>) {
+        self.access().give_loan_back(loan, LoanEnd::Append, options);
     }
 }
 
@@ -1000,6 +1112,19 @@ where
     {
         self.access()
             .poll_write_lent_with(cx, wanted, parameters, destination, fill)
+    }
+
+    fn poll_write_lent_view<'v, T, A, Fill>(
+        view: &mut LentStorageView<'v, Self>,
+        cx: &mut Context<'_>,
+        wanted: NonZeroUsize,
+        fill: Fill,
+    ) -> Poll<Result<LentOutcome<(), T, A>, WriteError<WriteLimitReasonOf<Rs, P>, Lc>>>
+    where
+        Self: 'v,
+        Fill: for<'l> FnOnce(&mut LentBuffer<&'l mut BytesMut>) -> Result<T, A>,
+    {
+        view.poll_write_lent(cx, wanted, fill)
     }
 }
 

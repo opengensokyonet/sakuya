@@ -99,7 +99,7 @@ impl Layer {
     }
 
     /// The intents published and withdrawn since the last call.
-    fn seen(&self) -> Vec<Seen> {
+    pub(super) fn seen(&self) -> Vec<Seen> {
         self.0.borrow_mut().watched.seen()
     }
 
@@ -165,6 +165,18 @@ impl Layer {
             100,
             false,
         )
+    }
+
+    /// The peer allows this side `limit` bytes on `stream`.
+    pub(super) fn allow_data(&self, stream: StreamId, limit: u32) {
+        let lent = &mut *self.0.borrow_mut();
+        let frame = MaxStreamDataFrame::new(
+            VarIntField::shortest(stream),
+            VarIntField::shortest(v(limit)),
+        );
+        super::lent(&mut lent.set)
+            .on_max_stream_data(&mut lent.watched.publisher, frame)
+            .expect("a stream of this side");
     }
 
     /// The connection's credit the streams hold.
