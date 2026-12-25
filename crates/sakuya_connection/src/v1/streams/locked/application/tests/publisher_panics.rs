@@ -85,9 +85,12 @@ fn a_panic_as_the_last_reader_gives_up_drops_wakers_outside_the_locks() {
     );
     drop(waker);
     drop(other);
+    // the waker the share keeps looks at what is seen too
+    assert_eq!(Arc::strong_count(&seen), 2);
     intake.panics.store(true, Ordering::Relaxed);
     assert!(catch_unwind(AssertUnwindSafe(|| drop(reader))).is_err());
     intake.panics.store(false, Ordering::Relaxed);
+    assert_eq!(Arc::strong_count(&seen), 1, "the waker was not dropped");
     seen.assert_outside();
 }
 

@@ -1,6 +1,9 @@
 //! The strategy's publisher panics in an operation that had taken out who
 //! waits on the set, on both sets: they are woken all the same, with no lock
 //! of the set held, and the driver's panic that follows leaves none behind.
+//! After an operation of the application, what they waited for is there without
+//! that panic. The waker that a new wait to open replaces is dropped with no
+//! lock held.
 
 use alloc::{sync::Arc, vec::Vec};
 use core::{
@@ -112,11 +115,23 @@ impl Task {
 #[derive(Default)]
 pub(super) struct Dropped {
     times: AtomicUsize,
+    /// How often it was woken.
+    wakes: AtomicUsize,
     /// How often it was dropped while a lock was held.
     under_a_lock: AtomicUsize,
 }
 
 impl Dropped {
+    /// The set still keeps the waker, to be let go by what follows.
+    #[track_caller]
+    pub(super) fn assert_kept(&self) {
+        assert_eq!(
+            self.times.load(Ordering::SeqCst),
+            0,
+            "the waker was dropped already"
+        );
+    }
+
     #[track_caller]
     pub(super) fn assert_dropped_outside(&self) {
         assert_eq!(
@@ -129,6 +144,11 @@ impl Dropped {
             0,
             "the waker was dropped under a lock"
         );
+        assert_eq!(
+            self.wakes.load(Ordering::SeqCst),
+            0,
+            "the waker was woken, not let go"
+        );
     }
 }
 
@@ -138,7 +158,9 @@ struct DropWatch {
 }
 
 impl Wake for DropWatch {
-    fn wake(self: Arc<Self>) {}
+    fn wake(self: Arc<Self>) {
+        self.seen.wakes.fetch_add(1, Ordering::SeqCst);
+    }
 }
 
 impl Drop for DropWatch {
@@ -194,18 +216,19 @@ fn the_sendings_waits_are_woken<S: ComparedSet>(
 
     let mut other = writer.clone();
     publisher_panics(|| end_sending(&harness, &mut other, stream));
-    harness.end(true);
-
+    // by the operation itself, and what they waited for is there: no panic of
+    // the driver follows one of the application on the locked set
     writing.assert_woken("to write");
     size.assert_woken("for the final size");
     acknowledged.assert_woken("for the acknowledgment");
+
     assert!(matches!(
         write(&mut writer, &writing, 1),
         Poll::Ready(Err(_))
     ));
     assert!(matches!(
         sizes.poll_final_size(&mut size.cx()),
-        Poll::Ready(Err(_))
+        Poll::Ready(Ok(_))
     ));
     assert!(matches!(
         all.as_mut().poll(&mut acknowledged.cx()),
@@ -249,10 +272,10 @@ fn giving_up_the_reading_wakes_who_waits_to_read<S: ComparedSet>() {
     assert!(waiting.poll_reset_received(&mut reset.cx()).is_pending());
 
     publisher_panics(|| reader.abort_reading(code()));
-    harness.end(true);
-
+    // as for the sending
     data.assert_woken("for data");
     reset.assert_woken("for a reset");
+
     assert_eq!(read(&mut waiting, &data), Some(Err(())));
     assert!(waiting.poll_reset_received(&mut reset.cx()).is_ready());
 }
@@ -370,6 +393,7 @@ fn a_waker_a_wait_to_open_replaces_is_dropped_outside_the_locks<S: ComparedSet>(
     );
     drop(waker);
     publisher_panics(open_bi);
+    dropped.assert_kept();
 
     publisher_panics(|| {
         open.as_mut()

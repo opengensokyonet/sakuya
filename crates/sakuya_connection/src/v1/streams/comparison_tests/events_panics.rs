@@ -226,6 +226,7 @@ fn a_waker_an_accept_lets_go_is_dropped_outside_the_locks<S: ComparedSet>() {
     drop(waker);
     // the peer's second unidirectional stream, which opens the first too
     harness.data(PEER_UNI + 4, 0, 10, false);
+    dropped.assert_kept();
 
     events_panic(PanicsAt::Made, || third.as_mut().poll(&mut idle).is_ready());
 
@@ -265,7 +266,7 @@ fn giving_a_loan_back_wakes_who_waits_to_write<S: ComparedSet>() {
         .is_ready()
     });
 
+    // with no panic of the driver, as for what the application ends
     waiting.assert_woken("to write");
-    harness.end(true);
-    assert!(matches!(write(&mut other), Poll::Ready(Err(_))));
+    assert!(matches!(write(&mut other), Poll::Ready(Ok(_))));
 }
