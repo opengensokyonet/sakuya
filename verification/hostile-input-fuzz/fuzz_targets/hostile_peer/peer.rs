@@ -584,6 +584,7 @@ impl HostilePeer {
             link_idx,
             path: path_id,
             pn,
+            pn_len,
             cid_seq,
             generation,
             effects,

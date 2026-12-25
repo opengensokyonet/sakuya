@@ -5,7 +5,9 @@ use std::collections::VecDeque;
 
 use sakuya_link::Link as _;
 use sakuya_wire_multipath::path_id::PathId;
-use sakuya_wire_v1::{role::Role, transport_error::TransportErrorCode as Code};
+use sakuya_wire_v1::{
+    packet_number::PacketNumberLength, role::Role, transport_error::TransportErrorCode as Code,
+};
 
 use super::super::{
     TRACE,
@@ -26,6 +28,8 @@ pub(super) struct Packet {
     pub(super) link_idx: usize,
     pub(super) path: PathId,
     pub(super) pn: u64,
+    /// How much of the number is in its header, at least.
+    pub(super) pn_len: PacketNumberLength,
     /// The sequence number of the connection ID that it is for.
     pub(super) cid_seq: u64,
     pub(super) generation: usize,
@@ -36,6 +40,16 @@ pub(super) struct Packet {
     pub(super) unreadable: bool,
     /// The endpoint can have a reason to drop it that its path does not show.
     pub(super) doubtful: bool,
+}
+
+impl Packet {
+    /// Whether the endpoint gets the right number from the header after `largest`. It
+    /// takes one that is late by half of what the header can tell apart for a later
+    /// one, and cannot open the packet then (RFC 9000 §A.3).
+    fn can_be_numbered(&self, largest: Option<u64>) -> bool {
+        let half = 1u64 << (8 * self.pn_len.get() - 1);
+        largest.is_none_or(|largest| self.pn + half > largest + 1)
+    }
 }
 
 impl HostilePeer {
@@ -53,7 +67,8 @@ impl HostilePeer {
             && (self.cfg.sut_role == Role::Server || path.sut_opened)
             && !path.retired_sut_cids.contains(&packet.cid_seq)
             && path.forgotten_through.is_none_or(|pn| pn < packet.pn)
-            && path.missing_above(packet.pn) < MAX_ACK_RANGES;
+            && path.missing_above(packet.pn) < MAX_ACK_RANGES
+            && packet.can_be_numbered(path.last_arrived);
         if !on_path {
             return Fate::Unsure;
         }
