@@ -4,6 +4,8 @@
 
 #[path = "locked_set/await_reset.rs"]
 mod await_reset;
+#[path = "locked_set/buffer_panics.rs"]
+mod buffer_panics;
 #[path = "locked_set/events_panics.rs"]
 mod events_panics;
 #[path = "locked_set/final_size.rs"]

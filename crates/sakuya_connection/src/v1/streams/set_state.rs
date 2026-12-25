@@ -1915,8 +1915,8 @@ where
     /// Whom a read that did not have to wait has to wake
     /// ([`readers_woken_by_read`](Self::readers_woken_by_read)) is put into
     /// `readers`, which comes empty, for the caller to wake once it let the
-    /// part's lock go. It is there before the events' receiver, which is the
-    /// host's and may panic, is called.
+    /// part's lock go. It is there also when `read` panics, and before the
+    /// events' receiver, which is the host's and may panic, is called.
     pub(super) fn poll_read_with<E: SharedEvents, R>(
         &mut self,
         stream_id: StreamId,
@@ -1931,7 +1931,14 @@ where
                 self.receiver.receive_state(),
             )
         });
-        let result = read(self);
+        // The buffer read into is the application's, which may panic. What was
+        // put into it before stays delivered, and may be what somebody waits
+        // for.
+        let mut reading = OnPanic::new((&mut *self, &mut *readers), |(end, readers)| {
+            *readers = end.readers_woken_by_read();
+        });
+        let result = read(reading.held().0);
+        reading.disarm();
         if let Ok(ReadOutcome::Data(_) | ReadOutcome::NoProgress | ReadOutcome::End) = &result {
             *readers = self.readers_woken_by_read();
         }
