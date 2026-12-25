@@ -1,12 +1,14 @@
 //! `[only v2, multipath]`: both ends handshake in version 2 alone, which is
 //! the version of every long header they send, and negotiate multipath;
 //! then path one's 1-RTT packets are protected with the keys of version 2
-//! and opened by the peer (see [`version_paths`]).
+//! and opened by the peer (see [`version_paths`]). Both ends keep their
+//! streams in the locked set; the other combinations use the set without
+//! locks.
 //!
 //! The parts end with the external part the claims of paths need; see
 //! [`fixture`].
 
-use sakuya_connection::v1;
+use sakuya_connection::v1::{self, streams::locked::LockedStreamSetFamily};
 use sakuya_connection_multipath as multipath;
 use sakuya_connection_v2::{OnlyV2, OnlyV2ClientArgs, OnlyV2Part, OnlyV2ServerArgs};
 use sakuya_connection_version_negotiation::VnConnectionArgs;
@@ -33,9 +35,12 @@ use sakuya_connection_multipath::application::ReadPathStatuses as _;
 #[path = "version_paths.rs"]
 mod version_paths;
 
-type ClientChoices =
-    ExtChoices<v1::Client<ClientConfiguration, common::TestTokenSink, v1::retry::ContinueOnRetry>>;
-type ServerChoices = ExtChoices<ServerRole>;
+type ClientChoices = ExtChoices<
+    v1::Client<ClientConfiguration, common::TestTokenSink, v1::retry::ContinueOnRetry>,
+    common::events::RecordingEvents,
+    LockedStreamSetFamily,
+>;
+type ServerChoices = ExtChoices<ServerRole, common::events::RecordingEvents, LockedStreamSetFamily>;
 
 type Parts = List![OnlyV2Part, multipath::Part, mock_ext::Part];
 

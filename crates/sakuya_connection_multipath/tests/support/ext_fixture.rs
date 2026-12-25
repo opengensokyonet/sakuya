@@ -44,6 +44,7 @@ use sakuya_connection::{
         first_flight::FirstFlight,
         input::InitialPathReceiver,
         link::LinkFacts,
+        streams::{StreamSetFamily, owned::OwnedStreamSetFamily},
     },
 };
 use sakuya_connection_multipath::MultipathChoices;
@@ -448,62 +449,88 @@ impl PathDelivery<RoutedReceiver, RoutedIssuer> for RoutedDelivery {
     }
 }
 
-/// Choices for a side or its marker `S`, with event receiver `Ev`.
-pub struct ExtChoices<S, Ev = common::events::RecordingEvents>(PhantomData<fn() -> (S, Ev)>);
+/// The choices [`ExtChoices`] names and holds none of.
+type Named<S, Ev, St> = fn() -> (S, Ev, St);
+
+/// Choices for a side or its marker `S`, with event receiver `Ev` and stream
+/// sets of the kind `St`.
+pub struct ExtChoices<S, Ev = common::events::RecordingEvents, St = OwnedStreamSetFamily>(
+    PhantomData<Named<S, Ev, St>>,
+);
 
 /// Keep the full server configuration type out of the choices repeated
 /// throughout the generated drivers. Only the associated side needs it.
 pub struct ServerRole;
 
-impl<Ev: v1::events::ConnectionEvents<core::time::Duration> + 'static> v1::common_choices::V1Choices
-    for ExtChoices<ServerRole, Ev>
+impl<
+    Ev: v1::events::ConnectionEvents<core::time::Duration> + 'static,
+    St: StreamSetFamily + 'static,
+> v1::common_choices::V1Choices for ExtChoices<ServerRole, Ev, St>
 {
     type Side = v1::Server<crate::fixtures::ServerConfiguration, common::TestNewTokenIssuer>;
     type Host = Self;
 }
 
-impl<S: 'static, Ev: v1::events::ConnectionEvents<core::time::Duration> + 'static> ConnectionChoices
-    for ExtChoices<S, Ev>
+impl<
+    S: 'static,
+    Ev: v1::events::ConnectionEvents<core::time::Duration> + 'static,
+    St: StreamSetFamily + 'static,
+> ConnectionChoices for ExtChoices<S, Ev, St>
 {
     type Clock = TestClock;
     type Link = TestLink;
 }
 
-impl<S: v1::Side + 'static, Ev: v1::events::ConnectionEvents<core::time::Duration> + 'static>
-    v1::common_choices::V1Choices for ExtChoices<S, Ev>
+impl<
+    S: v1::Side + 'static,
+    Ev: v1::events::ConnectionEvents<core::time::Duration> + 'static,
+    St: StreamSetFamily + 'static,
+> v1::common_choices::V1Choices for ExtChoices<S, Ev, St>
 {
     type Side = S;
     type Host = Self;
 }
 
-impl<S: 'static, Ev: v1::events::ConnectionEvents<core::time::Duration> + 'static>
-    v1::state_choices::StateMakerChoices for ExtChoices<S, Ev>
+impl<
+    S: 'static,
+    Ev: v1::events::ConnectionEvents<core::time::Duration> + 'static,
+    St: StreamSetFamily + 'static,
+> v1::state_choices::StateMakerChoices for ExtChoices<S, Ev, St>
 {
     type Crypto = AwsLcBackend;
     type ResetTokenRegistry = common::TestResetTokenRegistry;
     type ConnectionIdIssuer = RoutedIssuer;
 }
 
-impl<S: 'static, Ev: v1::events::ConnectionEvents<core::time::Duration> + 'static> v1::MakerChoices
-    for ExtChoices<S, Ev>
+impl<
+    S: 'static,
+    Ev: v1::events::ConnectionEvents<core::time::Duration> + 'static,
+    St: StreamSetFamily + 'static,
+> v1::MakerChoices for ExtChoices<S, Ev, St>
 {
     type Receiver = RoutedReceiver;
     type PathDelivery = RoutedDelivery;
 }
 
-impl<S: 'static, Ev: v1::events::ConnectionEvents<core::time::Duration> + 'static>
-    v1::common_choices::CommonHostChoices<Self> for ExtChoices<S, Ev>
+impl<
+    S: 'static,
+    Ev: v1::events::ConnectionEvents<core::time::Duration> + 'static,
+    St: StreamSetFamily + 'static,
+> v1::common_choices::CommonHostChoices<Self> for ExtChoices<S, Ev, St>
 {
     type ApplicationError = common::AppClose;
     type SendStrategy<I: sakuya_connection::send_strategy::SendStrategyTypes> =
         sakuya_connection::send_strategy::ranked::RankedSendStrategy<I>;
     type ImmediateClosePolicy = common::TestImmediateClosePolicy;
     type Events<L> = Ev;
-    type Streams = sakuya_connection::v1::streams::owned::OwnedStreamSetFamily;
+    type Streams = St;
 }
 
-impl<S: 'static, Ev: v1::events::ConnectionEvents<core::time::Duration> + 'static>
-    v1::state_choices::StateHostChoices<Self> for ExtChoices<S, Ev>
+impl<
+    S: 'static,
+    Ev: v1::events::ConnectionEvents<core::time::Duration> + 'static,
+    St: StreamSetFamily + 'static,
+> v1::state_choices::StateHostChoices<Self> for ExtChoices<S, Ev, St>
 {
     type CryptoSendBuffer = sakuya_connection::v1::crypto::send::OffsetMapCryptoSendBuffer;
     type NoViablePathPolicy<K: sakuya_connection::layer::LogicalPathKey> =
@@ -512,8 +539,11 @@ impl<S: 'static, Ev: v1::events::ConnectionEvents<core::time::Duration> + 'stati
     type MigrationPolicy = common::TestMigrationPolicy;
 }
 
-impl<S: 'static, Ev: v1::events::ConnectionEvents<core::time::Duration> + 'static> MultipathChoices
-    for ExtChoices<S, Ev>
+impl<
+    S: 'static,
+    Ev: v1::events::ConnectionEvents<core::time::Duration> + 'static,
+    St: StreamSetFamily + 'static,
+> MultipathChoices for ExtChoices<S, Ev, St>
 {
 }
 

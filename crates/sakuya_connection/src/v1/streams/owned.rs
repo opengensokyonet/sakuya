@@ -1,5 +1,5 @@
-//! The default stream set: the streams held directly by the set, which is
-//! lent to whoever acts on it, and reached only through the shared
+//! The stream set without locks: the streams held directly by the set, which
+//! is lent to whoever acts on it, and reached only through the shared
 //! connection ([`OwnedStreamSet`]).
 //!
 //! The set keeps what [`LockedStreamSet`](super::locked::LockedStreamSet)
@@ -115,8 +115,8 @@ use crate::{
     write::{OpenPacket, PacketPosition, PacketWriting, SummaryOf, Supplied},
 };
 
-/// The default stream set: the streams held directly by the set, reached
-/// only through the shared connection; see the [module
+/// The stream set without locks: the streams held directly by the set,
+/// reached only through the shared connection; see the [module
 /// documentation](self).
 ///
 /// `Lc` is the type of this endpoint's reason for closing, `K` the ticket

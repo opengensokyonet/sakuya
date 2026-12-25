@@ -77,11 +77,14 @@ macro_rules! derive_path_link_role {
     }};
 }
 
+/// What both ends choose: streams under locks of their own, beside more than
+/// one path.
 struct Host;
 sakuya_test_support::handshake_types!(Host, server ServerConfiguration, client ClientConfiguration);
 
 impl<T: v1::state_choices::StateMakerChoices> v1::common_choices::CommonHostChoices<T> for Host {
     type ApplicationError = AppClose;
+    type Streams = v1::streams::locked::LockedStreamSetFamily;
 }
 impl<T: v1::state_choices::StateMakerChoices> v1::state_choices::StateHostChoices<T> for Host {}
 impl MultipathChoices for Host {}

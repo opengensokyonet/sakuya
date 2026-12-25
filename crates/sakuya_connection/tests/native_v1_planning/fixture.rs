@@ -83,6 +83,7 @@ impl v1::MakerChoices for ServerChoices {
 
 impl CommonHostChoices<Self> for ServerChoices {
     type ApplicationError = common::AppClose;
+    type Streams = sakuya_connection::v1::streams::owned::OwnedStreamSetFamily;
     type SendStrategy<I: sakuya_connection::send_strategy::SendStrategyTypes> =
         EventLoggingSendStrategy<I>;
     type ImmediateClosePolicy = common::TestImmediateClosePolicy;

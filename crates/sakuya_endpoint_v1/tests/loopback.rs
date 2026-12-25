@@ -23,12 +23,14 @@ type Client = ConnectingClient<ClientComposition, Parts, ClientTokens, ContinueO
 
 /// What the client's connections choose where they send NEW_CONNECTION_ID
 /// in 0-RTT: as [`Mine`], with a local connection ID strategy that issues
-/// as soon as it is told a limit ([`EagerConnectionIds`]).
+/// as soon as it is told a limit ([`EagerConnectionIds`]), and the stream
+/// set without locks.
 struct Eager;
 sakuya_test_support::handshake_types!(Eager, client ClientConfiguration);
 
 impl<T: v1::state_choices::StateMakerChoices> v1::common_choices::CommonHostChoices<T> for Eager {
     type ApplicationError = AppClose;
+    type Streams = v1::streams::owned::OwnedStreamSetFamily;
 }
 impl<T: v1::state_choices::StateMakerChoices> v1::state_choices::StateHostChoices<T> for Eager {
     type ConnectionIdFactory = EagerConnectionIdFactory;

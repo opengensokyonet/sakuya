@@ -17,15 +17,13 @@ use sakuya_stream_v1::{receive::read::ReadError, send::write::WriteError};
 use sakuya_var_int::VarInt;
 use sakuya_wire_v1::{application_error::ApplicationErrorCode, role::Role};
 
-use super::stream_io::{exchange_measurement, read_now, read_what_comes};
+use super::stream_io::{read_now, read_what_comes};
 use super::{
     common,
     fixtures::{poll_now, ready},
     loopback::{Options, handshake},
     open_waiters::CountingWake,
 };
-
-exchange_measurement!(measure_exchanges_on_the_default_stream_set);
 
 #[test]
 fn a_client_and_a_server_exchange_a_request_and_its_answer_on_a_stream() {

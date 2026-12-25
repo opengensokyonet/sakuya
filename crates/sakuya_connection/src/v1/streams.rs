@@ -16,10 +16,10 @@
 //! identity before it reaches the part of the stream it concerns: the
 //! initiator, the directionality, a stream of this side not opened yet and
 //! the limit on the peer's streams. The default stream set is
-//! [`OwnedStreamSet`](owned::OwnedStreamSet), which the connection holds
-//! and only an entry to its layer reaches;
-//! [`LockedStreamSet`](locked::LockedStreamSet) gives stream writers and
-//! readers held apart from the connection.
+//! [`LockedStreamSet`](locked::LockedStreamSet), which gives stream writers
+//! and readers held apart from the connection;
+//! [`OwnedStreamSet`](owned::OwnedStreamSet) is held by the connection, and
+//! only an entry to its layer reaches it.
 //!
 //! [`StreamSet`] has what the connection asks of a set. The application
 //! opens and accepts streams through the

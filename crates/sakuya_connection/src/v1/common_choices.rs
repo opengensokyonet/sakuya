@@ -75,8 +75,14 @@ pub trait CommonHostChoices<T: ConnectionChoices + ?Sized>: 'static {
     /// ([`streams`]), which gives the set's configuration and the
     /// parameters application data is sent with; the send strategy
     /// constrains the parameters with a trait of its own.
+    ///
+    /// The default, [`LockedStreamSetFamily`](streams::locked::LockedStreamSetFamily),
+    /// publishes through an intake of the send strategy, which must
+    /// implement [`SharedSendStrategy`](crate::send_strategy::SharedSendStrategy)
+    /// for it. A host whose strategy does not chooses
+    /// [`OwnedStreamSetFamily`](streams::owned::OwnedStreamSetFamily).
     // defaults: 5b
-    type Streams: StreamSetFamily = streams::owned::OwnedStreamSetFamily;
+    type Streams: StreamSetFamily = streams::locked::LockedStreamSetFamily;
     /// What receives the connection's events ([`events`]), one for each
     /// connection, kept in the connection node; `L` is the composition's
     /// list of parts. The events that carry packets need

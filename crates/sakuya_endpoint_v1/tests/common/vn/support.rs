@@ -251,12 +251,15 @@ impl<I, L: ExtractVersionInfo> PacketEvents<I, L> for ObservedEvents<L> {
     }
 }
 
+/// What both ends choose: the events the tests observe, and the stream set
+/// without locks.
 pub struct ObservedHost;
 sakuya_test_support::handshake_types!(ObservedHost, server ServerConfiguration, client ClientConfiguration);
 
 impl<T: v1::state_choices::StateMakerChoices> CommonHostChoices<T> for ObservedHost {
     type ApplicationError = AppClose;
     type Events<L> = ObservedEvents<L>;
+    type Streams = v1::streams::owned::OwnedStreamSetFamily;
 }
 impl<T: v1::state_choices::StateMakerChoices> StateHostChoices<T> for ObservedHost {}
 

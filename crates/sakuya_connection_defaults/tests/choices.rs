@@ -328,7 +328,7 @@ host_choices!(impl for FullOverrideHost {
     }
     common {
         type Events<L> = CustomEvents;
-        type Streams = LockedStreamSetFamily;
+        type Streams = OwnedStreamSetFamily;
         type SendStrategy<I> = CustomSendStrategy<I>;
         type ResumedParametersPolicy = CustomResumedPolicy;
         type ImmediateClosePolicy = CustomClosePolicy;
@@ -361,7 +361,7 @@ fn host_choices_defaults_and_overrides_match_core_traits() {
             ImmediateClosePolicy = PassThroughImmediateClosePolicy,
             ResumedParametersPolicy = UseConfiguredParameters,
             SendStrategy<I> = RankedSendStrategy<I>,
-            Streams = OwnedStreamSetFamily,
+            Streams = LockedStreamSetFamily,
             Events<()> = NoEvents,
         >
     {
@@ -401,7 +401,7 @@ fn host_choices_defaults_and_overrides_match_core_traits() {
             ImmediateClosePolicy = CustomClosePolicy,
             ResumedParametersPolicy = CustomResumedPolicy,
             SendStrategy<I> = CustomSendStrategy<I>,
-            Streams = LockedStreamSetFamily,
+            Streams = OwnedStreamSetFamily,
             Events<()> = CustomEvents,
         >
     {

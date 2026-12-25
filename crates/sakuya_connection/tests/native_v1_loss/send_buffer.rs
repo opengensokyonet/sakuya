@@ -241,7 +241,7 @@ impl EcnPolicy<Duration> for SetWindow<'_> {
 }
 
 /// The server's choices: the shared native server's, with
-/// [`SetWindowRecovery`] and the default stream sets.
+/// [`SetWindowRecovery`] and the stream set without locks.
 pub struct ServerChoices;
 
 impl ConnectionChoices for ServerChoices {
@@ -266,6 +266,7 @@ impl MakerChoices for ServerChoices {
 
 impl CommonHostChoices<Self> for ServerChoices {
     type ApplicationError = common::AppClose;
+    type Streams = sakuya_connection::v1::streams::owned::OwnedStreamSetFamily;
     type ImmediateClosePolicy = common::TestImmediateClosePolicy;
     type Events<L> = common::events::RecordingEvents;
 }

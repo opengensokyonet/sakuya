@@ -4,7 +4,7 @@
 //! directions goes on both paths and is read whole, so that what one end
 //! sealed on path one the other opened; the same when keys are updated in
 //! the middle of the transfer; and after the peer abandoned path one, the
-//! data goes on path zero.
+//! data goes on path zero, what path one lost included.
 //!
 //! The including module gives the combination of its own, see
 //! [`fixture`](super); this module gives its tests and the frames they look
@@ -243,6 +243,52 @@ fn stream_data_goes_on_on_path_zero_after_the_peer_abandons_path_one() {
             "the {end} did not send each byte of its stream on path zero once"
         );
     }
+}
+
+/// Path one loses all the client sends on it, and then the server abandons
+/// it: the client sends the bytes that went on path one again, on path zero,
+/// as soon as it hears of that, long before a probe timeout would have them
+/// sent again, and the server reads the stream whole.
+#[test]
+fn stream_data_lost_on_path_one_goes_again_on_path_zero_after_the_peer_abandons_path_one() {
+    let mut wire = Wire::open(8);
+    let client = ready(wire.net.client.established()).expect("the client is established");
+    let server = ready(wire.net.server.established()).expect("the server is established");
+    let up = bytes(LEN, 5);
+
+    wire.cut_to_server = true;
+    let (mut client_writer, _client_reader) = client.try_open_bi().expect("streams are granted");
+    write_all!(client_writer, up);
+    wire.step();
+    let lost = ranges(&wire.log, true);
+    assert!(!lost.is_empty(), "the client sent nothing on path one");
+
+    let from_client = wire.log.len();
+    wire.net
+        .server
+        .abandon_path(PATH_ONE, APPLICATION_ABANDON_PATH);
+    wire.run(5);
+    assert!(
+        has(&wire.log[from_client..], &Seen::PathAbandon(PATH_ONE)),
+        "the client did not abandon path one"
+    );
+    let again = ranges(&wire.log[from_client..], false);
+    for range in lost {
+        assert!(
+            range
+                .clone()
+                .all(|byte| again.iter().any(|sent| sent.contains(&byte))),
+            "the client did not send {range:?} again on path zero: {again:?}"
+        );
+    }
+
+    wire.run(100);
+    let (_server_writer, mut server_reader) =
+        ready(server.accept_bi()).expect("the client's stream is accepted");
+    assert!(
+        read_available!(server_reader) == up,
+        "the server did not read the bytes the client wrote"
+    );
 }
 
 /// Each end starts a key update once it sealed eight packets with its keys.

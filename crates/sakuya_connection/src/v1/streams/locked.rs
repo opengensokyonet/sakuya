@@ -1,5 +1,5 @@
-//! The stream set whose capabilities can also be held apart from the
-//! connection: the streams under one lock, each part of a stream under a
+//! The default stream set, whose capabilities can also be held apart from
+//! the connection: the streams under one lock, each part of a stream under a
 //! lock of its own ([`LockedStreamSet`]).
 //!
 //! One lock, the set's, holds the streams' identity
@@ -197,7 +197,7 @@ fn lock<X>(mutex: &Mutex<X>) -> MutexGuard<'_, X> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// The locked stream set: the streams under one lock, each part of a
+/// The default stream set: the streams under one lock, each part of a
 /// stream under a lock of its own; see the [module documentation](self).
 ///
 /// `Lc` is the type of this endpoint's reason for closing, `K` the ticket

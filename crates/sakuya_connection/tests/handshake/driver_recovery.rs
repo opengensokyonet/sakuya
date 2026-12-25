@@ -231,6 +231,7 @@ impl MakerChoices for RecordingChoices {
 }
 impl CommonHostChoices<RecordingChoices> for RecordingChoices {
     type ApplicationError = common::AppClose;
+    type Streams = sakuya_connection::v1::streams::owned::OwnedStreamSetFamily;
     type ImmediateClosePolicy = common::TestImmediateClosePolicy;
 }
 #[path = "driver_recovery/availability.rs"]

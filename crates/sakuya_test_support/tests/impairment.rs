@@ -15,6 +15,9 @@
 //! migration) assert that the connection follows its client and the client
 //! gets its answer: see [`a_client_rebound_to_a_new_port_after_the_handshake_gets_its_answer`].
 //!
+//! The streams are kept in the default stream set, the locked one; only the
+//! client that selects its streams after TLS (`continued`) has the owned one.
+//!
 //! The connections' events are received by [`QlogWriter`]; the scenarios
 //! that read them give a directory under Cargo's directory for the tests'
 //! temporary files, the others none, which records nothing.
