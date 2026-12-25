@@ -1,0 +1,36 @@
+[package]
+name = "instruction-count"
+version = "0.0.0"
+edition = "2024"
+publish = false
+license = "Apache-2.0 OR MIT"
+description = "One download over the network in memory, on one thread, for counting instructions per datagram"
+
+# Not a member of the sakuya workspace: no package of the workspace depends
+# on it, and its release profile stays out of the workspace's.
+[workspace]
+
+[dependencies]
+bytes = "1.12.1"
+kasen_handshake = { git = "https://github.com/opengensokyonet/kasen", rev = "05a4694c1cc1357a02c617923d06b37fa157e9f7", default-features = false, features = ["std"] }
+nitori_clock_tokio = { git = "https://github.com/opengensokyonet/nitori", rev = "6b0a75240b2ce57d556c470d67d117de4a33fd9b" }
+nitori_crypto_aws_lc = { git = "https://github.com/opengensokyonet/nitori", rev = "6b0a75240b2ce57d556c470d67d117de4a33fd9b" }
+nitori_io = { git = "https://github.com/opengensokyonet/nitori", rev = "6b0a75240b2ce57d556c470d67d117de4a33fd9b", default-features = false, features = ["std"] }
+sakuya_connection = { path = "../../crates/sakuya_connection" }
+sakuya_datagram_routing_v1 = { path = "../../crates/sakuya_datagram_routing_v1" }
+sakuya_endpoint_v1 = { path = "../../crates/sakuya_endpoint_v1" }
+sakuya_recovery_v1 = { path = "../../crates/sakuya_recovery_v1" }
+sakuya_stream_v1 = { path = "../../crates/sakuya_stream_v1" }
+sakuya_test_support = { path = "../../crates/sakuya_test_support", features = ["driving"] }
+sakuya_var_int = { path = "../../crates/sakuya_var_int" }
+sakuya_wire = { path = "../../crates/sakuya_wire" }
+sakuya_wire_v1 = { path = "../../crates/sakuya_wire_v1" }
+tokio = { version = "1", default-features = false, features = ["rt", "time", "test-util"] }
+
+[profile.release]
+# With more than one, a change anywhere in a package can move the borders
+# between the units and with them what is inlined, which alone has added more
+# than 3% to a count.
+codegen-units = 1
+# callgrind names functions from the debug information.
+debug = "line-tables-only"

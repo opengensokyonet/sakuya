@@ -1,0 +1,63 @@
+name: Instruction count
+
+on:
+  schedule:
+    - cron: "30 6 * * *"
+  workflow_dispatch:
+    inputs:
+      base:
+        description: The commit to compare with (empty for main, or on main for its commit of a week ago)
+        type: string
+        default: ""
+      runs:
+        description: How often each commit is measured
+        type: string
+        default: "1"
+
+permissions:
+  contents: read
+
+jobs:
+  compare:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      BASE: ${{ inputs.base }}
+      RUNS: ${{ inputs.runs || '1' }}
+      CARGO_INCREMENTAL: 0
+      CARGO_TERM_COLOR: always
+      # Huge pages make the peak memory of the compiler vary by gigabytes.
+      MALLOC_CONF: thp:never
+      CARGO_BUILD_JOBS: 3
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Install valgrind
+        run: |
+          sudo apt-get update -o Acquire::Retries=5
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            -o Acquire::Retries=5 valgrind
+          valgrind --version
+      - name: Compare
+        run: |
+          base=$BASE
+          if [ -z "$base" ]; then
+            program=verification/instruction-count/Cargo.toml
+            if [ "$GITHUB_REF" = refs/heads/main ]; then
+              # A day adds too little to notice; a week does not.
+              base=$(git rev-list -1 --first-parent --before="7 days ago" HEAD)
+              if ! git cat-file -e "$base:$program"; then
+                # The program may not build with packages older than itself.
+                base=$(git log --first-parent --diff-filter=A --format=%H -- "$program" | tail -1)
+              fi
+            else
+              base=$(git merge-base origin/main HEAD)
+            fi
+            if [ "$base" = "$GITHUB_SHA" ]; then
+              echo "Nothing to compare: the commit is its own base." | tee -a "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+          fi
+          verification/instruction-count/compare.py --base "$base" --runs "$RUNS" \
+            --summary "$GITHUB_STEP_SUMMARY"

@@ -91,6 +91,7 @@ None of these is a member of the workspace, and no package of the workspace depe
 - `verification/claim-loom`: loom models of the claim core of `sakuya_datagram_routing_v1`.
 - `verification/interop`: runs of the `sakuya_interop` programs against themselves and quic-go in docker containers, by a weekly and on-demand workflow.
 - `verification/interop-runner`: runs of the QUIC Interop Runner between sakuya and sixteen other implementations, by a daily and on-demand workflow, with the results published at <https://opengensokyo.net/interop/>.
+- `verification/instruction-count`: comparisons of the instructions that a datagram takes in two revisions, over the network in memory, by a daily and on-demand workflow.
 
 Byte IO, the call mechanism, process-unique identities, cryptographic capabilities and the families that synchronize shared state come from [nitori](https://github.com/opengensokyonet/nitori), and the TLS 1.3 handshake from [kasen](https://github.com/opengensokyonet/kasen).
 
