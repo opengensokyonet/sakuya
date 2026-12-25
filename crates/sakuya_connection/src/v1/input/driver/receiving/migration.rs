@@ -19,6 +19,7 @@ use sakuya_wire_v1::{connection_id::ConnectionId, header::LongHeaderVersion as _
 
 use crate::{
     clock::{ConnectionChoices, InstantOf, LinkIdOf},
+    connection_id::DestinationConnectionIdStrategy as _,
     kind,
     protocol::{InitialKeysOf, ProtocolList, VersionOf},
     role::{
@@ -295,6 +296,14 @@ where
                 validation: validation.iter_mut().next().map(|(_, v)| &mut **v),
                 clock,
             }))
+        })
+    }
+
+    fn has_connection_id(&mut self, link: &LinkIdOf<T>) -> bool {
+        self.arrival_fields(|list_pat![sides, _, _, _, _]| {
+            sides.iter().next().is_some_and(|(_, list_pat![ids, _])| {
+                ids.destination().offer(link).next().is_some()
+            })
         })
     }
 

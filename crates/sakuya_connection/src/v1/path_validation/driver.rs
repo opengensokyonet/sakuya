@@ -208,14 +208,14 @@ macro_rules! validation_wake_branches {
                     }) => {
                         let target = hold_fallback_at.and_then(|when| {
                             wake.fallback_target(|list_pat![sides, thresholds, clock]| {
-                                // An abandoned path has no fallback to hold.
+                                // An abandoned path has no fallbacks to hold.
                                 let (_, migration) = sides.iter().next()?;
-                                fallback_target::<T>(migration, thresholds, clock, when)
+                                fallback_targets::<T>(migration, thresholds, clock, when)
                             })
                         });
-                        if let Some((fallback, until)) = target {
+                        if let Some((fallbacks, until)) = target {
                             wake.fallback_links(|links| {
-                                hold_validation_fallback::<T, _>(links, &fallback, until);
+                                hold_validation_fallbacks::<T, _>(links, &fallbacks, until);
                             });
                         }
                         wake.validation_concluded(|mut firing| firing.fire(()));
@@ -437,10 +437,10 @@ where
         if let Some(when) = when {
             let (target, next) = next.next(|list_pat![sides, thresholds, clock]| {
                 let (_, migration) = sides.iter().next()?;
-                fallback_target::<T>(migration, thresholds, clock, when)
+                fallback_targets::<T>(migration, thresholds, clock, when)
             });
-            if let Some((fallback, until)) = target {
-                next.next(|links| hold_validation_fallback::<T, _>(links, &fallback, until));
+            if let Some((fallbacks, until)) = target {
+                next.next(|links| hold_validation_fallbacks::<T, _>(links, &fallbacks, until));
             }
         }
     }
@@ -532,15 +532,19 @@ where
     }
 }
 
-fn fallback_target<T: Choices<Clock: 'static>>(
+/// The fallbacks, when there are any, and the instant they keep until.
+fn fallback_targets<T: Choices<Clock: 'static>>(
     migration: &ConnectionMigrationOf<T>,
     thresholds: &RecoveryThresholds,
     clock: &nitori_driver::need::LentClock<<T as ConnectionChoices>::Clock>,
     when: InstantOf<T>,
-) -> Option<(LinkIdOf<T>, InstantOf<T>)> {
-    let fallback = migration.fallback()?;
+) -> Option<(Vec<LinkIdOf<T>>, InstantOf<T>)> {
+    let fallbacks: Vec<_> = migration.fallbacks().cloned().collect();
+    if fallbacks.is_empty() {
+        return None;
+    }
     let until = clock.checked_add(when, thresholds.0.granularity())?;
-    Some((fallback.clone(), until))
+    Some((fallbacks, until))
 }
 
 type HoldFallback<T> = EachChild<
@@ -554,27 +558,29 @@ type HoldFallback<T> = EachChild<
     >,
 >;
 
-fn hold_validation_fallback<T: Choices, I: Pos>(
+fn hold_validation_fallbacks<T: Choices, I: Pos>(
     mut links: View<'_, HoldFallback<T>, I>,
-    fallback: &LinkIdOf<T>,
+    fallbacks: &[LinkIdOf<T>],
     until: InstantOf<T>,
 ) {
     // The driver binds this EachChild to LinkPath children. LogicalPath::Children
     // in kind.rs stores them in SlotVec<LinkIdOf<T>, LinkPath<T, L>>, so the
     // ScopeSource::Key exposed by the generic loan position is LinkIdOf<T>.
-    let key = (fallback as &dyn core::any::Any)
-        .downcast_ref()
-        .expect("the link-path scope uses link identifiers");
-    // The fallback points to a live link path until LinkPathMigration::end
-    // clears the key. Structural edits cannot intervene in this loan.
-    links
-        .with_key(key, |child| {
-            let (changed, next) = child.next(|expiry| hold_fallback(expiry, until).is_some());
-            if changed {
-                next.next(|mut firing| firing.fire(()));
-            }
-        })
-        .expect("the fallback link path stays live until LinkPathMigration::end clears it");
+    for fallback in fallbacks {
+        let key = (fallback as &dyn core::any::Any)
+            .downcast_ref()
+            .expect("the link-path scope uses link identifiers");
+        // A fallback points to a live link path until LinkPathMigration::end
+        // clears the key. Structural edits cannot intervene in this loan.
+        links
+            .with_key(key, |child| {
+                let (changed, next) = child.next(|expiry| hold_fallback(expiry, until).is_some());
+                if changed {
+                    next.next(|mut firing| firing.fire(()));
+                }
+            })
+            .expect("a fallback link path stays live until LinkPathMigration::end clears it");
+    }
 }
 
 /// Start a [`kind::PathValidation`] child when a candidate link path or an

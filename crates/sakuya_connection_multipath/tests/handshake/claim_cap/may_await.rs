@@ -82,11 +82,22 @@ pub(super) fn take_challenge_on_link(
     target_link: &TestLinkId,
     largest: &mut Option<PacketNumber>,
 ) -> Option<[u8; 8]> {
+    let mut challenges = take_challenges(pair, core::slice::from_ref(target_link), largest);
+    challenges.pop().map(|(_, data)| data)
+}
+
+/// The challenges the client sent over `links`, as they were sent: the link
+/// of each and its data.
+pub(super) fn take_challenges(
+    pair: &fixture::ExtConnected,
+    links: &[TestLinkId],
+    largest: &mut Option<PacketNumber>,
+) -> Vec<(TestLinkId, [u8; 8])> {
     let sent = common::take_sent();
     let markings = common::take_sent_markings();
-    let mut challenge_data = None;
+    let mut challenges = Vec::new();
     for ((_, datagram), (over, _)) in sent.into_iter().zip(markings) {
-        if over != *target_link || datagram[0] & 0x80 != 0 {
+        if !links.contains(&over) || datagram[0] & 0x80 != 0 {
             continue;
         }
         pair.server
@@ -112,7 +123,7 @@ pub(super) fn take_challenge_on_link(
                         .unwrap();
                     for frame in Frames::new(&*payload, PhantomData::<ExtParts>) {
                         if let Sum3::V0(FrameRun::PathChallenge(challenge)) = frame.unwrap() {
-                            challenge_data = Some(challenge.data());
+                            challenges.push((over.clone(), challenge.data()));
                         }
                     }
                 },
@@ -120,7 +131,7 @@ pub(super) fn take_challenge_on_link(
             .unwrap()
             .unwrap();
     }
-    challenge_data
+    challenges
 }
 
 pub(super) fn awaits_validation(

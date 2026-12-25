@@ -30,13 +30,13 @@ use crate::{
 
 /// `payload` in a datagram large enough that the anti-amplification limit
 /// lets full ones be sent back.
-fn expanded(mut payload: Vec<u8>) -> Vec<u8> {
+pub(super) fn expanded(mut payload: Vec<u8>) -> Vec<u8> {
     payload.resize(MIN_DATAGRAM_SIZE, 0);
     payload
 }
 
 /// Let the time come to `at`, no timer much later than it is set for.
-fn run_to(peer: &mut Peer, at: Duration) {
+pub(super) fn run_to(peer: &mut Peer, at: Duration) {
     while common::now() < at {
         advance_to((common::now() + ms(20)).min(at));
         peer.pending();
@@ -48,7 +48,7 @@ fn is_settling(peer: &mut Peer, link: &TestLinkId) -> bool {
 }
 
 /// The peer's packets come from `link`, which becomes the active link path.
-fn moves_to(peer: &mut Peer, link: &TestLinkId) {
+pub(super) fn moves_to(peer: &mut Peer, link: &TestLinkId) {
     peer.receive(link, &expanded(ping()));
     assert_eq!(peer.role(link), Some(ObservedLinkPathRole::Active));
 }
@@ -92,7 +92,7 @@ fn a_settling_fallback_whose_challenge_gave_up_is_still_reverted_to() {
     reverts_after_the_active_one_fails(peer, &first, &active);
 }
 
-fn ports() -> [TestLinkId; 3] {
+pub(super) fn ports() -> [TestLinkId; 3] {
     [4433, 4434, 4435].map(|port| link_to(([192, 0, 2, 1], port).into()))
 }
 
@@ -247,7 +247,14 @@ fn moved_to_a_known_address() -> (Peer, TestLinkId, TestLinkId, [u8; 8]) {
     common::set_migration(TestAdmission::Accept, SwitchTiming::Now);
     peer.sent();
     let second = link();
-    peer.receive(&second, &expanded(path_challenge()));
+    let data = moves_to_a_known_address(&mut peer, &second);
+    (peer, first, second, data)
+}
+
+/// The peer moves to `second`, whose address is known valid from elsewhere:
+/// what it is challenged with.
+pub(super) fn moves_to_a_known_address(peer: &mut Peer, second: &TestLinkId) -> [u8; 8] {
+    peer.receive(second, &expanded(path_challenge()));
     let entry = KeyAddress::<ServerRoot, ServerRoot>::child::<LinkEntry<ServerChoices, Parts>, _>(
         second.clone(),
     );
@@ -257,11 +264,11 @@ fn moved_to_a_known_address() -> (Peer, TestLinkId, TestLinkId, [u8; 8]) {
         })
         .unwrap()
         .unwrap();
-    moves_to(&mut peer, &second);
-    assert!(has_validation(&mut peer, &second));
-    let (size, data) = challenge(&peer.sent(), &second);
+    moves_to(peer, second);
+    assert!(has_validation(peer, second));
+    let (size, data) = challenge(&peer.sent(), second);
     assert_eq!(size, MIN_DATAGRAM_SIZE);
-    (peer, first, second, data)
+    data
 }
 
 #[test]
@@ -430,11 +437,16 @@ fn a_link_path_whose_first_validation_failed_is_not_kept_for_the_peer_coming_bac
 }
 
 /// A NEW_CONNECTION_ID frame of the peer's connection ID numbered `sequence`.
-fn new_connection_id(sequence: u8) -> Vec<u8> {
+pub(super) fn new_connection_id(sequence: u8) -> Vec<u8> {
+    new_connection_id_retiring(sequence, 0)
+}
+
+/// As [`new_connection_id`], retiring those numbered below `prior_to`.
+pub(super) fn new_connection_id_retiring(sequence: u8, prior_to: u8) -> Vec<u8> {
     let mut payload = Vec::new();
     let frame = NewConnectionIdFrame::new(
         VarIntField::shortest(VarInt::from(sequence)),
-        VarIntField::shortest(VarInt::from(0u8)),
+        VarIntField::shortest(VarInt::from(prior_to)),
         NonEmptyCid::try_from([sequence; 8].as_slice()).unwrap(),
         StatelessResetToken::from([sequence; 16]),
     )

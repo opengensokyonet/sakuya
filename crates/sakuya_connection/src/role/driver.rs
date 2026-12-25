@@ -268,13 +268,13 @@ where
                             .checked_add(at, FALLBACK_RECHECK)
                             .map(WakeAction::Hold)
                     };
-                    // An abandoned path has no migration state, so no fallback.
+                    // An abandoned path has no migration state, so no fallbacks.
                     sides
                         .iter()
                         .next()
                         .filter(
                             |(_, ::nitori_driver::nitori_hetero::list_pat![migration, _])| {
-                                migration.fallback() == Some(&link)
+                                migration.fallbacks().any(|fallback| *fallback == link)
                             },
                         )
                         .and_then(

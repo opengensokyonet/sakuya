@@ -49,6 +49,8 @@ mod prechecks;
 mod preferred_address;
 #[path = "claim_cap/receive_capacity.rs"]
 mod receive_capacity;
+#[path = "claim_cap/two_fallbacks.rs"]
+mod two_fallbacks;
 pub use fixture::mock_ext;
 use fixture::{
     ExtClientChoices as ClientChoices, ExtParts, ExtServerChoices as ServerChoices,

@@ -16,11 +16,11 @@ use crate::{
     },
 };
 
-use super::super::super::{AwaitingValidation, LeftLinkPath, SwitchRecovery};
+use super::super::super::{AwaitingValidation, FormerValidation, SwitchRecovery};
 use super::super::{FailedValidation, Gathered, MigrationStep, PathValidationClose, SwitchEffects};
 use super::processed::{
-    ApplyProcessedPacket, MigrationMember, MigrationRequests, end_path, end_path_validation,
-    end_unusable_fallback, gather, switch_path, validates_itself,
+    ApplyProcessedPacket, MigrationMember, MigrationRequests, address_pending, end_path,
+    end_path_validation, end_unusable_fallback, gather, switch_path, validates_itself,
 };
 use super::{Choices, InstantOf, LinkIdOf, LocalOf, MigrationPolicy, MigrationPolicyOf, PeerOf};
 
@@ -185,7 +185,7 @@ where
                 .filter(|path| &path.link != over)
                 .map(Gathered::state);
             let auto_activate = matches!(awaiting, Some(AwaitingValidation::AutoActivate { .. }));
-            let left = active.as_ref().map(|active| LeftLinkPath {
+            let left = active.as_ref().map(|active| FormerValidation {
                 link: active.link.clone(),
                 address_validated: active.validated(),
                 validated: active.validated() && !validates_itself(phases, active.link),
@@ -199,10 +199,10 @@ where
                         .then_some(SwitchRecovery::New),
                     None => None,
                 };
+                let before = migration.fallbacks_before();
                 if !was_active {
                     migration.left_link_path_validated(over, supports_minimum);
                 }
-                let before = migration.fallback_before();
                 let MigrationStep::Switch(switch) = migration.on_validated(
                     &here.state(),
                     awaiting,
@@ -225,7 +225,7 @@ where
                 let effects = SwitchEffects {
                     challenge: false,
                     active: None,
-                    fallback: migration.fallback().cloned(),
+                    fallbacks: migration.fallbacks().cloned().collect(),
                     granularity: Duration::ZERO,
                 };
                 Some((switch, effects))
@@ -246,7 +246,7 @@ where
         PathValidationConclusion::MinimumSupported => {
             let _ = phases.with_migration(|migration, _| {
                 if was_active {
-                    migration.drop_fallback();
+                    migration.drop_fallbacks();
                     migration.set_active_validated(true);
                 } else {
                     migration.left_link_path_validated(over, true);
@@ -261,14 +261,15 @@ where
             // connection, which the connection's path policy and the
             // path's abandonment settle (RFC 10069 §3.1).
             let additional = on_additional_path::<T, P>(phases);
+            let revert_to = was_active.then(|| link_to_revert_to(phases)).flatten();
             // Whether it was validated before the validation that failed.
             let revalidated = phases.with_member(over, |path| path.migration.revalidates());
             let Some(Some((failed, nothing_left))) = phases.with_migration(|migration, clock| {
                 let others_await = paths
                     .iter()
                     .any(|path| path.is_awaiting(migration) && &path.link != over);
-                let fallback = migration
-                    .fallback()
+                let fallback = revert_to
+                    .as_ref()
                     .and_then(|link| paths.iter().find(|path| &path.link == link))
                     .map(Gathered::state);
                 if address
@@ -276,11 +277,8 @@ where
                     && revalidated == Some(true)
                     && active.is_some()
                     && !migration.is_active_path_validated()
-                    && fallback
-                        .as_ref()
-                        .is_some_and(|fallback| fallback.link == over)
+                    && migration.keep_failed_fallback(over)
                 {
-                    migration.fallback_challenge_failed();
                     return None;
                 }
                 if address && was_active && fallback.is_none() && others_await {
@@ -337,9 +335,13 @@ where
                     let effects = SwitchEffects {
                         challenge: false,
                         active: None,
-                        fallback: None,
+                        fallbacks: Vec::new(),
                         granularity: Duration::ZERO,
                     };
+                    if address_pending(phases, &switch.to) {
+                        let _ = phases
+                            .with_migration(|migration, _| migration.set_active_validated(false));
+                    }
                     switch_path::<T, P>(phases, switch, effects, now);
                     end_path::<T, P>(phases, end);
                     Ok(true)
@@ -356,6 +358,32 @@ where
             }
         }
     }
+}
+
+/// The fallback to revert to: the first that can send, or the first when
+/// neither can.
+///
+/// RFC 9000 §9.3.2 reverts to the address validated last. A link path left
+/// without a connection ID, the peer having retired its own while others took
+/// the new ones, cannot send there. Made active it would get one only if the
+/// peer issued more unasked: it does for the RETIRE_CONNECTION_ID frames that
+/// the active link path sends (§5.1.1). When the other has ended, its own
+/// challenge having failed, there is no choice left.
+///
+/// The recovery layer that moved away from the other by way of the first
+/// does not move back to it past the first: the other starts a new one.
+fn link_to_revert_to<T, P>(phases: &mut impl ApplyProcessedPacket<T, P>) -> Option<LinkIdOf<T>>
+where
+    T: Choices,
+    P: LogicalPathKeys + PartStarts<T, P> + 'static,
+{
+    let fallbacks: Vec<_> =
+        phases.with_migration(|migration, _| migration.fallbacks().cloned().collect())?;
+    let sending = fallbacks
+        .iter()
+        .position(|link| phases.has_connection_id(link))
+        .unwrap_or(0);
+    fallbacks.into_iter().nth(sending)
 }
 
 /// Whether the logical path being edited is not the connection's initial

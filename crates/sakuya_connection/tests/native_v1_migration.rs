@@ -54,6 +54,8 @@ mod probe_races;
 mod retired_ids;
 #[path = "native_v1_migration/short_acks.rs"]
 mod short_acks;
+#[path = "native_v1_migration/two_fallbacks.rs"]
+mod two_fallbacks;
 #[path = "native_v1_migration/validation.rs"]
 mod validation;
 #[path = "native_v1_migration/validation_node.rs"]

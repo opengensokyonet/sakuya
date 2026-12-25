@@ -47,7 +47,7 @@ type ExtKeys = OneRttKeys<
     OneRttKeyOf<nitori_crypto_aws_lc::AwsLcBackend, ExtParts>,
 >;
 
-fn seal_client_packet(
+pub(super) fn seal_client_packet(
     pair: &mut fixture::ExtConnected,
     destination: ConnectionId,
     number: u32,
@@ -90,7 +90,7 @@ fn seal_client_packet(
         .unwrap()
 }
 
-fn server_path_validation_abandon_at(
+pub(super) fn server_path_validation_abandon_at(
     pair: &fixture::ExtConnected,
     link_id: &TestLinkId,
 ) -> Option<std::time::Duration> {
@@ -111,7 +111,9 @@ fn server_path_validation_abandon_at(
         .flatten()
 }
 
-fn server_active_link_of_additional_path(pair: &fixture::ExtConnected) -> Option<TestLinkId> {
+pub(super) fn server_active_link_of_additional_path(
+    pair: &fixture::ExtConnected,
+) -> Option<TestLinkId> {
     pair.server
         .borrow_mut()
         .operate(

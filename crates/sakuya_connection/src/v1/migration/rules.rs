@@ -11,28 +11,35 @@
 //! link path can carry 1200 bytes, or whether validation failed. When the
 //! response returned over the challenged link path, the result carries its
 //! RTT. The receiving call applies each conclusion and closes the connection
-//! when required ([`PathValidationClose`]). The fallback stays until the active link
-//! path is known to carry 1200 bytes: an active link path that cannot
-//! reverts to it, and the connection closes with NO_VIABLE_PATH when there
-//! is none (RFC 9000 §8.2.4, §14). An active link path whose validation
-//! fails while a switch waits for another's, with no fallback, keeps the
-//! connection until that one concludes (§8.2.4). When the active link
-//! path's validation sets the instant it gives up at, the fallback in
-//! `Settling` keeps at least until then ([`hold_fallback`]), and until it
-//! does, however long its first challenge waits to be sent.
+//! when required ([`PathValidationClose`]).
 //!
-//! The fallback is challenged too (§9.3.3). When that gives up while the
-//! active link path's address is not validated either, the fallback stays:
-//! it is still the last address validated, which §9.3.2 reverts to. It ends
-//! once the active one's address is validated, whether or not 1200 bytes are
-//! known to reach that one.
+//! There are at most two fallbacks until the active link path is known to
+//! carry 1200 bytes. The first is the link path left last whose address is
+//! validated but whose ability to carry them is not: the connection reverts
+//! to it, as to the address validated last (RFC 9000 §9.3.2). Its own
+//! validation goes on, whether it is active again or not. The second is the
+//! link path known to carry 1200 bytes that was left last. The connection
+//! reverts to it when there is no first one, when the first one has no
+//! connection ID of the peer's to send with and this one does, and when the
+//! first one, active again, turns out not to carry them. Once the first one
+//! is known to, it takes the place of the second. An active link path that
+//! cannot carry 1200 bytes closes the connection with NO_VIABLE_PATH when
+//! there is no fallback (§8.2.4, §14). One whose validation fails while a switch waits for
+//! another's, with no fallback, keeps the connection until that one
+//! concludes (§8.2.4). When the active link path's validation sets the
+//! instant it gives up at, the fallbacks in `Settling` keep at least until
+//! then ([`hold_fallback`]), and until it does, however long its first
+//! challenge waits to be sent.
 //!
-//! A link path left before its own validation completed, for its address or
-//! for 1200 bytes, does not take the place of the fallback: it does once that
-//! completes, if the active one is still not validated then. With no
-//! fallback, or one whose own challenge gave up, it does as soon as its
-//! address is validated. A fallback that was never validated itself does not
-//! stay: it ends when its first validation gives up.
+//! The second fallback is challenged too (§9.3.3), and a reversion to the
+//! first changes nothing of that. When the challenge gives up, it ends,
+//! unless its address is still the last one validated, which §9.3.2 reverts
+//! to: there is no first fallback, and the active link path's address is not
+//! validated either. It ends once one is.
+//!
+//! A link path left before its address is validated is a fallback once that
+//! is, if no other was left since. One that was never validated itself does
+//! not stay: it ends when its first validation gives up.
 //!
 //! A switch to a link path whose address is not validated makes a
 //! PATH_CHALLENGE due on it and on the link path it took over from (RFC
@@ -52,9 +59,9 @@ use sakuya_wire_v1::connection_id::ConnectionId;
 use sakuya_wire_v1::transport_parameters::disable_active_migration::DisableActiveMigration;
 
 use super::{
-    AwaitingKind, ConnectionMigration, LinkPathAdmission, LinkPathAdmissionContext, LinkPathFacts,
-    LinkPathMigration, MigrationPolicy, OldLocalAddressContext, OldLocalAddressPacketHandling,
-    PeerMovedContext, SettlingContext, SwitchRecovery, SwitchTiming,
+    AwaitingKind, ConnectionMigration, LeftLinkPath, LinkPathAdmission, LinkPathAdmissionContext,
+    LinkPathFacts, LinkPathMigration, MigrationPolicy, OldLocalAddressContext,
+    OldLocalAddressPacketHandling, PeerMovedContext, SettlingContext, SwitchRecovery, SwitchTiming,
 };
 use crate::{
     clock::{ConnectionChoices, InstantOf, LinkIdOf},
@@ -158,9 +165,9 @@ pub enum FailedValidation<Lo, P, I> {
     /// it.
     End(LinkId<Lo, P>),
     /// The active link path, whose validation failed, gives way to the
-    /// fallback and ends (RFC 9000 §9.3.2).
+    /// fallback the connection reverts to, and ends (RFC 9000 §9.3.2).
     Revert {
-        /// The switch back to the fallback.
+        /// The switch back to that fallback.
         switch: Switch<Lo, P, I>,
         /// The logical link of the failed link path.
         end: LinkId<Lo, P>,
@@ -194,7 +201,7 @@ impl<M, Lo: Clone + PartialEq, P: Clone> ConnectionMigration<M, Lo, P> {
     /// The policy's admission of a link path for a packet from
     /// `cx.link`: `None` to drop the datagram's packets; otherwise the
     /// logical links of the link paths to end first, which are among
-    /// `cx.link_paths` and neither the active one nor the fallback.
+    /// `cx.link_paths` and neither the active one nor a fallback.
     pub fn admit<I: Copy>(
         &mut self,
         cx: &LinkPathAdmissionContext<'_, Lo, P, I>,
@@ -256,14 +263,11 @@ impl<M, Lo: Clone + PartialEq, P: Clone> ConnectionMigration<M, Lo, P> {
             return MigrationStep::Stay;
         }
         let recovery = if arrival.validated() {
-            // back to a validated address: the change the layer moved by,
-            // the other way, if it was from here to the active one
-            match (self.moved.take(), active) {
-                (Some(moved), Some(active)) if moved.is(arrival.link, active.link) => {
-                    SwitchRecovery::Move(moved.reversed())
-                }
-                _ => SwitchRecovery::New,
-            }
+            // back to a validated address: the layer goes back the way it
+            // moved, if it was from here to the active one
+            active.map_or(SwitchRecovery::New, |active| {
+                self.recovery_back(arrival.link, active.link)
+            })
         } else if awaits {
             return MigrationStep::Stay;
         } else if let Some(active) = active {
@@ -316,7 +320,7 @@ impl<M, Lo: Clone + PartialEq, P: Clone> ConnectionMigration<M, Lo, P> {
     {
         if validated.role == LinkPathRoleKind::Active {
             // the active link path is validated: nothing to revert to
-            self.drop_fallback();
+            self.drop_fallbacks();
             return MigrationStep::Stay;
         }
         if self.abandoned {
@@ -332,9 +336,11 @@ impl<M, Lo: Clone + PartialEq, P: Clone> ConnectionMigration<M, Lo, P> {
         MigrationStep::Switch(self.switch(&state, active, recovery, initial_rtt, now, checked_add))
     }
 
-    /// The path validation of `failed` gave up. `active` is the active link
-    /// path, unless `failed` is; `fallback` is the fallback, when there is
-    /// one.
+    /// The path validation of `failed` gave up. `fallback` is the link path
+    /// to revert to, when there is one: the
+    /// [first](ConnectionMigration::fallback), or the other when only that one
+    /// can send. When it is not known to carry 1200 bytes, what else there is
+    /// to revert to stays.
     pub fn on_validation_failed<I: Copy>(
         &mut self,
         failed: &LinkPathState<'_, Lo, P>,
@@ -351,13 +357,18 @@ impl<M, Lo: Clone + PartialEq, P: Clone> ConnectionMigration<M, Lo, P> {
         let Some(fallback) = fallback else {
             return FailedValidation::NoFallback;
         };
-        let recovery = match self.moved.take() {
-            Some(moved) if moved.is(fallback.link, failed.link) => {
-                SwitchRecovery::Move(moved.reversed())
-            }
-            _ => SwitchRecovery::New,
-        };
+        let recovery = self.recovery_back(fallback.link, failed.link);
+        // what stays when the first of two is active again, not known to
+        // carry 1200 bytes
+        let others = self
+            .address_fallback
+            .take_if(|left| left.link == *fallback.link)
+            .map(|_| (self.fallback.take(), self.left_unvalidated.take()));
         let switch = self.switch(fallback, Some(failed), recovery, None, now, checked_add);
+        if let Some((fallback, left_unvalidated)) = others {
+            self.fallback = fallback;
+            self.left_unvalidated = left_unvalidated;
+        }
         self.set_active_validated(true);
         FailedValidation::Revert {
             switch,
@@ -366,8 +377,8 @@ impl<M, Lo: Clone + PartialEq, P: Clone> ConnectionMigration<M, Lo, P> {
     }
 
     /// The switch of the active link path from `from` to `to` with
-    /// `recovery`, as the [parent module](super) says; the fallback and the
-    /// change the layer moved by follow it.
+    /// `recovery`, as the [parent module](super) says; the fallbacks and
+    /// the change the layer moved by follow it.
     fn switch<I: Copy>(
         &mut self,
         to: &LinkPathState<'_, Lo, P>,
@@ -394,11 +405,14 @@ impl<M, Lo: Clone + PartialEq, P: Clone> ConnectionMigration<M, Lo, P> {
             }
         };
         if to.validated() {
-            self.drop_fallback();
+            self.drop_fallbacks();
         } else if let Some(from) = from.filter(|from| from.validated()) {
-            self.keep_fallback(from.link.clone());
+            self.keep_fallback(LeftLinkPath {
+                link: from.link.clone(),
+                moved: moved.clone(),
+            });
         }
-        // back on what was the fallback: it is active now
+        // back on what was a fallback: it is active now
         self.unusable_fallback.take_if(|link| link == to.link);
         if let Some(from) = from.filter(|from| from.link.local != to.link.local) {
             self.left_local = Some(from.link.local.clone());
@@ -463,7 +477,7 @@ impl<M, Lo: Clone + PartialEq, P: Clone + PartialEq> ConnectionMigration<M, Lo, 
     }
 }
 
-/// When the fallback's expiry is `Settling`, it keeps at least until
+/// When a fallback's expiry is `Settling`, it keeps at least until
 /// `until`, the instant the path validation of the active link path gives
 /// up at, so that a failure still has it to revert to (RFC 9000 §9.3.2).
 /// What happened, when the end moved.
@@ -534,7 +548,6 @@ where
     if migration.abandoned {
         return None;
     }
-    let fallback = migration.fallback();
     let facts: Vec<_> = gathered
         .iter()
         .map(|each| LinkPathFacts {
@@ -542,7 +555,7 @@ where
             role: each.role,
             since: each.since.unwrap_or(now),
             validation: each.validation,
-            fallback: fallback == Some(&each.link),
+            fallback: migration.fallbacks().any(|link| *link == each.link),
         })
         .collect();
     let active_used = gathered
@@ -570,13 +583,13 @@ pub mod native;
 /// layer: whether its link path's address is not validated, so that a
 /// PATH_CHALLENGE becomes due on it and on the active link path (RFC 9000
 /// §9.3, §9.3.3); the active link path, unless it is the step's; and the
-/// fallback once the step is decided.
+/// fallbacks once the step is decided.
 struct SwitchEffects<Id> {
     challenge: bool,
     active: Option<Id>,
-    fallback: Option<Id>,
+    fallbacks: Vec<Id>,
     /// The timer granularity: how much longer than the instant the new
-    /// active link path's validation gives up at the fallback keeps.
+    /// active link path's validation gives up at a fallback keeps.
     granularity: Duration,
 }
 

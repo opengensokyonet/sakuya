@@ -25,7 +25,7 @@ use crate::{
     },
 };
 
-use super::super::super::LeftLinkPath;
+use super::super::super::FormerValidation;
 use super::super::{MigrationStep, Switch, SwitchEffects, SwitchLayer, hold_fallback};
 use super::{
     Choices, ConnectionId, ConnectionMigrationOf, Gathered, InstantOf, LinkIdOf,
@@ -92,6 +92,9 @@ pub trait ApplyProcessedPacket<T: Choices, P: LogicalPathKeys + PartStarts<T, P>
         link: &LinkIdOf<T>,
         run: impl FnOnce(MigrationMember<'_, T>) -> R,
     ) -> Option<R>;
+    /// Whether the link path over `link` can send: it is offered one of the
+    /// peer's connection IDs.
+    fn has_connection_id(&mut self, link: &LinkIdOf<T>) -> bool;
     fn role_changed(&mut self, link: &LinkIdOf<T>);
     fn expiry_changed(&mut self, link: &LinkIdOf<T>);
     fn challenge_changed(&mut self, link: &LinkIdOf<T>);
@@ -208,13 +211,13 @@ where
     let here = paths[arrival].state();
     let there = active.map(|index| paths[index].state());
     let to_unvalidated = !here.validated() || validates_itself(phases, link);
-    let left = there.as_ref().map(|active| LeftLinkPath {
+    let left = there.as_ref().map(|active| FormerValidation {
         link: active.link.clone(),
         address_validated: active.validated(),
         validated: active.validated() && !validates_itself(phases, active.link),
     });
     let Some((step, mut effects)) = phases.with_migration(|migration, clock| {
-        let before = migration.fallback_before();
+        let before = migration.fallbacks_before();
         let step = migration.on_processed(
             &here,
             paths[arrival].is_awaiting(migration),
@@ -238,7 +241,7 @@ where
                 .map(|index| &paths[index].link)
                 .filter(|active| active.local == link.local)
                 .cloned(),
-            fallback: migration.fallback().cloned(),
+            fallbacks: migration.fallbacks().cloned().collect(),
             granularity,
         };
         (step, effects)
@@ -289,20 +292,12 @@ where
             return requested || ended_validation;
         }
         MigrationStep::Switch(switch) => {
-            // The address may be known valid while the link path is still
-            // validated for the first time, being valid from another logical
-            // path.
-            let address_pending = phases.with_member(&switch.to, |path| {
-                !path.migration.revalidates()
-                    && path
-                        .validation
-                        .is_some_and(|validation| validation.is_validating_address())
-            }) == Some(true);
+            let address_pending = address_pending(phases, &switch.to);
             let _ = phases.with_migration(|migration, _| {
                 migration.set_active_validated(!effects.challenge && !address_pending);
                 if migration.is_active_path_validated() {
                     migration.drop_failed_fallback();
-                    effects.fallback = migration.fallback().cloned();
+                    effects.fallbacks = migration.fallbacks().cloned().collect();
                 }
             });
             switch
@@ -330,6 +325,25 @@ where
     }) == Some(true)
 }
 
+/// Whether the address of the link path is validated for the first time on
+/// it. It may be known valid all the same, being valid from another logical
+/// path.
+pub(super) fn address_pending<T, P>(
+    phases: &mut impl ApplyProcessedPacket<T, P>,
+    link: &LinkIdOf<T>,
+) -> bool
+where
+    T: Choices,
+    P: LogicalPathKeys + PartStarts<T, P> + 'static,
+{
+    phases.with_member(link, |path| {
+        !path.migration.revalidates()
+            && path
+                .validation
+                .is_some_and(|validation| validation.is_validating_address())
+    }) == Some(true)
+}
+
 fn is_validating<I>(validation: &Option<&mut PathValidation<I>>) -> bool
 where
     I: Copy + Ord + core::ops::Sub<Output = core::time::Duration>,
@@ -339,7 +353,7 @@ where
         .is_some_and(PathValidation::is_validating)
 }
 
-/// End the link path whose own validation failed while it was the fallback,
+/// End the link path whose own validation failed while it was a fallback,
 /// once it is that no more. Whether there was one.
 pub(super) fn end_unusable_fallback<T, P>(phases: &mut impl ApplyProcessedPacket<T, P>) -> bool
 where
@@ -510,7 +524,7 @@ where
     }
     if let (Some(former), Some(until)) = (&from, until)
         && former.settling_until.is_some()
-        && effects.fallback.as_ref() == Some(&former.link)
+        && effects.fallbacks.contains(&former.link)
         && phases.with_member(&former.link, |path| {
             hold_fallback(path.expiry, until).is_some()
         }) == Some(true)
