@@ -72,11 +72,16 @@ workspace and has its own dependency graph (no workspace crate depends on it).
     per step `<= 128` under strict real-`Waker` scheduling.
   - **R3 (Liveness & termination)**: at the end the peer answers the challenges,
     and the endpoint has to acknowledge a PING on a path in use, unless the
-    connection closes, arbitrary frame bytes arrived or no path is left. The peer
-    gives a new connection ID first when the endpoint can have used the last one
-    for another address. Driver termination, every parked application
-    future woken by a real `Waker` and resolving to `Poll::Ready`, plus post-end
-    silence (no sends and no wakeups after `Poll::Ready`).
+    connection closes, arbitrary frame bytes arrived or no path is left. The
+    endpoint can have no connection ID for the address in use when it retired one,
+    or when the peer gave a new one and more than one address could use it. The
+    peer then acknowledges what the endpoint sent and gives a new ID with the PING.
+    Once that is acknowledged, it sends another PING without one, if no other
+    address can have taken the ID. A change of the address without a new ID is no
+    such case. A close with `CONNECTION_ID_LIMIT_ERROR` meanwhile is a failure.
+    Driver termination, every parked application future woken by a real `Waker` and
+    resolving to `Poll::Ready`, plus post-end silence (no sends and no wakeups
+    after `Poll::Ready`).
   - **R4 (Close reasons)**: the reason that the connection reports, from the
     start of the closing period, is one that the step allows and one that a
     broken rule demands (RFC 9000 / 9001 / 9221 / 10069 and draft-11 of
@@ -116,7 +121,18 @@ workspace and has its own dependency graph (no workspace crate depends on it).
   - data that arrived in full and is not delivered, the errors that a reader
     gets, and what a reader that stopped early missed;
   - which address gets the only connection ID that is left (a test of
-    `sakuya_connection` has that);
+    `sakuya_connection` has that), and whether the endpoint had one left before the
+    peer gave a new one at the end;
+  - that the endpoint still answers when it can have no connection ID and more
+    than 8 of its retirements may not be over, so that the peer must not give a
+    new one; an acknowledgment that comes after 75 ms may not end them;
+  - on a path other than the first that the peer used from more than one address,
+    once it gave a new connection ID: that the endpoint acknowledges a PING that
+    comes without one;
+  - whether the endpoint had no address left when it closes with
+    `NO_VIABLE_PATH`, or silently after a path validation: the target asks only
+    whether the peer can have left some `PATH_CHALLENGE` without a right answer,
+    and takes one that an action answered for such;
   - that the endpoint answers `PATH_ABANDON` with one of its own (RFC 10069 §3.4),
     that the connection ends once no path is left, and that no path is left when
     it ends for that: the target asks only whether a path was abandoned;

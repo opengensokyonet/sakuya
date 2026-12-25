@@ -8,7 +8,7 @@ mod exec_transport;
 
 pub use actions::{Action, decode_action};
 
-use core::time::Duration;
+use core::{ops::RangeInclusive, time::Duration};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use sakuya_wire_multipath::path_id::PathId;
@@ -33,6 +33,14 @@ const PROBE_ROUNDS: usize = 3;
 /// Enough for the endpoint to send a `PATH_CHALLENGE` again.
 const PROBE_ROUNDS_AFTER_LOSS: usize = 75;
 const PROBE_PADDING: usize = 1100;
+/// How many retirements that the peer did not acknowledge the endpoint keeps for
+/// a path before it closes (RFC 9000 §5.1.2), as the harness configures it.
+const MAX_RETIREMENTS: usize = 8;
+/// How long the endpoint knows a packet at least. After it gave one up, which can be
+/// at once, it does so for three probe timeouts, each longer than max_ack_delay.
+const KNOWN_PACKET: Duration = Duration::from_millis(75);
+/// The most ranges of packet numbers in an acknowledgment of the peer.
+const MAX_SENT_ACK_RANGES: usize = 64;
 
 // ---- Hostile-peer wire tracking ----
 
@@ -43,6 +51,9 @@ pub(super) struct PathWireState {
     pub(super) active_sut_cid_idx: usize,
     pub(super) peer_issued_cids: BTreeMap<u64, (ConnectionId, [u8; 16])>,
     pub(super) peer_next_cid_seq: u64,
+    /// Those of them that the endpoint can have: the others are lost or still on
+    /// the way.
+    pub(super) arrived_cids: BTreeSet<u64>,
     pub(super) sut_largest_pn: Option<u64>,
     /// The last ranges that the endpoint acknowledged.
     pub(super) acked: Vec<(u64, u64)>,
@@ -60,12 +71,25 @@ pub(super) struct PathWireState {
     pub(super) last_arrived: Option<u64>,
     /// The links that the endpoint can take for the one the peer uses.
     pub(super) active_links: BTreeSet<usize>,
+    /// The links on which packets of the path arrived.
+    pub(super) used_links: BTreeSet<usize>,
     /// The links that can have taken a connection ID since the first new one
     /// arrived.
     pub(super) links_with_new_cids: Option<BTreeSet<usize>>,
-    /// Another link than the one in use can have used the last connection ID. The
-    /// endpoint does not have to keep one for a link that the peer comes to later.
-    pub(super) cid_can_be_elsewhere: bool,
+    /// The endpoint can have no connection ID for the link in use: it retired one,
+    /// or, once the peer gave a new one, there was more than one link to use them.
+    /// It does not have to keep one for a link that the peer comes to later. Before
+    /// the peer gave a new one, another link is no reason: the endpoint keeps the
+    /// ID then.
+    pub(super) can_lack_cid: bool,
+    /// The packet numbers of the endpoint that reached the peer.
+    pub(super) received: BTreeSet<u64>,
+    /// The retirements in those packets, for this path or another, that the peer
+    /// did not acknowledge in time: the packet number, when it came, the path and the
+    /// sequence number.
+    pub(super) retirements: Vec<(u64, Duration, PathId, u64)>,
+    /// The connection IDs of the peer whose retirement it acknowledged in time.
+    pub(super) settled_cids: BTreeSet<u64>,
     /// The last key generation of which the endpoint processed a packet here.
     pub(super) received_gen: Option<usize>,
     /// A packet of this generation can have been dropped here, since the path
@@ -79,6 +103,8 @@ pub(super) struct PathWireState {
     pub(super) sut_opened: bool,
     pub(super) link_idx: usize,
     pub(super) abandoned: bool,
+    /// The application of the endpoint abandoned the path.
+    pub(super) ending: bool,
     pub(super) status_seq: u64,
 }
 
@@ -109,6 +135,7 @@ impl PathWireState {
             active_sut_cid_idx: 0,
             peer_issued_cids,
             peer_next_cid_seq: 1,
+            arrived_cids: BTreeSet::from([0]),
             sut_largest_pn: None,
             acked: Vec::new(),
             last_admitted_pn: None,
@@ -117,14 +144,19 @@ impl PathWireState {
             unreadable: BTreeSet::new(),
             last_arrived: None,
             active_links: BTreeSet::from([link_idx]),
+            used_links: BTreeSet::from([link_idx]),
             links_with_new_cids: None,
-            cid_can_be_elsewhere: false,
+            can_lack_cid: false,
+            received: BTreeSet::new(),
+            retirements: Vec::new(),
+            settled_cids: BTreeSet::new(),
             received_gen: Some(0),
             tried_gen: None,
             retired_sut_cids: BTreeSet::new(),
             sut_opened: true,
             link_idx,
             abandoned: false,
+            ending: false,
             status_seq: 0,
         }
     }
@@ -139,6 +171,7 @@ impl PathWireState {
             active_sut_cid_idx: 0,
             peer_issued_cids: BTreeMap::new(),
             peer_next_cid_seq: 0,
+            arrived_cids: BTreeSet::new(),
             sut_largest_pn: None,
             acked: Vec::new(),
             last_admitted_pn: None,
@@ -147,14 +180,19 @@ impl PathWireState {
             unreadable: BTreeSet::new(),
             last_arrived: None,
             active_links: BTreeSet::new(),
+            used_links: BTreeSet::new(),
             links_with_new_cids: None,
-            cid_can_be_elsewhere: false,
+            can_lack_cid: false,
+            received: BTreeSet::new(),
+            retirements: Vec::new(),
+            settled_cids: BTreeSet::new(),
             received_gen: None,
             tried_gen: None,
             retired_sut_cids: BTreeSet::new(),
             sut_opened,
             link_idx,
             abandoned: false,
+            ending: false,
             status_seq: 0,
         }
     }
@@ -175,6 +213,23 @@ impl PathWireState {
             return 0;
         }
         sent - self.processed.range(pn + 1..).count()
+    }
+
+    /// The ranges of the packets that reached the peer, the last ones first.
+    fn received_ranges(&self) -> Vec<(u64, u64)> {
+        let mut ranges: Vec<(u64, u64)> = Vec::new();
+        for &pn in self.received.iter().rev() {
+            if let Some((low, _)) = ranges.last_mut()
+                && *low == pn + 1
+            {
+                *low = pn;
+            } else if ranges.len() < MAX_SENT_ACK_RANGES {
+                ranges.push((pn, pn));
+            } else {
+                break;
+            }
+        }
+        ranges
     }
 
     fn alloc_pn(&mut self) -> u64 {
@@ -269,6 +324,7 @@ impl HostilePeer {
         for &(pid, seq, cid) in &session.helper_handshake_cids {
             if pid == PathId::ZERO {
                 p0.peer_issued_cids.insert(seq, (cid, [0xab; 16]));
+                p0.arrived_cids.insert(seq);
                 p0.peer_next_cid_seq = p0.peer_next_cid_seq.max(seq + 1);
             }
         }
@@ -299,6 +355,7 @@ impl HostilePeer {
                     )
                 });
                 entry.peer_issued_cids.insert(seq, (cid, [0xab; 16]));
+                entry.arrived_cids.insert(seq);
                 entry.peer_next_cid_seq = entry.peer_next_cid_seq.max(seq + 1);
             }
         }
@@ -582,16 +639,50 @@ impl HostilePeer {
         app: &mut SutApplication,
         model: &mut ProtocolModel,
     ) {
+        if model.is_closing() {
+            return;
+        }
         self.drop_next_sut_batch = false;
         self.delay_next_peer_packet_ms = 0;
+        let answered = self.ask_for_ack(session, app, model);
+        if let Some((path, given)) = answered {
+            // What the endpoint sends for a new ID can take the acknowledgment
+            // along. With that ID it has to acknowledge a PING that comes alone.
+            self.acknowledge(session, app, model, path);
+            if self.keeps_cid(path, given) {
+                let state = self.paths.get_mut(&path).expect("a path in use");
+                state.can_lack_cid = false;
+                state.links_with_new_cids = Some(state.active_links.clone());
+                self.ask_for_ack(session, app, model);
+            }
+        }
+        // The peer keeps to the limits here, so this is no reason not to answer.
+        assert!(
+            !model.closes_with(TransportErrorCode::CONNECTION_ID_LIMIT_ERROR),
+            "R3 violation: SUT closed for the connection IDs that came with the last PINGs"
+        );
+    }
+
+    /// Gives the path that the PING was acknowledged on and the last connection ID
+    /// that the endpoint got for that, if it needed one.
+    fn ask_for_ack(
+        &mut self,
+        session: &mut EstablishedSession,
+        app: &mut SutApplication,
+        model: &mut ProtocolModel,
+    ) -> Option<(PathId, u64)> {
         while let Some(path) = self.path_in_use() {
+            // The last new ID that the endpoint got, and whether the last PING had
+            // one.
+            let (mut given, mut renewed) = (None, false);
             // The endpoint can drop the first of a new generation, and answers no
             // more than three times what an address sent before it is validated.
             for _ in 0..2 {
                 if model.is_closing() || model.is_tainted() {
-                    return;
+                    return None;
                 }
-                self.send_ping(session, app, model, path);
+                let new = self.send_ping(session, app, model, path);
+                (given, renewed) = (new.or(given), new.is_some());
             }
             let pn = self.paths[&path].next_pn - 1;
             let mut rounds = if self.lost_challenge {
@@ -601,11 +692,12 @@ impl HostilePeer {
             };
             // The path can be abandoned meanwhile.
             while self.path_in_use() == Some(path) {
+                if model.is_closing() {
+                    return None;
+                }
                 let acked = &self.paths[&path].acked;
-                if model.is_closing()
-                    || acked.iter().any(|(low, high)| (*low..=*high).contains(&pn))
-                {
-                    return;
+                if acked.iter().any(|(low, high)| (*low..=*high).contains(&pn)) {
+                    return given.map(|given| (path, given));
                 }
                 // The endpoint sends only probes to an address that it did not
                 // validate on a path that the peer opened.
@@ -618,6 +710,15 @@ impl HostilePeer {
                     self.send_probe(session, app, model, path, Some(link), &fb);
                     continue;
                 }
+                if rounds == 0
+                    && self.paths[&path].can_lack_cid
+                    && !renewed
+                    && (given.is_none_or(|given| !self.keeps_cid(path, given))
+                        || self.probed_elsewhere(path))
+                {
+                    // It can have none, and the peer must not give more.
+                    return None;
+                }
                 assert!(
                     rounds > 0,
                     "R3 violation: SUT did not acknowledge packet {pn} on path {path:?}"
@@ -625,15 +726,44 @@ impl HostilePeer {
                 rounds -= 1;
                 session.advance_time(PROBE_WAIT);
                 self.step_and_process(session, app, model);
-                if self.paths[&path].cid_can_be_elsewhere {
-                    // Another link can have taken the last one too.
-                    self.send_ping(session, app, model, path);
+                if self.paths[&path].can_lack_cid {
+                    // The last one can be gone too.
+                    let new = self.send_ping(session, app, model, path);
+                    (given, renewed) = (new.or(given), new.is_some());
                 }
             }
         }
+        None
     }
 
+    /// Gives the new connection ID that came with it, if the endpoint has it now.
     fn send_ping(
+        &mut self,
+        session: &mut EstablishedSession,
+        app: &mut SutApplication,
+        model: &mut ProtocolModel,
+        path: PathId,
+    ) -> Option<u64> {
+        let mut fb = FrameBuf::new();
+        let mut given = None;
+        if self.paths[&path].can_lack_cid {
+            self.acknowledge(session, app, model, path);
+            let state = &self.paths[&path];
+            // The new one retires all that the endpoint has.
+            let retired = state.arrived_cids.difference(&state.settled_cids).count();
+            if retired <= MAX_RETIREMENTS {
+                given = Some(self.replace_cids(path, &mut fb));
+            }
+        }
+        fb.ping();
+        fb.padding(PROBE_PADDING);
+        let pn = self.paths[&path].next_pn;
+        self.send_probe(session, app, model, path, None, &fb);
+        given.filter(|_| self.paths[&path].processed.contains(&pn))
+    }
+
+    /// Acknowledges what the endpoint sent, so that its retirements are over.
+    fn acknowledge(
         &mut self,
         session: &mut EstablishedSession,
         app: &mut SutApplication,
@@ -641,12 +771,89 @@ impl HostilePeer {
         path: PathId,
     ) {
         let mut fb = FrameBuf::new();
-        if self.paths[&path].cid_can_be_elsewhere {
-            self.replace_cids(path, &mut fb);
+        let mut covered = Vec::new();
+        for (&id, state) in &self.paths {
+            let ranges = state.received_ranges();
+            let (false, [(low, high), older @ ..]) = (state.abandoned, &ranges[..]) else {
+                continue;
+            };
+            let mut above = *low;
+            let mut extra = Vec::new();
+            for (low, high) in older {
+                extra.push((above - high - 2, high - low));
+                above = *low;
+            }
+            if self.cfg.multipath_negotiated() {
+                fb.path_ack(u64::from(id.get()), *high, 0, high - low, &extra, None);
+            } else {
+                fb.ack(*high, 0, high - low, &extra, None);
+            }
+            self.effects.push(Effect::Ack(id, *high));
+            covered.push((id, above..=*high));
         }
-        fb.ping();
-        fb.padding(PROBE_PADDING);
+        if covered.is_empty() {
+            return;
+        }
+        let pn = self.paths[&path].next_pn;
+        let now = session.clock.now();
         self.send_probe(session, app, model, path, None, &fb);
+        if !self.paths[&path].processed.contains(&pn) {
+            return;
+        }
+        for (id, numbers) in covered {
+            self.settle_retirements(id, &numbers, now);
+        }
+    }
+
+    /// The endpoint processed an acknowledgment for these packets, which it may know
+    /// no more.
+    fn settle_retirements(&mut self, path: PathId, numbers: &RangeInclusive<u64>, now: Duration) {
+        let Some(state) = self.paths.get_mut(&path) else {
+            return;
+        };
+        if state.abandoned || state.ending {
+            // It can have forgotten what it sent there.
+            return;
+        }
+        let settled: Vec<_> = state
+            .retirements
+            .extract_if(.., |(pn, came, ..)| {
+                numbers.contains(pn) && now.saturating_sub(*came) < KNOWN_PACKET
+            })
+            .collect();
+        for (_, _, of, seq) in settled {
+            if let Some(of) = self.paths.get_mut(&of) {
+                of.settled_cids.insert(seq);
+            }
+        }
+    }
+
+    /// What the endpoint sent for the retirement of `seq` until now does not end it.
+    fn unsettle_retirement(&mut self, path: PathId, seq: u64) {
+        for state in self.paths.values_mut() {
+            let retirements = &mut state.retirements;
+            retirements.retain(|&(_, _, of, retired)| (of, retired) != (path, seq));
+        }
+        if let Some(state) = self.paths.get_mut(&path) {
+            state.settled_cids.remove(&seq);
+        }
+    }
+
+    /// Whether the endpoint still has the connection ID `seq`, which it got, and
+    /// no other link than that of the peer to use it for.
+    fn keeps_cid(&self, path: PathId, seq: u64) -> bool {
+        let state = &self.paths[&path];
+        let mut retirements = self.paths.values().flat_map(|state| &state.retirements);
+        !state.settled_cids.contains(&seq)
+            && retirements.all(|&(_, _, of, retired)| (of, retired) != (path, seq))
+            && state.active_links == BTreeSet::from([state.link_idx])
+    }
+
+    /// Whether a packet of the path came on another link than that of the peer. The
+    /// endpoint challenges that link too, with a connection ID, also for a probe.
+    fn probed_elsewhere(&self, path: PathId) -> bool {
+        let state = &self.paths[&path];
+        state.used_links.iter().any(|link| *link != state.link_idx)
     }
 
     fn send_probe(
@@ -674,7 +881,7 @@ impl HostilePeer {
     }
 
     /// Gives a new connection ID for the path, and retires all others.
-    fn replace_cids(&mut self, path: PathId, fb: &mut FrameBuf) {
+    fn replace_cids(&mut self, path: PathId, fb: &mut FrameBuf) -> u64 {
         let (cid, token) = self.next_synthetic_cid_and_token(CID_LEN);
         let state = self.paths.get_mut(&path).expect("a path in use");
         let seq = state.peer_next_cid_seq;
@@ -691,5 +898,6 @@ impl HostilePeer {
             seq,
             retire: seq,
         });
+        seq
     }
 }

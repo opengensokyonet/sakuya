@@ -420,10 +420,6 @@ impl HostilePeer {
                         // The range can have packet numbers that were not sent.
                         self.may_break(&[TransportErrorCode::PROTOCOL_VIOLATION]);
                     }
-                    if self.sut_send_gen > self.current_send_gen {
-                        // The peer lost the packets with the new keys.
-                        self.may_break(&[TransportErrorCode::KEY_UPDATE_ERROR]);
-                    }
                 }
                 self.send_packet_and_step(
                     session,

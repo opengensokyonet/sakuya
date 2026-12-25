@@ -117,6 +117,11 @@ impl HostilePeer {
                 effects.push(Effect::MayBreak(&[Code::KEY_UPDATE_ERROR]));
             }
         }
+        let acknowledges = |effect: &Effect| matches!(effect, Effect::Ack(..));
+        if generation < self.sut_send_gen && effects.iter().any(acknowledges) {
+            // It can be about a packet with the newer keys (RFC 9001 §6.2).
+            effects.push(Effect::MayBreak(&[Code::KEY_UPDATE_ERROR]));
+        }
         if *TRACE {
             eprintln!(
                 "TRACE   arrives on path {} and link {}: packet {}, generation {generation}, {} octets, {fate:?}, {effects:?}",
@@ -159,9 +164,12 @@ impl HostilePeer {
                             path.retired_sut_cids.insert(*seq);
                         }
                     }
-                    Effect::Ack(..) => {
+                    Effect::Ack(acked, pn) => {
                         for path in self.paths.values_mut() {
                             path.forgotten_through = path.last_admitted_pn;
+                        }
+                        if fate == Fate::Processed {
+                            self.settle_retirements(*acked, &(*pn..=*pn), session.clock.now());
                         }
                     }
                     Effect::PathAbandon(path) => {
@@ -169,9 +177,12 @@ impl HostilePeer {
                             path.abandoned = true;
                         }
                     }
-                    Effect::NewConnectionId { path, .. } => {
+                    Effect::NewConnectionId { path, seq, .. } => {
+                        // The endpoint retires an old one that comes again once more.
+                        self.unsettle_retirement(*path, *seq);
                         if let Some(path) = self.paths.get_mut(path) {
-                            path.cid_can_be_elsewhere |=
+                            path.arrived_cids.insert(*seq);
+                            path.can_lack_cid |=
                                 path.active_links.iter().any(|link| *link != path.link_idx);
                             path.links_with_new_cids
                                 .get_or_insert_with(|| path.active_links.clone());
@@ -198,6 +209,7 @@ impl HostilePeer {
         if self.cfg.sut_role != Role::Server || fate == Fate::Unreadable {
             return;
         }
+        path.used_links.insert(packet.link_idx);
         if path.active_links.is_empty() || !packet.probing {
             // NEW_CONNECTION_ID is a probing frame too.
             let moves = !packet
@@ -218,7 +230,7 @@ impl HostilePeer {
         }
         if let Some(links) = &mut path.links_with_new_cids {
             links.insert(packet.link_idx);
-            path.cid_can_be_elsewhere |= links.len() > 1;
+            path.can_lack_cid |= links.len() > 1;
         }
     }
 
@@ -293,6 +305,7 @@ impl HostilePeer {
         let idle = silent >= Duration::from_millis(u64::from(self.cfg.max_idle_timeout_ms));
         let had_no_path = model.lost_last_path();
         model.opened = app.opened_streams();
+        model.challenge_unanswered = self.lost_challenge || !self.pending_challenges.is_empty();
         model.end_step(session.closing(), idle);
         // The PATH_ABANDON of the endpoint itself goes out with the end of its last path.
         if model.is_draining() && (had_no_path || !model.lost_last_path()) {
@@ -359,8 +372,14 @@ impl HostilePeer {
                     *slot
                 );
             }
-            for (pid, seq) in effects.retired_cids {
+            for &(pid, seq) in &effects.retired_cids {
                 model.note_retired(pid, seq);
+                // If it comes again, the endpoint can have given up the packet that
+                // had it, and forgotten that packet.
+                self.unsettle_retirement(pid, seq);
+                if let Some(pstate) = self.paths.get_mut(&pid) {
+                    pstate.can_lack_cid = true;
+                }
             }
             if let Some(pstate) = self.paths.get_mut(&target_pid) {
                 pstate.sut_largest_pn = pstate.sut_largest_pn.max(Some(opened.packet_number));
@@ -399,6 +418,15 @@ impl HostilePeer {
             if lost {
                 self.lost_challenge |= !effects.path_challenges.is_empty();
                 continue;
+            }
+            if let Some(pstate) = self.paths.get_mut(&target_pid) {
+                let number = opened.packet_number;
+                pstate.received.insert(number);
+                let now = session.clock.now();
+                let retired = effects.retired_cids.iter();
+                pstate
+                    .retirements
+                    .extend(retired.map(|&(pid, seq)| (number, now, pid, seq)));
             }
             if opened.generation > self.current_send_gen {
                 self.current_send_gen = opened.generation;

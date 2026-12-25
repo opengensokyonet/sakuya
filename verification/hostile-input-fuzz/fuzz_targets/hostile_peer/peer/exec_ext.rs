@@ -400,6 +400,9 @@ impl HostilePeer {
                     2 => {
                         model.note_path_abandon();
                         app.abandon_path(pid, u32::from(*arg));
+                        if let Some(path) = self.paths.get_mut(&pid) {
+                            path.ending = true;
+                        }
                     }
                     _ => app.await_path_validation(pid),
                 }

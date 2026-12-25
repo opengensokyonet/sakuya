@@ -128,6 +128,8 @@ pub struct ProtocolModel {
     /// The fewest and the most packets that did not open.
     unreadable: (u64, u64),
     pub opened: OpenedStreams,
+    /// The peer can have left a `PATH_CHALLENGE` without a right answer.
+    pub challenge_unanswered: bool,
     /// How many rules that end the connection the peer broke in any case.
     pub broken: usize,
 }
@@ -162,6 +164,7 @@ impl ProtocolModel {
             abandoned: BTreeMap::new(),
             unreadable: (failed, failed),
             opened: OpenedStreams::default(),
+            challenge_unanswered: false,
             broken: 0,
         }
     }
@@ -187,6 +190,11 @@ impl ProtocolModel {
                     | ObservedClose::LastPathAbandoned
             )
         )
+    }
+
+    /// Whether the endpoint closes the connection with `code`.
+    pub fn closes_with(&self, code: Code) -> bool {
+        matches!(&self.closing, Some(ObservedClose::Transport { code: seen, .. }) if *seen == code)
     }
 
     /// Whether the connection closes because no path is left.
@@ -397,8 +405,10 @@ impl ProtocolModel {
                 );
                 let crypto = step.crypto && code.crypto_alert().is_some();
                 let raw = (step.raw || self.tainted) && is_peer_inducible_transport_error(*code);
+                // There can be no address left that carries 1200 bytes (RFC 9000 §8.2.4).
+                let unviable = *code == Code::NO_VIABLE_PATH && self.challenge_unanswered;
                 assert!(
-                    step.may.contains(code) || crypto || raw,
+                    step.may.contains(code) || crypto || raw || unviable,
                     "R4 violation: unexpected SUT transport close {code} ({detail}); {step:?}"
                 );
             }
@@ -422,6 +432,11 @@ impl ProtocolModel {
                 assert!(self.tainted, "R4 violation: unexpected StatelessReset");
             }
             ObservedClose::LinkEnded => panic!("R4 violation: unexpected LinkEnded"),
+            // RFC 9000 §8.2.4 and §9.3.2: no address is left that answers.
+            ObservedClose::Aborted(why) if why == "PathValidationFailed" => assert!(
+                self.challenge_unanswered,
+                "R4 violation: SUT gave up its last address without an unanswered PATH_CHALLENGE"
+            ),
             ObservedClose::Aborted(why) => panic!("R4 violation: SUT aborted unexpectedly: {why}"),
         }
     }
