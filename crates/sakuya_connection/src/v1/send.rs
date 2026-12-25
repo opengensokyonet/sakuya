@@ -609,26 +609,27 @@ fn stream_item(intent: &StreamIntent<Urgency>) -> SendItem {
     }
 }
 
+/// The item of [`FrameSources`] for `intent`.
+fn send_item(intent: &SendIntents) -> SendItem {
+    match intent {
+        Sum4::V0(ack) => Sum6::V1(ack.space),
+        Sum4::V1(ping) => Sum6::V2(ping.space),
+        Sum4::V2(retire) => Sum6::V3(retire.sequence),
+        Sum4::V3(HandshakeDoneIntent) => Sum6::V4(()),
+        Sum4::Next(Sum7::V0(crypto)) => Sum6::V5(crypto.level),
+        Sum4::Next(Sum7::V1(stream)) => stream_item(stream),
+        Sum4::Next(Sum7::V2(new)) => Sum6::Next(Sum7::Next(Sum7::V2(new.sequence()))),
+        Sum4::Next(Sum7::V3(response)) => Sum6::Next(Sum7::Next(Sum7::V3(response.data()))),
+        Sum4::Next(Sum7::V4(probe)) => Sum6::Next(Sum7::Next(Sum7::V4(probe.size()))),
+        Sum4::Next(Sum7::V5(PathChallengeIntent)) => Sum6::Next(Sum7::Next(Sum7::V5(()))),
+        Sum4::Next(Sum7::V6(_)) => Sum6::Next(Sum7::Next(Sum7::V6(()))),
+        Sum4::Next(Sum7::Next(never)) => match *never {},
+    }
+}
+
 impl SendIntentPart for Part {
     type SendIntents = SendIntents;
     type FrameSources = FrameSources;
-
-    fn intent_item(intent: &SendIntents) -> SendItem {
-        match intent {
-            Sum4::V0(ack) => Sum6::V1(ack.space),
-            Sum4::V1(ping) => Sum6::V2(ping.space),
-            Sum4::V2(retire) => Sum6::V3(retire.sequence),
-            Sum4::V3(HandshakeDoneIntent) => Sum6::V4(()),
-            Sum4::Next(Sum7::V0(crypto)) => Sum6::V5(crypto.level),
-            Sum4::Next(Sum7::V1(stream)) => stream_item(stream),
-            Sum4::Next(Sum7::V2(new)) => Sum6::Next(Sum7::Next(Sum7::V2(new.sequence()))),
-            Sum4::Next(Sum7::V3(response)) => Sum6::Next(Sum7::Next(Sum7::V3(response.data()))),
-            Sum4::Next(Sum7::V4(probe)) => Sum6::Next(Sum7::Next(Sum7::V4(probe.size()))),
-            Sum4::Next(Sum7::V5(PathChallengeIntent)) => Sum6::Next(Sum7::Next(Sum7::V5(()))),
-            Sum4::Next(Sum7::V6(_)) => Sum6::Next(Sum7::Next(Sum7::V6(()))),
-            Sum4::Next(Sum7::Next(never)) => match *never {},
-        }
-    }
 }
 
 impl<K: PacketKind> FrameSourcePart<K> for Part {
@@ -646,7 +647,7 @@ impl<K: PacketKind> FrameSourcePart<K> for Part {
             }
             Sum4::Next(Sum7::Next(never)) => match *never {},
         };
-        carried.then(|| <Self as SendIntentPart>::intent_item(intent))
+        carried.then(|| send_item(intent))
     }
 }
 

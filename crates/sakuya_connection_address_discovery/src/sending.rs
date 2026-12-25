@@ -98,13 +98,6 @@ impl FrameSourceKind for ObservedAddressFrames {
 impl SendIntentPart for Part {
     type SendIntents = Sum1<ObservedAddressIntent>;
     type FrameSources = List![ObservedAddressFrames];
-
-    fn intent_item(intent: &Self::SendIntents) -> FrameSourceItemsOf<'_, Self> {
-        match intent {
-            Sum1::V0(intent) => Sum1::V0(intent),
-            Sum1::Next(never) => match *never {},
-        }
-    }
 }
 
 /// OBSERVED_ADDRESS is a probing frame, so a candidate sends it too.
@@ -114,7 +107,10 @@ impl<K: PacketKind> FrameSourcePart<K> for Part {
             K::KIND,
             PlannedPacketKind::OneRtt | PlannedPacketKind::OneRttProbe
         )
-        .then(|| Self::intent_item(intent))
+        .then(|| match intent {
+            Sum1::V0(intent) => Sum1::V0(intent),
+            Sum1::Next(never) => match *never {},
+        })
     }
 }
 

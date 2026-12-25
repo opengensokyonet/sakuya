@@ -1001,13 +1001,6 @@ where
 impl SendIntentPart for Part {
     type SendIntents = Sum![DatagramIntent<Urgency>];
     type FrameSources = List![DatagramFrames];
-
-    fn intent_item(intent: &Sum![DatagramIntent<Urgency>]) -> FrameSourceItemsOf<'_, Self> {
-        match intent {
-            Sum1::V0(intent) => Sum1::V0(intent),
-            Sum1::Next(never) => match *never {},
-        }
-    }
 }
 
 /// DATAGRAM frames go in 0-RTT and 1-RTT packets of an active link path,
@@ -1019,7 +1012,10 @@ impl<K: PacketKind> FrameSourcePart<K> for Part {
             K::KIND,
             PlannedPacketKind::ZeroRtt | PlannedPacketKind::OneRtt
         )
-        .then(|| <Self as SendIntentPart>::intent_item(intent))
+        .then(|| match intent {
+            Sum1::V0(intent) => Sum1::V0(intent),
+            Sum1::Next(never) => match *never {},
+        })
     }
 }
 

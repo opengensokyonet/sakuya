@@ -365,10 +365,6 @@ impl<VS: VersionSuite, L: StreamResetsOf> FrameFieldsErrorPart<L> for Part<VS> {
 impl<VS> SendIntentPart for Part<VS> {
     type SendIntents = <v1::Part as SendIntentPart>::SendIntents;
     type FrameSources = <v1::Part as SendIntentPart>::FrameSources;
-
-    fn intent_item(intent: &Self::SendIntents) -> FrameSourceItemsOf<'static, Self> {
-        <v1::Part as SendIntentPart>::intent_item(intent)
-    }
 }
 
 impl<VS, K: PacketKind> FrameSourcePart<K> for Part<VS> {

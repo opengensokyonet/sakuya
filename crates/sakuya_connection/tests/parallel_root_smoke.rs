@@ -343,10 +343,6 @@ impl<M, L: StreamResetsOf> FrameFieldsErrorPart<L> for DummyRoot<M> {
 impl<M> SendIntentPart for DummyRoot<M> {
     type SendIntents = <v1::Part as SendIntentPart>::SendIntents;
     type FrameSources = <v1::Part as SendIntentPart>::FrameSources;
-
-    fn intent_item(intent: &Self::SendIntents) -> FrameSourceItemsOf<'static, Self> {
-        <v1::Part as SendIntentPart>::intent_item(intent)
-    }
 }
 
 impl<M, K: PacketKind> FrameSourcePart<K> for DummyRoot<M> {

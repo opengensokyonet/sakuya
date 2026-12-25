@@ -31,10 +31,6 @@ impl<F> ParametersPart<TransportParameterSpace> for Part<F> {
 impl<F> sakuya_connection::send_strategy::SendIntentPart for Part<F> {
     type SendIntents = Sum0;
     type FrameSources = List0;
-
-    fn intent_item(intent: &Sum0) -> Sum0 {
-        match *intent {}
-    }
 }
 const NO_FRAME_TYPES: FrameTypeValues = FrameTypeValues::new(&[]);
 

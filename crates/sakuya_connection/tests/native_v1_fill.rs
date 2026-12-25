@@ -67,10 +67,6 @@ impl FrameSourceKind for FillerKind {
 impl SendIntentPart for FillerPart {
     type SendIntents = Sum1<Filler>;
     type FrameSources = List![FillerKind];
-
-    fn intent_item(intent: &Sum1<Filler>) -> Sum1<Filler> {
-        *intent
-    }
 }
 
 impl FrameSourcePart<InitialPacket> for FillerPart {

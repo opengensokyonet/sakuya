@@ -86,15 +86,11 @@ impl SendIntentPart for Part {
         PathNewConnectionIdFrames,
         PathRetireConnectionIdFrames,
     ];
-
-    fn intent_item(intent: &Intents) -> Items<'_> {
-        targets::intent_item(intent)
-    }
 }
 
 impl<K: PacketKind> FrameSourcePart<K> for Part {
     fn item(intent: &Intents) -> Option<FrameSourceItemsOf<'_, Self>> {
-        (K::KIND == PlannedPacketKind::OneRtt).then(|| Self::intent_item(intent))
+        (K::KIND == PlannedPacketKind::OneRtt).then(|| targets::intent_item(intent))
     }
 }
 

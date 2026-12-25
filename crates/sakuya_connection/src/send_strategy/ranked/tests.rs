@@ -112,13 +112,6 @@ pub(crate) mod datagram_double {
     impl SendIntentPart for TestDatagramPart {
         type SendIntents = Sum![TestDatagramIntent];
         type FrameSources = List![TestDatagramFrames];
-
-        fn intent_item(intent: &Sum![TestDatagramIntent]) -> FrameSourceItemsOf<'_, Self> {
-            match intent {
-                Sum1::V0(intent) => Sum1::V0(intent),
-                Sum1::Next(never) => match *never {},
-            }
-        }
     }
 
     /// The datagrams go in 0-RTT and 1-RTT packets of an active link path.
@@ -128,7 +121,10 @@ pub(crate) mod datagram_double {
                 K::KIND,
                 PlannedPacketKind::ZeroRtt | PlannedPacketKind::OneRtt
             )
-            .then(|| <Self as SendIntentPart>::intent_item(intent))
+            .then(|| match intent {
+                Sum1::V0(intent) => Sum1::V0(intent),
+                Sum1::Next(never) => match *never {},
+            })
         }
     }
 }

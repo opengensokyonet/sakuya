@@ -916,12 +916,6 @@ pub trait SendIntentPart {
     /// when it writes no frames. The part's items and summaries follow from
     /// it, and so does handing each to its source.
     type FrameSources: crate::frame_source::FrameSourceKinds;
-
-    /// The item of the part's frame sources that `intent` stands for,
-    /// whatever kind of packet would carry it.
-    fn intent_item(
-        intent: &Self::SendIntents,
-    ) -> <Self::FrameSources as crate::frame_source::FrameSourceKinds>::Items<'_>;
 }
 
 /// The intents and frame sources of a list of parts: at each part's

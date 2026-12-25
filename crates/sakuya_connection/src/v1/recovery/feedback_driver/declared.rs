@@ -996,10 +996,6 @@ mod tests {
     impl SendIntentPart for EmptyPart {
         type SendIntents = Sum0;
         type FrameSources = List0;
-
-        fn intent_item(intent: &Sum0) -> Sum0 {
-            match *intent {}
-        }
     }
 
     #[test]

@@ -133,10 +133,6 @@ pub mod empty {
     impl SendIntentPart for Part {
         type SendIntents = Sum0;
         type FrameSources = List0;
-
-        fn intent_item(intent: &Sum0) -> Sum0 {
-            match *intent {}
-        }
     }
 
     impl<K: PacketKind> FrameSourcePart<K> for Part {
@@ -419,19 +415,14 @@ pub mod custom_ext {
     impl SendIntentPart for Part {
         type SendIntents = Sum![CustomIntent];
         type FrameSources = List![CustomFrames];
-
-        fn intent_item(intent: &Sum![CustomIntent]) -> FrameSourceItemsOf<'_, Self> {
-            match intent {
-                Sum1::V0(intent) => Sum1::V0(intent.tag),
-                Sum1::Next(never) => match *never {},
-            }
-        }
     }
 
     impl<K: PacketKind> FrameSourcePart<K> for Part {
         fn item(intent: &Sum![CustomIntent]) -> Option<FrameSourceItemsOf<'_, Self>> {
-            matches!(K::KIND, PlannedPacketKind::OneRtt)
-                .then(|| <Self as SendIntentPart>::intent_item(intent))
+            matches!(K::KIND, PlannedPacketKind::OneRtt).then(|| match intent {
+                Sum1::V0(intent) => Sum1::V0(intent.tag),
+                Sum1::Next(never) => match *never {},
+            })
         }
     }
 

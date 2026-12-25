@@ -347,10 +347,6 @@ macro_rules! define_empty_extension {
             impl SendIntentPart for Part {
                 type SendIntents = Sum0;
                 type FrameSources = List0;
-
-                fn intent_item(intent: &Sum0) -> Sum0 {
-                    match *intent {}
-                }
             }
 
             impl<K: PacketKind> FrameSourcePart<K> for Part {
