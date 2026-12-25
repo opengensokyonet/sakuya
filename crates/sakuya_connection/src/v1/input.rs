@@ -43,8 +43,9 @@
 //!    does not open. A long header found by
 //!    the first Destination Connection ID a client chose is claimed when
 //!    its Source Connection ID is the one the peer chose for the
-//!    handshake; before a packet from the peer opened, a server judges by
-//!    the one its first datagram states, and a client claims it
+//!    handshake; before a packet from the peer opened, a server claims one
+//!    that arrived over the link of its first datagram with the one that
+//!    datagram states, and a client claims it
 //!    ([`long_header_belongs`](super::long_header_claim::long_header_belongs)); it is not wanted otherwise. Any other
 //!    long header is claimed. A datagram not wanted is removed, its
 //!    candidate dropped. A datagram claimed stays in its record and is

@@ -21,6 +21,16 @@ fn altering(which: core::ops::Range<usize>) -> impl Way {
     }
 }
 
+/// Where the Token Length field of an Initial packet with a Retry token is;
+/// the field takes one byte.
+fn token_length(datagram: &[u8]) -> usize {
+    let header = read_long_header(&mut &datagram[..]).unwrap();
+    // the first byte, the version, and both connection IDs with their lengths
+    let at = 1 + 4 + 1 + header.dcid().as_bytes().len() + 1 + header.scid().as_bytes().len();
+    assert!((1..64).contains(&datagram[at]), "{}", datagram[at]);
+    at
+}
+
 /// A way between a client and a server, both reached only through it.
 struct Relay {
     address: SocketAddr,
@@ -191,6 +201,31 @@ fn a_handshake_completes_after_the_initial_that_follows_a_retry_was_altered() {
 #[test]
 fn an_initial_from_another_address_after_an_altered_one_is_another_attempt() {
     completes_moving(Admission::Both, 1, altering(0..1));
+}
+
+/// Read as no Retry token, it would start an attempt that knows of no Retry.
+#[test]
+fn a_handshake_completes_after_a_retry_token_was_altered_into_none() {
+    completes(Admission::AfterRetry, |number, mut datagram: Vec<u8>| {
+        if number == 1 {
+            let kind = token_length(&datagram) + 1;
+            datagram[kind] ^= 0x80;
+        }
+        vec![datagram]
+    });
+}
+
+/// The rest of the token then reads as an Initial packet with no room for
+/// any payload.
+#[test]
+fn a_handshake_completes_after_the_length_of_a_retry_token_was_altered_to_zero() {
+    completes(Admission::AfterRetry, |number, mut datagram: Vec<u8>| {
+        if number == 1 {
+            let length = token_length(&datagram);
+            datagram[length] = 0;
+        }
+        vec![datagram]
+    });
 }
 
 #[test]

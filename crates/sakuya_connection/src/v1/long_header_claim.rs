@@ -23,9 +23,9 @@
 //! sends an Initial packet later, and that one is the connection's too. An
 //! attempt from another Source Connection ID or over another link is left to
 //! the other candidates. So is every long header when a server was made with
-//! no datagram, or with one that states no Source Connection ID. A client that knows no
-//! connection ID of its peer's takes any version 1 long header sent to its
-//! own connection ID, which only the server it connects to can know.
+//! no datagram, or with one that states no Source Connection ID. A client that
+//! knows no connection ID of its peer's takes any version 1 long header sent
+//! to its own connection ID, which only the server it connects to can know.
 
 use sakuya_wire::header::codec::read_long_header;
 use sakuya_wire_v1::connection_id::ConnectionId;

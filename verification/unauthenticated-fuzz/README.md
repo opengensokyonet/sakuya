@@ -61,7 +61,10 @@ its own dependency graph; no package of the workspace depends on it.
   `stateless_check` strictly requires `SendInvalidTokenClose` (verified in
   full) when that packet opens under its derived client Initial keys, and
   strictly requires `Release(ReleaseReason::Unreadable)` when it fails to open
-  (RFC 9000 §8.1.2).
+  (RFC 9000 §8.1.2). A token that is not valid and not marked as a Retry token
+  requires the same `Release` when the packet fails to open, and counts as no
+  token when it opens. An Initial too short to sample for header protection
+  (RFC 9001 §5.4.2) is not selected.
 - **Maintenance**: because this package is outside the root workspace and
   `.gitignore` ignores `Cargo.lock`, its `Cargo.toml` pins `kasen` and `nitori`
   revisions independently and must be kept in sync when the root workspace

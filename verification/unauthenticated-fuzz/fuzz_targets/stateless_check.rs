@@ -29,8 +29,8 @@ use sakuya_endpoint_v1::{
 };
 use sakuya_link::MIN_DATAGRAM_SIZE;
 use sakuya_packet_protection_v1::{
-    header_protection::HeaderProtection as _, initial::INITIAL_AEAD,
-    packet_key::SingleSpacePacketKey as _, version::VersionProtection,
+    backend::HEADER_PROTECTION_SAMPLE_LEN, header_protection::HeaderProtection as _,
+    initial::INITIAL_AEAD, packet_key::SingleSpacePacketKey as _, version::VersionProtection,
 };
 use sakuya_packet_protection_v2::{V1OrV2, V1OrV2Recognizer};
 use sakuya_var_int::VarInt;
@@ -40,7 +40,7 @@ use sakuya_wire_v1::{
     connection_id::{ConnectionId, ConnectionIdLength, NonEmptyCid, StatelessResetToken},
     frame::{FrameRun, connection_close::CloseErrorCode, set::Frames},
     header::{
-        LongHeaderVersion as _, LongPacketHeader, LongPacketType, TypeFields,
+        LongHeaderVersion as _, LongPacketHeader, LongPacketType, SAMPLE_DISTANCE, TypeFields,
         codec::{read_long_header_identity_for, read_long_packet_for},
     },
     packet_number::{PacketNumber, PacketNumberLength},
@@ -232,6 +232,17 @@ fn attempt(datagram: &[u8]) -> Option<Attempt> {
             ProtectedPacket::OneRtt(..) => continue,
         };
         let names = (long.version_tag(), *long.dcid(), *long.scid());
+        // too short to sample for header protection (RFC 9001 §5.4.2), which
+        // does not name an attempt either
+        if let TypeFields::Initial { bounds, .. } = long.fields()
+            && bytes.len()
+                < bounds.packet_number_offset() + SAMPLE_DISTANCE + HEADER_PROTECTION_SAMPLE_LEN
+        {
+            if named.is_none() {
+                return None;
+            }
+            continue;
+        }
         if *named.get_or_insert(names) != names {
             continue;
         }
@@ -277,6 +288,10 @@ enum Worth {
     /// The Initial carries an invalid Retry token and calls for an
     /// INVALID_TOKEN close (or silent drop if the Initial fails decryption).
     Close,
+    /// The token is no valid token of either kind and not marked as a Retry
+    /// token: it counts as none if the Initial opens, and the Initial is
+    /// dropped if it does not.
+    Unrecognized,
     /// What the attempt is told, and the NEW_TOKEN index it uses up if admitted.
     Told(ReturnedToken, Option<usize>),
 }
@@ -333,12 +348,13 @@ impl Issued {
                     let told = ReturnedToken::NewToken(address);
                     return Worth::Told(told, Some(at));
                 }
+                return Worth::Told(ReturnedToken::InvalidNewToken, None);
             }
         }
         if bytes[0] == RETRY_MARKER {
             Worth::Close
         } else {
-            Worth::Told(ReturnedToken::InvalidNewToken, None)
+            Worth::Unrecognized
         }
     }
 
@@ -696,6 +712,14 @@ fn run(input: &mut Input<'_>) {
                                 "unexpected outcome for invalid Retry token (opens={opens}): {other:?}"
                             ),
                         },
+                        Worth::Unrecognized if !opens => assert_eq!(
+                            outcome,
+                            LateInitialOutcome::Release(ReleaseReason::Unreadable)
+                        ),
+                        Worth::Unrecognized => assert_eq!(
+                            outcome,
+                            LateInitialOutcome::Admit(ReturnedToken::InvalidNewToken)
+                        ),
                         Worth::Told(told, used) => {
                             assert_eq!(outcome, LateInitialOutcome::Admit(told));
                             if let Some(at) = used {
@@ -803,6 +827,11 @@ fn check_first(
                 }
             }
         }
+        Worth::Unrecognized if !opens => {
+            assert_eq!(asked, None);
+            return assert_eq!(outcome, release(ReleaseReason::Unreadable));
+        }
+        Worth::Unrecognized => (ReturnedToken::InvalidNewToken, None),
         Worth::Told(told, used) => (told, used),
     };
     let presented = match &told {

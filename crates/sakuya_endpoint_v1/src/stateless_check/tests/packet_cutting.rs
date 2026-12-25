@@ -14,8 +14,8 @@ use super::{
     *,
 };
 
-/// The tokens of the Initial packets a connection takes from `datagram`, by
-/// the rules it reads a first flight with.
+/// The tokens of the Initial packets a connection takes from `datagram` and
+/// can open, by the rules it reads a first flight with.
 fn taken_by_a_connection(datagram: &[u8]) -> Vec<Vec<u8>> {
     let mut bytes = datagram.to_vec();
     let short_dcid_len = ConnectionIdLength::new(client_dcid().len()).unwrap();
@@ -42,10 +42,13 @@ fn taken_by_a_connection(datagram: &[u8]) -> Vec<Vec<u8>> {
             && same_source
             && datagram.len() >= MIN_DATAGRAM_SIZE
         {
-            let TypeFields::Initial { token, .. } = long.fields() else {
+            let TypeFields::Initial { token, bounds, .. } = long.fields() else {
                 unreachable!("an Initial packet's fields are an Initial's")
             };
-            tokens.push(bytes[token.clone()].to_vec());
+            // one too short to sample does not open
+            if bytes.len() >= bounds.packet_number_offset() + 20 {
+                tokens.push(bytes[token.clone()].to_vec());
+            }
         }
     }
     tokens
@@ -60,7 +63,7 @@ fn read_by_the_endpoint(datagram: &[u8]) -> Option<Vec<u8>> {
 }
 
 /// What can follow the first packet of a datagram, each `len` bytes long
-/// but the one cut short.
+/// but the one cut short and the one too short to sample.
 fn following(len: usize) -> Vec<(&'static str, Vec<u8>)> {
     let other_source = [0xc2; 4];
     let with_first_byte = |byte: u8, mut packet: Vec<u8>| {
@@ -98,6 +101,11 @@ fn following(len: usize) -> Vec<(&'static str, Vec<u8>)> {
         ),
         ("Initial, other version", other_version),
         ("Initial, cut short", cut_short),
+        // 27 bytes of header, 18 from the packet number on
+        (
+            "Initial, too short to sample",
+            initial(client_dcid(), b"tiny", 45),
+        ),
         ("short header", with_first_byte(0x40, vec![0; len])),
         ("zeros", vec![0; len]),
     ]
@@ -105,8 +113,9 @@ fn following(len: usize) -> Vec<(&'static str, Vec<u8>)> {
 
 #[test]
 fn the_endpoint_and_a_connection_find_the_same_initial() {
-    // The first length leaves room for Initial packets, the second does not.
-    for len in [500, 100] {
+    // The first length leaves room for Initial packets, also beside one too
+    // short to sample; the second does not.
+    for len in [600, 100] {
         let firsts = [
             ("Initial", initial(client_dcid(), b"first", len)),
             ("0-RTT", zero_rtt(client_dcid(), len)),

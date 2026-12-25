@@ -549,8 +549,9 @@ fn a_first_initial_with_a_short_dcid_is_released() {
         let dcid = cid(&client_dcid().as_bytes()[..len]);
         for token in [&[][..], &token[..], &[7; 20][..]] {
             for load in [IDLE, LOADED] {
+                let datagram = protected_initial(dcid, token, 1200);
                 assert_eq!(
-                    check.first_datagram(&initial(dcid, token, 1200), Some(&peer()), load, now()),
+                    check.first_datagram(&datagram, Some(&peer()), load, now()),
                     FirstDatagramOutcome::Release(ReleaseReason::InitialDcidTooShort),
                     "{len}-byte destination connection ID, {}-byte token",
                     token.len()
@@ -572,6 +573,28 @@ fn a_first_initial_with_a_short_dcid_is_released() {
     assert_eq!(
         admitted.token,
         ReturnedToken::NewToken(NewTokenAddress::Validated)
+    );
+}
+
+#[test]
+fn an_initial_with_a_token_of_no_known_kind_is_admitted_when_it_opens() {
+    let mut check = check();
+    let token = [7; 20];
+    let mut datagram = protected_initial(client_dcid(), &token, 1200);
+    let outcome = check.first_datagram(&datagram, Some(&peer()), IDLE, now());
+    let FirstDatagramOutcome::Admit(admitted) = outcome else {
+        panic!("not admitted: {outcome:?}");
+    };
+    assert_eq!(admitted.token, ReturnedToken::InvalidNewToken);
+
+    *datagram.last_mut().unwrap() ^= 1;
+    assert_eq!(
+        check.first_datagram(&datagram, Some(&peer()), IDLE, now()),
+        FirstDatagramOutcome::Release(ReleaseReason::Unreadable)
+    );
+    assert_eq!(
+        check.late_initial(&datagram, Some(&peer()), now()),
+        LateInitialOutcome::Release(ReleaseReason::Unreadable)
     );
 }
 

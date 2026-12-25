@@ -5,10 +5,14 @@ use core::ops::Range;
 
 use bytes::Bytes;
 use sakuya_link::MIN_DATAGRAM_SIZE;
+use sakuya_packet_protection_v1::backend::HEADER_PROTECTION_SAMPLE_LEN;
 use sakuya_wire::header::codec::read_long_header;
 use sakuya_wire_v1::{
     connection_id::ConnectionId,
-    header::{LongHeaderVersion, TypeFields, VersionRecognizer, codec::read_long_packet_for},
+    header::{
+        LongHeaderVersion, SAMPLE_DISTANCE, TypeFields, VersionRecognizer,
+        codec::read_long_packet_for,
+    },
 };
 
 /// The packets of one attempt in a datagram, as far as the stateless steps
@@ -18,9 +22,11 @@ use sakuya_wire_v1::{
 /// version and both its connection IDs. The packets after it are found by
 /// the Length field of the long headers. Those that differ in any of the
 /// three are ignored (RFC 9000 §7.2, §12.2), and so are those whose Fixed
-/// Bit is 0 (§17.2). Reading stops at the first packet that tells no
+/// Bit is 0 (§17.2) and an Initial too short to sample for header protection
+/// (RFC 9001 §5.4.2). Reading stops at the first packet that tells no
 /// boundary. This is how a connection cuts the same datagram, so both read
-/// the same Initial first.
+/// the same Initial first; the connection cuts out one too short to sample as
+/// well, and drops it because it does not open.
 pub(crate) enum AttemptPackets<V> {
     /// The first Initial of the attempt, wherever it is in the datagram.
     Initial(AttemptInitial<V>),
@@ -111,7 +117,8 @@ enum PacketKind<'a> {
         pn_offset: usize,
     },
     ZeroRtt,
-    /// Another type, or not a valid packet: its Fixed Bit is 0.
+    /// Another type, or not a valid packet: its Fixed Bit is 0, or it is an
+    /// Initial packet too short to sample for header protection.
     Other,
 }
 
@@ -131,6 +138,14 @@ impl<'a, V: LongHeaderVersion> LongPacketFields<'a, V> {
         let fixed_bit = packet.fixed_bit();
         let kind = match packet.into_fields() {
             _ if !fixed_bit => PacketKind::Other,
+            TypeFields::Initial { bounds, .. }
+                if end - start
+                    < bounds.packet_number_offset()
+                        + SAMPLE_DISTANCE
+                        + HEADER_PROTECTION_SAMPLE_LEN =>
+            {
+                PacketKind::Other
+            }
             TypeFields::Initial { token, bounds, .. } => PacketKind::Initial {
                 token,
                 pn_offset: bounds.packet_number_offset(),

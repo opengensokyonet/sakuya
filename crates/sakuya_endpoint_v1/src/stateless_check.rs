@@ -318,12 +318,12 @@ where
             .unrecorded_returned_token(datagram, &initial, peer, now, available)
         {
             Ok(token) => token,
-            Err(InvalidRetryToken::Close(close)) => {
+            Err(RefusedToken::Close(close)) => {
                 return CheckedDatagram::without_new_token(
                     FirstDatagramOutcome::SendInvalidTokenClose(close),
                 );
             }
-            Err(InvalidRetryToken::Unreadable) => {
+            Err(RefusedToken::Unreadable) => {
                 return CheckedDatagram::without_new_token(FirstDatagramOutcome::Release(
                     ReleaseReason::Unreadable,
                 ));
@@ -472,18 +472,19 @@ where
     {
         match self.unrecorded_returned_token(datagram, initial, peer, now, available) {
             Ok(checked) => checked.map(LateInitialOutcome::Admit),
-            Err(InvalidRetryToken::Close(close)) => {
+            Err(RefusedToken::Close(close)) => {
                 CheckedDatagram::without_new_token(LateInitialOutcome::SendInvalidTokenClose(close))
             }
-            Err(InvalidRetryToken::Unreadable) => CheckedDatagram::without_new_token(
+            Err(RefusedToken::Unreadable) => CheckedDatagram::without_new_token(
                 LateInitialOutcome::Release(ReleaseReason::Unreadable),
             ),
         }
     }
 
-    /// The token the Initial returned, or the invalid Retry token outcome:
-    /// an INVALID_TOKEN close when the Initial opens under its derived
-    /// client Initial keys, or unreadable when it does not (RFC 9000 §8.1.2).
+    /// The token the Initial returned, or what became of one that is not
+    /// valid: unreadable when the Initial does not open under its derived
+    /// client Initial keys, which cover the token, and an INVALID_TOKEN close
+    /// when it opens and the token is a Retry token (RFC 9000 §8.1.2).
     /// A NEW_TOKEN token still available in the shared record accompanies the
     /// result until admission.
     fn unrecorded_returned_token<Peer>(
@@ -493,7 +494,7 @@ where
         peer: Option<&Peer>,
         now: UtcDateTime,
         available: impl FnOnce(&ValidNewToken) -> bool,
-    ) -> Result<CheckedDatagram<ReturnedToken>, InvalidRetryToken>
+    ) -> Result<CheckedDatagram<ReturnedToken>, RefusedToken>
     where
         T: AddressTokens<Peer>,
     {
@@ -504,6 +505,17 @@ where
             return Ok(CheckedDatagram::without_new_token(
                 ReturnedToken::InvalidNewToken,
             ));
+        };
+        let opens = || {
+            datagram.get(initial.packet.clone()).is_some_and(|packet| {
+                initial_opens(
+                    initial.version,
+                    self.backend,
+                    &initial.dcid,
+                    packet,
+                    initial.pn_offset,
+                )
+            })
         };
         match self
             .tokens
@@ -526,23 +538,16 @@ where
                     new_token: Some(UnrecordedNewToken(valid)),
                 })
             }
+            // what alters a Retry token on the way can make it read as no Retry
+            // token: admitted as such, the attempt would never complete
+            TokenOutcome::InvalidNewToken if !opens() => Err(RefusedToken::Unreadable),
             TokenOutcome::InvalidNewToken => Ok(CheckedDatagram::without_new_token(
                 ReturnedToken::InvalidNewToken,
             )),
+            TokenOutcome::InvalidRetry if !opens() => Err(RefusedToken::Unreadable),
             TokenOutcome::InvalidRetry => {
-                if datagram.get(initial.packet.clone()).is_none_or(|packet| {
-                    !initial_opens(
-                        initial.version,
-                        self.backend,
-                        &initial.dcid,
-                        packet,
-                        initial.pn_offset,
-                    )
-                }) {
-                    return Err(InvalidRetryToken::Unreadable);
-                }
                 let scid = generate_stateless_scid::<G>(self.generator);
-                Err(InvalidRetryToken::Close(encode_invalid_token_close_for(
+                Err(RefusedToken::Close(encode_invalid_token_close_for(
                     initial.version,
                     self.backend,
                     &initial.dcid,
@@ -554,9 +559,8 @@ where
     }
 }
 
-/// What a Retry token that failed validation yields once the Initial packet
-/// itself is checked.
-enum InvalidRetryToken {
+/// Why an Initial packet whose token failed validation is not admitted.
+enum RefusedToken {
     /// The Initial packet opened; send this INVALID_TOKEN close.
     Close(Bytes),
     /// The Initial packet did not open; release it as unreadable.
