@@ -361,7 +361,8 @@ pub struct LockedStreamSetConfig {
     /// stream writer.
     pub send_abandon_code: ApplicationErrorCode,
     /// The code a stream resets with when data has no destination left to
-    /// fall back to.
+    /// fall back to. Not used yet: the data of this set's streams may go over
+    /// any active link path, which leaves it a destination always.
     pub destination_exhausted_code: ApplicationErrorCode,
     /// The code a stream asks the peer to stop sending with when the
     /// application drops its stream reader.
