@@ -147,11 +147,12 @@ where
     /// `marker`, and gives the rest of its credit back.
     ///
     /// Returns `None`, and keeps nothing, if nothing was put there or more
-    /// than was granted, or if the stream takes no more data: it was reset,
-    /// its write limit narrowed below the data, or its layer ended. The next
-    /// write reports which. A stream that was closed meanwhile still takes
-    /// what was put there; if this was the last loan, that commits the close
-    /// ([`is_closing`](Self::is_closing)).
+    /// than was granted, or if the stream was reset or its layer ended; the
+    /// next write reports which. What was granted before still counts
+    /// otherwise: a stream that was closed meanwhile takes what was put there,
+    /// and if this was the last loan, that commits the close
+    /// ([`is_closing`](Self::is_closing)); so does one whose write limit
+    /// narrowed meanwhile, also past the limit.
     pub fn append_loan(
         &mut self,
         loan: StreamLoan<C::Storage, K::Reservation>,
@@ -165,9 +166,7 @@ where
         let end = VarInt::try_from(put)
             .ok()
             .and_then(|put| offset.checked_add(put));
-        let fits = put > 0
-            && put <= loan.granted.get()
-            && end.is_some_and(|end| self.write_limit_end().is_none_or(|limit| end <= limit));
+        let fits = put > 0 && put <= loan.granted.get() && end.is_some();
         if !fits || self.is_connection_closed() || self.end.committed().is_some() {
             self.take_back_loan(loan);
             return None;

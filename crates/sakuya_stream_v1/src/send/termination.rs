@@ -80,8 +80,15 @@ pub enum TerminationAction<R, T = LocalReset> {
     ///
     /// Legal while input is open and after a `STOP_SENDING` arrived. The new
     /// end must not exceed the current one; an equal end keeps the original
-    /// reason. It changes nothing once the stream was closed and the close
-    /// waits for storage the stream lent: what is put there still counts.
+    /// reason.
+    ///
+    /// The limit holds back the writes after it. What is put into storage the
+    /// stream lent before is appended whole, also past the limit: a
+    /// [`DataAppended`](SendTerminationEvent::DataAppended) with a written
+    /// end beyond the limit may follow
+    /// [`WriteLimitNarrowed`](SendTerminationEvent::WriteLimitNarrowed). So
+    /// this changes nothing once the stream was closed and the close waits
+    /// for such storage.
     NarrowWriteLimit {
         /// The new write limit end; it may lie below the written end.
         write_limit_end: VarInt,

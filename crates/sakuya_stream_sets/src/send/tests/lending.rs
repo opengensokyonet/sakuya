@@ -172,20 +172,64 @@ fn a_stream_that_ended_meanwhile_keeps_nothing() {
     refuses_after(|sender| sender.on_layer_ended(LayerEnd::ConnectionClosed(close_reason())));
 }
 
+/// A write limit holds back what asks for credit after it narrowed. What was
+/// lent before is appended whole, also past the limit, and the policy is told
+/// of it after the narrowing.
 #[test]
-fn a_write_limit_that_narrowed_meanwhile_is_not_crossed() {
+fn a_write_limit_that_narrows_leaves_what_was_lent_before() {
     let connection = new_connection(1000);
-    let mut sender = scripted_sender(&connection, 1000, narrow_on_stop_sending(5));
-    let mut loan = lend(&mut sender, 10);
-    put(&mut loan, 10);
+    let mut sender = scripted_sender(&connection, 1000, narrow_on_stop_sending(15));
+    let mut first = lend(&mut sender, 10);
+    let mut second = lend(&mut sender, 10);
+    put(&mut first, 10);
+    put(&mut second, 10);
     sender.on_stop_sending(CODE);
-    assert_eq!(sender.append_loan(loan, &options()), None);
-    let mut loan = lend(&mut sender, 10);
-    assert_eq!(loan.granted().get(), 5);
-    put(&mut loan, 5);
-    assert_eq!(sender.append_loan(loan, &options()), report(5));
+    assert_eq!(sender.append_loan(first, &options()), report(10));
+    // what is still lent counts against the limit: nothing is left of it
+    assert!(matches!(
+        sender.lend(NonZeroUsize::MIN).unwrap(),
+        LendOutcome::Wait(WriteWait::StreamCredit)
+    ));
+    assert_eq!(sender.append_loan(second, &options()), report(10));
+    assert_eq!(sender.written_end(), v(20));
     let error = sender.lend(NonZeroUsize::MIN).unwrap_err();
     assert!(matches!(error, WriteError::WriteLimitReached { .. }));
+    let appended = |range| SendTerminationEvent::DataAppended {
+        appended_range: range,
+    };
+    assert_eq!(
+        sender.composition().termination.events[1..],
+        [
+            SendTerminationEvent::WriteLimitNarrowed {
+                write_limit_end: v(15)
+            },
+            appended(v(0)..v(10)),
+            appended(v(10)..v(20)),
+        ]
+    );
+}
+
+/// A write that was reported before the limit narrowed is not lost when the
+/// stream is closed right after its loan came back, nor when it is closed
+/// before.
+#[test]
+fn a_close_after_the_limit_narrowed_ends_behind_what_was_lent_before() {
+    for closed_first in [false, true] {
+        let connection = new_connection(1000);
+        let mut sender = scripted_sender(&connection, 1000, narrow_on_stop_sending(5));
+        let mut loan = lend(&mut sender, 10);
+        put(&mut loan, 10);
+        sender.on_stop_sending(CODE);
+        if closed_first {
+            sender.close().unwrap();
+        }
+        assert_eq!(sender.append_loan(loan, &options()), report(10));
+        if !closed_first {
+            sender.close().unwrap();
+        }
+        assert_eq!(sender.end_state().final_size(), Some(v(10)));
+        assert_eq!(connection.reserved(), v(10));
+    }
 }
 
 /// The close takes effect at once for new writes, and counts what the loans
