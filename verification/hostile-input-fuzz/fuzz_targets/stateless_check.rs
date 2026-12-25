@@ -238,9 +238,7 @@ fn attempt(datagram: &[u8]) -> Option<Attempt> {
             && bytes.len()
                 < bounds.packet_number_offset() + SAMPLE_DISTANCE + HEADER_PROTECTION_SAMPLE_LEN
         {
-            if named.is_none() {
-                return None;
-            }
+            named?;
             continue;
         }
         if *named.get_or_insert(names) != names {
