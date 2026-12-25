@@ -1,5 +1,5 @@
 use super::dialect;
-use bytes::{Buf, BufMut, Bytes};
+use bytes::{Buf, Bytes};
 use core::num::NonZeroUsize;
 use proptest::prelude::*;
 use sakuya_stream_sets::send::lending::LendOutcome;

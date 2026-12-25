@@ -1,11 +1,12 @@
 //! The writes of one poll in storage a sending part lent
 //! ([`LentStorageView`]).
 //!
-//! The first write takes a loan of the room in the sending part's block, and
-//! those after it put their bytes behind each other there; the part is
-//! reached again only to take the next loan and once at the end. What was
-//! put into a loan is given back as one piece, and what is given back goes
-//! through one place, [`StorageLender`], whatever happened to the stream.
+//! The first short write takes a loan of the room in the sending part's block,
+//! with the next block if that is little, and those after it put their bytes
+//! behind each other there; the part is reached again only to take the next
+//! loan, to hand over a write that does not fit, and once at the end. What was
+//! put into a loan is given back at once, and what is given back goes through
+//! one place, [`StorageLender`], whatever happened to the stream.
 
 use core::{
     num::NonZeroUsize,
@@ -17,7 +18,10 @@ use nitori_io::{LentBuffer, LentOutcome, LentSegment};
 use sakuya_stream_v1::{
     connection_send_credit::AtomicConnectionCreditReservation,
     send::write::{WriteError, WriteReport},
-    send_buffer::offset_map::OffsetMapStreamSendBuffer,
+    send_buffer::{
+        lending::LentStorage as _,
+        offset_map::{LentBlocks, OffsetMapStreamSendBuffer},
+    },
     send_options::{SendOptions, destination::AnyActiveLinkPath, urgency::Urgency},
 };
 use sakuya_var_int::VarInt;
@@ -25,19 +29,23 @@ use sakuya_var_int::VarInt;
 use super::LoanOf;
 use crate::v1::application_handles::{capabilities::ConnectionCloseCause, stream::StreamWrite};
 
-/// The most a block of a send buffer holds, whatever its marker: no loan has
-/// more room.
-const LARGEST_LOAN: NonZeroUsize = NonZeroUsize::new(
-    OffsetMapStreamSendBuffer::<
-        Bytes,
-        AtomicConnectionCreditReservation,
-        SendOptions<Urgency, AnyActiveLinkPath>,
-    >::LARGEST_BLOCK,
-)
-.expect("a block holds something");
+/// The send buffer that lends, whose sizes do not depend on its marker.
+type SendBuffer = OffsetMapStreamSendBuffer<
+    Bytes,
+    AtomicConnectionCreditReservation,
+    SendOptions<Urgency, AnyActiveLinkPath>,
+>;
 
-/// The longest write that takes a loan when the one at hand has no room for
-/// it. The smallest block has room for as much. A longer write is handed over
+/// The most a send buffer lends at once.
+const LARGEST_LOAN: NonZeroUsize =
+    NonZeroUsize::new(SendBuffer::LARGEST_LOAN).expect("a loan holds something");
+
+/// With so much room left in a block it is lent alone: the largest loan is a
+/// block behind one byte less.
+const LEAST_ROOM: usize = SendBuffer::LARGEST_LOAN - SendBuffer::LARGEST_BLOCK + 1;
+
+/// The longest write that takes a loan when there is no room for it: a new
+/// block, however small, has room for as much. A longer write is handed over
 /// as it is: a loan costs as much as the copy saves, and may not fit it either.
 const LONGEST_LENT_FOR: usize = 1024;
 
@@ -114,7 +122,9 @@ impl<'v, L: StorageLender> LentStorageView<'v, L> {
         {
             return Poll::Ready(Ok(copy(loan, input, len)));
         }
-        if (1..=LONGEST_LENT_FOR).contains(&len) {
+        // the part lends the same room again while so much of it is left
+        let same_again = |loan: &LoanOf| (LEAST_ROOM..len).contains(&loan.storage().room());
+        if (1..=LONGEST_LENT_FOR).contains(&len) && !self.loan.as_ref().is_some_and(same_again) {
             let loan = ready!(self.poll_lend(cx))?;
             if len <= room_of(loan) {
                 return Poll::Ready(Ok(copy(loan, input, len)));
@@ -144,15 +154,21 @@ impl<'v, L: StorageLender> LentStorageView<'v, L> {
         wanted: NonZeroUsize,
         fill: impl for<'l> FnOnce(&mut LentBuffer<&'l mut BytesMut>) -> Result<T, A>,
     ) -> Poll<Result<LentOutcome<(), T, A>, ErrorOf<L>>> {
-        let room = self.loan.as_mut().map_or(0, room_of);
-        if let Some(loan) = &mut self.loan
-            && let Some(room) = NonZeroUsize::new(room)
-        {
-            return Poll::Ready(Ok(fill_behind(loan.storage_mut(), room.min(wanted), fill)));
+        let loan = match &mut self.loan {
+            Some(loan) if room_of(loan) > 0 => loan,
+            _ => ready!(self.poll_lend(cx))?,
+        };
+        // invariant: what was just lent has the room it was granted.
+        let room = NonZeroUsize::new(room_of(loan)).unwrap_or(loan.granted());
+        let storage = loan.storage_mut();
+        // the rest of one block at a time: the next write goes on in the next
+        if storage.block_room() == 0 {
+            storage.move_on();
         }
-        let loan = ready!(self.poll_lend(cx))?;
-        let granted = loan.granted().min(wanted);
-        Poll::Ready(Ok(fill_behind(loan.storage_mut(), granted, fill)))
+        // invariant: there is room, so there is some in this block or the next.
+        let block = NonZeroUsize::new(storage.block_room()).unwrap_or(room);
+        let granted = room.min(block).min(wanted);
+        Poll::Ready(Ok(fill_behind(storage.block_mut(), granted, fill)))
     }
 }
 
@@ -165,38 +181,37 @@ impl<L: StorageLender> Drop for LentStorageView<'_, L> {
     }
 }
 
-/// How many bytes may still be put into `loan` where it is.
-fn room_of(loan: &mut LoanOf) -> usize {
-    let granted = loan.granted().get();
-    let storage = loan.storage_mut();
+/// How many bytes may still be put into `loan`.
+fn room_of(loan: &LoanOf) -> usize {
+    let storage = loan.storage();
     // a fill that panicked took the room behind the data with it
-    let free = storage.capacity() - storage.len();
-    granted.saturating_sub(storage.len()).min(free)
+    let granted = loan.granted().get().saturating_sub(storage.remaining());
+    granted.min(storage.room())
 }
 
 /// Copies the next `len` bytes of `input`, for which `loan` has room, behind
 /// what it holds. When `input` panics, nothing of this is kept.
 fn copy<B: Buf + ?Sized>(loan: &mut LoanOf, input: &mut B, len: usize) -> WriteReport {
     let storage = loan.storage_mut();
-    let start = storage.len();
+    let start = storage.remaining();
     let mut unkept = Unkept { storage, start };
     let mut left = len;
     while left > 0 {
         let chunk = input.chunk();
         let count = chunk.len().min(left);
         assert!(count > 0, "an input with bytes remaining has a chunk");
-        unkept.storage.extend_from_slice(&chunk[..count]);
+        unkept.storage.put_slice(&chunk[..count]);
         input.advance(count);
         left -= count;
     }
-    unkept.start = unkept.storage.len();
-    // invariant: a loan is no longer than a block.
+    unkept.start = unkept.storage.remaining();
+    // invariant: a loan is no longer than two blocks.
     WriteReport::new(VarInt::try_from(len).expect("a loan is short"))
 }
 
 /// Cuts the storage back to `start` when it is dropped.
 struct Unkept<'a> {
-    storage: &'a mut BytesMut,
+    storage: &'a mut LentBlocks,
     start: usize,
 }
 

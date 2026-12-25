@@ -191,6 +191,29 @@ fn what_a_loan_leaves_wakes_who_waits_for_it() {
     }
 }
 
+/// A fill gets one block, though the loan has the rest of another with it, and
+/// one that puts more than it was offered keeps nothing.
+#[test]
+fn a_fill_past_the_block_it_was_offered_keeps_nothing() {
+    for (count, expected, reserved) in [
+        (2048, kept(2048, ()), 924 + 2048),
+        (2100, Poll::Ready(LentOutcome::NotKept(())), 924),
+    ] {
+        let (_set, layer, _intake, _publish) = client(5000, 5000);
+        let mut writer = open_shared(&layer);
+        // leaves little of the first block
+        let first = poll_lent(&mut writer, 5000, Waker::noop(), put(924));
+        assert_eq!(first, kept(924, ()));
+        let outcome = poll_lent(&mut writer, 2148, Waker::noop(), |lent| {
+            assert_eq!(lent.granted().get(), 2048);
+            lent.buffer().set_limit(usize::MAX);
+            put(count)(lent)
+        });
+        assert_eq!(outcome, expected);
+        assert_eq!(layer.shared.connection_send.reserved(), v(reserved));
+    }
+}
+
 /// Whatever ends the stream while the storage is filled comes first: nothing
 /// is kept, and the next write tells why.
 #[test]

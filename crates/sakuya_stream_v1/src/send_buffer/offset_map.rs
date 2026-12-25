@@ -21,8 +21,11 @@ use sakuya_var_int::VarInt;
 use snafu::{IntoError, ResultExt};
 use waiting::{RUN_PIECES, Waiting};
 
+mod lent_blocks;
 mod pieces;
 mod waiting;
+
+pub use lent_blocks::LentBlocks;
 
 /// A send buffer that keeps each appended piece of data as it arrived, keyed
 /// by its stream offset, together with the marker it was written with.
@@ -54,8 +57,10 @@ mod waiting;
 /// The storage it lends ([`LendingSendBuffer`]) is the room left in a block
 /// it allocates, of [`FIRST_BLOCK`](Self::FIRST_BLOCK) bytes at first and
 /// twice as many each time up to [`LARGEST_BLOCK`](Self::LARGEST_BLOCK), so
-/// that a stream that writes little keeps little. The room a loan leaves is
-/// lent again, and a block whose data is all gone is used again. Data written
+/// that a stream that writes little keeps little. When that is less than is
+/// wanted and little, the next block is lent with it ([`LentBlocks`]). The
+/// room a loan leaves is lent again, and a block whose data is all gone is
+/// used again. Data written
 /// into the storage with the marker of the data before it joins that data in
 /// one piece, as long as none of it was selected: writes of a few bytes that
 /// wait together are kept, and counted, as one piece.
@@ -70,8 +75,10 @@ pub struct OffsetMapStreamSendBuffer<B, R, M: SendMarker> {
     waiting: Waiting<CurrentDestinationOf<M>>,
     visibility: VisibilitySettlement<R>,
     input: Input,
-    /// The room left in the block lent last, empty.
-    room: BytesMut,
+    /// The room left in the block lent last, empty; also of a block that is
+    /// full, all of which is there again once its data is gone. `None` before
+    /// the first, while it is lent, and once nothing more is written.
+    room: Option<BytesMut>,
     /// The size of the next block.
     next_block: usize,
 }
@@ -182,7 +189,7 @@ impl<B, R, M: SendMarker> Default for OffsetMapStreamSendBuffer<B, R, M> {
             waiting: Waiting::default(),
             visibility: VisibilitySettlement::default(),
             input: Input::Open,
-            room: BytesMut::new(),
+            room: None,
             next_block: Self::FIRST_BLOCK,
         }
     }
@@ -203,7 +210,7 @@ where
             .field("waiting", &self.waiting)
             .field("visibility", &self.visibility)
             .field("input", &self.input)
-            .field("room", &self.room.capacity())
+            .field("room", &self.room.as_ref().map(BytesMut::capacity))
             .field("next_block", &self.next_block)
             .finish()
     }
@@ -218,12 +225,15 @@ impl<B, R, M: SendMarker> OffsetMapStreamSendBuffer<B, R, M> {
     /// The size of the first block whose room is lent.
     pub const FIRST_BLOCK: usize = 1024;
 
-    /// The size blocks grow to, and the most one loan holds.
+    /// The size blocks grow to.
     pub const LARGEST_BLOCK: usize = 16 * 1024;
 
-    /// The room a loan that wants more is given rather than a new block:
-    /// what a block may be left without when the next one is taken.
+    /// The room a loan that wants more is given alone; with less, the next
+    /// block is lent too.
     const LEAST_ROOM: usize = 512;
+
+    /// The most one loan holds: what is left in a block, and a whole one.
+    pub const LARGEST_LOAN: usize = Self::LEAST_ROOM - 1 + Self::LARGEST_BLOCK;
 
     /// Total number of bytes currently retained in the buffer: what has not
     /// been acknowledged and not abandoned by a reset.
@@ -524,7 +534,7 @@ where
         let first = self.split_at(reliable_size, 0, |_| true);
         self.remove(first..self.pieces.end());
         self.input = Input::Reset(retention);
-        self.room = BytesMut::new();
+        self.room = None;
         Ok(())
     }
 
@@ -533,8 +543,13 @@ where
         usage_end: VarInt,
         content: ExposedContent,
     ) -> Result<VarInt, ExposeUsageError> {
-        self.visibility
-            .expose_usage_through(usage_end, content, self.written_end)
+        let grown = self
+            .visibility
+            .expose_usage_through(usage_end, content, self.written_end)?;
+        if self.visibility.final_size().is_some() {
+            self.room = None;
+        }
+        Ok(grown)
     }
 
     fn destinations(&self) -> Vec<D::Current> {
@@ -654,30 +669,90 @@ where
     D: StreamSendDestination + Clone + PartialEq,
     D::Current: Clone + Eq,
 {
-    type Storage = BytesMut;
+    type Storage = LentBlocks;
 
-    fn lend(&mut self, wanted: NonZeroUsize) -> BytesMut {
+    fn lend(&mut self, wanted: NonZeroUsize) -> LentBlocks {
         let wanted = wanted.get().min(Self::LARGEST_BLOCK);
-        let mut room = core::mem::take(&mut self.room);
-        // the whole block again, once nothing else is kept in it
-        if room.capacity() < wanted
-            && !room.try_reclaim(wanted)
-            && room.capacity() < Self::LEAST_ROOM
-        {
-            room = BytesMut::with_capacity(self.next_block);
-            self.next_block = self.next_block.saturating_mul(2).min(Self::LARGEST_BLOCK);
-        }
-        room
+        let mut room = self.room.take();
+        // the whole block again, once nothing else is kept in it, also when
+        // that is less than wanted
+        let little = room.as_mut().is_none_or(|room| {
+            room.capacity() < wanted
+                && !room.try_reclaim(wanted)
+                && !room.try_reclaim(room.capacity() + 1)
+                && room.capacity() < Self::LEAST_ROOM
+        });
+        let next = NonZeroUsize::new(self.next_block).filter(|_| little);
+        LentBlocks::new(room, next)
     }
 
     fn append_lent(
         &mut self,
-        data: CoveredBytes<BytesMut, R, SendOptions<P, D>>,
-    ) -> Result<(), AppendError<BytesMut, R, SendOptions<P, D>>> {
-        let offset = self.written_end;
-        let (mut bytes, marker) = self.cover(data)?;
-        let room = bytes.split_off(bytes.len());
-        self.take_back(room);
+        data: CoveredBytes<LentBlocks, R, SendOptions<P, D>>,
+    ) -> Result<(), AppendError<LentBlocks, R, SendOptions<P, D>>> {
+        let mut offset = self.written_end;
+        let (storage, marker) = self.cover(data)?;
+        let parts = storage.into_parts();
+        // most loans end in the block they began in
+        if let Some(before) = parts.before.filter(|before| !before.is_empty()) {
+            let behind = end_of(offset, before.len());
+            self.append_extendable(offset, before, marker.clone());
+            offset = behind;
+        }
+        if let Some(mut last) = parts.last {
+            let room = last.split_off(last.len());
+            self.keep_room(room, parts.allocated);
+            self.append_extendable(offset, last, marker);
+        }
+        Ok(())
+    }
+
+    fn take_back(&mut self, storage: LentBlocks) {
+        let parts = storage.into_parts();
+        // the larger room of the two is kept
+        if let Some(before) = parts.before {
+            self.keep_room(before, None);
+        }
+        if let Some(last) = parts.last {
+            self.keep_room(last, parts.allocated);
+        }
+    }
+}
+
+impl<B, R, P, D> OffsetMapStreamSendBuffer<B, R, SendOptions<P, D>>
+where
+    B: Buf + SplitTo + Clone + From<BytesMut>,
+    R: ConnectionCreditReservation,
+    P: SendUrgency + Clone + PartialEq,
+    D: StreamSendDestination + Clone + PartialEq,
+    D::Current: Clone + Eq,
+{
+    /// Takes the room of a block a loan leaves, which was of `allocated` bytes
+    /// if the loan allocated it. What it holds is not kept.
+    fn keep_room(&mut self, mut room: BytesMut, allocated: Option<NonZeroUsize>) {
+        if let Some(size) = allocated {
+            let next = size.get().saturating_mul(2).min(Self::LARGEST_BLOCK);
+            self.next_block = self.next_block.max(next);
+        }
+        room.clear();
+        // Another loan may have left its room meanwhile. A block larger than
+        // any lent is one the filling code grew.
+        let larger = |kept: &BytesMut| room.capacity() > kept.capacity();
+        if self.input == Input::Open
+            && room.capacity() <= Self::LARGEST_BLOCK
+            && self.room.as_ref().is_none_or(larger)
+        {
+            self.room = Some(room);
+        }
+    }
+
+    /// Keeps `bytes`, covered already and written into lent storage, at
+    /// `offset`, joined to the data before it where that can be; nothing if
+    /// there are none.
+    fn append_extendable(&mut self, offset: VarInt, bytes: BytesMut, marker: SendOptions<P, D>) {
+        if bytes.is_empty() {
+            return;
+        }
         let joined = match self.pieces.last_mut() {
             Some((start, last))
                 if end_of(start, last.bytes.len()) == offset
@@ -710,15 +785,6 @@ where
                 }
             }
             Err(bytes) => self.insert(offset, PieceBytes::Extendable(bytes), marker),
-        }
-        Ok(())
-    }
-
-    fn take_back(&mut self, mut storage: BytesMut) {
-        storage.clear();
-        // another loan may have left its room meanwhile
-        if self.input == Input::Open && storage.capacity() > self.room.capacity() {
-            self.room = storage;
         }
     }
 }

@@ -4,11 +4,12 @@
 
 use core::num::NonZeroUsize;
 
-use bytes::BytesMut;
+use bytes::{Buf as _, BytesMut};
 use nitori_io::{LentBuffer, LentOutcome, LentSegment};
 use sakuya_stream_sets::send::lending::StreamLoan;
 use sakuya_stream_v1::{
     connection_send_credit::AtomicConnectionCreditReservation, send::write::WriteReport,
+    send_buffer::offset_map::LentBlocks,
 };
 
 mod view;
@@ -16,7 +17,7 @@ mod view;
 pub use view::{LentStorageView, StorageLender};
 
 /// What a sending part of the default set lends.
-pub(super) type LoanOf = StreamLoan<BytesMut, AtomicConnectionCreditReservation>;
+pub(super) type LoanOf = StreamLoan<LentBlocks, AtomicConnectionCreditReservation>;
 
 /// What becomes of a loan.
 pub(super) enum LoanEnd {
@@ -34,24 +35,34 @@ pub(super) fn fill_loan<T, A>(
     fill: impl for<'l> FnOnce(&mut LentBuffer<&'l mut BytesMut>) -> Result<T, A>,
     settle: impl FnMut(LoanOf, LoanEnd) -> Option<WriteReport>,
 ) -> LentOutcome<(), T, A> {
-    let granted = loan.granted();
+    let mut granted = loan.granted();
     let mut out = OutLoan {
         loan: Some(loan),
         settle,
     };
     let filled = match &mut out.loan {
         Some(loan) => {
-            // invariant: a loan's storage has room for what it grants.
-            let mut buffer =
-                LentBuffer::new(loan.storage_mut(), granted).expect("the grant fits the storage");
-            fill(&mut buffer)
+            // one block of the two there may be: the fill gets one piece
+            let block = loan.storage_mut().block_for(granted.get());
+            // invariant: a loan has a block with room.
+            granted = granted.min(NonZeroUsize::new(block.capacity()).unwrap_or(granted));
+            let mut buffer = LentBuffer::new(block, granted).expect("the grant fits the storage");
+            let filled = fill(&mut buffer);
+            // The loan may be of more than its block, which was all that was
+            // offered.
+            (filled, loan.storage().remaining() <= granted.get())
         }
         None => unreachable!("the loan was put in above"),
     };
     match filled {
-        Ok(value) => {
+        (Ok(value), within) => {
+            let end = if within {
+                LoanEnd::Append
+            } else {
+                LoanEnd::TakeBack
+            };
             let count = out
-                .give_back(LoanEnd::Append)
+                .give_back(end)
                 .and_then(|report| usize::try_from(report.new_bytes.get()).ok())
                 .and_then(NonZeroUsize::new);
             match count {
@@ -63,7 +74,7 @@ pub(super) fn fill_loan<T, A>(
                 None => LentOutcome::NotKept(value),
             }
         }
-        Err(gave_up) => {
+        (Err(gave_up), _) => {
             out.give_back(LoanEnd::TakeBack);
             LentOutcome::GaveUp(gave_up)
         }

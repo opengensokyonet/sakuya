@@ -1,7 +1,7 @@
 //! Lending storage and keeping what was put there.
 use super::*;
-use crate::send_buffer::lending::LendingSendBuffer;
-use bytes::{BufMut as _, BytesMut};
+use crate::send_buffer::lending::{LendingSendBuffer, LentStorage as _};
+use crate::send_buffer::offset_map::LentBlocks;
 use core::num::NonZeroUsize;
 
 fn n(value: usize) -> NonZeroUsize {
@@ -19,25 +19,26 @@ fn lend_with(
 ) -> *const u8 {
     let mut storage = buffer.lend(n(wanted));
     fill(&mut storage, buffer.written_end(), length);
-    let start = storage.as_ptr();
+    let start = storage.chunk().as_ptr();
     append_storage(buffer, connection, storage, options);
     start
 }
 
-fn fill(storage: &mut BytesMut, offset: VarInt, length: u32) {
+fn fill(storage: &mut LentBlocks, offset: VarInt, length: u32) {
     let start = offset.get();
-    for offset in start..start + u64::from(length) {
-        storage.put_u8(offset as u8);
-    }
+    let bytes: Vec<u8> = (start..start + u64::from(length))
+        .map(|offset| offset as u8)
+        .collect();
+    storage.put_slice(&bytes);
 }
 
 fn append_storage(
     buffer: &mut Buffer,
     connection: &AtomicConnectionSendFlowController,
-    storage: BytesMut,
+    storage: LentBlocks,
     options: Options,
 ) {
-    let length = VarInt::try_from(storage.len()).unwrap();
+    let length = VarInt::try_from(storage.remaining()).unwrap();
     let reservation = connection.reserve(stream(), length).unwrap();
     buffer
         .append_lent(CoveredBytes::new(storage, reservation, options).unwrap())
@@ -172,7 +173,7 @@ fn blocks_grow_to_the_largest_and_no_further() {
     let mut sizes = Vec::new();
     for _ in 0..7 {
         let mut storage = buffer.lend(n(1 << 20));
-        let size = storage.capacity();
+        let size = storage.room();
         fill(&mut storage, buffer.written_end(), size as u32);
         append_storage(&mut buffer, &connection, storage, any());
         sizes.push(size);
@@ -191,9 +192,9 @@ fn a_block_whose_data_was_acknowledged_is_lent_again() {
     for _ in 0..40 {
         let start = buffer.written_end();
         let mut storage = buffer.lend(n(1 << 20));
-        let length = storage.capacity() as u32;
-        used.insert(storage.as_ptr());
+        let length = storage.room() as u32;
         fill(&mut storage, start, length);
+        used.insert(storage.chunk().as_ptr());
         append_storage(&mut buffer, &connection, storage, any());
         drop(buffer.select(&Path::Any, usize::MAX));
         buffer.on_acknowledged(start..buffer.written_end());
@@ -208,7 +209,7 @@ fn storage_taken_back_keeps_nothing() {
     let mut buffer = Buffer::new();
     let mut storage = buffer.lend(n(10));
     fill(&mut storage, v(77), 10);
-    let start = storage.as_ptr();
+    let start = storage.chunk().as_ptr();
     buffer.take_back(storage);
     assert_eq!(buffer.written_end(), VarInt::ZERO);
     assert_eq!(lend_with(&mut buffer, &connection, 10, 10, any()), start);
@@ -229,7 +230,7 @@ fn a_reset_refuses_what_is_lent_and_returns_it() {
         .unwrap_err();
     assert!(matches!(error, AppendError::AfterReset { .. }));
     let (storage, reservation, _) = error.into_data().into_parts();
-    assert_eq!((storage.len(), reservation.amount()), (10, v(10)));
+    assert_eq!((storage.remaining(), reservation.amount()), (10, v(10)));
     assert_eq!(retained_ranges(&buffer), [(0, 4)]);
 }
 
@@ -246,5 +247,132 @@ fn a_block_whose_data_is_gone_is_lent_whole_again() {
         assert!(last.is_none_or(|last| last == start), "the same storage");
         last = Some(start);
         buffer.on_acknowledged(offset..buffer.written_end());
+    }
+}
+
+/// The same for one that asks for all there is, as writes that share a loan
+/// do: it stays in its first block, whether or not much of it was left.
+#[test]
+fn a_small_block_whose_data_is_gone_is_lent_again_to_who_wants_more() {
+    let connection = AtomicConnectionSendFlowController::new(v(100_000));
+    let largest = Buffer::LARGEST_LOAN;
+    for count in [400, 700, 1024] {
+        let mut buffer = Buffer::new();
+        let mut last = None;
+        for _ in 0..10 {
+            let offset = buffer.written_end();
+            let start = lend_with(&mut buffer, &connection, largest, count, any());
+            assert!(last.is_none_or(|last| last == start), "the same storage");
+            last = Some(start);
+            buffer.on_acknowledged(offset..buffer.written_end());
+            let again = buffer.lend(n(largest));
+            assert_eq!(again.room(), Buffer::FIRST_BLOCK, "all of it");
+            buffer.take_back(again);
+        }
+    }
+}
+
+/// With little room left the next block is lent too. What is put across the
+/// two is a piece in each, and the next loan goes on behind it.
+#[test]
+fn a_loan_goes_on_into_the_next_block() {
+    let connection = AtomicConnectionSendFlowController::new(v(100_000));
+    let mut buffer = Buffer::new();
+    let largest = Buffer::LARGEST_LOAN;
+    let first = Buffer::FIRST_BLOCK;
+    lend_with(&mut buffer, &connection, largest, 512, any());
+    assert_eq!(buffer.lend(n(largest)).room(), 512, "enough alone");
+    let mut buffer = Buffer::new();
+    lend_with(&mut buffer, &connection, largest, 513, any());
+    assert_eq!(buffer.lend(n(largest)).room(), 511 + 2 * first);
+
+    let mut buffer = Buffer::new();
+    lend_with(&mut buffer, &connection, largest, 924, any());
+    let wants_little = buffer.lend(n(100));
+    assert_eq!(wants_little.room(), 100, "all that is wanted");
+    buffer.take_back(wants_little);
+
+    let mut storage = buffer.lend(n(largest));
+    assert_eq!(
+        (storage.block_room(), storage.room()),
+        (100, 100 + 2 * first)
+    );
+    fill(&mut storage, v(924), 300);
+    assert_eq!(
+        (storage.remaining(), storage.room()),
+        (300, 2 * first - 200)
+    );
+    append_storage(&mut buffer, &connection, storage, any());
+    assert_eq!(retained_ranges(&buffer), [(0, 1024), (1024, 200)]);
+    assert_eq!(buffer.ready_len(&Path::Any, 5000), 1224);
+    assert_contents(&buffer);
+
+    lend_with(&mut buffer, &connection, largest, 10, any());
+    assert_eq!(retained_ranges(&buffer), [(0, 1024), (1024, 210)]);
+    // the block behind that is twice as large again
+    let rest = 2 * first as u32 - 210 - 1;
+    lend_with(&mut buffer, &connection, largest, rest, any());
+    assert_eq!(buffer.lend(n(largest)).room(), 1 + 4 * first);
+}
+
+/// Bytes put across the blocks can be cut off again, back into the first.
+#[test]
+fn what_was_put_across_blocks_is_cut_off_or_taken_back() {
+    let connection = AtomicConnectionSendFlowController::new(v(100_000));
+    let mut buffer = Buffer::new();
+    let largest = Buffer::LARGEST_LOAN;
+    for kept in [0, 60, 100, 130] {
+        let mut buffer = Buffer::new();
+        lend_with(&mut buffer, &connection, largest, 924, any());
+        let mut storage = buffer.lend(n(largest));
+        fill(&mut storage, v(924), 150);
+        storage.truncate(kept);
+        assert_eq!(storage.remaining(), kept);
+        fill(&mut storage, v(924 + kept as u32), 20);
+        append_storage(&mut buffer, &connection, storage, any());
+        assert_eq!(buffer.written_end(), v(944 + kept as u32));
+        assert_contents(&buffer);
+    }
+
+    lend_with(&mut buffer, &connection, largest, 924, any());
+    let mut storage = buffer.lend(n(largest));
+    fill(&mut storage, v(924), 150);
+    buffer.take_back(storage);
+    assert_eq!(retained_ranges(&buffer), [(0, 924)]);
+    // the room of the block that was allocated for it stays
+    assert_eq!(buffer.lend(n(largest)).room(), 2 * Buffer::FIRST_BLOCK);
+}
+
+/// A full block is kept for when its data is gone, also when a loan that was
+/// out beside it comes back with nothing.
+#[test]
+fn a_full_block_is_kept_when_another_loan_comes_back_empty() {
+    let connection = AtomicConnectionSendFlowController::new(v(100_000));
+    let mut buffer = Buffer::new();
+    let largest = Buffer::LARGEST_LOAN;
+    let block = lend_with(&mut buffer, &connection, largest, 1, any());
+    let mut full = buffer.lend(n(largest));
+    let unused = buffer.lend(n(largest));
+    fill(&mut full, v(1), 1023);
+    append_storage(&mut buffer, &connection, full, any());
+    buffer.take_back(unused);
+    buffer.on_acknowledged(v(0)..v(1024));
+    let start = lend_with(&mut buffer, &connection, largest, 1, any());
+    assert_eq!(start, block);
+}
+
+/// Once the end of the stream was sent, no block stays for more data.
+#[test]
+fn the_end_of_the_stream_leaves_no_room() {
+    for (content, room) in [
+        (ExposedContent::Data, Buffer::FIRST_BLOCK),
+        (ExposedContent::FinalSize, 0),
+    ] {
+        let connection = AtomicConnectionSendFlowController::new(v(100_000));
+        let mut buffer = Buffer::new();
+        lend_with(&mut buffer, &connection, 1024, 1024, any());
+        buffer.expose_usage_through(v(1024), content).unwrap();
+        buffer.on_acknowledged(v(0)..v(1024));
+        assert_eq!(buffer.lend(n(1024)).block_room(), room);
     }
 }

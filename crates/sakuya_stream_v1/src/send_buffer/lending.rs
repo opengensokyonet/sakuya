@@ -2,7 +2,7 @@
 //! ([`LendingSendBuffer`]).
 use super::covered_bytes::CoveredBytes;
 use super::{AppendError, SendMarker, StreamSendBuffer};
-use bytes::{Buf, BufMut};
+use bytes::Buf;
 use core::num::NonZeroUsize;
 
 /// A send buffer that lends storage of its own (`LendingSendBuffer`): what is
@@ -17,12 +17,10 @@ use core::num::NonZeroUsize;
 pub trait LendingSendBuffer<B, R, M: SendMarker>: StreamSendBuffer<B, R, M> {
     /// The storage lent: bytes are put at its end, and what was put is read
     /// from its start.
-    type Storage: Buf + BufMut;
+    type Storage: LentStorage;
 
     /// Hands out empty storage with room for at least one byte, and for
-    /// `wanted` as far as the buffer lends as much at once. The room is the
-    /// chunk the storage gives first ([`BufMut::chunk_mut`]), also when it
-    /// could grow beyond.
+    /// `wanted` as far as the buffer lends as much at once.
     fn lend(&mut self, wanted: NonZeroUsize) -> Self::Storage;
 
     /// Appends what was put into storage lent before, as
@@ -40,4 +38,12 @@ pub trait LendingSendBuffer<B, R, M: SendMarker>: StreamSendBuffer<B, R, M> {
 
     /// Takes storage back whose content is not kept.
     fn take_back(&mut self, storage: Self::Storage);
+}
+
+/// Storage a send buffer lent. How bytes are put there is up to its type;
+/// what was put is read from its start, as a [`Buf`].
+pub trait LentStorage: Buf {
+    /// How many bytes can still be put there. Putting bytes takes as much of
+    /// it, or more where the bytes leave room behind them that is not used.
+    fn room(&self) -> usize;
 }

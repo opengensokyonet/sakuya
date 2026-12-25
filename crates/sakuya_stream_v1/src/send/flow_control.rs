@@ -396,6 +396,10 @@ impl<T: LocalResetTarget> SendFlowControlPolicy<T> for FullCeilingAdmission {
 /// again and again, so the pieces stop growing once a full batch of packets
 /// has no more to split.
 ///
+/// Lent storage may reach into a second block. What is put across the two is
+/// two pieces, and only one overhead was waited for: the second goes past the
+/// ceiling as well, once for each such loan.
+///
 /// Multiple streams of one connection share a single `SharedSendBufferBudget`
 /// via [`BudgetedSendAdmission`] so that buffered, unacknowledged stream data
 /// across all streams stays within an optional local memory ceiling

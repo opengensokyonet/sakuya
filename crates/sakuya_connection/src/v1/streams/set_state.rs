@@ -441,7 +441,8 @@ pub(super) struct SendingEnd<Lc, K, Rs: StreamResets, P> {
 }
 
 /// What `loan` holds of the send buffer budget until it is given back: the
-/// bytes it may bring and the overhead of their piece.
+/// bytes it may bring and the overhead of one piece. If they are put across two
+/// blocks, the second piece is counted when they are there.
 fn loan_budget(loan: &LoanOf) -> usize {
     loan.granted()
         .get()

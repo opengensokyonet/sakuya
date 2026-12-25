@@ -77,6 +77,52 @@ fn final_size(writer: &SharedWriter) -> Option<VarInt> {
     writer.share.part.lock().sender.end_state().final_size()
 }
 
+/// A loan taken once the one before is full brings what that held into the
+/// stream, and has it published while the view goes on.
+#[test]
+fn the_next_loan_has_what_was_written_before_sent() {
+    let (_set, layer, intake, _publish) = client(100_000, 100_000);
+    let mut writer = open_shared(&layer);
+    let other = writer.clone();
+    let mut view = view(&mut writer);
+    write(&mut view, 1, 1000);
+    intake.published();
+    DATA_DUE_CALLS.set(0);
+    write(&mut view, 2, 1000);
+    assert_eq!(DATA_DUE_CALLS.get(), 1);
+    assert_eq!(intake.published(), [StreamIntentKey::Stream(id(0))]);
+    assert_eq!(pieces(&other), [[1; 1000]]);
+}
+
+/// A write that does not fit while much is left of the block reaches the
+/// stream once: the same room would be lent again.
+#[test]
+fn a_write_that_no_loan_would_fit_reaches_the_stream_once() {
+    let (_set, layer, _intake, _publish) = client(100_000, 100_000);
+    let mut writer = open_shared(&layer);
+    let other = writer.clone();
+    let mut view = view(&mut writer);
+    write(&mut view, 1, 3);
+    DATA_DUE_CALLS.set(0);
+    write(&mut view, 2, 1024);
+    assert_eq!(DATA_DUE_CALLS.get(), 1);
+    assert_eq!(pieces(&other), [vec![1; 3], vec![2; 1024]]);
+}
+
+/// An empty write is taken at once, also where there is no credit for a loan.
+#[test]
+fn an_empty_write_of_a_view_takes_nothing() {
+    for (stream, connection) in [(0, 1000), (1000, 0)] {
+        let (_set, layer, intake, _publish) = client(stream, connection);
+        let mut writer = open_shared(&layer);
+        intake.published();
+        let written = try_write(&mut view(&mut writer), &mut Bytes::new(), Waker::noop());
+        assert!(matches!(written, Poll::Ready(Ok(0))));
+        assert_eq!(intake.published(), []);
+        assert_eq!(layer.shared.connection_send.reserved(), v(0));
+    }
+}
+
 /// Many small writes, both ways, become one piece that moves to the transport
 /// once: between the first and the end of the view the stream sees nothing,
 /// and no lock is held; what it has due is looked at once, at the end.
@@ -210,11 +256,78 @@ fn a_long_write_takes_no_room_of_its_own() {
     };
     assert!(copied(&[], 1024));
     assert!(!copied(&[], 1025));
-    // what is left of the first block is lent again, and does not fit it
+    // so much is left of the first block that no other is lent
     assert!(copied(&[3], 1021));
     assert!(!copied(&[3], 1022));
     // the second write took a block of 2 KiB, and left more than half of it
     assert!(copied(&[1000, 1000], 1025));
+}
+
+/// With little left of a block the view takes the next one along: it goes on
+/// there without reaching the stream again. A panic in a write across the two
+/// leaves what was written before it, and the next goes on behind that.
+#[test]
+fn a_view_goes_on_into_the_next_block_without_the_stream() {
+    for panics in [false, true] {
+        let (_set, layer, intake, _publish) = client(100_000, 100_000);
+        let mut writer = open_shared(&layer);
+        let other = writer.clone();
+        write(&mut view(&mut writer), 1, 1000);
+        intake.published();
+        {
+            let mut view = view(&mut writer);
+            write(&mut view, 2, 22);
+            assert_eq!(
+                layer.shared.connection_send.reserved(),
+                v(1000 + 24 + 2 * BLOCK as u32)
+            );
+            if panics {
+                let mut input = PanicsAfterAChunk { given: false };
+                let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    let _ = try_write(&mut view, &mut input, Waker::noop());
+                }));
+                assert!(unwound.is_err());
+            }
+            write(&mut view, 3, 300);
+            // one block at a time is lent
+            fill(&mut view, 4, 5);
+            write(&mut view, 5, 1000);
+            assert_eq!(pieces(&other), [[1; 1000]]);
+            assert_eq!(intake.published(), []);
+        }
+        let expected = [(1, 1000), (2, 22), (3, 300), (4, 5), (5, 1000)];
+        let expected: Vec<u8> = expected
+            .into_iter()
+            .flat_map(|(byte, count)| vec![byte; count])
+            .collect();
+        let kept = pieces(&writer);
+        assert_eq!(kept.concat(), expected);
+        assert_eq!(kept.len(), 2, "a piece in each block");
+        assert_eq!(layer.shared.connection_send.reserved(), v(2327));
+    }
+}
+
+/// A fill gets the rest of a block, and the next one gets the block behind.
+#[test]
+fn a_fill_of_a_view_stays_in_one_block() {
+    let (_set, layer, _intake, _publish) = client(100_000, 100_000);
+    let mut writer = open_shared(&layer);
+    write(&mut view(&mut writer), 1, 1000);
+    {
+        let mut view = view(&mut writer);
+        for expected in [24, 100] {
+            let outcome = try_fill(&mut view, 100, |lent| {
+                let granted = lent.granted().get();
+                lent.buffer().put_bytes(2, granted);
+                Ok::<_, ()>(granted)
+            });
+            let LentOutcome::Kept(segment) = outcome else {
+                panic!("it is kept");
+            };
+            assert_eq!((segment.value, segment.count.get()), (expected, expected));
+        }
+    }
+    assert_eq!(pieces(&writer).concat().len(), 1124);
 }
 
 /// Without room a write of the view waits as any write: what the view wrote

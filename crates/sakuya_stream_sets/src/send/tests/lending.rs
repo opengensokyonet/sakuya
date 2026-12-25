@@ -2,18 +2,18 @@
 use super::super::lending::{LendOutcome, StreamLoan};
 use super::super::test_support::narrow_on_stop_sending;
 use super::*;
-use bytes::{BufMut as _, BytesMut};
 use core::num::NonZeroUsize;
 use sakuya_stream_v1::send::flow_control::SendFlowControlPolicy;
 use sakuya_stream_v1::send::write::WriteReport;
-use sakuya_stream_v1::send_buffer::lending::LendingSendBuffer;
+use sakuya_stream_v1::send_buffer::lending::{LendingSendBuffer, LentStorage as _};
+use sakuya_stream_v1::send_buffer::offset_map::LentBlocks;
 
-type Loan = StreamLoan<BytesMut, Reservation>;
+type Loan = StreamLoan<LentBlocks, Reservation>;
 
 /// Lends for `wanted` bytes, which must not wait.
 fn lend<C, Lc>(sender: &mut StreamSender<C, Connection, Lc>, wanted: usize) -> Loan
 where
-    C: LendingSendBuffer<Bytes, Reservation, Options, Storage = BytesMut>
+    C: LendingSendBuffer<Bytes, Reservation, Options, Storage = LentBlocks>
         + SendFlowControlPolicy<LocalReset>
         + SendTerminationPolicy<LocalReset>,
     C::WriteLimitReason: core::fmt::Debug,
@@ -26,7 +26,7 @@ where
 }
 
 fn put(loan: &mut Loan, length: usize) {
-    loan.storage_mut().put_bytes(0xa5, length);
+    loan.storage_mut().put_slice(&vec![0xa5; length]);
 }
 
 fn report(new_bytes: u32) -> Option<WriteReport> {
@@ -84,8 +84,8 @@ fn a_loan_is_held_to_the_limits_a_write_is_held_to() {
     sender.take_back_loan(loan);
 }
 
-/// The data stays where it is put: the storage has the room it is granted
-/// for, and does not have to grow and move.
+/// The storage has the room it is granted for: what is put there does not
+/// have to grow it and move.
 #[test]
 fn a_loan_grants_no_more_than_its_storage_has_room_for() {
     let connection = new_connection(100_000);
@@ -97,13 +97,8 @@ fn a_loan_grants_no_more_than_its_storage_has_room_for() {
             connection.reserved().get(),
             sender.written_end().get() + granted as u64
         );
-        let (start, capacity) = {
-            let storage = loan.storage_mut();
-            (storage.as_ptr(), storage.capacity())
-        };
+        assert!(granted <= loan.storage().room());
         put(&mut loan, granted);
-        let storage = loan.storage_mut();
-        assert_eq!((storage.as_ptr(), storage.capacity()), (start, capacity));
         assert!(sender.append_loan(loan, &options()).is_some());
     }
 }

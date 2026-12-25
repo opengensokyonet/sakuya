@@ -107,15 +107,16 @@ pub trait StreamWrite: ConnectionCloseCause {
     /// implementation: one that writes each into the stream at once, as
     /// [`poll_write_with`](Self::poll_write_with) does, meets all of this.
     ///
-    /// The handles of this crate do share. The first write takes room in the
-    /// stream's storage and the credit for it, and those after it only put
-    /// their bytes there. A write that does not fit hands over what was
-    /// written and takes room again. Bytes that do not fit that either are
-    /// handed over as they are, not copied; more than 1024 bytes that do not
-    /// fit are handed over so at once, without taking room again. If such a
-    /// view is leaked (`core::mem::forget`), what it had not handed over is
-    /// lost, a close goes on waiting until the stream is reset or its layer
-    /// ends, and the credit it took is never given back to the connection.
+    /// The handles of this crate do share. The first write of at most 1024
+    /// bytes takes room in the stream's storage and the credit for it, and
+    /// those after it only put their bytes there. One that does not fit hands
+    /// over what was written and takes room again. Bytes that do not fit that
+    /// either are handed over as they are, not copied, and so are more than
+    /// 1024 bytes that do not fit what the view has, without taking room. If
+    /// such a view is leaked (`core::mem::forget`), what it had not handed
+    /// over is lost, a close goes on waiting until the stream is reset or its
+    /// layer ends, and the credit it took is never given back to the
+    /// connection.
     type WriteView<'v>: Unpin
     where
         Self: 'v;

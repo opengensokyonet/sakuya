@@ -1,6 +1,6 @@
 //! A byte-array model of the selection and feedback of
-//! [`OffsetMapStreamSendBuffer`] under generated inputs: appends with
-//! different urgencies and destinations, partial selections, overlapping
+//! [`OffsetMapStreamSendBuffer`] under generated inputs: appends, some
+//! through lent storage, with different urgencies and destinations, partial selections, overlapping
 //! acknowledgements and losses, unfulfilled intents and resets.
 //!
 //! Each byte of the model carries its own copy of the destination it was
@@ -15,6 +15,7 @@ use sakuya_stream_v1::connection_send_credit::{
     AtomicConnectionCreditReservation, AtomicConnectionSendFlowController,
 };
 use sakuya_stream_v1::send_buffer::covered_bytes::CoveredBytes;
+use sakuya_stream_v1::send_buffer::lending::LendingSendBuffer;
 use sakuya_stream_v1::send_buffer::offset_map::OffsetMapStreamSendBuffer;
 use sakuya_stream_v1::send_buffer::{ResetRetention, StreamSendBuffer};
 use sakuya_stream_v1::send_options::SendOptions;
@@ -25,9 +26,15 @@ use sakuya_stream_v1::send_options::urgency::Urgency;
 use sakuya_var_int::VarInt;
 use sakuya_wire_v1::stream_id::StreamId;
 use std::collections::BTreeSet;
+use std::num::NonZeroUsize;
 use std::ops::Range;
 
+/// How many bytes the operations write at most, and where they act.
 const SPAN: usize = 400;
+
+/// How many bytes may be written and selected before the operations, so that
+/// they reach the end of the first block that is lent.
+const BEFORE: Range<usize> = 800..1024;
 
 fn v(value: usize) -> VarInt {
     VarInt::new(value as u64).unwrap()
@@ -122,6 +129,8 @@ enum Op {
         len: usize,
         urgency: u8,
         route: Route,
+        /// Put into lent storage.
+        lent: bool,
     },
     Select {
         path: Path,
@@ -150,8 +159,8 @@ fn urgency() -> impl Strategy<Value = u8> {
 
 fn op() -> impl Strategy<Value = Op> {
     prop_oneof![
-        4 => (1..48usize, urgency(), route())
-            .prop_map(|(len, urgency, route)| Op::Append { len, urgency, route }),
+        4 => (1..48usize, urgency(), route(), any::<bool>())
+            .prop_map(|(len, urgency, route, lent)| Op::Append { len, urgency, route, lent }),
         6 => (path(), 0..64usize).prop_map(|(path, max_len)| Op::Select { path, max_len }),
         2 => (0..SPAN, 0..80usize).prop_map(|(start, len)| Op::Acknowledge { start, len }),
         3 => (0..SPAN, 0..80usize).prop_map(|(start, len)| Op::Lose { start, len }),
@@ -329,8 +338,10 @@ fn check(model: &Model, buffer: &Buffer) {
     assert_eq!(buffer.written_end(), v(model.bytes.len()));
 }
 
+/// Acts on the bytes from `base` on.
 fn step(
     op: &Op,
+    base: usize,
     model: &mut Model,
     buffer: &mut Buffer,
     connection: &AtomicConnectionSendFlowController,
@@ -340,8 +351,9 @@ fn step(
             len,
             urgency,
             route,
+            lent,
         } => {
-            if model.reset.is_some() || model.bytes.len() + len > SPAN {
+            if model.reset.is_some() || model.bytes.len() + len > base + SPAN {
                 return;
             }
             let start = model.bytes.len();
@@ -350,10 +362,18 @@ fn step(
             let reservation = connection
                 .reserve(StreamId::from_var_int(VarInt::ZERO), v(len))
                 .unwrap();
-            let data =
-                CoveredBytes::new(bytes, reservation, SendOptions::new(urgency, route.clone()))
+            let options = SendOptions::new(urgency, route.clone());
+            if lent {
+                let mut storage = buffer.lend(NonZeroUsize::new(Buffer::LARGEST_LOAN).unwrap());
+                storage.put_slice(&bytes);
+                buffer
+                    .append_lent(CoveredBytes::new(storage, reservation, options).unwrap())
                     .unwrap();
-            buffer.append(data).unwrap();
+            } else {
+                buffer
+                    .append(CoveredBytes::new(bytes, reservation, options).unwrap())
+                    .unwrap();
+            }
             model.bytes.extend((0..len).map(|_| Byte {
                 urgency,
                 route: route.clone(),
@@ -377,6 +397,7 @@ fn step(
             }
         }
         Op::Acknowledge { start, len } => {
+            let start = base + start;
             let before = model.snapshot();
             let changed: Vec<Path> = buffer.on_acknowledged(range(start, len));
             let end = (start + len).min(model.bytes.len());
@@ -388,6 +409,7 @@ fn step(
             assert_eq!(changed_set, paths_changed(&before, &model.snapshot()));
         }
         Op::Lose { start, len } => {
+            let start = base + start;
             let before = model.snapshot();
             let changes = buffer.on_lost(range(start, len));
             let end = (start + len).min(model.bytes.len());
@@ -409,6 +431,7 @@ fn step(
             assert!(changed.is_superset(&paths_changed(&before, &model.snapshot())));
         }
         Op::Reset { reliable } => {
+            let reliable = base + reliable;
             let written = model.bytes.len();
             let (final_size, reliable) = match model.reset {
                 None => (written, reliable.min(written)),
@@ -432,12 +455,22 @@ proptest! {
     #![proptest_config(ProptestConfig::with_cases(512))]
 
     #[test]
-    fn selection_and_feedback_follow_the_model(ops in prop::collection::vec(op(), 0..80)) {
-        let connection = AtomicConnectionSendFlowController::new(v(SPAN));
+    fn selection_and_feedback_follow_the_model(
+        before in prop_oneof![Just(0), BEFORE],
+        ops in prop::collection::vec(op(), 0..80),
+    ) {
+        let connection = AtomicConnectionSendFlowController::new(v(BEFORE.end + SPAN));
         let mut buffer = Buffer::new();
         let mut model = Model::default();
+        if before > 0 {
+            let route = Route { current: Path::Any, fallbacks: vec![] };
+            let written = Op::Append { len: before, urgency: 3, route, lent: true };
+            step(&written, before, &mut model, &mut buffer, &connection);
+            let selected = Op::Select { path: Path::Any, max_len: before };
+            step(&selected, before, &mut model, &mut buffer, &connection);
+        }
         for op in &ops {
-            step(op, &mut model, &mut buffer, &connection);
+            step(op, before, &mut model, &mut buffer, &connection);
             check(&model, &buffer);
         }
     }

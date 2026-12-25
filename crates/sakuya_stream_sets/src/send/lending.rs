@@ -21,7 +21,7 @@
 //! ([`StreamSender::is_closing`]).
 use super::StreamSender;
 use super::write::Admitted;
-use bytes::{Buf, BufMut};
+use bytes::Buf;
 use core::num::NonZeroUsize;
 use sakuya_stream_v1::connection_send_credit::{
     ConnectionCreditReservation, ConnectionSendFlowController,
@@ -32,7 +32,7 @@ use sakuya_stream_v1::send::termination::{SendTerminationEvent, SendTerminationP
 use sakuya_stream_v1::send::write::{WriteError, WriteReport, WriteWait};
 use sakuya_stream_v1::send_buffer::SendMarker;
 use sakuya_stream_v1::send_buffer::covered_bytes::CoveredBytes;
-use sakuya_stream_v1::send_buffer::lending::LendingSendBuffer;
+use sakuya_stream_v1::send_buffer::lending::{LendingSendBuffer, LentStorage as _};
 use sakuya_var_int::VarInt;
 
 /// Storage a stream sender lent for one write, with the credit for what may
@@ -59,6 +59,11 @@ impl<S, R> StreamLoan<S, R> {
     /// The most bytes that may be put into the storage.
     pub fn granted(&self) -> NonZeroUsize {
         self.granted
+    }
+
+    /// The storage, with what was put there.
+    pub fn storage(&self) -> &S {
+        &self.storage
     }
 
     /// The storage, to put bytes into: it has room for
@@ -122,13 +127,13 @@ where
         };
         // invariant: the reservation is of at least one byte and at most
         // `wanted`, and the storage has room for at least one. What counts
-        // is the room it has now: storage that grows would move the data.
+        // is the room it has.
         let reserved = usize::try_from(reservation.amount().get())
             .map_or(wanted.get(), |reserved| reserved.min(wanted.get()));
         let reserved = NonZeroUsize::new(reserved).unwrap_or(NonZeroUsize::MIN);
-        let mut storage = self.composition.lend(reserved);
-        let granted = NonZeroUsize::new(reserved.get().min(storage.chunk_mut().len()))
-            .unwrap_or(NonZeroUsize::MIN);
+        let storage = self.composition.lend(reserved);
+        let granted =
+            NonZeroUsize::new(reserved.get().min(storage.room())).unwrap_or(NonZeroUsize::MIN);
         if granted < reserved {
             reservation = first_of(reservation, granted.get());
         }
