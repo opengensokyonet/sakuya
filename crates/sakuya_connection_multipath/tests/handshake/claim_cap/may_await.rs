@@ -87,6 +87,53 @@ pub(super) fn take_challenge_on_link(
     challenges.pop().map(|(_, data)| data)
 }
 
+/// The challenges sent over `$links`, as they were sent, opened by `$opener` of
+/// `$pair`: the link of each and its data.
+macro_rules! take_challenges {
+    ($pair:ident.$opener:ident: $choices:ty, $links:ident, $largest:ident) => {{
+        let sent = common::take_sent();
+        let markings = common::take_sent_markings();
+        let mut challenges = Vec::new();
+        for ((_, datagram), (over, _)) in sent.into_iter().zip(markings) {
+            if !$links.contains(&over) || datagram[0] & 0x80 != 0 {
+                continue;
+            }
+            $pair
+                .$opener
+                .borrow_mut()
+                .operate(
+                    &KeyAddress::<Connection<$choices, ExtParts>, _>::here(),
+                    |view| {
+                        let keys = ViewField::<ExtKeys>::field(&view).receive().unwrap();
+                        let offset = 1 + 8;
+                        let mut wire = datagram.to_vec();
+                        let truncated = keys.header().remove(&mut wire, offset).unwrap();
+                        let number = truncated.decode(*$largest);
+                        *$largest = Some($largest.map_or(number, |last| last.max(number)));
+                        let payload = keys
+                            .current()
+                            .packet()
+                            .open(
+                                &ADDITIONAL_PATH,
+                                number,
+                                &mut wire,
+                                offset + truncated.encoded_len().get(),
+                            )
+                            .unwrap();
+                        for frame in Frames::new(&*payload, PhantomData::<ExtParts>) {
+                            if let Sum3::V0(FrameRun::PathChallenge(challenge)) = frame.unwrap() {
+                                challenges.push((over.clone(), challenge.data()));
+                            }
+                        }
+                    },
+                )
+                .unwrap()
+                .unwrap();
+        }
+        challenges
+    }};
+}
+
 /// The challenges the client sent over `links`, as they were sent: the link
 /// of each and its data.
 pub(super) fn take_challenges(
@@ -94,45 +141,16 @@ pub(super) fn take_challenges(
     links: &[TestLinkId],
     largest: &mut Option<PacketNumber>,
 ) -> Vec<(TestLinkId, [u8; 8])> {
-    let sent = common::take_sent();
-    let markings = common::take_sent_markings();
-    let mut challenges = Vec::new();
-    for ((_, datagram), (over, _)) in sent.into_iter().zip(markings) {
-        if !links.contains(&over) || datagram[0] & 0x80 != 0 {
-            continue;
-        }
-        pair.server
-            .borrow_mut()
-            .operate(
-                &KeyAddress::<Connection<ServerChoices, ExtParts>, _>::here(),
-                |view| {
-                    let keys = ViewField::<ExtKeys>::field(&view).receive().unwrap();
-                    let offset = 1 + 8;
-                    let mut wire = datagram.to_vec();
-                    let truncated = keys.header().remove(&mut wire, offset).unwrap();
-                    let number = truncated.decode(*largest);
-                    *largest = Some(largest.map_or(number, |last| last.max(number)));
-                    let payload = keys
-                        .current()
-                        .packet()
-                        .open(
-                            &ADDITIONAL_PATH,
-                            number,
-                            &mut wire,
-                            offset + truncated.encoded_len().get(),
-                        )
-                        .unwrap();
-                    for frame in Frames::new(&*payload, PhantomData::<ExtParts>) {
-                        if let Sum3::V0(FrameRun::PathChallenge(challenge)) = frame.unwrap() {
-                            challenges.push((over.clone(), challenge.data()));
-                        }
-                    }
-                },
-            )
-            .unwrap()
-            .unwrap();
-    }
-    challenges
+    take_challenges!(pair.server: ServerChoices, links, largest)
+}
+
+/// As [`take_challenges`], those the server sent.
+pub(super) fn take_server_challenges(
+    pair: &fixture::ExtConnected,
+    links: &[TestLinkId],
+    largest: &mut Option<PacketNumber>,
+) -> Vec<(TestLinkId, [u8; 8])> {
+    take_challenges!(pair.client: ClientChoices, links, largest)
 }
 
 pub(super) fn awaits_validation(

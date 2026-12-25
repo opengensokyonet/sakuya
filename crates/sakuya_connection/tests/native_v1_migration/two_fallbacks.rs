@@ -439,6 +439,19 @@ fn both_link_paths_wait_for_the_active_one_to_be_challenged() {
     moved.is_active(&first);
 }
 
+/// As [`connection_ids_retired`], after the peer sent to another connection
+/// ID over the active link path: it moved there on purpose, and no other link
+/// path may use the connection ID used there (RFC 9000 §9.5).
+fn connection_ids_retired_after_a_purposeful_move(
+    mut moved: Moved,
+    sequence: u8,
+    kept: bool,
+) -> Moved {
+    let active = moved.active.clone();
+    moves_on_purpose(&mut moved.peer, &active, &OTHER_SERVER_IDS[0]);
+    connection_ids_retired(moved, sequence, kept)
+}
+
 /// Once `moved` through one link path, the peer retired its connection IDs for the
 /// one numbered `sequence`, and the unused one if `kept`. The active link
 /// path takes one of those left, and the first the other, if any.
@@ -460,7 +473,7 @@ fn connection_ids_retired(mut moved: Moved, sequence: u8, kept: bool) -> Moved {
 // connection IDs.
 #[test]
 fn a_link_path_left_without_a_connection_id_is_not_reverted_to_when_another_has_one() {
-    let mut moved = connection_ids_retired(moved_once_through(), 4, true);
+    let mut moved = connection_ids_retired_after_a_purposeful_move(moved_once_through(), 4, true);
     let [first, second] = [&moved.first, &moved.through[0]].map(|left| left.link.clone());
     moved.peer.sent();
     moved.fails_to(&first);
@@ -481,7 +494,7 @@ fn a_link_path_reverted_to_past_another_starts_a_recovery_layer() {
         third,
         Recovery::Moves,
     );
-    let mut moved = connection_ids_retired(moved, 4, true);
+    let mut moved = connection_ids_retired_after_a_purposeful_move(moved, 4, true);
     assert!(!moved.peer.recovery(&first));
     moved.fails_to(&first);
     assert_eq!(moved.peer.rtt(&first), RttEstimate::initial(INITIAL_RTT));
@@ -491,7 +504,7 @@ fn a_link_path_reverted_to_past_another_starts_a_recovery_layer() {
 
 #[test]
 fn the_address_validated_last_is_reverted_to_when_no_link_path_has_a_connection_id() {
-    let mut moved = connection_ids_retired(moved_once_through(), 4, false);
+    let mut moved = connection_ids_retired_after_a_purposeful_move(moved_once_through(), 4, false);
     let second = moved.through[0].link.clone();
     moved.peer.sent();
     moved.fails_to(&second);
@@ -501,6 +514,24 @@ fn the_address_validated_last_is_reverted_to_when_no_link_path_has_a_connection_
     );
     moved.peer.receive(&second, &new_connection_id(5));
     assert!(moved.peer.sent().iter().any(|packet| packet.link == second));
+}
+
+// Only the peer's address changed: the link path reverted to sends with the
+// connection ID of the one that failed (RFC 9000 §9.5).
+#[test]
+fn a_link_path_reverted_to_takes_over_the_connection_id_of_the_one_that_failed() {
+    for kept in [false, true] {
+        let mut moved = connection_ids_retired(moved_once_through(), 4, kept);
+        let second = moved.through[0].link.clone();
+        moved.fails_to(&second);
+        moved.peer.sent();
+        moved.peer.receive(&second, &path_challenge());
+        let sent = moved.peer.sent();
+        assert!(
+            sent.iter().any(|packet| packet.link == second),
+            "it answers"
+        );
+    }
 }
 
 /// The peer moves to `link`, and the switch waits for the answer to a

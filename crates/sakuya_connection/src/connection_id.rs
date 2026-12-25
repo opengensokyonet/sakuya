@@ -319,6 +319,12 @@ pub trait DestinationConnectionIdStrategy<Id, I, R: ResetTokenRegistrar>:
     /// link path, the active one first, and again as long as this holds and
     /// the peer's packets may change the active link path.
     ///
+    /// It is told so the other way round too, when the validation of `other`
+    /// failed and `link_path`, which the connection may revert to, is offered
+    /// no connection ID: the peer sent to the same one over both. The
+    /// connection reverts to another link path that is offered one, if there
+    /// is any, when this one is still offered none.
+    ///
     /// A strategy that keeps the connection ID [says so](Self::is_bound), and
     /// retires it once the last link path it is bound to ended. One that does
     /// not, the default, needs one never used for every address the peer

@@ -95,8 +95,9 @@ pub trait ApplyProcessedPacket<T: Choices, P: LogicalPathKeys + PartStarts<T, P>
     /// Whether the link path over `link` can send: it is offered one of the
     /// peer's connection IDs.
     fn has_connection_id(&mut self, link: &LinkIdOf<T>) -> bool;
-    /// The peer sends over `link` with only its own address changed from that
-    /// of the link path over `other`.
+    /// The peer went between `link` and `other` with only its own address
+    /// changed: the link path over `link` can send with the connection ID that
+    /// the one over `other` uses.
     fn peer_address_changed(&mut self, link: &LinkIdOf<T>, other: &LinkIdOf<T>);
     fn role_changed(&mut self, link: &LinkIdOf<T>);
     fn expiry_changed(&mut self, link: &LinkIdOf<T>);
@@ -328,6 +329,10 @@ where
 
 /// Whether the link path is validated for what it needs itself, its address
 /// or its ability to carry 1200 bytes, and not only for a switch away from it.
+///
+/// A validation that gave up has a conclusion to apply, which this does not
+/// see. None waits here: the receiving call applies conclusions before it takes
+/// a packet, and its priority lets no timer run while it processes one.
 pub(super) fn validates_itself<T, P>(
     phases: &mut impl ApplyProcessedPacket<T, P>,
     link: &LinkIdOf<T>,

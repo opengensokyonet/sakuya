@@ -38,10 +38,11 @@ use super::{
 ///   alone changed.
 /// - **Change of the peer's address alone.** The new link path is bound to
 ///   the connection ID in use at the address the peer had, as §9.5 allows,
-///   unless one is bound to it already. A peer behind a NAT that gives it one address
-///   after another does not use up its connection IDs that way: it would
-///   issue others only for RETIRE_CONNECTION_ID frames, which could not be
-///   sent to it any more.
+///   unless one is bound to it already. A link path the connection reverts to
+///   takes that of the one that failed the same way. A peer behind a NAT
+///   that gives it one address after another does not use up its connection
+///   IDs that way: it would issue others only for RETIRE_CONNECTION_ID
+///   frames, which could not be sent to it any more.
 /// - **Use.** The first datagram on a link path with a connection ID binds
 ///   them and registers the connection ID's reset token through the
 ///   registrar lent for that link path ([RFC 9000 §10.3.1]); a handshake

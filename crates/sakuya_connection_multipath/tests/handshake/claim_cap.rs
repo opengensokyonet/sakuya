@@ -35,6 +35,8 @@ use super::{
     native_link,
 };
 
+#[path = "claim_cap/before_active.rs"]
+mod before_active;
 #[path = "claim_cap/fixture.rs"]
 pub(super) mod fixture;
 #[path = "claim_cap/handshake_address.rs"]

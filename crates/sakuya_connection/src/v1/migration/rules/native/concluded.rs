@@ -2,6 +2,7 @@
 
 use core::time::Duration;
 use sakuya_wire::version::Version;
+use sakuya_wire_v1::{connection_id::ConnectionId, role::Role};
 
 use nitori_driver::id::Numbered;
 
@@ -10,6 +11,7 @@ use crate::{
     share::{InitialLogicalPathKey, LogicalPathKeys},
     start::PartStarts,
     v1::{
+        common_choices::CommonSide,
         new_token::NewTokenIssuance,
         path_validation::{PathValidation, PathValidationConclusion, PathValidationOutcome},
         state_choices::StateSide,
@@ -266,7 +268,9 @@ where
             // connection, which the connection's path policy and the
             // path's abandonment settle (RFC 10069 §3.1).
             let additional = on_additional_path::<T, P>(phases);
-            let revert_to = was_active.then(|| link_to_revert_to(phases)).flatten();
+            let revert_to = was_active
+                .then(|| link_to_revert_to(phases, over))
+                .flatten();
             // Whether it was validated before the validation that failed.
             let revalidated = phases.with_member(over, |path| path.migration.revalidates());
             let Some(Some((failed, nothing_left))) = phases.with_migration(|migration, clock| {
@@ -391,13 +395,15 @@ where
     let Some(failed) = failed.flatten() else {
         return false;
     };
-    let Some(to) = link_to_revert_to(phases) else {
+    let active = phases.arrival(&failed, |_, role, _| role == LinkPathRoleKind::Active);
+    if active != Some(true) {
+        return false;
+    }
+    let Some(to) = link_to_revert_to(phases, &failed) else {
         return false;
     };
     let (paths, _) = phases.with_recovery_paths(gather::<T, P>);
-    let failed = paths
-        .iter()
-        .find(|path| path.link == failed && path.role == LinkPathRoleKind::Active);
+    let failed = paths.iter().find(|path| path.link == failed);
     let (Some(failed), Some(to)) = (failed, paths.iter().find(|path| path.link == to)) else {
         return false;
     };
@@ -414,19 +420,23 @@ where
     true
 }
 
-/// The fallback to revert to: the first that can send, or the first when
-/// neither can.
+/// The fallback to revert to from the active link path over `failed`: the
+/// first that can send, or the first when neither can.
 ///
 /// RFC 9000 §9.3.2 reverts to the address validated last. A link path left
 /// without a connection ID, the peer having retired its own while others took
-/// the new ones, cannot send there. Made active it would get one only if the
+/// the new ones, cannot send there, unless it is [offered that of the failed
+/// one](offer_connection_id_of). Made active it would get one only if the
 /// peer issued more unasked: it does for the RETIRE_CONNECTION_ID frames that
 /// the active link path sends (§5.1.1). When the other has ended, its own
 /// challenge having failed, there is no choice left.
 ///
 /// The recovery layer that moved away from the other by way of the first
 /// does not move back to it past the first: the other starts a new one.
-fn link_to_revert_to<T, P>(phases: &mut impl ApplyProcessedPacket<T, P>) -> Option<LinkIdOf<T>>
+fn link_to_revert_to<T, P>(
+    phases: &mut impl ApplyProcessedPacket<T, P>,
+    failed: &LinkIdOf<T>,
+) -> Option<LinkIdOf<T>>
 where
     T: Choices,
     P: LogicalPathKeys + PartStarts<T, P> + 'static,
@@ -435,9 +445,52 @@ where
         phases.with_migration(|migration, _| migration.fallbacks().cloned().collect())?;
     let sending = fallbacks
         .iter()
-        .position(|link| phases.has_connection_id(link))
+        .position(|link| {
+            phases.has_connection_id(link) || offer_connection_id_of(phases, failed, link)
+        })
         .unwrap_or(0);
     fallbacks.into_iter().nth(sending)
+}
+
+/// Let the link path over `link`, which has no connection ID to send with,
+/// use that of the one over `failed`, if the peer went from the one to the
+/// other with only its address changed: it sends to the same connection ID
+/// over both, and the same one of its own may be used for both (RFC 9000
+/// §9.5). Whether the link path can send now.
+///
+/// Only where this side follows the peer's address, as
+/// [`apply_processed_packet`](super::processed::apply_processed_packet) does: a
+/// client that sends to another one by its own choice may not do so.
+fn offer_connection_id_of<T, P>(
+    phases: &mut impl ApplyProcessedPacket<T, P>,
+    failed: &LinkIdOf<T>,
+    link: &LinkIdOf<T>,
+) -> bool
+where
+    T: Choices,
+    P: LogicalPathKeys + PartStarts<T, P> + 'static,
+{
+    if <T::Side as CommonSide>::ROLE != Role::Server
+        && phases.with_migration(|migration, _| migration.follows_peer()) != Some(true)
+    {
+        return false;
+    }
+    // with a zero-length connection ID the peer has no other to send to
+    let mut sent_to = |link| {
+        phases.arrival(link, |local, _, used| {
+            if local.get() == ConnectionId::EMPTY {
+                Some(ConnectionId::EMPTY)
+            } else {
+                used.get()
+            }
+        })
+    };
+    let same = sent_to(failed).flatten();
+    if link.local != failed.local || same.is_none() || sent_to(link).flatten() != same {
+        return false;
+    }
+    phases.peer_address_changed(link, failed);
+    phases.has_connection_id(link)
 }
 
 /// Whether the logical path being edited is not the connection's initial
