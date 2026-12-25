@@ -141,6 +141,12 @@ fn added(strategy: &mut Strategy, link_path: u8, peer_switched_local_id: bool) {
     );
 }
 
+fn address_changed(strategy: &mut Strategy, link_path: u8, other: u8) -> bool {
+    <Strategy as DestinationConnectionIdStrategy<u8, Instant, Registrar>>::on_peer_address_changed(
+        strategy, &link_path, &other,
+    )
+}
+
 fn ended(strategy: &mut Strategy, link_path: u8) {
     <Strategy as DestinationConnectionIdStrategy<u8, Instant, Registrar>>::on_link_path_ended(
         strategy, &link_path,
@@ -229,19 +235,58 @@ fn the_shortest_offered_length_is_that_of_the_offer() {
 }
 
 #[test]
-fn a_connection_id_used_on_another_link_path_is_never_offered() {
+fn a_connection_id_used_on_another_link_path_is_not_offered() {
     let mut registrar = Registrar::default();
     let mut strategy = strategy(4, 8);
     receive(&mut strategy, frame(1, 0)).unwrap();
     used(&mut strategy, &mut registrar, 0, 1);
 
-    // The exception of RFC 9000 §9.5 is not taken, not even when the peer
-    // kept this side's connection ID.
     added(&mut strategy, 2, false);
     assert_eq!(offer(&strategy, 2), [1]);
     used(&mut strategy, &mut registrar, 1, 2);
     added(&mut strategy, 3, true);
     assert_eq!(offer(&strategy, 3), NONE);
+}
+
+#[test]
+fn a_change_of_the_peers_address_alone_keeps_the_connection_id_in_use() {
+    let mut strategy = strategy(4, 8);
+    let [mut first, mut second, mut third] = [(); 3].map(|()| Registrar::default());
+    receive(&mut strategy, frame(1, 0)).unwrap();
+    receive(&mut strategy, frame(2, 0)).unwrap();
+    used(&mut strategy, &mut first, 1, 1);
+
+    assert!(address_changed(&mut strategy, 2, 1));
+    assert!(!address_changed(&mut strategy, 2, 1), "it is bound already");
+    assert_eq!(offer(&strategy, 2), [1, 0, 2]);
+    // changed again before anything was sent
+    assert!(address_changed(&mut strategy, 3, 2));
+    assert_eq!(offer(&strategy, 3), [1, 0, 2]);
+    assert_eq!(second.live(), []);
+    used(&mut strategy, &mut second, 1, 2);
+    used(&mut strategy, &mut third, 1, 3);
+    assert_eq!(second.live(), [token(1)]);
+
+    ended(&mut strategy, 1);
+    assert_eq!(first.live(), []);
+    ended(&mut strategy, 2);
+    assert_eq!(published(&mut strategy), NONE);
+    assert_eq!(offer(&strategy, 3), [1, 0, 2]);
+    ended(&mut strategy, 3);
+    assert_eq!(third.live(), []);
+    assert_eq!(published(&mut strategy), [1]);
+}
+
+#[test]
+fn a_link_path_with_a_connection_id_of_its_own_keeps_it_when_the_peers_address_changes() {
+    let mut registrar = Registrar::default();
+    let mut strategy = strategy(4, 8);
+    receive(&mut strategy, frame(1, 0)).unwrap();
+    used(&mut strategy, &mut registrar, 0, 1);
+    used(&mut strategy, &mut registrar, 1, 2);
+    assert!(!address_changed(&mut strategy, 2, 1));
+    assert_eq!(offer(&strategy, 2), [1]);
+    assert!(!address_changed(&mut strategy, 4, 3), "nothing is in use");
 }
 
 #[test]

@@ -426,6 +426,82 @@ where
     );
 }
 
+/// When the peer's address alone changed, its connection ID may stay in use
+/// (RFC 9000 §9.5). A strategy that offers it at the new address says that
+/// it is bound there too, and retires it once neither link path is left, not
+/// before; the token's registration for a link path goes with that link
+/// path. One that does not offer it passes, as long as it does not say that
+/// a connection ID never used is bound.
+///
+/// # Panics
+///
+/// Panics when the strategy breaks the contract.
+pub fn check_change_of_peer_address_alone<I, Id, S, New>(new: New, link_paths: [Id; 2])
+where
+    S: DestinationConnectionIdStrategy<Id, I, RecordingResetTokenRegistrar>
+        + for<'a> FrameSource<Item<'a> = u64, Summary = RetireConnectionIdSummary>,
+    New: Fn(ConnectionId, Option<StatelessResetToken>, ActiveConnectionIdLimit) -> S,
+{
+    let [first, second] = link_paths;
+    let mut first_registrar = RecordingResetTokenRegistrar::new();
+    let mut second_registrar = RecordingResetTokenRegistrar::new();
+    let mut strategy = new(connection_id(0), Some(reset_token(0)), limit(2));
+    strategy.on_link_path_added(&first, true);
+    accept(&mut strategy, new_connection_id(1, 0));
+    let kept = send(&mut strategy, &mut first_registrar, &first).sequence;
+
+    strategy.on_link_path_added(&second, false);
+    strategy.on_peer_address_changed(&second, &first);
+    // Sakuya keeps the last connection ID offered for the active link path
+    // from one it is not bound to; told that it is, it would let that one
+    // take it away.
+    let unused = 1 - kept;
+    for link_path in [&first, &second] {
+        assert!(
+            !strategy.is_bound(unused, link_path),
+            "connection ID {unused} is said to be bound to a link path though it was never used"
+        );
+    }
+    if !sequences(&strategy, &second).contains(&kept) {
+        return;
+    }
+    assert!(
+        strategy.is_bound(kept, &second),
+        "connection ID {kept} is offered at the peer's new address and not said to be bound there"
+    );
+    let chosen = DatagramConnectionId::<S, RecordingResetTokenRegistrar, Id, I>::choose_first(
+        &strategy,
+        &second,
+        |offered| offered.sequence == kept,
+    )
+    .expect("it is offered");
+    chosen.used(&mut strategy, &mut second_registrar, &second, 1200);
+
+    strategy.on_link_path_ended(&first);
+    assert!(
+        sequences(&strategy, &second).contains(&kept),
+        "connection ID {kept} is not offered any more at the address still in use"
+    );
+    assert!(
+        !write_waiting(&mut strategy).contains(&kept),
+        "connection ID {kept} is retired while it is in use at another address"
+    );
+    let token = reset_token(u8::try_from(kept).expect("below 2"));
+    assert!(
+        !first_registrar.is_registered(token),
+        "the registration of a link path outlives it"
+    );
+    assert!(
+        second_registrar.is_registered(token),
+        "ending one link path revoked the registration of another"
+    );
+    strategy.on_link_path_ended(&second);
+    assert!(
+        write_waiting(&mut strategy).contains(&kept),
+        "connection ID {kept} is not retired though it is in use nowhere"
+    );
+}
+
 /// A token is registered only once its connection ID was used: offering
 /// it, or choosing it for a datagram that stays empty, registers nothing
 /// (RFC 9000 §10.3.1).

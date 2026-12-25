@@ -157,6 +157,26 @@ fn only_the_last_connection_id_is_kept_for_the_active_link_path() {
     assert_eq!(kept(&strategy, 2, Some(1)), None, "none is left to keep");
 }
 
+// The peer's address alone changed: one connection ID is in use at both.
+#[test]
+fn the_last_connection_id_is_not_kept_from_a_link_path_bound_to_it() {
+    let mut strategy = strategy();
+    let mut registrar = Registrar::default();
+    for link_path in [3, 1] {
+        let chosen = Chosen::choose_first(&strategy, &link_path, |_| true).unwrap();
+        chosen.used(&mut strategy, &mut registrar, &link_path, 1200);
+    }
+    assert_eq!(kept(&strategy, 2, Some(1)), Some(1));
+    DestinationConnectionIdStrategy::<u8, Instant, Registrar>::on_peer_address_changed(
+        &mut strategy,
+        &2,
+        &1,
+    );
+    assert_eq!(kept(&strategy, 2, Some(1)), None);
+    assert_eq!(kept(&strategy, 1, Some(2)), None, "nor the other way");
+    assert_eq!(kept(&strategy, 3, Some(1)), Some(1));
+}
+
 #[test]
 fn a_zero_length_connection_id_is_kept_for_no_link_path() {
     let strategy: Strategy = crate::connection_id::sequence_map::started(

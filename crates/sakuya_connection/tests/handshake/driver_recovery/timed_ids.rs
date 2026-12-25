@@ -146,6 +146,16 @@ impl DestinationConnectionIdStrategy<TestLinkId, Duration, TestResetTokenRegistr
         DestinationConnectionIdStrategy::<TestLinkId, Duration, TestResetTokenRegistrar>::on_link_path_added(&mut self.ids, link, switched)
     }
 
+    fn on_peer_address_changed(&mut self, link: &TestLinkId, other: &TestLinkId) -> bool {
+        DestinationConnectionIdStrategy::<TestLinkId, Duration, TestResetTokenRegistrar>::on_peer_address_changed(&mut self.ids, link, other)
+    }
+
+    fn is_bound(&self, sequence: u64, link: &TestLinkId) -> bool {
+        DestinationConnectionIdStrategy::<TestLinkId, Duration, TestResetTokenRegistrar>::is_bound(
+            &self.ids, sequence, link,
+        )
+    }
+
     fn on_link_path_ended(&mut self, link: &TestLinkId) -> bool {
         DestinationConnectionIdStrategy::<TestLinkId, Duration, TestResetTokenRegistrar>::on_link_path_ended(&mut self.ids, link)
     }

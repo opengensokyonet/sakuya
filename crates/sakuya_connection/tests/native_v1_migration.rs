@@ -14,6 +14,8 @@ mod fixtures;
 #[path = "common/native_link.rs"]
 mod native_link;
 
+#[path = "native_v1_migration/address_changes.rs"]
+mod address_changes;
 #[path = "native_v1_migration/admission.rs"]
 mod admission;
 #[path = "native_v1_migration/answers.rs"]

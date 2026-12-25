@@ -51,6 +51,10 @@ use crate::{
 };
 
 pub(super) type Parts = sakuya_wire::parts::List![v1::Part];
+/// More connection IDs that lead to the server, for a peer that changes the
+/// one it sends to again and again.
+pub const OTHER_SERVER_IDS: [[u8; 8]; 4] = [[0xe1; 8], [0xe2; 8], [0xe3; 8], [0xe4; 8]];
+
 type ClientRoot = Connection<ClientChoices, Parts>;
 pub(super) type ServerRoot = Connection<ServerChoices, Parts>;
 pub(super) type ServerPath = LogicalPath<ServerChoices, Parts>;
@@ -157,7 +161,12 @@ impl Peer {
         let client_outer = Outer::new();
         assert!(client_outer.poll(&mut client).is_pending());
 
-        let (routing, receiver) = Routing::new(&[cid(&CLIENT_DCID), cid(&SERVER_CID)]);
+        let ids: Vec<_> = [&CLIENT_DCID, &SERVER_CID]
+            .into_iter()
+            .chain(&OTHER_SERVER_IDS)
+            .map(cid)
+            .collect();
+        let (routing, receiver) = Routing::new(&ids);
         let datagrams = common::take_sent()
             .into_iter()
             .map(|(_, payload)| arrived(payload, &original))
@@ -286,6 +295,16 @@ impl Peer {
         self.deliver(datagram, link);
         self.pending();
         size
+    }
+
+    /// As [`receive`](Self::receive), sent to `destination`, another of the
+    /// server's connection IDs.
+    pub fn receive_to(&mut self, link: &TestLinkId, destination: &[u8; 8], payload: &[u8]) {
+        let number = self.next;
+        self.next += 1;
+        let datagram = self.packet_to(number, destination, payload);
+        self.deliver(datagram, link);
+        self.pending();
     }
 
     /// Receive a packet of each of `payloads` over `link` before the server

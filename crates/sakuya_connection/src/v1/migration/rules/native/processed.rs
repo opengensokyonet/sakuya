@@ -95,6 +95,9 @@ pub trait ApplyProcessedPacket<T: Choices, P: LogicalPathKeys + PartStarts<T, P>
     /// Whether the link path over `link` can send: it is offered one of the
     /// peer's connection IDs.
     fn has_connection_id(&mut self, link: &LinkIdOf<T>) -> bool;
+    /// The peer sends over `link` with only its own address changed from that
+    /// of the link path over `other`.
+    fn peer_address_changed(&mut self, link: &LinkIdOf<T>, other: &LinkIdOf<T>);
     fn role_changed(&mut self, link: &LinkIdOf<T>);
     fn expiry_changed(&mut self, link: &LinkIdOf<T>);
     fn challenge_changed(&mut self, link: &LinkIdOf<T>);
@@ -208,6 +211,22 @@ where
     }
     let active = active.filter(|index| *index != arrival);
     let switched_id = !zero && active.is_none_or(|index| paths[index].used != paths[arrival].used);
+    let used = paths[arrival].used;
+    // where the peer sent to the same connection ID: the active link path,
+    // or one it only probed before its address changed
+    let kept = active
+        .filter(|_| !switched_id)
+        .into_iter()
+        .chain((0..paths.len()).filter(|index| {
+            ![Some(arrival), active].contains(&Some(*index))
+                && used.is_some()
+                && paths[*index].used == used
+        }));
+    for index in kept {
+        if paths[index].link.local == link.local {
+            phases.peer_address_changed(link, &paths[index].link);
+        }
+    }
     let here = paths[arrival].state();
     let there = active.map(|index| paths[index].state());
     let to_unvalidated = !here.validated() || validates_itself(phases, link);

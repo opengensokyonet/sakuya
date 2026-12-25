@@ -19,7 +19,7 @@ use sakuya_wire_v1::{connection_id::ConnectionId, header::LongHeaderVersion as _
 
 use crate::{
     clock::{ConnectionChoices, InstantOf, LinkIdOf},
-    connection_id::DestinationConnectionIdStrategy as _,
+    connection_id::DestinationConnectionIdStrategy,
     kind,
     protocol::{InitialKeysOf, ProtocolList, VersionOf},
     role::{
@@ -34,11 +34,12 @@ use crate::{
         advancing::cancel_driver::HandshakeCancellation,
         close_request::DatagramAcceptance,
         component_events::{
-            LocalConnectionIdsChanged, NewTokenPendingChanged, PathChallengePendingChanged,
+            DestinationConnectionIdsChanged, LocalConnectionIdsChanged, NewTokenPendingChanged,
+            PathChallengePendingChanged,
         },
         connection_ids::{
             LocalConnectionIdIssuer, LocalConnectionIdUsedByPeer, LocalHandshakeConnectionId,
-            PathDestinationConnectionIdsOf, receive_driver::LocalIdFields,
+            PathDestinationConnectionIdsOf, ResetTokenRegistrarOf, receive_driver::LocalIdFields,
             timer::ConnectionIdDeadlinesChanged,
         },
         keys::InitialKeySlot,
@@ -155,6 +156,8 @@ crate::v1::input::driver::__v1_branch_tree! {
             Mut<PathLocalConnectionIdsOf<T>>,
             Under<DatagramAcceptance, Mut<LocalConnectionIdIssuer<<T as StateMakerChoices>::ConnectionIdIssuer>>>,
         ]];
+        destination_ids => [Under<PathEntryKey<P>, Mut<PathDestinationConnectionIdsOf<T>>>];
+        destination_ids_changed => [Defer<DestinationConnectionIdsChanged>];
         id_deadlines => [Defer<ConnectionIdDeadlinesChanged>];
         local_ids => [Fire<LocalConnectionIdsChanged>];
         requests => [List![
@@ -305,6 +308,22 @@ where
                 ids.destination().offer(link).next().is_some()
             })
         })
+    }
+
+    fn peer_address_changed(&mut self, link: &LinkIdOf<T>, other: &LinkIdOf<T>) {
+        let changed = self.destination_ids(|mut sides| {
+            sides.iter_mut().next().is_some_and(|(_, ids)| {
+                DestinationConnectionIdStrategy::<
+                    LinkIdOf<T>,
+                    InstantOf<T>,
+                    ResetTokenRegistrarOf<T>,
+                >::on_peer_address_changed(ids.destination_mut(), link, other)
+            })
+        });
+        if changed {
+            self.id_deadlines(|firing| firing.defer());
+            self.destination_ids_changed(|firing| firing.defer());
+        }
     }
 
     fn role_changed(&mut self, over: &LinkIdOf<T>) {

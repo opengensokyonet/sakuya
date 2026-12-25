@@ -68,6 +68,11 @@ fn no_reuse_across_link_paths() {
 }
 
 #[test]
+fn change_of_peer_address_alone() {
+    strategy_checks::check_change_of_peer_address_alone::<Instant, u8, _, _>(new, [1, 2]);
+}
+
+#[test]
 fn token_registered_after_use() {
     strategy_checks::check_token_registered_after_use::<Instant, u8, _, _>(new, 1);
 }

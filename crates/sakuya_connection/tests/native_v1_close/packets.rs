@@ -772,8 +772,17 @@ fn one_rtt_keys(server: &Server) -> (DirectionKeys<AwsLcBackend>, DirectionKeys<
 }
 
 fn client_one_rtt(number: u32, payload: &[u8], keys: &DirectionKeys<AwsLcBackend>) -> Bytes {
+    client_one_rtt_to(&SERVER_CID, number, payload, keys)
+}
+
+fn client_one_rtt_to(
+    destination: &[u8; 8],
+    number: u32,
+    payload: &[u8],
+    keys: &DirectionKeys<AwsLcBackend>,
+) -> Bytes {
     let mut header = vec![0x43]; // short header and four packet-number bytes
-    header.extend_from_slice(&SERVER_CID);
+    header.extend_from_slice(destination);
     protect(header, number, payload, MIN_DATAGRAM_SIZE, keys)
 }
 
@@ -805,9 +814,11 @@ fn every_closing_link_path_seals_its_own_close_packet_before_the_keys_lose_their
         Some(ObservedLinkPathRole::Settling(ms(1_000)))
     );
     advance_to(ms(9));
-    server
-        .routing
-        .deliver(client_one_rtt(1, &[0x00], &receive_keys), &second);
+    // to another connection ID of the server's: the server uses another too
+    server.routing.deliver(
+        client_one_rtt_to(&CLIENT_DCID, 1, &[0x00], &receive_keys),
+        &second,
+    );
     assert!(server.poll().is_pending());
     common::take_sent();
 

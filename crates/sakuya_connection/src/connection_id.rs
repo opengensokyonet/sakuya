@@ -14,7 +14,9 @@
 //! when it sends over another link path of the logical path: the active one
 //! would be left without any. A strategy that offers one connection ID for
 //! both, as [RFC 9000 §9.5] permits after a change of the peer's address
-//! alone, has the other link path send only once it offers a second one.
+//! alone, has the other link path send only once it offers a second one,
+//! unless it says that this one is bound there already
+//! ([`DestinationConnectionIdStrategy::is_bound`]).
 //! Once the datagram is sealed with content, the sending call gives the
 //! choice back with the datagram's size
 //! ([`DatagramConnectionId::used`](datagram::DatagramConnectionId::used)),
@@ -308,6 +310,37 @@ pub trait DestinationConnectionIdStrategy<Id, I, R: ResetTokenRegistrar>:
     ///
     /// [RFC 9000 §9.5]: https://www.rfc-editor.org/rfc/rfc9000.html#section-9.5
     fn on_link_path_added(&mut self, link_path: &Id, peer_switched_local_id: bool) -> bool;
+
+    /// The peer sends over `link_path` to the connection ID of this side's
+    /// that it last used on `other`, a link path at the same local address:
+    /// only its own address changed, as when a NAT gives it another.
+    /// [RFC 9000 §9.5] lets this side send over `link_path` with the
+    /// connection ID it sends with over `other`. It is told of every such
+    /// link path, the active one first, and again as long as this holds and
+    /// the peer's packets may change the active link path.
+    ///
+    /// A strategy that keeps the connection ID [says so](Self::is_bound), and
+    /// retires it once the last link path it is bound to ended. One that does
+    /// not, the default, needs one never used for every address the peer
+    /// appears at: a peer whose address changes faster than it can issue
+    /// others is not sent to any more. A strategy that wraps another passes
+    /// this on, and the question too.
+    ///
+    /// [RFC 9000 §9.5]: https://www.rfc-editor.org/rfc/rfc9000.html#section-9.5
+    fn on_peer_address_changed(&mut self, _link_path: &Id, _other: &Id) -> bool {
+        false
+    }
+
+    /// Whether the connection ID numbered `sequence` is bound to `link_path`
+    /// already: sending with it there takes it from no other link path.
+    ///
+    /// The last connection ID offered for the active link path is otherwise
+    /// not used on another one, which would bind it and leave the active one
+    /// without any. The default, `false`, has a link path that shares it
+    /// with the active one wait for the peer to issue another.
+    fn is_bound(&self, _sequence: u64, _link_path: &Id) -> bool {
+        false
+    }
 
     /// `link_path` ended: its bindings and the registrations kept for it
     /// go. The frames of the connection IDs it retires wait to be sent.

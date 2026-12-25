@@ -11,9 +11,9 @@ use sakuya_wire_v1::frame::Frame;
 
 use super::{
     admission::{path_challenge, ping},
-    connection::{ObservedLinkPathRole, Peer, Sent},
+    connection::{OTHER_SERVER_IDS, ObservedLinkPathRole, Peer, Sent},
     fallback::{
-        expanded, moves_to, moves_to_a_known_address, new_connection_id,
+        expanded, moves_on_purpose, moves_to, moves_to_a_known_address, new_connection_id,
         new_connection_id_retiring, ports, run_to,
     },
     minimum::{challenge, respond},
@@ -411,12 +411,16 @@ fn both_link_paths_wait_for_the_active_one_to_be_challenged() {
     let mut moved = moved(link(), &[link()], link(), Recovery::Stays);
     let [first, second] = [&moved.first, &moved.through[0]].map(|left| left.link.clone());
     moved.note_challenges();
-    // the last connection ID
-    let other = link();
-    moved.peer.receive(&other, &expanded(path_challenge()));
-    assert!(challenged(&moved.peer.sent(), &other));
+    // those not used yet
+    let [probed @ .., last] = &OTHER_SERVER_IDS;
+    for id in probed {
+        let other = link();
+        let probe = expanded(path_challenge());
+        moved.peer.receive_to(&other, id, &probe);
+        assert!(challenged(&moved.peer.sent(), &other));
+    }
     let active = link();
-    moves_to(&mut moved.peer, &active);
+    moves_on_purpose(&mut moved.peer, &active, last);
     assert!(!challenged(&moved.peer.sent(), &active));
     moved.first_answers();
 
@@ -489,8 +493,12 @@ fn a_link_path_reverted_to_past_another_starts_a_recovery_layer() {
 fn the_address_validated_last_is_reverted_to_when_no_link_path_has_a_connection_id() {
     let mut moved = connection_ids_retired(moved_once_through(), 4, false);
     let second = moved.through[0].link.clone();
-    moved.fails_to(&second);
     moved.peer.sent();
+    moved.fails_to(&second);
+    assert!(
+        moved.peer.sent().iter().all(|packet| packet.link != second),
+        "it has no connection ID"
+    );
     moved.peer.receive(&second, &new_connection_id(5));
     assert!(moved.peer.sent().iter().any(|packet| packet.link == second));
 }

@@ -29,16 +29,20 @@ use super::{
 };
 
 /// Keeps the peer's active connection IDs by sequence number, binds each to
-/// the link paths it was sent on, and retires what is no longer used.
+/// the link paths it is sent on, and retires what is no longer used.
 ///
 /// - **Offer.** For a link path, the connection IDs already bound to it come
 ///   first, then those never used on any link path, each group by
 ///   ascending sequence number. A connection ID bound to another link path
-///   is never offered ([RFC 9000 §9.5]). The exception §9.5 allows after a
-///   change of the peer's address alone is not taken: it requires sending
-///   from the same local address, and link path identities say nothing
-///   about addresses. A new link path therefore always needs a connection
-///   ID never used before.
+///   alone is never offered ([RFC 9000 §9.5]). A new link path therefore
+///   needs a connection ID never used before, unless the peer's address
+///   alone changed.
+/// - **Change of the peer's address alone.** The new link path is bound to
+///   the connection ID in use at the address the peer had, as §9.5 allows,
+///   unless one is bound to it already. A peer behind a NAT that gives it one address
+///   after another does not use up its connection IDs that way: it would
+///   issue others only for RETIRE_CONNECTION_ID frames, which could not be
+///   sent to it any more.
 /// - **Use.** The first datagram on a link path with a connection ID binds
 ///   them and registers the connection ID's reset token through the
 ///   registrar lent for that link path ([RFC 9000 §10.3.1]); a handshake
@@ -125,9 +129,9 @@ struct PeerConnectionId<Id, Reg> {
     bindings: Vec<LinkPathBinding<Id, Reg>>,
 }
 
-/// A link path a connection ID was used on, with the registration of the
-/// connection ID's token made for it; dropping the binding revokes the
-/// registration.
+/// A link path a connection ID was used on, or may be as the peer's address
+/// alone changed, with the registration of the connection ID's token made for
+/// it once it was used; dropping the binding revokes the registration.
 struct LinkPathBinding<Id, Reg> {
     link_path: Id,
     registration: Option<Reg>,
@@ -517,8 +521,8 @@ where
             .iter_mut()
             .find(|binding| binding.link_path == *link_path)
         {
-            // bound before its token was known: the handshake connection ID
-            // of a client
+            // bound before its token was known, the handshake connection ID
+            // of a client, or before it was used here
             if binding.registration.is_none() {
                 binding.registration = token.map(|token| registrar.register(token));
             }
@@ -581,6 +585,37 @@ where
 
     fn on_link_path_added(&mut self, _link_path: &Id, _peer_switched_local_id: bool) -> bool {
         false
+    }
+
+    /// The connection ID `other` sends with is bound to `link_path` as well,
+    /// its token registered there once it is used.
+    fn on_peer_address_changed(&mut self, link_path: &Id, other: &Id) -> bool {
+        if matches!(self.issuance, Issuance::ZeroLength)
+            || self
+                .active
+                .values()
+                .any(|entry| entry.is_bound_to(link_path))
+        {
+            return false;
+        }
+        let Some(current) = self
+            .active
+            .values_mut()
+            .find(|entry| entry.is_bound_to(other))
+        else {
+            return false;
+        };
+        current.bindings.push(LinkPathBinding {
+            link_path: link_path.clone(),
+            registration: None,
+        });
+        true
+    }
+
+    fn is_bound(&self, sequence: u64, link_path: &Id) -> bool {
+        self.active
+            .get(&sequence)
+            .is_some_and(|entry| entry.is_bound_to(link_path))
     }
 
     /// With zero-length connection IDs the offer ignores the bindings, so

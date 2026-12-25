@@ -18,7 +18,7 @@ use sakuya_wire_v1::{
 
 use super::{
     admission::{path_challenge, ping},
-    connection::{ObservedLinkPathRole, Parts, Peer, ServerRoot},
+    connection::{OTHER_SERVER_IDS, ObservedLinkPathRole, Parts, Peer, ServerRoot},
     minimum::{challenge, moved_and_validated_short, respond},
     port_change::challenged,
     validation_node::has_validation,
@@ -50,6 +50,14 @@ fn is_settling(peer: &mut Peer, link: &TestLinkId) -> bool {
 /// The peer's packets come from `link`, which becomes the active link path.
 pub(super) fn moves_to(peer: &mut Peer, link: &TestLinkId) {
     peer.receive(link, &expanded(ping()));
+    assert_eq!(peer.role(link), Some(ObservedLinkPathRole::Active));
+}
+
+/// As [`moves_to`], with a packet to `destination`, another connection ID of
+/// the server's than the peer sent to on the link path it leaves. The server
+/// needs one of the peer's that it has not used.
+pub(super) fn moves_on_purpose(peer: &mut Peer, link: &TestLinkId, destination: &[u8; 8]) {
+    peer.receive_to(link, destination, &expanded(ping()));
     assert_eq!(peer.role(link), Some(ObservedLinkPathRole::Active));
 }
 
@@ -463,11 +471,12 @@ fn active_challenged_late() -> (Peer, TestLinkId, TestLinkId) {
     let mut peer = Peer::connected_from(first.clone());
     common::set_migration(TestAdmission::Accept, SwitchTiming::Now);
     peer.sent();
-    let active = (0..8)
-        .find_map(|_| {
+    let active = OTHER_SERVER_IDS
+        .iter()
+        .find_map(|destination| {
             let next = link();
             run_to(&mut peer, common::now() + ms(20));
-            moves_to(&mut peer, &next);
+            moves_on_purpose(&mut peer, &next, destination);
             (!challenged(&peer.sent(), &next)).then_some(next)
         })
         .expect("the connection IDs of the peer run out");

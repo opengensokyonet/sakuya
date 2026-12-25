@@ -78,7 +78,9 @@ where
 /// link path binds a connection ID by using it (RFC 9000 §9.5), so that the
 /// active link path could send nothing any more, not even the
 /// RETIRE_CONNECTION_ID frames, which only it sends and after which the peer
-/// is to issue others (§5.1.1). The other link path waits for one of those.
+/// is to issue others (§5.1.1). The other link path waits for one of those,
+/// unless this one [is bound](DestinationConnectionIdStrategy::is_bound) to
+/// it as well: using it takes nothing from the active one then.
 ///
 /// This does not depend on whether what the active link path sends arrives:
 /// when it does not, the other link path is left without a connection ID
@@ -97,7 +99,9 @@ where
     Id: PartialEq,
 {
     let mut offered = strategy.offer(active.filter(|active| *active != link_path)?);
-    let only = offered.next().filter(|only| !only.id.is_empty())?;
+    let only = offered
+        .next()
+        .filter(|only| !only.id.is_empty() && !strategy.is_bound(only.sequence, link_path))?;
     offered
         .all(|other| other.sequence == only.sequence)
         .then_some(only.sequence)
