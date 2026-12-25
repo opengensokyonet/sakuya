@@ -74,6 +74,8 @@ struct Outcome {
     /// How each link path waits with the publisher now.
     marks: Vec<PlanChange>,
     wakes: usize,
+    /// What ends the wait of each link path.
+    waits: Vec<Thresholds>,
     turns: Vec<[Option<IntentOrder>; URGENCIES]>,
     /// The state of each ticket.
     tickets: Vec<String>,
@@ -85,7 +87,18 @@ struct Filled {
     leading: String,
     challenge: bool,
     packets: Vec<(PlannedPacketKind, Vec<Given>, bool)>,
-    waits: Thresholds,
+}
+
+/// How often it was planned by turns.
+#[derive(Debug, Default)]
+struct ByTurns {
+    /// A datagram, taken an intent at a time.
+    walked: usize,
+    /// The same, while pacing or the window makes STREAMs wait.
+    walked_held_back: usize,
+    /// No datagram, though STREAMs wait that pacing or the window alone keeps
+    /// from opening one.
+    none_opens: usize,
 }
 
 /// An item given to its source.
@@ -121,7 +134,7 @@ impl World {
         }
     }
 
-    fn step(&mut self, change: &Change, seed: u64, by_turns: &mut usize) -> Outcome {
+    fn step(&mut self, change: &Change, seed: u64, by_turns: &mut ByTurns) -> Outcome {
         let mut filled = None;
         let changed = match change.clone() {
             Change::Publish {
@@ -185,6 +198,13 @@ impl World {
                     preference,
                 };
                 filled = self.fill(link_path, &driver, seed, by_turns);
+                let waits = self.planners[link_path].thresholds;
+                if filled.is_none()
+                    && (waits.stream_waits_for_pacing || waits.stream_waits_for_window.is_some())
+                    && self.core.planned_by_turns
+                {
+                    by_turns.none_opens += 1;
+                }
                 None
             }
         };
@@ -197,6 +217,11 @@ impl World {
                 .map(|planner| planner.intents_changed(&mut self.published))
                 .collect(),
             wakes: self.wakes.0.load(Ordering::SeqCst),
+            waits: self
+                .planners
+                .iter()
+                .map(|planner| planner.thresholds)
+                .collect(),
             turns: self.planners.iter().map(|planner| planner.turns).collect(),
             tickets: self
                 .tickets
@@ -218,7 +243,7 @@ impl World {
         link_path: usize,
         driver: &DriverContent<Intents>,
         seed: u64,
-        by_turns: &mut usize,
+        by_turns: &mut ByTurns,
     ) -> Option<Filled> {
         let planner = &mut self.planners[link_path];
         // the connection ID of the packet may be longer than the overhead had it
@@ -227,6 +252,10 @@ impl World {
             [FlightClass::AckOnly, FlightClass::InFlight]
                 .map(|class| limits.capacity_for(class).saturating_sub(overhead))
         });
+        let held_back = planner
+            .limits
+            .is_some_and(|limits| StreamRoom::of(&limits, 0).makes_wait());
+        self.core.planned_by_turns = false;
         let mut plan = match planner.poll_plan(
             &mut self.core,
             &mut self.published,
@@ -237,7 +266,9 @@ impl World {
             Poll::Ready(PlannedDatagram::ResendClose) => panic!("no close packet is planned"),
             Poll::Pending => return None,
         };
-        *by_turns += usize::from(plan.content.rest.goes_on());
+        let walked = usize::from(plan.content.rest.goes_on());
+        by_turns.walked += walked;
+        by_turns.walked_held_back += walked * usize::from(held_back);
         let leading = format!("{:?}", plan.leading_content());
         let challenge = plan.goes_as_path_challenge();
         let mut packets = Vec::new();
@@ -264,7 +295,6 @@ impl World {
             leading,
             challenge,
             packets,
-            waits: self.planners[link_path].thresholds,
         })
     }
 }
@@ -355,11 +385,16 @@ where
 }
 
 /// The random choices of a sequence.
-struct Random(SplitMix64);
+struct Random {
+    numbers: SplitMix64,
+    /// Whether STREAMs are most of the content, and pacing and the window
+    /// keep making them wait and letting them go.
+    held_back: bool,
+}
 
 impl Random {
     fn below(&mut self, bound: usize) -> usize {
-        self.0.below(bound as u64) as usize
+        self.numbers.below(bound as u64) as usize
     }
 
     fn one_in(&mut self, count: usize) -> bool {
@@ -389,7 +424,7 @@ impl Random {
     }
 
     fn publish(&mut self, number: u32) -> Change {
-        let intent = if self.one_in(24) {
+        let intent = if self.one_in(if self.held_back { 200 } else { 24 }) {
             let len = self.of(&[0, 10, 500, 1169, 1170, 1400]);
             Published::Datagram(TestDatagramIntent::new(len, self.urgency()))
         } else if self.one_in(10) {
@@ -411,6 +446,13 @@ impl Random {
     fn limits(&mut self) -> DatagramLimits {
         let mut limits = limits(12_000);
         if self.one_in(2) {
+            return limits;
+        }
+        if self.held_back && !self.one_in(4) {
+            limits.congestion_window_left = self.of(&[0, 32, 36, 45, 330, 400, 1199, 12_000]);
+            limits.pacing_allowance = self.of(&[0, 36, 400, usize::MAX, usize::MAX]);
+            limits.pacing_release_pending = !self.one_in(4);
+            limits.nothing_in_flight = self.one_in(8);
             return limits;
         }
         let window = self.of(&[0, 32, 36, 36, 45, 400, 1199, 1200, 12_000]);
@@ -465,7 +507,8 @@ impl Random {
 
     fn change(&mut self, number: u32, tickets: usize) -> Change {
         loop {
-            return match self.below(40) {
+            return match self.below(if self.held_back { 50 } else { 40 }) {
+                40.. => Change::Limits(usize::from(self.one_in(4)), self.limits()),
                 0..12 => self.publish(number),
                 12..15 if tickets > 0 => Change::Withdraw(self.below(tickets)),
                 15..18 if tickets > 0 => {
@@ -509,9 +552,12 @@ impl Random {
 
 #[test]
 fn what_is_planned_by_turns_is_what_planning_all_gives() {
-    let mut planned_by_turns = 0;
-    for seed in 0..400 {
-        let mut random = Random(SplitMix64::new(seed));
+    let mut planned_by_turns = ByTurns::default();
+    for seed in 0..800 {
+        let mut random = Random {
+            numbers: SplitMix64::new(seed),
+            held_back: seed % 2 == 1,
+        };
         let [mut whole, mut by_turns] = [true, false].map(World::new);
         let mut changes = vec![Change::KeysAvailable(random.of(&[
             EncryptionLevel::ZeroRtt,
@@ -520,13 +566,13 @@ fn what_is_planned_by_turns_is_what_planning_all_gives() {
             EncryptionLevel::OneRtt,
         ]))];
         for world in [&mut whole, &mut by_turns] {
-            world.step(&changes[0], 0, &mut 0);
+            world.step(&changes[0], 0, &mut ByTurns::default());
         }
         for step in 0..250 {
             let change = random.change(step, whole.tickets.len());
-            let fill_seed = random.0.below(u64::MAX);
+            let fill_seed = random.numbers.below(u64::MAX);
             changes.push(change.clone());
-            let expected = whole.step(&change, fill_seed, &mut 0);
+            let expected = whole.step(&change, fill_seed, &mut ByTurns::default());
             let given = by_turns.step(&change, fill_seed, &mut planned_by_turns);
             assert_eq!(
                 given,
@@ -536,7 +582,15 @@ fn what_is_planned_by_turns_is_what_planning_all_gives() {
             );
         }
     }
-    assert!(planned_by_turns > 5000, "{planned_by_turns}");
+    let ByTurns {
+        walked,
+        walked_held_back,
+        none_opens,
+    } = planned_by_turns;
+    assert!(
+        walked > 5000 && walked_held_back > 1000 && none_opens > 200,
+        "{planned_by_turns:?}"
+    );
 }
 
 /// A core with streams through the intake, and its planner.
@@ -551,11 +605,15 @@ fn with_streams(numbers: core::ops::Range<u32>) -> World {
 
 impl World {
     fn open(&mut self, number: u32, urgency: u8) {
+        self.open_with(number, urgency, 0);
+    }
+
+    fn open_with(&mut self, number: u32, urgency: u8, ready_len: usize) {
         let stream_id = StreamId::from(VarInt::from_u32(number));
         let ticket = (self.stream)(StreamIntent::Stream {
             stream_id,
             parameters: Urgency::new(urgency).expect("an urgency"),
-            ready_len: 0,
+            ready_len,
             min: shortest_stream_frame(stream_id, VarInt::ZERO, true),
         });
         self.tickets.push(Ticket::Cell(ticket));
@@ -657,14 +715,136 @@ fn streams_reset_at_once_are_forgotten_by_a_plan_of_all() {
         assert!(world.fill_from_one());
         assert!(world.core.intents.held() <= 105);
     }
-    // the window decides too what goes: all are planned
-    let mut window = limits(12_000);
-    window.congestion_window_left = 1199;
-    window.nothing_in_flight = false;
-    let _ = world.planners[0].observe(window);
+    // while the window decides too what goes, all are looked at
+    let _ = world.planners[0].observe(short(1199, false));
     assert!(world.fill_from_one());
     assert!(world.fill_from_one());
     assert_eq!(world.core.intents.held(), 5);
+}
+
+/// Limits whose window, or pacing, leaves `room` bytes, less than a datagram.
+fn short(room: usize, pacing: bool) -> DatagramLimits {
+    let mut limits = limits(12_000);
+    limits.nothing_in_flight = false;
+    if pacing {
+        limits.pacing_allowance = room;
+        limits.pacing_release_pending = true;
+    } else {
+        limits.congestion_window_left = room;
+    }
+    limits
+}
+
+/// Streams that pacing or the window held back go once it no longer does, in
+/// their turns: what ended their wait came from all of them.
+#[test]
+fn streams_held_back_go_in_their_turns_once_let_go() {
+    for pacing in [false, true] {
+        let mut world = World::new(false);
+        let _ = world.core.send_keys_available(EncryptionLevel::OneRtt);
+        for number in 0..5 {
+            world.open_with(number, 3, 100_000);
+        }
+        assert!(world.fill_from_one());
+        assert!(world.fill_from_one());
+        let turns = world.planners[0].turns;
+
+        let _ = world.planners[0].observe(short(400, pacing));
+        // or all would be listed for nothing
+        let room = StreamRoom::of(&short(400, pacing), 30);
+        assert!(!world.core.intents.look_at_streams(room).opens);
+        assert!(!world.fill_from_one(), "every stream waits");
+        assert!(world.core.planned_by_turns, "no list of all was made");
+        assert_eq!(world.planners[0].turns, turns);
+        let still = world.planners[0].observe(short(500, pacing));
+        assert_eq!(still, PlanChange::None, "still less than a datagram");
+        let released = world.planners[0].observe(limits(12_000));
+        assert_eq!(released, PlanChange::Possible);
+
+        let mut orders = vec![turns[3].expect("one had its turn")];
+        for _ in 0..5 {
+            assert!(world.fill_from_one());
+            orders.push(world.planners[0].turns[3].expect("one had its turn"));
+        }
+        assert_eq!(orders[0], orders[5], "all five had one turn");
+        orders.sort_unstable();
+        orders.dedup();
+        assert_eq!(orders.len(), 5);
+    }
+}
+
+/// Of streams the window holds back, one with little to write opens the
+/// datagram wherever it is, and the others go beside it from where the turns
+/// are.
+#[test]
+fn a_stream_with_little_to_write_opens_the_datagram_for_those_held_back() {
+    let mut world = World::new(false);
+    let _ = world.core.send_keys_available(EncryptionLevel::OneRtt);
+    for number in 0..5 {
+        world.open_with(number, 3, if number == 3 { 100 } else { 100_000 });
+    }
+    let _ = world.planners[0].observe(short(400, false));
+    let driver = DriverContent::new();
+    let (_, waker) = waker();
+    let mut plan = ready_with(
+        &mut world.planners[0],
+        &mut world.core,
+        &mut world.published,
+        &driver,
+        &waker,
+    );
+    let Some(PlannedPacket::OneRtt(mut cursor)) = plan.next_packet() else {
+        panic!("a 1-RTT packet is planned")
+    };
+    let mut given = Vec::new();
+    while let Some(item) = cursor.next() {
+        given.push(format!("{:?}", item.item));
+        item.feedback.supplied(20);
+    }
+    drop(plan);
+    assert_eq!(given.len(), 5, "{given:?}");
+    // the one that opens it had the first turn, and the last came last
+    let last = world.planners[0].turns[3].expect("one had its turn");
+    assert_eq!(last.1, 4, "{given:?}");
+}
+
+/// Streams that get more to write while a datagram is filled, and into which
+/// nothing goes, wait for the window then: it lets them go once it opens.
+#[test]
+fn a_stream_that_comes_to_wait_while_the_datagram_is_filled_goes_once_let_go() {
+    let mut world = World::new(false);
+    let _ = world.core.send_keys_available(EncryptionLevel::OneRtt);
+    for number in 0..4 {
+        world.open_with(number, 3, 100);
+    }
+    let _ = world.planners[0].observe(short(400, false));
+    let driver = DriverContent::new();
+    let (_, waker) = waker();
+    let mut plan = ready_with(
+        &mut world.planners[0],
+        &mut world.core,
+        &mut world.published,
+        &driver,
+        &waker,
+    );
+    let Some(PlannedPacket::OneRtt(mut cursor)) = plan.next_packet() else {
+        panic!("a 1-RTT packet is planned")
+    };
+    for ticket in &mut world.tickets {
+        let Ticket::Cell(ticket) = ticket else {
+            panic!("the streams are published through the intake")
+        };
+        ticket.set_ready_len(100_000);
+    }
+    let mut given = 0;
+    while let Some(item) = cursor.next() {
+        item.feedback.supplied(0);
+        given += 1;
+    }
+    drop(plan);
+    assert!(given < 4, "those taken from the rest by then wait");
+    let released = world.planners[0].observe(limits(12_000));
+    assert_eq!(released, PlanChange::Possible);
 }
 
 /// A planner that waits holds none of the streams that were reset.

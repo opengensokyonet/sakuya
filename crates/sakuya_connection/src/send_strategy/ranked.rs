@@ -153,7 +153,7 @@ mod room_watch;
 mod sync;
 use held_wakes::HeldWakes;
 pub use held_wakes::RankedWakeHold;
-use kept_order::{Group, KeptIntents, OTHERS, Rest};
+use kept_order::{Group, KeptIntents, OTHERS, Rest, StreamRoom, StreamsFound};
 use room_watch::RoomWatch;
 use sync::{AtomicBool, AtomicU8, AtomicUsize, Mutex, MutexGuard};
 
@@ -1032,6 +1032,9 @@ pub struct RankedSendStrategy<I: SendStrategyTypes> {
     /// Plan no datagram by turns, for the tests that compare.
     #[cfg(test)]
     plans_whole: bool,
+    /// Whether the last plan was made by turns, for the tests that count.
+    #[cfg(test)]
+    planned_by_turns: bool,
     link_paths: Vec<LinkPathEntry<I::LinkPathIdentifier>>,
     keys: [bool; 4],
     handshake_confirmed: bool,
@@ -1092,6 +1095,8 @@ impl<I: SendStrategyTypes> RankedSendStrategy<I> {
             any_too_large: false,
             #[cfg(test)]
             plans_whole: false,
+            #[cfg(test)]
+            planned_by_turns: false,
             link_paths: Vec::new(),
             keys: [false; 4],
             handshake_confirmed: false,
@@ -1571,6 +1576,30 @@ impl Thresholds {
         add_least(&mut self.pmtu_probe, size);
     }
 
+    /// What `found` of the STREAMs leaves, in packets that take `overhead`
+    /// beyond their frames.
+    fn add_streams(&mut self, found: &StreamsFound, overhead: usize) {
+        self.stream_waits_for_pacing |= found.waits_for_pacing;
+        self.add_whole(found.least_whole, overhead);
+        if let Some(min) = found.least_unfit {
+            self.add(
+                DatagramRoomLimit::Class(FlightClass::InFlight),
+                overhead + min,
+            );
+        }
+    }
+
+    /// A STREAM waits for the window that could write all it has in a frame
+    /// of `whole` bytes, if one does.
+    fn add_whole(&mut self, whole: Option<usize>, overhead: usize) {
+        if let Some(whole) = whole {
+            add_least(
+                &mut self.stream_waits_for_window,
+                whole.saturating_add(overhead),
+            );
+        }
+    }
+
     fn is_empty(&self) -> bool {
         !self.stream_waits_for_pacing
             && self.stream_waits_for_window.is_none()
@@ -1634,9 +1663,14 @@ fn window_limits_stream(limits: &DatagramLimits) -> bool {
 /// data that fits the room but not beside that content does not wait, and
 /// data that fits the room never waits.
 fn window_holds_stream(limits: &DatagramLimits, need: usize, ready_len: usize) -> Option<usize> {
-    let whole = ready_len.saturating_add(need.saturating_sub(1));
+    let whole = whole_with(need, ready_len);
     (window_limits_stream(limits) && whole > limits.capacity_for(FlightClass::InFlight))
         .then_some(whole)
+}
+
+/// The bytes that carry `ready_len` bytes of a STREAM where `need` carry one.
+fn whole_with(need: usize, ready_len: usize) -> usize {
+    ready_len.saturating_add(need.saturating_sub(1))
 }
 
 /// When a closing link path sends its close packet again: how many
@@ -2173,11 +2207,11 @@ where
         });
     }
 
-    /// Whether nothing but the room of the next datagram decides which of
-    /// the core's application data go into it: the core holds more than
-    /// [`FEW_DATA`] intents of application data, all of STREAM frames, and the
-    /// link path carries them in 1-RTT packets, not held back by pacing or
-    /// the window.
+    /// Whether nothing but the room of the next datagram, and what makes a
+    /// STREAM wait to open it, decides which of the core's application data
+    /// go into it: the core holds more than [`FEW_DATA`] intents of
+    /// application data, all of STREAM frames, and the link path carries them
+    /// in 1-RTT packets.
     fn takes_turns(&self, core: &RankedSendStrategy<I>) -> bool {
         #[cfg(test)]
         if core.plans_whole {
@@ -2187,9 +2221,7 @@ where
             && core.can_send(PlannedPacketKind::OneRtt)
             && core.carries(self.serial)
             && self.overheads.one_rtt.is_some()
-            && self.limits.as_ref().is_some_and(|limits| {
-                !pacing_limits_stream(limits) && !window_limits_stream(limits)
-            })
+            && self.limits.is_some()
     }
 
     /// Plan the packets of the next datagram into `planned`, which is empty,
@@ -2198,9 +2230,12 @@ where
     /// With `by_turns`, where the core's application data
     /// [`takes_turns`](Self::takes_turns), the plan has only the first of it,
     /// and what is left for the filling to take an intent at a time: taken
-    /// to its end, it is the plan of all. Not planned, with `false`, if the
-    /// driver's content may decide what else goes into the datagram, or if
-    /// nothing goes.
+    /// to its end, it is the plan of all. While pacing or the window makes
+    /// STREAMs wait, all of them are looked at, in no order, for what ends
+    /// their wait and whether one may open the datagram; they are taken only
+    /// if something opens it. Not planned, with `false`, if the driver's
+    /// content may decide what else goes into the datagram, or if nothing
+    /// goes though pacing and the window make no STREAM wait.
     fn plan(
         &self,
         core: &RankedSendStrategy<I>,
@@ -2238,20 +2273,33 @@ where
                 },
             thresholds,
             riders,
+            gone,
             ..
         } = planned;
         if by_turns {
-            if !stopped {
-                let overhead = self.overheads.one_rtt.unwrap_or(0);
-                let room = limits
-                    .capacity_for(FlightClass::InFlight)
-                    .saturating_sub(overhead);
-                *rest = Rest::all(&core.intents, &self.turns, room);
-                if let Some(first) = rest.next(&core.intents, &self.turns) {
-                    add_item(packets, items, PlannedPacketKind::OneRtt, first);
-                }
+            let overhead = self.overheads.one_rtt.unwrap_or(0);
+            let room = StreamRoom::of(limits, overhead);
+            let mut opened = !packets.is_empty();
+            let mut goes = !stopped;
+            if goes && room.makes_wait() {
+                let found = core.intents.look_at_streams(room);
+                thresholds.add_streams(&found, overhead);
+                *gone += found.gone;
+                goes = opened || found.opens;
             }
-            if packets.is_empty() {
+            if goes {
+                *rest = Rest::all(&core.intents, &self.turns, room);
+                // up to one that may open the datagram
+                while let Some(item) = rest.next(&core.intents, &self.turns) {
+                    add_item(packets, items, PlannedPacketKind::OneRtt, item);
+                    opened |= !item.needs_companion;
+                    if opened {
+                        break;
+                    }
+                }
+                thresholds.add_whole(rest.least_whole(), overhead);
+            }
+            if packets.is_empty() && !room.makes_wait() {
                 return false;
             }
         }
@@ -2289,6 +2337,9 @@ where
 
     /// What is planned by turns, taken to its end, is the plan of all.
     ///
+    /// Also what ends the wait of STREAMs that pacing or the window makes
+    /// wait is the same.
+    ///
     /// Only for tests: the application's threads may change an intent in
     /// between, so a difference counts only if the plan by turns is the same
     /// before and after.
@@ -2311,7 +2362,7 @@ where
             while let Some(item) = rest.next(&core.intents, &self.turns) {
                 add_item(&mut packets, &mut items, PlannedPacketKind::OneRtt, item);
             }
-            Some((packets, items))
+            Some((packets, items, planned.thresholds))
         };
         // nothing may be left to plan by now
         let Some(before) = by_turns() else {
@@ -2319,13 +2370,19 @@ where
         };
         let mut whole = Planned::default();
         self.plan(core, driver, false, &mut whole);
-        let waits = whole.thresholds.stream_waits_for_pacing
-            || whole.thresholds.stream_waits_for_window.is_some();
         let too_large = !whole.too_large.is_empty();
-        let whole = (whole.content.packets, whole.content.items);
-        if (before != whole || waits || too_large) && by_turns().as_ref() == Some(&before) {
+        let mut thresholds = whole.thresholds;
+        if !self
+            .limits
+            .as_ref()
+            .is_some_and(|limits| StreamRoom::of(limits, 0).makes_wait())
+        {
+            // what fits no empty datagram is not looked for then
+            thresholds = before.2;
+        }
+        let whole = (whole.content.packets, whole.content.items, thresholds);
+        if (before != whole || too_large) && by_turns().as_ref() == Some(&before) {
             assert_eq!(before, whole, "planned by turns, and all at once");
-            assert!(!waits, "a STREAM waits, and is planned by turns");
             assert!(!too_large, "an intent is too large, and planned by turns");
         }
     }
@@ -2564,6 +2621,10 @@ where
                 by_turns_too = false;
                 continue;
             }
+            #[cfg(test)]
+            {
+                core.planned_by_turns = by_turns;
+            }
             #[cfg(any(test, feature = "test-util"))]
             if by_turns {
                 self.check_plan_by_turns(core, driver);
@@ -2758,6 +2819,10 @@ impl<I: SendStrategyTypes> RankedPlan<'_, I> {
             };
             self.content.items.push(item);
             self.content.packets[packet].end += 1;
+            // it may wait for the window only since the plan was made
+            let overhead = self.planner.overheads.one_rtt.unwrap_or(0);
+            let whole = self.content.rest.least_whole();
+            self.planner.thresholds.add_whole(whole, overhead);
         }
     }
 }

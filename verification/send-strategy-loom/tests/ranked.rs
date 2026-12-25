@@ -17,8 +17,9 @@ use sakuya_connection::{
     send_strategy::{
         DatagramFillPlan, DatagramLimits, DriverContent, FrameSourceCursor, FrameSourceSet,
         IntentTicketResize, IntentTicketWithdraw, LinkPathRoleKind, LinkPathSendPlanner,
-        MinimumLengths, Observe, PacketOverheads, PlannedDatagram, PlannedPacket, SendIntent,
-        SendIntentHandle, SendIntentIntake, SendStrategy, SendStrategyTypes, SharedSendStrategy,
+        MinimumLengths, Observe, PacketOverheads, PlanChange, PlannedDatagram, PlannedPacket,
+        SendIntent, SendIntentHandle, SendIntentIntake, SendStrategy, SendStrategyTypes,
+        SharedSendStrategy,
         ranked::{
             CellIntentTicket, RankedIntent, RankedLinkPathSendPlanner, RankedSendIntake,
             RankedSendPublisher, RankedSendStrategy, SendPriority, SendRank,
@@ -42,11 +43,36 @@ const FRAMES: usize = 2;
 const ROOM: usize = 100;
 const OVERHEAD: usize = 30;
 
+/// Limits that leave [`ROOM`] and make no stream wait.
+const LIMITS: DatagramLimits = DatagramLimits {
+    link_ceiling: Some(1500),
+    peer_max_udp_payload: 65527,
+    pmtu_conclusion: 1200,
+    anti_amplification_credit: Some((OVERHEAD + ROOM) as u64),
+    congestion_window_left: 12_000,
+    path_challenge_window_left: 12_000,
+    nothing_in_flight: false,
+    pacing_allowance: usize::MAX,
+    pacing_release_pending: false,
+    probe_permits: 0,
+    probe_timeout_backoff: 0,
+};
+
+/// The window leaves [`ROOM`], less than a datagram: a stream that could write
+/// more waits for another to open the datagram.
+const SHORT_WINDOW: DatagramLimits = DatagramLimits {
+    anti_amplification_credit: None,
+    congestion_window_left: OVERHEAD + ROOM,
+    ..LIMITS
+};
+
 /// The data of a stream to send.
 #[derive(Debug, Clone, Copy)]
 struct Stream {
     id: usize,
     min: usize,
+    /// How many bytes it could write.
+    ready_len: usize,
 }
 
 fn lengths(min: usize) -> MinimumLengths {
@@ -79,6 +105,10 @@ impl RankedIntent for Stream {
 
     fn is_stream(&self) -> bool {
         true
+    }
+
+    fn ready_len(&self) -> usize {
+        self.ready_len
     }
 
     fn stays_after_writing(&self) -> bool {
@@ -258,19 +288,7 @@ impl Sending {
         let _ = core.send_keys_available(EncryptionLevel::OneRtt);
         let mut planner = core.add_link_path(1, LinkPathRoleKind::Active);
         // the anti-amplification limit, not the window, makes the room small
-        let _ = planner.observe(DatagramLimits {
-            link_ceiling: Some(1500),
-            peer_max_udp_payload: 65527,
-            pmtu_conclusion: 1200,
-            anti_amplification_credit: Some((OVERHEAD + ROOM) as u64),
-            congestion_window_left: 12_000,
-            path_challenge_window_left: 12_000,
-            nothing_in_flight: false,
-            pacing_allowance: usize::MAX,
-            pacing_release_pending: false,
-            probe_permits: 0,
-            probe_timeout_backoff: 0,
-        });
+        let _ = planner.observe(LIMITS);
         let _ = planner.observe(PacketOverheads {
             one_rtt: Some(OVERHEAD),
             ..PacketOverheads::default()
@@ -373,7 +391,15 @@ fn beside(
 ) -> Vec<bool> {
     let (mut sending, handle) = Sending::new(streams);
     for (id, &min) in mins.iter().enumerate() {
-        publish(&handle, &sending.sources, Stream { id, min });
+        publish(
+            &handle,
+            &sending.sources,
+            Stream {
+                id,
+                min,
+                ready_len: 0,
+            },
+        );
     }
     let sources = Arc::clone(&sending.sources);
     let application = thread::spawn(move || application(&handle, &sources));
@@ -405,7 +431,15 @@ fn a_reset_leaves_the_other_streams_written() {
 fn a_stream_opened_meanwhile_is_written() {
     model(|| {
         let written = beside(4, &[10; 3], |handle, sources| {
-            publish(handle, sources, Stream { id: 3, min: 10 });
+            publish(
+                handle,
+                sources,
+                Stream {
+                    id: 3,
+                    min: 10,
+                    ready_len: 0,
+                },
+            );
         });
         assert_eq!(written, [true; 4]);
     });
@@ -420,7 +454,15 @@ fn a_stream_opened_after_all_others_were_reset_is_written() {
             for id in 0..3 {
                 reset(sources, id);
             }
-            publish(handle, sources, Stream { id: 3, min: 10 });
+            publish(
+                handle,
+                sources,
+                Stream {
+                    id: 3,
+                    min: 10,
+                    ready_len: 0,
+                },
+            );
         });
         assert!(written[3], "{written:?}");
     });
@@ -436,5 +478,81 @@ fn a_stream_that_comes_to_fit_is_written() {
             }
         });
         assert_eq!(written, [true; 4]);
+    });
+}
+
+/// The window holds back streams with much to write; `application` runs
+/// beside the sending call, which goes on only with what woke it. Then the
+/// window opens, and tells the call if it has to plan. What each stream wrote
+/// before and after that.
+fn held_back(
+    streams: usize,
+    ready_lens: &[usize],
+    application: impl FnOnce(&Handle, &Sources) + Send + 'static,
+) -> [Vec<bool>; 2] {
+    let (mut sending, handle) = Sending::new(streams);
+    let _ = sending.planner.observe(SHORT_WINDOW);
+    for (id, &ready_len) in ready_lens.iter().enumerate() {
+        let stream = Stream {
+            id,
+            min: 10,
+            ready_len,
+        };
+        publish(&handle, &sending.sources, stream);
+    }
+    let sources = Arc::clone(&sending.sources);
+    let application = thread::spawn(move || application(&handle, &sources));
+    sending.send();
+    application.join().unwrap();
+    if sending.woken() {
+        sending.send();
+    }
+    let before = sending.written();
+    if sending.planner.observe(LIMITS) == PlanChange::Possible {
+        sending.send();
+    }
+    [before, sending.written()]
+}
+
+/// A stream that could open the datagram gets more to write while the call
+/// plans, and may wait then too: the window lets it go all the same.
+#[test]
+fn a_stream_that_comes_to_wait_for_the_window_is_written_once_it_opens() {
+    model(|| {
+        let [_, after] = held_back(3, &[10, 10, 10], |_, sources| {
+            for source in &sources[..] {
+                if let Some(ticket) = &mut source.lock().unwrap().ticket {
+                    ticket.set_ready_len(10 * ROOM);
+                }
+            }
+        });
+        assert_eq!(after, [true; 3]);
+    });
+}
+
+/// One with little to write opens the datagram for those the window holds
+/// back.
+#[test]
+fn a_stream_opened_while_the_window_holds_the_others_back_is_written() {
+    model(|| {
+        let much = 10 * ROOM;
+        let [before, after] = held_back(4, &[much; 3], |handle, sources| {
+            let stream = Stream {
+                id: 3,
+                min: 10,
+                ready_len: 0,
+            };
+            publish(handle, sources, stream);
+        });
+        assert!(before[3], "{before:?}");
+        assert_eq!(after, [true; 4]);
+    });
+}
+
+#[test]
+fn a_reset_leaves_the_streams_held_back_to_the_window() {
+    model(|| {
+        let [_, after] = held_back(3, &[10 * ROOM; 3], |_, sources| reset(sources, 0));
+        assert!(after[1] && after[2], "{after:?}");
     });
 }

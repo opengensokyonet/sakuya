@@ -10,10 +10,14 @@
 //! waits no more is passed over by the walks and forgotten later, with many
 //! others.
 //!
+//! While pacing or the congestion window makes STREAMs wait for something
+//! else to open the datagram, what ends their wait depends on all of them:
+//! they are looked at in any order ([`KeptIntents::look_at_streams`]), and
+//! walked only if the datagram is opened.
+//!
 //! The walk gives what planning all intents gives, for the datagrams
 //! it is used for: while the intents of application data all supply STREAM
-//! frames and nothing but the room of the datagram holds them back
-//! ([`RankedLinkPathSendPlanner::takes_turns`]).
+//! frames ([`RankedLinkPathSendPlanner::takes_turns`]).
 //!
 //! [`RankedLinkPathSendPlanner::takes_turns`]: super::RankedLinkPathSendPlanner
 
@@ -23,7 +27,9 @@ use std::sync::Arc;
 use sakuya_wire_v1::frame::write::FlightClass;
 
 use super::{
-    CONSUMED, ENDED, Entry, Held, IntentCell, IntentOrder, Keyed, Place, PlannedEntry, URGENCIES,
+    CONSUMED, DatagramLimits, ENDED, Entry, Held, IntentCell, IntentOrder, Keyed, MinimumLengths,
+    Place, PlannedEntry, URGENCIES, add_least, pacing_limits_stream, whole_with,
+    window_limits_stream,
 };
 
 /// The group of the intents that are no application data, after the groups
@@ -237,6 +243,24 @@ impl<J> KeptIntents<J> {
                 > count
     }
 
+    /// What placing the intents of application data, which are all of STREAM
+    /// frames, into an empty datagram with `room` finds.
+    pub(super) fn look_at_streams(&self, room: StreamRoom) -> StreamsFound {
+        let mut found = StreamsFound::default();
+        for group in self.occupied().filter(|&group| group != OTHERS) {
+            let Group { keyed, celled } = &self.groups[group];
+            for Entry { state, .. } in keyed {
+                found.add(room, state.waiting, || (state.min, state.ready_len));
+            }
+            for Entry { state, .. } in celled {
+                found.add(room, state.is_waiting(), || {
+                    (state.min(), state.ready_len())
+                });
+            }
+        }
+        found
+    }
+
     /// No intent is held any more: those with a cell are told they ended.
     pub(super) fn end(&mut self) {
         for group in self.occupied() {
@@ -250,6 +274,90 @@ impl<J> KeptIntents<J> {
         self.gone = 0;
         self.taken_in = 0;
         self.left = 0;
+    }
+}
+
+/// What a datagram leaves a STREAM frame (`StreamRoom`).
+#[derive(Debug, Clone, Copy, Default)]
+pub(super) struct StreamRoom {
+    /// The most bytes a frame may take in an empty datagram.
+    room: usize,
+    /// Every STREAM waits for something else to open the datagram, as pacing
+    /// alone limits it.
+    pacing: bool,
+    /// A STREAM that could write more than fits waits so too, as the
+    /// congestion window alone limits the datagram.
+    window: bool,
+}
+
+impl StreamRoom {
+    /// In the next datagram of a link path that can send `limits`, in a packet
+    /// that takes `overhead` beyond its frames.
+    pub(super) fn of(limits: &DatagramLimits, overhead: usize) -> Self {
+        Self {
+            room: limits
+                .capacity_for(FlightClass::InFlight)
+                .saturating_sub(overhead),
+            pacing: pacing_limits_stream(limits),
+            window: window_limits_stream(limits),
+        }
+    }
+
+    /// Whether some STREAM that fits may have to wait.
+    pub(super) fn makes_wait(self) -> bool {
+        self.pacing || self.window
+    }
+
+    /// The bytes of the frame that carries all a STREAM could write, if it
+    /// waits for the window: `ready_len` bytes, where it needs `min`.
+    fn window_holds(self, min: MinimumLengths, ready_len: usize) -> Option<usize> {
+        let whole = whole_with(min.as_last, ready_len);
+        (self.window && whole > self.room).then_some(whole)
+    }
+}
+
+/// What the STREAMs leave of a datagram, looked at in any order
+/// (`StreamsFound`).
+#[derive(Debug, Default)]
+pub(super) struct StreamsFound {
+    /// Whether one that fits may open the datagram.
+    pub(super) opens: bool,
+    /// Whether one that fits waits for pacing.
+    pub(super) waits_for_pacing: bool,
+    /// Of those that wait for the window, the fewest bytes of a frame that
+    /// carries all one could write.
+    pub(super) least_whole: Option<usize>,
+    /// Of those that do not fit an empty datagram, the fewest bytes one needs.
+    pub(super) least_unfit: Option<usize>,
+    /// How many intents wait no more.
+    pub(super) gone: usize,
+}
+
+impl StreamsFound {
+    /// One more, with what it needs and how much it could write, if it is
+    /// `waiting` still.
+    #[inline]
+    fn add(
+        &mut self,
+        room: StreamRoom,
+        waiting: bool,
+        lengths: impl FnOnce() -> (MinimumLengths, usize),
+    ) {
+        if !waiting {
+            self.gone += 1;
+            return;
+        }
+        let (min, ready_len) = lengths();
+        if min.as_last > room.room {
+            add_least(&mut self.least_unfit, min.as_last);
+            return;
+        }
+        let whole = room.window_holds(min, ready_len);
+        if let Some(whole) = whole {
+            add_least(&mut self.least_whole, whole);
+        }
+        self.waits_for_pacing |= room.pacing;
+        self.opens |= !room.pacing && whole.is_none();
     }
 }
 
@@ -276,23 +384,26 @@ enum Walk {
 #[derive(Debug, Clone, Default)]
 pub(super) struct Rest {
     walk: Walk,
-    /// The most bytes a frame may take in an empty datagram.
-    room: usize,
+    room: StreamRoom,
+    /// Of the intents given that wait for the window, the fewest bytes of a
+    /// frame that carries all one could write.
+    least_whole: Option<usize>,
     /// How many intents that wait no more it passed over.
     gone: usize,
 }
 
 impl Rest {
     /// All the application data of `intents`, after `turns`, for a datagram
-    /// with `room` bytes for frames.
+    /// with `room`.
     pub(super) fn all<J>(
         intents: &KeptIntents<J>,
         turns: &[Option<IntentOrder>; URGENCIES],
-        room: usize,
+        room: StreamRoom,
     ) -> Self {
         Self {
             walk: Walk::from(intents, turns, 0),
             room,
+            least_whole: None,
             gone: 0,
         }
     }
@@ -303,6 +414,13 @@ impl Rest {
 
     pub(super) fn passed_over_gone(&self) -> usize {
         self.gone
+    }
+
+    /// Of the intents given so far that wait for the window, the fewest bytes
+    /// of a frame that carries all one could write. An application may write
+    /// more since the streams were looked at, so one may wait only now.
+    pub(super) fn least_whole(&self) -> Option<usize> {
+        self.least_whole
     }
 
     /// The next intent that waits and fits an empty datagram.
@@ -339,31 +457,37 @@ impl Rest {
                     continue;
                 }
             };
-            let (held, order, stays, min) = if keyed_first {
+            let (held, order, stays, lengths) = if keyed_first {
                 let index = keyed.start;
                 keyed.start += 1;
                 let entry = &group.keyed[index];
                 let held = Held::Keyed(Place::new(*urgency, index));
-                let min = entry.state.waiting.then_some(entry.state.min);
-                (held, entry.order, entry.stays, min)
+                let state = &entry.state;
+                let lengths = state.waiting.then_some((state.min, state.ready_len));
+                (held, entry.order, entry.stays, lengths)
             } else {
                 let index = celled.start;
                 celled.start += 1;
                 let entry = &group.celled[index];
                 let held = Held::Cell(Place::new(*urgency, index));
-                let min = entry.state.is_waiting().then(|| entry.state.min());
-                (held, entry.order, entry.stays, min)
+                let state = &entry.state;
+                let lengths = state.is_waiting().then(|| (state.min(), state.ready_len()));
+                (held, entry.order, entry.stays, lengths)
             };
-            let Some(min) = min else {
+            let Some((min, ready_len)) = lengths else {
                 self.gone += 1;
                 continue;
             };
-            if min.as_last > self.room {
+            if min.as_last > self.room.room {
                 continue;
+            }
+            let whole = self.room.window_holds(min, ready_len);
+            if let Some(whole) = whole {
+                add_least(&mut self.least_whole, whole);
             }
             return Some(PlannedEntry {
                 held,
-                needs_companion: false,
+                needs_companion: self.room.pacing || whole.is_some(),
                 min,
                 class: FlightClass::InFlight,
                 holds_place: false,
