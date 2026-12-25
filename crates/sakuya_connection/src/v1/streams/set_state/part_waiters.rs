@@ -28,6 +28,8 @@ use sakuya_stream_v1::{
 };
 use smallvec::SmallVec;
 
+use crate::waker_identity::wakes_same_task;
+
 /// Holds a value, which its closure gets when this is dropped, as a panic
 /// unwinds or a return leaves it behind.
 pub(in crate::v1::streams) struct OnPanic<T, F: FnOnce(T)>(Option<(T, F)>);
@@ -72,7 +74,7 @@ pub(in crate::v1::streams) fn wake_waiting(waiting: Vec<Waker>) {
 
 /// Keep `waker` among `waiters`, unless one there wakes the same task.
 pub(super) fn keep_part_waiter(waiters: &mut PartWaiters, waker: &Waker) {
-    if !waiters.iter().any(|kept| kept.will_wake(waker)) {
+    if !waiters.iter().any(|kept| wakes_same_task(kept, waker)) {
         waiters.push(waker.clone());
     }
 }
@@ -272,7 +274,7 @@ impl SharedWait {
 
     /// Whether it is a wait of the task `waker` wakes.
     pub(super) fn is_of(&self, waker: &Waker) -> bool {
-        self.writer.task.will_wake(waker)
+        wakes_same_task(&self.writer.task, waker)
     }
 
     /// Whether `other` takes its place: its registration woke its task

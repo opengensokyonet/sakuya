@@ -1,5 +1,6 @@
 use super::*;
 use core::sync::atomic::AtomicUsize;
+use sakuya_test_support::measure::TwoTableTask;
 use sakuya_var_int::VarInt;
 
 /// Counts how often it is woken.
@@ -20,6 +21,19 @@ impl Wake for GivesBack {
     fn wake(self: Arc<Self>) {
         self.0.wake_all();
     }
+}
+
+/// The result of a write ends the waits made with the waker it was polled
+/// with, though they keep a copy that names another table.
+#[test]
+fn a_shared_wait_is_found_by_the_waker_it_was_made_with() {
+    let budget = SharedSendBufferBudget::new(None);
+    let waker = TwoTableTask::default().waker();
+    let wait = SharedWait::new(WriteWait::Admission, &waker, |waker| {
+        budget.register_waker(waker)
+    });
+    assert!(wait.is_of(&waker));
+    assert!(!wait.is_of(&TwoTableTask::default().waker()));
 }
 
 /// A wait let go is withdrawn before anyone is woken: what the woken do wakes

@@ -86,6 +86,7 @@ use crate::v1::{
     close::{CloseReasonRecord, RetainedCloseReason},
     close_request::ApplicationCloseRequest,
 };
+use crate::waker_identity::wakes_same_task;
 use crate::{
     shared::SharedConnection,
     v1::{CloseCauseOf, V1Choices},
@@ -117,7 +118,7 @@ pub struct ServerHandshakeFacts<T> {
 
 /// Keep `waker` among `wakers`, unless one there wakes the same task.
 pub fn keep_waker(wakers: &mut Vec<Waker>, waker: &Waker) {
-    if !wakers.iter().any(|kept| kept.will_wake(waker)) {
+    if !wakers.iter().any(|kept| wakes_same_task(kept, waker)) {
         wakers.push(waker.clone());
     }
 }

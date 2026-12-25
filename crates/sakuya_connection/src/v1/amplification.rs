@@ -8,6 +8,8 @@ use core::{num::NonZeroU8, task::Waker};
 
 use snafu::{Snafu, ensure};
 
+use crate::waker_identity::wakes_same_task;
+
 #[cfg(not(feature = "test-util"))]
 pub(super) mod driver;
 #[cfg(feature = "test-util")]
@@ -161,7 +163,7 @@ impl AntiAmplification {
 
     /// Wake `waker` when the credit next grows.
     pub fn wait(&mut self, waker: &Waker) {
-        if !self.waiters.iter().any(|w| w.will_wake(waker)) {
+        if !self.waiters.iter().any(|w| wakes_same_task(w, waker)) {
             self.waiters.push(waker.clone());
         }
     }
