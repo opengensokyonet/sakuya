@@ -26,7 +26,8 @@
 //! cannot carry 1200 bytes closes the connection with NO_VIABLE_PATH when
 //! there is no fallback (§8.2.4, §14). One whose validation fails while a switch waits for
 //! another's, with no fallback, keeps the connection until that one
-//! concludes (§8.2.4). When the active link path's validation sets the
+//! concludes (§8.2.4), or until the address of a link path left before it is
+//! validated, to which the connection then reverts. When the active link path's validation sets the
 //! instant it gives up at, the fallbacks in `Settling` keep at least until
 //! then ([`hold_fallback`]), and until it does, however long its first
 //! challenge waits to be sent.

@@ -578,3 +578,106 @@ fn a_link_path_left_by_a_switch_that_waited_is_reverted_to_once_it_carries_1200_
     assert_eq!(peer.role(&first), None);
     assert_eq!(peer.role(&second), Some(ObservedLinkPathRole::Active));
 }
+
+/// The peer moved on to a link path that does not answer, over two whose
+/// validation gave up before that of this one: no link path is left to
+/// revert to. The active one waits, failed, for the one the peer sends from
+/// now, after the peer answered on the link path left last.
+struct Waits {
+    peer: Peer,
+    /// Left before its address was validated, which it was after the active
+    /// one had failed.
+    left: TestLinkId,
+    failed: TestLinkId,
+    /// Where the peer is now.
+    next: TestLinkId,
+    /// The challenge of `next`.
+    data: [u8; 8],
+}
+
+fn answers_after_the_active_one_failed() -> Waits {
+    let first = link();
+    let mut peer = Peer::connected_from(first.clone());
+    common::set_migration(TestAdmission::Accept, SwitchTiming::Now);
+    let [second, failed, left, next] = [link(), link(), link(), link()];
+    peer.sent();
+    peer.receive(&second, &ping());
+    let (size, data) = challenge(&peer.sent(), &second);
+    assert!(size < MIN_DATAGRAM_SIZE);
+    run_to(&mut peer, common::now() + ms(5));
+    respond(&mut peer, &second, data);
+    run_to(&mut peer, common::now() + ms(100));
+
+    // challenged as a candidate, and so before the one left next
+    peer.receive(&failed, &expanded(path_challenge()));
+    let failed_at = peer.abandon_at(&failed);
+    run_to(&mut peer, common::now() + ms(100));
+    peer.sent();
+    moves_to(&mut peer, &left);
+    let (_, answer) = challenge(&peer.sent(), &left);
+    run_to(&mut peer, common::now() + ms(100));
+    moves_to(&mut peer, &failed);
+    assert_eq!(peer.abandon_at(&failed), failed_at);
+    for before in [&first, &second] {
+        assert!(peer.abandon_at(before) < failed_at);
+    }
+    assert!(failed_at < peer.abandon_at(&left));
+
+    run_to(&mut peer, common::now() + ms(100));
+    common::set_migration(TestAdmission::Accept, SwitchTiming::AfterValidation);
+    peer.sent();
+    peer.receive(&next, &expanded(ping()));
+    let (_, data) = challenge(&peer.sent(), &next);
+    run_to(&mut peer, failed_at);
+    for ended in [&first, &second] {
+        assert_eq!(peer.role(ended), None);
+    }
+    assert_eq!(peer.role(&failed), Some(ObservedLinkPathRole::Active));
+    assert_eq!(peer.role(&next), Some(ObservedLinkPathRole::Candidate));
+    respond(&mut peer, &left, answer);
+    Waits {
+        peer,
+        left,
+        failed,
+        next,
+        data,
+    }
+}
+
+// RFC 9000 §9.3.2: the address validated last is reverted to, also when the
+// active one failed before it was.
+#[test]
+fn a_link_path_validated_after_the_active_one_failed_is_reverted_to() {
+    let Waits {
+        mut peer,
+        left,
+        failed,
+        next,
+        ..
+    } = answers_after_the_active_one_failed();
+    assert_eq!(peer.role(&left), Some(ObservedLinkPathRole::Active));
+    assert_eq!(peer.role(&failed), None);
+    assert_eq!(peer.role(&next), Some(ObservedLinkPathRole::Candidate));
+
+    let given_up = peer.abandon_at(&next);
+    run_to(&mut peer, given_up);
+    assert_eq!(peer.role(&next), None);
+    assert_eq!(peer.role(&left), Some(ObservedLinkPathRole::Active));
+}
+
+#[test]
+fn a_switch_still_waits_after_a_reversion_to_a_link_path_validated_late() {
+    let Waits {
+        mut peer,
+        left,
+        next,
+        data,
+        ..
+    } = answers_after_the_active_one_failed();
+    respond(&mut peer, &next, data);
+    assert_eq!(peer.role(&next), Some(ObservedLinkPathRole::Active));
+    assert!(matches!(
+        peer.role(&left),
+        Some(ObservedLinkPathRole::Settling(_))
+    ));
+}

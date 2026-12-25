@@ -17,7 +17,9 @@ use crate::{
 };
 
 use super::super::super::{AwaitingValidation, FormerValidation, SwitchRecovery};
-use super::super::{FailedValidation, Gathered, MigrationStep, PathValidationClose, SwitchEffects};
+use super::super::{
+    FailedValidation, Gathered, MigrationStep, PathValidationClose, Switch, SwitchEffects,
+};
 use super::processed::{
     ApplyProcessedPacket, MigrationMember, MigrationRequests, address_pending, end_path,
     end_path_validation, end_unusable_fallback, gather, switch_path, validates_itself,
@@ -230,6 +232,9 @@ where
                 };
                 Some((switch, effects))
             }) else {
+                if !was_active && revert_from_failed::<T, P>(phases, now) {
+                    return Ok(true);
+                }
                 // An auto-activating candidate that can no longer switch (for
                 // instance because a newer migration superseded it, or the
                 // logical path was abandoned) has no remaining role; end it so
@@ -332,18 +337,7 @@ where
                     }
                 }
                 FailedValidation::Revert { switch, end } => {
-                    let effects = SwitchEffects {
-                        challenge: false,
-                        active: None,
-                        fallbacks: Vec::new(),
-                        granularity: Duration::ZERO,
-                    };
-                    if address_pending(phases, &switch.to) {
-                        let _ = phases
-                            .with_migration(|migration, _| migration.set_active_validated(false));
-                    }
-                    switch_path::<T, P>(phases, switch, effects, now);
-                    end_path::<T, P>(phases, end);
+                    revert::<T, P>(phases, switch, end, now);
                     Ok(true)
                 }
                 FailedValidation::NoFallback => Err(ValidationFailure {
@@ -358,6 +352,66 @@ where
             }
         }
     }
+}
+
+/// Switch back from the link path over `end`, whose validation failed.
+fn revert<T, P>(
+    phases: &mut impl ApplyProcessedPacket<T, P>,
+    switch: Switch<LocalOf<T>, PeerOf<T>, InstantOf<T>>,
+    end: LinkIdOf<T>,
+    now: InstantOf<T>,
+) where
+    T: Choices,
+    P: LogicalPathKeys + PartStarts<T, P> + 'static,
+{
+    let effects = SwitchEffects {
+        challenge: false,
+        active: None,
+        fallbacks: Vec::new(),
+        granularity: Duration::ZERO,
+    };
+    if address_pending(phases, &switch.to) {
+        let _ = phases.with_migration(|migration, _| migration.set_active_validated(false));
+    }
+    switch_path::<T, P>(phases, switch, effects, now);
+    end_path::<T, P>(phases, end);
+}
+
+/// Revert from the active link path whose address failed validation with
+/// nothing to revert to, while a switch waited for another's, now that the
+/// address of one left before it is validated (RFC 9000 §9.3.2). The switch
+/// still waits. Whether it reverted.
+fn revert_from_failed<T, P>(phases: &mut impl ApplyProcessedPacket<T, P>, now: InstantOf<T>) -> bool
+where
+    T: Choices,
+    P: LogicalPathKeys + PartStarts<T, P> + 'static,
+    MigrationPolicyOf<T>: MigrationPolicy<LocalOf<T>, PeerOf<T>, InstantOf<T>>,
+{
+    let failed = phases.with_migration(|migration, _| migration.failed_active().cloned());
+    let Some(failed) = failed.flatten() else {
+        return false;
+    };
+    let Some(to) = link_to_revert_to(phases) else {
+        return false;
+    };
+    let (paths, _) = phases.with_recovery_paths(gather::<T, P>);
+    let failed = paths
+        .iter()
+        .find(|path| path.link == failed && path.role == LinkPathRoleKind::Active);
+    let (Some(failed), Some(to)) = (failed, paths.iter().find(|path| path.link == to)) else {
+        return false;
+    };
+    let step = phases.with_migration(|migration, clock| {
+        migration.set_failed_active(None);
+        migration.on_validation_failed(&failed.state(), Some(&to.state()), now, |at, by| {
+            clock.checked_add(at, by)
+        })
+    });
+    let Some(FailedValidation::Revert { switch, end }) = step else {
+        return false;
+    };
+    revert::<T, P>(phases, switch, end, now);
+    true
 }
 
 /// The fallback to revert to: the first that can send, or the first when
