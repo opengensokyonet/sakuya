@@ -25,13 +25,14 @@ use crate::{
     share::{LinkPathIdentifierOf, LogicalPathKeys, PathKey},
     start::PartStarts,
     v1::{
-        Choices, Part, Side,
+        Choices, EventsOf, Part, Side,
         common_choices::{CommonSide, V1Choices},
         component_events::RetryReceived,
         connection_ids::{
             InitialDestinationConnectionIds, PathDestinationConnectionIdsOf,
             PeerHandshakeConnectionId, ResetTokenRegistrarOf,
         },
+        events::{ConnectionEventSink, ConnectionEvents},
         keys::{InitialKeySlot, PacketProtectionBackend},
         retry::{RetryDecision, check_retry_for},
         spaces::send_journals_driver::PathSendJournalsOf,
@@ -101,6 +102,8 @@ where
     ) -> Option<R>;
     fn return_retry_frames(&mut self, over: &LinkIdOf<T>, at: InstantOf<T>) -> Option<Duration>;
     fn retry_state<R>(&mut self, decide: impl FnOnce(&mut RetrySideState<T>) -> R) -> R;
+    /// Give the Retry packet `packet` to the connection's events.
+    fn report_retry(&mut self, at: InstantOf<T>, packet: &[u8]);
     fn install_retry(&mut self, source: sakuya_wire_v1::connection_id::ConnectionId);
     fn restart_link_recovery(&mut self, over: &LinkIdOf<T>, initial_rtt: Option<Duration>);
     fn retry_initial_keys_installed(&mut self);
@@ -154,7 +157,7 @@ where
                     answered,
                 )
                 .ok()
-                .map(Err),
+                .map(|retry| Err((retry, bytes))),
                 Packet::Protected(_) => {
                     unreachable!("an unprotected packet is Retry or Version Negotiation")
                 }
@@ -165,7 +168,7 @@ where
     };
     let reason = match reason {
         Ok(reason) => reason,
-        Err(retry) => {
+        Err((retry, packet)) => {
             let initial_rtt = phases.return_retry_frames(over, at);
             if phases.retry_state(|own| {
                 <T::Side as Side>::on_retry(
@@ -175,6 +178,7 @@ where
                 )
             }) == RetryDecision::Continue
             {
+                phases.report_retry(at, packet.as_ref());
                 phases.install_retry(retry.source());
                 phases.restart_link_recovery(over, initial_rtt);
                 phases.retry_initial_keys_installed();
@@ -191,6 +195,21 @@ where
     }
     phases.begin_receive_close();
     ControlFlow::Break(())
+}
+
+/// Give an accepted Retry packet to the connection's event sink, if it
+/// records.
+#[doc(hidden)]
+pub fn report_retry<T: Choices, P>(
+    sink: &mut ConnectionEventSink<EventsOf<T, P>>,
+    at: InstantOf<T>,
+    packet: &[u8],
+) {
+    if <EventsOf<T, P> as ConnectionEvents<InstantOf<T>>>::ENABLED
+        && let Some(events) = sink.active::<InstantOf<T>>()
+    {
+        events.retry_received(at, packet);
+    }
 }
 
 /// Remove the records of one space, releasing the journal before any feedback runs.

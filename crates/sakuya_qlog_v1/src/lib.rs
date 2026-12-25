@@ -31,7 +31,7 @@
 //! replaced.
 //!
 //! Not written: the TLS secrets of `key_updated` (a key log has them), the
-//! tokens of NEW_TOKEN frames, which let a later connection skip address
+//! tokens of NEW_TOKEN frames and Retry packets, which stand for address
 //! validation, and the contents of streams and datagrams; their lengths
 //! are. The Ack Delay of ACK frames is not written either: qlog has it in
 //! milliseconds, and the frame alone does not tell the exponent it is
@@ -454,6 +454,10 @@ where
             })
             .str("trigger", trigger);
         });
+    }
+
+    fn retry_received(&mut self, _: I, packet: &[u8]) {
+        packet::retry_event(&self.shared, packet);
     }
 
     fn packet_lost(&mut self, _: I, lost: &LostPacket) {

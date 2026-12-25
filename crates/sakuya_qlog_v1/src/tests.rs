@@ -110,3 +110,40 @@ fn a_preferred_address_that_is_not_offered_is_written_as_a_warning() {
         "{log}"
     );
 }
+
+#[test]
+fn a_retry_packet_is_written_as_received_without_its_token() {
+    let dir = env::temp_dir().join(format!("sakuya_qlog_retry_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+
+    let config = QlogConfig {
+        dir: Some(dir.clone()),
+        clock: Some(ZeroClock),
+    };
+    let start = EventsStart {
+        role: Role::Client,
+        original_destination_connection_id: ConnectionId::try_from([0xab, 0xcf].as_slice())
+            .unwrap(),
+    };
+    let mut writer =
+        <QlogWriter<List![Part], ZeroClock> as ConnectionEvents<Duration>>::new(&config, &start);
+    // version 1, a DCID of 1 byte, a SCID of 2, the token and the tag
+    let mut packet = vec![0xf0, 0, 0, 0, 1, 1, 0xaa, 2, 0xbb, 0xcc];
+    packet.extend_from_slice(b"secret");
+    packet.extend_from_slice(&[0x99; 16]);
+    writer.retry_received(Duration::from_millis(1), &packet);
+    drop(writer);
+
+    let log = fs::read_to_string(dir.join("abcf_client.sqlog")).unwrap();
+    let _ = fs::remove_dir_all(&dir);
+    assert!(
+        log.ends_with(concat!(
+            r#""name":"quic:packet_received","data":{"header":{"packet_type":"retry","#,
+            r#""version":"00000001","dcil":1,"dcid":"aa","scil":2,"scid":"bbcc","#,
+            r#""token":{"type":"retry","raw":{"length":6}}},"raw":{"length":32}}}"#,
+            "\n"
+        )),
+        "{log}"
+    );
+}

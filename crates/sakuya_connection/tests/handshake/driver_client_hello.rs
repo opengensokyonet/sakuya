@@ -146,7 +146,7 @@ fn receive_retry(
     over: &common::TestLinkId,
     source: sakuya_wire_v1::connection_id::ConnectionId,
     valid: bool,
-) {
+) -> Vec<u8> {
     use bytes::BytesMut;
     use sakuya_connection::v1::input::driver::receive_unprotected;
     use sakuya_packet_protection_v1::retry::compute_retry_integrity_tag;
@@ -182,6 +182,7 @@ fn receive_retry(
             .unwrap()
             .is_continue()
     );
+    wire
 }
 
 #[test]
@@ -286,12 +287,25 @@ fn the_native_client_takes_only_its_first_valid_retry() {
             .unwrap()
             .unwrap()
     };
+    // the events hear of the one it takes, as it arrived
+    let reported = || {
+        common::events::recorded(sakuya_wire_v1::role::Role::Client)
+            .into_iter()
+            .filter_map(|event| match event {
+                common::events::Recorded::Retry(packet) => Some(packet),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
     receive_retry(&mut driver, &over, source, false);
     assert_eq!(retry_source(&mut driver), None);
-    receive_retry(&mut driver, &over, source, true);
+    assert!(reported().is_empty());
+    let taken = receive_retry(&mut driver, &over, source, true);
     assert_eq!(retry_source(&mut driver), Some(source));
+    assert_eq!(reported(), core::slice::from_ref(&taken));
     receive_retry(&mut driver, &over, cid(&[0x42; 8]), true);
     assert_eq!(retry_source(&mut driver), Some(source));
+    assert_eq!(reported(), [taken]);
 }
 
 #[test]

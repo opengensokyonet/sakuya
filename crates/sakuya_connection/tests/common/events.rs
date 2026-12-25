@@ -44,6 +44,8 @@ pub enum Recorded {
         level: Option<EncryptionLevel>,
         reason: String,
     },
+    /// A Retry packet accepted, whole.
+    Retry(Vec<u8>),
     Lost {
         space: PacketNumberSpaceKind,
         number: u64,
@@ -271,6 +273,9 @@ impl<I, P: fmt::Debug + 'static> ConnectionEvents<I> for RecordingEvents<P> {
             .unwrap_or_default()
             .to_owned();
         self.push(Recorded::Dropped { level, reason });
+    }
+    fn retry_received(&mut self, _: I, packet: &[u8]) {
+        self.push(Recorded::Retry(packet.to_vec()));
     }
     fn packet_lost(&mut self, _: I, lost: &LostPacket) {
         self.push(Recorded::Lost {

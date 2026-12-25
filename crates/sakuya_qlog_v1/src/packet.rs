@@ -1,13 +1,16 @@
 //! `packet_sent` and `packet_received` (quic-events §5.5, §5.6): the header
 //! read from the plaintext, the frames read again with the list of parts,
-//! and the application data they carry.
+//! and the application data they carry; for a Retry packet, which has no
+//! frames, the header alone.
 
 use core::marker::PhantomData;
 
 use nitori_clock::MonotonicClock;
 use sakuya_connection::v1::events::PlainPacket;
 use sakuya_var_int::codec::read_var_int;
-use sakuya_wire_v1::{encryption_level::EncryptionLevel, frame::set::Frames};
+use sakuya_wire_v1::{
+    encryption_level::EncryptionLevel, frame::set::Frames, header::RETRY_INTEGRITY_TAG_LEN,
+};
 
 use crate::{
     QlogParts, QlogShared, data_location,
@@ -76,6 +79,37 @@ pub(crate) fn packet_event<L: QlogParts, C: MonotonicClock>(
     }
 }
 
+/// Writes `packet_received` of the Retry packet `packet`: its version and
+/// connection IDs, the length of its token, and its own length. The token
+/// itself is left out: the server takes it from the client's address in
+/// place of address validation (RFC 9000 §8.1.2).
+pub(crate) fn retry_event<L: QlogParts, C: MonotonicClock>(
+    shared: &QlogShared<L, C>,
+    packet: &[u8],
+) {
+    shared.event("quic:packet_received", |data| {
+        data.object("header", |header| write_retry_header(packet, header))
+            .object("raw", |raw| {
+                raw.u64("length", packet.len() as u64);
+            });
+    });
+}
+
+fn write_retry_header(packet: &[u8], header: &mut ObjectWriter<'_>) {
+    header.str("packet_type", "retry");
+    // the Retry Integrity Tag follows the token
+    let Some(token) = write_long_header(packet, header)
+        .and_then(|rest| rest.len().checked_sub(RETRY_INTEGRITY_TAG_LEN))
+    else {
+        return;
+    };
+    header.object("token", |t| {
+        t.str("type", "retry").object("raw", |raw| {
+            raw.u64("length", token as u64);
+        });
+    });
+}
+
 /// Writes the frames of `payload`; a frame that cannot be read is written
 /// as an unknown one with the bytes from it to the end, and ends the list.
 fn write_frames<L: QlogParts>(payload: &[u8], frames: &mut ArrayWriter<'_>) {
@@ -140,22 +174,22 @@ fn write_header(packet: &PlainPacket<'_>, header: &mut ObjectWriter<'_>) {
             .bool("key_phase_bit", first & 0x04 != 0);
         return;
     }
+    write_long_header(bytes, header);
+}
+
+/// Writes the version and both connection IDs of the long header `bytes`
+/// starts with, as far as they are there, and gives what follows them.
+fn write_long_header<'a>(bytes: &'a [u8], header: &mut ObjectWriter<'_>) -> Option<&'a [u8]> {
     // Version (4), DCID Length (1), DCID, SCID Length (1), SCID
-    let Some(version) = bytes.get(1..5) else {
-        return;
-    };
-    header.hex("version", version);
-    let Some((dcid, rest)) = length_prefixed(&bytes[5..]) else {
-        return;
-    };
-    let Some((scid, _)) = length_prefixed(rest) else {
-        return;
-    };
+    header.hex("version", bytes.get(1..5)?);
+    let (dcid, rest) = length_prefixed(&bytes[5..])?;
+    let (scid, rest) = length_prefixed(rest)?;
     header
         .u64("dcil", dcid.len() as u64)
         .hex("dcid", dcid)
         .u64("scil", scid.len() as u64)
         .hex("scid", scid);
+    Some(rest)
 }
 
 /// A field of one length byte followed by that many bytes, and the rest.

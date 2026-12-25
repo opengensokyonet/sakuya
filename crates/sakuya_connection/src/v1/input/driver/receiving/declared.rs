@@ -91,7 +91,7 @@ use crate::{
                     CandidateRequestOutcome,
                     recovery::{ReceiveEarlyRetirement, ReceiveRetryRecovery},
                 },
-                stop_receive_input, take_retry_records, validate_received_link,
+                report_retry, stop_receive_input, take_retry_records, validate_received_link,
             },
         },
         key_phase::KeyPhaseNumbers,
@@ -487,6 +487,10 @@ where
 
     fn retry_state<R>(&mut self, decide: impl FnOnce(&mut RetrySideState<T>) -> R) -> R {
         self.retry_decision(decide)
+    }
+
+    fn report_retry(&mut self, at: InstantOf<T>, packet: &[u8]) {
+        self.events(|sink| report_retry::<T, P>(sink, at, packet));
     }
 
     fn install_retry(&mut self, source: ConnectionId) {

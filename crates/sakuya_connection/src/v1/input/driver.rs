@@ -401,7 +401,9 @@ mod unprotected;
 pub use unprotected::{InstallRetry, RetryJournals};
 pub use unprotected::{ReceiveRetryPhases, receive_unprotected};
 #[doc(hidden)]
-pub use unprotected::{RetrySideState, ValidateUnprotected, install_retry, take_retry_records};
+pub use unprotected::{
+    RetrySideState, ValidateUnprotected, install_retry, report_retry, take_retry_records,
+};
 
 mod outcome;
 #[doc(hidden)]

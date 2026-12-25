@@ -93,6 +93,17 @@ pub trait ConnectionEvents<I>: Sized {
     /// A packet of `level`, where it is known, was dropped for `reason`.
     fn packet_dropped(&mut self, at: I, level: Option<EncryptionLevel>, reason: &DropReason);
 
+    /// A client goes on after the Retry packet `packet`: the whole packet as
+    /// it arrived, its header, its token and its integrity tag (RFC 9000
+    /// §17.2.5). A Retry it dropped, or after which its policy gave up the
+    /// connection attempt, is not given.
+    ///
+    /// The default records nothing. A receiver that passes its events on to
+    /// others must pass this one on too.
+    fn retry_received(&mut self, at: I, packet: &[u8]) {
+        let _ = (at, packet);
+    }
+
     /// A packet sent was declared lost.
     fn packet_lost(&mut self, at: I, lost: &LostPacket);
 
