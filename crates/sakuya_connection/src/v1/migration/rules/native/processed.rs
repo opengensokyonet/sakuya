@@ -251,6 +251,9 @@ where
             migration.switch_awaits();
         } else if matches!(step, MigrationStep::Switch(_)) {
             migration.advance_auto_activate_epoch();
+            // the peer coming back to it starts over: its address is
+            // challenged anew unless it was validated before
+            migration.set_failed_active(None);
             if to_unvalidated {
                 migration.keep_reverting(before, link, left);
             }
@@ -331,8 +334,9 @@ where
 /// or its ability to carry 1200 bytes, and not only for a switch away from it.
 ///
 /// A validation that gave up has a conclusion to apply, which this does not
-/// see. None waits here: the receiving call applies conclusions before it takes
-/// a packet, and its priority lets no timer run while it processes one.
+/// see. None waits here: a validation gives up in its timer, which wakes the
+/// receiving call, and that comes before any other timer. It applies the
+/// conclusion before it takes a packet, or finds another conclusion.
 pub(super) fn validates_itself<T, P>(
     phases: &mut impl ApplyProcessedPacket<T, P>,
     link: &LinkIdOf<T>,

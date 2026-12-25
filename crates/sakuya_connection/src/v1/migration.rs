@@ -522,7 +522,8 @@ pub struct ConnectionMigration<M, Lo, P> {
     left_unvalidated: Option<LeftLinkPath<Lo, P>>,
     /// The active link path whose validation failed while a switch waited
     /// for another's, with no fallback: the connection goes on until that
-    /// one concludes.
+    /// one concludes, or the address of the link path left before it is
+    /// validated and the connection reverts to that.
     failed_active: Option<LinkId<Lo, P>>,
     /// The change the recovery layer last moved by, kept to move it back
     /// when the switch reverts.
@@ -826,7 +827,7 @@ impl<M, Lo, P> ConnectionMigration<M, Lo, P> {
 
     /// The validation of the active link path over `link` failed while a
     /// switch waited for another's, with no fallback; `None` once the
-    /// switch was made or the connection is over.
+    /// connection switched away from it, whatever for, or is over.
     pub(crate) fn set_failed_active(&mut self, link: Option<LinkId<Lo, P>>) {
         self.failed_active = link;
     }
