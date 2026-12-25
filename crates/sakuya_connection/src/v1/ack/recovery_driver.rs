@@ -136,8 +136,8 @@ pub(super) struct EcnCountsTaken {
     /// The active link path has not started to mark: what they increased by
     /// is of link paths before it, and is not to count against it later.
     pub(super) before_active: bool,
-    /// A link path keeps count of late marked packets of others, which ends
-    /// once the counts are the base of later ones.
+    /// A link path keeps count of marked packets acknowledged late, which
+    /// ends once the counts are the base of later ones.
     pub(super) late_elsewhere: bool,
 }
 
@@ -274,7 +274,7 @@ where
                     .packets
                     .late_marked_elsewhere(&identifier)
                     .filter(|number| !settled.lost_here(*number));
-                ecn.on_late_elsewhere(space, elsewhere.count() as u64);
+                ecn.on_late_elsewhere(space, elsewhere.count() as u64, facts.packets.late_ce);
             }
             // The active link path, and one with marked packets outstanding,
             // are given the counts of this frame or of a later one.
@@ -292,11 +292,11 @@ where
                 EcnCountsHere::Validate(counts)
             } else if left
                 && ecn.outcome() != EcnValidationOutcome::Failed
-                && let Some(late) =
-                    settled.late_ce(facts.packets.late_ce, facts.packets.late_marked_numbers())
+                && let Some(ce) = facts.packets.late_ce.filter(|ce| *ce > 0)
+                && let Some(late) = settled.late_ce(ce, facts.packets.late_marked_numbers())
             {
                 // not counted again if the link path becomes active again
-                ecn.on_late_elsewhere(space, late.marks);
+                ecn.on_late_elsewhere(space, late.marks, Some(ce));
                 EcnCountsHere::LateCe(late)
             } else {
                 EcnCountsHere::Elsewhere

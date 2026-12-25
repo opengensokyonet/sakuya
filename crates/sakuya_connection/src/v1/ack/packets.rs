@@ -23,9 +23,9 @@ pub(super) struct AcknowledgedPackets<I, S, P> {
     /// Whether any marked packet was acknowledged after it had been declared
     /// lost.
     pub(super) late_marked: bool,
-    /// By how much the CE count increased over its base, looked at only when
-    /// there is such a packet.
-    pub(super) late_ce: u64,
+    /// By how much the CE count increased over its base, if that is known,
+    /// looked at only when there is such a packet.
+    pub(super) late_ce: Option<u64>,
     pub(super) ecn_counts: Option<EcnAckCounts>,
     pub(super) numbers: Option<PacketNumberSpaceState>,
 }
@@ -105,7 +105,7 @@ impl<I: Copy, S, P: Clone> AcknowledgedPackets<I, S, P> {
         });
         let smallest = ranges.last().map_or(largest, |range| *range.start());
         let mut ecn_counts = None;
-        let mut late_ce = 0;
+        let mut late_ce = None;
         let numbers = numbers.map(|numbers| {
             let counts = frame.ecn_counts().map(reported_counts);
             // without a newly acknowledged packet, see Appendix A.7
