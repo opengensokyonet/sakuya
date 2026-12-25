@@ -97,14 +97,14 @@ workspace and has its own dependency graph (no workspace crate depends on it).
     sends after `PATH_ABANDON`, and silence once the peer closed or no path is left. Stream bytes
     are compared as they are read, a stream ends where the peer ended it, and a
     DATAGRAM is delivered once at most. A DATAGRAM of the application goes out once
-    at most, not after it was withdrawn, and stays in the send queue until then,
-    also when its ticket was dropped. An acknowledgment covers only packets
+    at most and not after it was withdrawn, is refused only if the peer takes none
+    of its size or 16 wait, and what its ticket reports is what was sent. An acknowledgment covers only packets
     that the peer sent and that open.
   - **R6 (Bounded memory & subsystem queues)**: a marked global allocator tracks
     the heap of the endpoint inside `memory::running`. The ceilings were measured
     (`STATS=1`) and grow with the stream handles, the paths, the connection
     window and the packets that were not acknowledged. `PATH_RESPONSE <= 8` per link per step
-    (`KEPT_CHALLENGES`), and DATAGRAM receive queue bounds.
+    (`KEPT_CHALLENGES`), and the bounds of both DATAGRAM queues.
   - **R7 (Zero leaks on drop)**: all local CID route registrations and marked
     heap bytes return strictly to `0` after teardown.
 - **Seeds**: `seeds/hostile_peer/` has an input for each group of actions, for
@@ -122,12 +122,15 @@ workspace and has its own dependency graph (no workspace crate depends on it).
     idle timeout comes when it is due;
   - data that arrived in full and is not delivered, the errors that a reader
     gets, and what a reader that stopped early missed;
+  - that a DATAGRAM of the application goes out in the end: one that the endpoint
+    lets go, for example with its ticket, shows only once more than 16 wait;
   - which address gets the only connection ID that is left (a test of
     `sakuya_connection` has that), and whether the endpoint had one left before the
     peer gave a new one at the end;
   - that the endpoint still answers when it can have no connection ID and more
     than 8 of its retirements may not be over, so that the peer must not give a
-    new one; an acknowledgment that comes after 75 ms may not end them;
+    new one; an acknowledgment that comes after 75 ms, or once the peer used
+    another link, may not end them;
   - on a path other than the first that the peer used from more than one address,
     once it gave a new connection ID: that the endpoint acknowledges a PING that
     comes without one;

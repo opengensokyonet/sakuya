@@ -1,6 +1,9 @@
 //! The datagrams that the application gave the endpoint, and what became of them.
 
-use sakuya_connection_datagram::{application::SendDatagramError, send::WithdrawReport};
+use sakuya_connection_datagram::{
+    application::SendDatagramError,
+    send::{DatagramState, WithdrawReport},
+};
 
 use super::super::harness::QUEUED_DATAGRAMS;
 
@@ -12,8 +15,9 @@ const NUMBER_LEN: usize = 2;
 /// The endpoint refuses a new one when its queue is full, and drops none of those
 /// that it took. It is not asked in which order they go: those of one urgency take
 /// turns, and a long one lets a short one pass when a packet has little room.
-#[derive(Default)]
 pub(super) struct TakenDatagrams {
+    /// The `max_datagram_frame_size` of the peer, 0 if it sent none.
+    peer_limit: usize,
     /// How many payloads were made.
     made: u16,
     waiting: Vec<Vec<u8>>,
@@ -22,6 +26,15 @@ pub(super) struct TakenDatagrams {
 }
 
 impl TakenDatagrams {
+    pub(super) fn new(peer_limit: Option<u16>) -> Self {
+        Self {
+            peer_limit: peer_limit.unwrap_or(0).into(),
+            made: 0,
+            waiting: Vec::new(),
+            unsure: false,
+        }
+    }
+
     /// A payload that no other equals, unless it is shorter than its number.
     pub(super) fn payload(&mut self, len: usize, fill: u8) -> Vec<u8> {
         self.made = self.made.wrapping_add(1);
@@ -34,9 +47,16 @@ impl TakenDatagrams {
 
     /// The endpoint took `payload`.
     ///
-    /// That the ticket of an earlier one was dropped does not take that one out of
-    /// the queue: if it did, more would wait here than the queue holds.
+    /// If it lets go of an earlier one that it did not send, for example because
+    /// the ticket was dropped, that shows once more wait here than the queue holds.
     pub(super) fn take(&mut self, payload: Vec<u8>) {
+        // A frame without a length has its type before the data.
+        assert!(
+            payload.len() < self.peer_limit,
+            "R5 violation: SUT took a DATAGRAM payload (len={}) for a peer whose limit is {}",
+            payload.len(),
+            self.peer_limit
+        );
         self.waiting.push(payload);
         assert!(
             self.unsure || self.waiting.len() <= QUEUED_DATAGRAMS,
@@ -45,16 +65,50 @@ impl TakenDatagrams {
         );
     }
 
-    /// The endpoint did not take one.
-    pub(super) fn refused<C>(&self, error: &SendDatagramError<C>) {
-        if matches!(error, SendDatagramError::QueueFull) {
+    /// The endpoint did not take a payload of `len` octets.
+    pub(super) fn refused<C>(&self, len: usize, error: &SendDatagramError<C>) {
+        match error {
             // The payloads are too short to fill the queue with their octets.
-            assert!(
+            SendDatagramError::QueueFull => assert!(
                 self.waiting.len() >= QUEUED_DATAGRAMS,
                 "R6 violation: the DATAGRAM send queue is full with {} payloads waiting",
                 self.waiting.len()
-            );
+            ),
+            SendDatagramError::NotSupportedByPeer => assert!(
+                self.peer_limit == 0,
+                "R5 violation: SUT sends no DATAGRAM to a peer whose limit is {}",
+                self.peer_limit
+            ),
+            SendDatagramError::TooLarge { .. } => {
+                // The type, the length and the data.
+                let frame = 1 + if len < 64 { 1 } else { 2 } + len;
+                assert!(
+                    frame > self.peer_limit,
+                    "R5 violation: SUT refused a DATAGRAM frame of {frame} octets for a peer whose limit is {}",
+                    self.peer_limit
+                );
+            }
+            SendDatagramError::LayerEnded { .. } => {}
         }
+    }
+
+    /// The ticket of `payload` reports `state`, once all that the endpoint sent was
+    /// seen.
+    pub(super) fn reported(&self, payload: &[u8], state: DatagramState) {
+        if self.unsure || payload.len() < NUMBER_LEN {
+            return;
+        }
+        let waits = self.waiting.iter().any(|waits| waits == payload);
+        let reported = match state {
+            DatagramState::Waiting | DatagramState::WaitingTooLarge => true,
+            DatagramState::Sent | DatagramState::Acknowledged | DatagramState::Lost => false,
+            // The end of the layer does that.
+            DatagramState::Withdrawn(_) => return,
+        };
+        assert!(
+            waits == reported,
+            "R5 violation: SUT reports {state:?} for a DATAGRAM, and that it waits is {waits}"
+        );
     }
 
     /// The application withdrew `payload`.

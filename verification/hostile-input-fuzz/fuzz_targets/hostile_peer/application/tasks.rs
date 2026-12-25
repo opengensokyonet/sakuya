@@ -266,6 +266,12 @@ macro_rules! impl_role_app {
                         self.verify_received_datagram(&payload);
                     }
                 }
+                if self.dg_recv_wait.is_some() {
+                    assert!(
+                        self.next_datagram().poll_if_woken().is_none(),
+                        "R3 missed wakeup: the wait for a DATAGRAM was NOT woken when one came or the layer ended"
+                    );
+                }
 
                 // Path waits.
                 let mut i = 0;
@@ -536,8 +542,12 @@ macro_rules! impl_role_app {
                             memory::running(|| drop(ticket));
                         }
                     }
-                    Err(SendError::Receiver { source }) => self.taken_dgs.refused(&source),
-                    Err(_) => {}
+                    Err(SendError::Receiver { source }) => {
+                        self.taken_dgs.refused(payload.len(), &source);
+                    }
+                    Err(SendError::SendZero) => {
+                        panic!("R5 violation: SUT neither took a DATAGRAM nor refused it")
+                    }
                 }
             }
 
@@ -570,19 +580,31 @@ macro_rules! impl_role_app {
                 }
             }
 
+            fn next_datagram(&self) -> WokenTask<Option<Bytes>> {
+                let mut reader = self.dg_reader.clone();
+                WokenTask::new(async move {
+                    let received = reader.receive_item_unpin().await.ok()?;
+                    Some(received.expect("a datagram reader never ends").value)
+                })
+            }
+
+            /// Compares the tickets with what the endpoint sent until now.
+            pub(super) fn check_datagram_tickets(&self) {
+                for Ticketed { payload, ticket } in &self.dg_tickets {
+                    self.taken_dgs.reported(payload, ticket.state());
+                }
+            }
+
             pub(super) fn arm_dg_recv(&mut self) {
                 if self.dg_recv_wait.is_some() {
                     return;
                 }
-                // Drain queued datagrams immediately and verify queue bounds (<= 8192 B).
+                // Drain queued datagrams immediately and verify queue bounds
+                // (QUEUED_DATAGRAMS items, 8192 B).
                 let mut drained = 0usize;
                 let mut drained_bytes = 0usize;
                 loop {
-                    let mut reader = self.dg_reader.clone();
-                    let mut task = WokenTask::new(async move {
-                        let received = reader.receive_item_unpin().await.ok()?;
-                        Some(received.expect("a datagram reader never ends").value)
-                    });
+                    let mut task = self.next_datagram();
                     if let Some(got) = task.poll_if_woken() {
                         if let Some(payload) = got {
                             self.verify_received_datagram(&payload);
@@ -638,7 +660,9 @@ macro_rules! impl_role_app {
                     }
                 }
                 if let Some(t) = self.dg_recv_wait.take() {
-                    let _ = t.assert_finishes_on_close("datagram_recv");
+                    if let Some(payload) = t.assert_finishes_on_close("datagram_recv") {
+                        self.verify_received_datagram(&payload);
+                    }
                 }
                 for t in self.path_waits.drain(..) {
                     t.assert_finishes_on_close("path_wait");

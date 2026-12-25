@@ -132,7 +132,6 @@ impl SessionConfig {
             2 => Some(128),
             _ => Some(1200),
         };
-        let peer_datagram_limit = if flags & 0x20 != 0 { Some(1200) } else { None };
         let sut_reset_stream_at = flags & 0x40 != 0;
         let peer_reset_stream_at = flags & 0x80 != 0;
         let sut_key_update_after = match limits & 0b11 {
@@ -142,6 +141,12 @@ impl SessionConfig {
             _ => Some(16),
         };
         let extra = header[3];
+        // The smaller one is less than the application sends at most.
+        let peer_datagram_limit = match (flags & 0x20 != 0, extra & 0x10 != 0) {
+            (false, _) => None,
+            (true, false) => Some(1200),
+            (true, true) => Some(64),
+        };
         // `AeadUsage::having_failed` resets `KeyUpdateThreshold`, so keep the two mutually exclusive.
         let near_aead_limit = (extra & 0x01 != 0) && sut_key_update_after.is_none();
         let sut_disable_active_migration = extra & 0x04 != 0;

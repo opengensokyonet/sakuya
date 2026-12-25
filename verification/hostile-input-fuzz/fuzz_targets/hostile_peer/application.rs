@@ -84,7 +84,7 @@ fn take_established_now<H: TakeEstablishedLayers>(handle: &H) -> H::Layer {
 }
 
 impl SutApplication {
-    pub fn attach(sut: &SutDriver) -> Self {
+    pub fn attach(sut: &SutDriver, peer_datagram_limit: Option<u16>) -> Self {
         match sut {
             SutDriver::Server { handle, .. } => {
                 let conn = handle.clone();
@@ -104,7 +104,7 @@ impl SutApplication {
                     dg_reader,
                     dg_recv_wait: None,
                     dg_tickets: Vec::new(),
-                    taken_dgs: TakenDatagrams::default(),
+                    taken_dgs: TakenDatagrams::new(peer_datagram_limit),
                     path_waits: Vec::new(),
                     expected_dgs: Vec::new(),
                     verify_payload: true,
@@ -132,7 +132,7 @@ impl SutApplication {
                     dg_reader,
                     dg_recv_wait: None,
                     dg_tickets: Vec::new(),
-                    taken_dgs: TakenDatagrams::default(),
+                    taken_dgs: TakenDatagrams::new(peer_datagram_limit),
                     path_waits: Vec::new(),
                     expected_dgs: Vec::new(),
                     verify_payload: true,
@@ -318,6 +318,14 @@ impl SutApplication {
     /// The endpoint sent the payload in a packet.
     pub fn sent_datagram(&mut self, payload: &[u8]) {
         memory::paused(|| self.taken_datagrams().sent(payload));
+    }
+
+    /// All that the endpoint sent in this step was seen.
+    pub fn check_datagram_tickets(&self) {
+        match &self.0 {
+            SutAppInner::Server { app, .. } => app.check_datagram_tickets(),
+            SutAppInner::Client { app, .. } => app.check_datagram_tickets(),
+        }
     }
 
     /// The endpoint sent a packet that the peer cannot open.

@@ -36,13 +36,32 @@ const PROBE_PADDING: usize = 1100;
 /// How many retirements that the peer did not acknowledge the endpoint keeps for
 /// a path before it closes (RFC 9000 §5.1.2), as the harness configures it.
 const MAX_RETIREMENTS: usize = 8;
-/// How long the endpoint knows a packet at least. After it gave one up, which can be
-/// at once, it does so for three probe timeouts, each longer than max_ack_delay.
+/// How long the endpoint knows a packet at least, while it uses the link that it sent
+/// the packet on. After it gave one up, which can be at once, it does so for three
+/// probe timeouts, each longer than max_ack_delay.
 const KNOWN_PACKET: Duration = Duration::from_millis(75);
 /// The most ranges of packet numbers in an acknowledgment of the peer.
 const MAX_SENT_ACK_RANGES: usize = 64;
 
 // ---- Hostile-peer wire tracking ----
+
+/// A connection ID of the peer that the endpoint retired in a packet.
+#[derive(Clone, Debug)]
+pub(super) struct Retirement {
+    /// The number of the packet, when it came, and on which link.
+    pub(super) packet: u64,
+    pub(super) came: Duration,
+    pub(super) link_idx: usize,
+    /// The path and the sequence number of the ID.
+    pub(super) path: PathId,
+    pub(super) seq: u64,
+}
+
+impl Retirement {
+    fn is_of(&self, path: PathId, seq: u64) -> bool {
+        (self.path, self.seq) == (path, seq)
+    }
+}
 
 #[derive(Clone, Debug)]
 pub(super) struct PathWireState {
@@ -85,9 +104,8 @@ pub(super) struct PathWireState {
     /// The packet numbers of the endpoint that reached the peer.
     pub(super) received: BTreeSet<u64>,
     /// The retirements in those packets, for this path or another, that the peer
-    /// did not acknowledge in time: the packet number, when it came, the path and the
-    /// sequence number.
-    pub(super) retirements: Vec<(u64, Duration, PathId, u64)>,
+    /// did not acknowledge in time.
+    pub(super) retirements: Vec<Retirement>,
     /// The connection IDs of the peer whose retirement it acknowledged in time.
     pub(super) settled_cids: BTreeSet<u64>,
     /// The last key generation of which the endpoint processed a packet here.
@@ -815,14 +833,19 @@ impl HostilePeer {
             // It can have forgotten what it sent there.
             return;
         }
+        let used_links = &state.used_links;
         let settled: Vec<_> = state
             .retirements
-            .extract_if(.., |(pn, came, ..)| {
-                numbers.contains(pn) && now.saturating_sub(*came) < KNOWN_PACKET
+            .extract_if(.., |retired| {
+                // The endpoint forgets at once what it sent on a link that it gives up
+                // for another.
+                numbers.contains(&retired.packet)
+                    && now.saturating_sub(retired.came) < KNOWN_PACKET
+                    && used_links.iter().all(|link| *link == retired.link_idx)
             })
             .collect();
-        for (_, _, of, seq) in settled {
-            if let Some(of) = self.paths.get_mut(&of) {
+        for Retirement { path, seq, .. } in settled {
+            if let Some(of) = self.paths.get_mut(&path) {
                 of.settled_cids.insert(seq);
             }
         }
@@ -831,8 +854,9 @@ impl HostilePeer {
     /// What the endpoint sent for the retirement of `seq` until now does not end it.
     fn unsettle_retirement(&mut self, path: PathId, seq: u64) {
         for state in self.paths.values_mut() {
-            let retirements = &mut state.retirements;
-            retirements.retain(|&(_, _, of, retired)| (of, retired) != (path, seq));
+            state
+                .retirements
+                .retain(|retired| !retired.is_of(path, seq));
         }
         if let Some(state) = self.paths.get_mut(&path) {
             state.settled_cids.remove(&seq);
@@ -845,7 +869,7 @@ impl HostilePeer {
         let state = &self.paths[&path];
         let mut retirements = self.paths.values().flat_map(|state| &state.retirements);
         !state.settled_cids.contains(&seq)
-            && retirements.all(|&(_, _, of, retired)| (of, retired) != (path, seq))
+            && retirements.all(|retired| !retired.is_of(path, seq))
             && state.active_links == BTreeSet::from([state.link_idx])
     }
 

@@ -13,7 +13,7 @@ use super::super::{
     harness::{CID_LEN, EstablishedSession},
     model::{Effect, Fate, ProtocolModel},
 };
-use super::{HostilePeer, PathWireState};
+use super::{HostilePeer, PathWireState, Retirement};
 
 /// How many ranges of packet numbers the endpoint keeps. It takes a late packet
 /// below them for a repeat (RFC 9000 §13.2.3).
@@ -430,7 +430,13 @@ impl HostilePeer {
                 let retired = effects.retired_cids.iter();
                 pstate
                     .retirements
-                    .extend(retired.map(|&(pid, seq)| (number, now, pid, seq)));
+                    .extend(retired.map(|&(path, seq)| Retirement {
+                        packet: number,
+                        came: now,
+                        link_idx,
+                        path,
+                        seq,
+                    }));
             }
             if opened.generation > self.current_send_gen {
                 self.current_send_gen = opened.generation;
@@ -457,6 +463,7 @@ impl HostilePeer {
                 }
             }
         }
+        app.check_datagram_tickets();
     }
 
     fn identify_sut_packet_path(&self, raw: &[u8]) -> PathId {

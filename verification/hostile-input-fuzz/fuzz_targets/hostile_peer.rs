@@ -67,7 +67,7 @@ fuzz_target!(|data: &[u8]| {
     let cfg = SessionConfig::from_header(header);
 
     let mut session = establish(cfg);
-    let mut app = SutApplication::attach(&session.sut);
+    let mut app = SutApplication::attach(&session.sut, cfg.peer_datagram_limit);
     let mut model = ProtocolModel::new(
         cfg,
         session.sut_last_pn_path0,
