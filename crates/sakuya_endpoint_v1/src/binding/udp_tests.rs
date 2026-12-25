@@ -31,6 +31,7 @@ use tokio::sync::mpsc;
 use super::{
     BindingDriver, BindingShared, BindingStopReason,
     driving::{Accepting, RouteDatagram, StopSignal},
+    stop_wait::StopWait,
 };
 use crate::link::EndpointLink;
 
@@ -71,7 +72,7 @@ impl Stop {
 }
 
 impl StopSignal for Stop {
-    fn poll_stop(&self, cx: &mut Context<'_>) -> Poll<()> {
+    fn poll_stop(&self, _: &StopWait, cx: &mut Context<'_>) -> Poll<()> {
         self.0.1.register(cx.waker());
         if self.0.0.load(Ordering::SeqCst) {
             Poll::Ready(())

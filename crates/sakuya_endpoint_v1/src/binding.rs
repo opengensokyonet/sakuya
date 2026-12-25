@@ -45,6 +45,7 @@ use sakuya_link::{AcceptingLinkBinding, Link, LinkBinding, LinkId, ReceivedDatag
 
 use self::driving::{AcceptMode, FirstDatagram, LoopEnd, RouteDatagram, StopSignal};
 use self::shared::{Admitted, BindingShared, NewLink};
+use self::stop_wait::StopWait;
 use crate::{
     domain::BindingRegistration,
     link::{EndpointLink, LinkCore, sum::LinkSum},
@@ -52,6 +53,7 @@ use crate::{
 };
 
 pub(crate) mod shared;
+pub(crate) mod stop_wait;
 
 pub use self::driving::{Accepting, ConnectOnly};
 
@@ -103,6 +105,7 @@ where
     shared: Arc<BindingShared<B, M, Y>>,
     route: R,
     stop: S,
+    stop_wait: StopWait,
     /// The end of the binding: not `Unpin` as such, so pinned on the heap,
     /// once for each binding.
     binding_ended: Pin<Box<B::Ended>>,
@@ -130,10 +133,12 @@ where
             loops.push(accept);
         }
         let binding_ended = Box::pin(shared.binding().ended());
+        let stop_wait = StopWait::new(shared.registration.clone());
         Self {
             shared,
             route,
             stop,
+            stop_wait,
             binding_ended,
             unregister: None,
             loops,
@@ -176,7 +181,7 @@ where
 
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         let this = self.get_mut();
-        if this.stop.poll_stop(cx).is_ready() {
+        if this.stop.poll_stop(&this.stop_wait, cx).is_ready() {
             this.loops.clear();
             this.release();
             return Poll::Ready(BindingStopReason::EndpointStopped);
@@ -388,7 +393,7 @@ pub(crate) mod driving {
 
     use sakuya_link::{AcceptingLinkBinding, Link, LinkBinding, ReceivedDatagram};
 
-    use super::{BindingShared, accept_loop, receive_loop};
+    use super::{BindingShared, StopWait, accept_loop, receive_loop};
     use crate::{
         link::{EndpointLink, LinkCore, sum::LinkSum},
         synchronization::EndpointSynchronization,
@@ -425,8 +430,9 @@ pub(crate) mod driving {
     /// When a binding driver ends.
     pub trait StopSignal {
         /// Ready when the driver ends; otherwise arranges for the task of
-        /// `cx` to be woken when it may.
-        fn poll_stop(&self, cx: &mut Context<'_>) -> Poll<()>;
+        /// `cx` to be woken when it may. `wait` is the driver's own, the
+        /// same at each poll.
+        fn poll_stop(&self, wait: &StopWait, cx: &mut Context<'_>) -> Poll<()>;
     }
 
     /// Whether a binding driver runs the binding's accept loop: the type of

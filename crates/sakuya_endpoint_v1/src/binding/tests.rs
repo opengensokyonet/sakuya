@@ -19,6 +19,7 @@ use sakuya_link::{CopiedPayload, Link, LinkBinding, ReceivedDatagram};
 use super::{
     BindingDriver, BindingShared, BindingStopReason,
     driving::{AcceptMode, Accepting, ConnectOnly, LoopEnd, RouteDatagram, StopSignal},
+    stop_wait::StopWait,
 };
 use crate::link::EndpointLink;
 use crate::memory_link::{DialingBinding, MemoryBinding, MemoryLink, MemoryPeer};
@@ -67,7 +68,7 @@ impl Stop {
 }
 
 impl StopSignal for Stop {
-    fn poll_stop(&self, cx: &mut Context<'_>) -> Poll<()> {
+    fn poll_stop(&self, _: &StopWait, cx: &mut Context<'_>) -> Poll<()> {
         self.0.1.register(cx.waker());
         if self.0.0.load(Ordering::SeqCst) {
             Poll::Ready(())

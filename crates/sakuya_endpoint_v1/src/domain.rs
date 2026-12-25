@@ -6,7 +6,7 @@ use alloc::{sync::Arc, vec::Vec};
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use core::{
     fmt,
-    task::{Context, Poll, Waker},
+    task::{Context, Poll},
 };
 
 use hashbrown::HashMap;
@@ -35,7 +35,10 @@ use smallvec::SmallVec;
 
 use crate::{
     address_token::{UsedNewTokens, ValidNewToken},
-    binding::driving::{RouteDatagram, StopSignal},
+    binding::{
+        driving::{RouteDatagram, StopSignal},
+        stop_wait::{StopNotice, StopWait},
+    },
     choices::{
         ConnectionDatagramReceiver, DatagramOf, EndpointChoices, EndpointDeliverer, HashBuilderOf,
         LinkOf, LocalOf, PeerOf, ReceivePosterOf, ReflowPosterOf, RegistrationOf, ResetTokensOf,
@@ -137,7 +140,8 @@ pub struct Domain<E: EndpointChoices> {
 
 /// The declarations of the bindings currently driven by the endpoint.
 struct DomainState<E: EndpointChoices> {
-    close_wakers: Vec<Waker>,
+    /// The drivers that wait for the close, each once.
+    close_waiters: Vec<Arc<StopNotice>>,
     incoming_waiters: Vec<Arc<closing::IncomingWaiter>>,
     next_declaration_generation: BindingGeneration,
     declarations: HashMap<BindingRegistration, Arc<BindingDeclarations>, HashBuilderOf<E>>,
@@ -288,10 +292,11 @@ impl<E: EndpointChoices> Domain<E> {
     /// Whether the endpoint has been closed, read after registering an
     /// entry in the routing index.
     ///
-    /// The close and this read are sequentially consistent, as the count of
-    /// registrations is in the index: either a binding driver that saw the
-    /// endpoint closed then sees the registration, and does not end, or this
-    /// read sees the close.
+    /// The close, this read and the one of a binding driver
+    /// ([`poll_closed`](Self::poll_closed)) are sequentially consistent, as
+    /// the count of registrations is in the index: either a driver that saw
+    /// the endpoint closed then sees the registration, and does not end, or
+    /// this read sees the close.
     pub(crate) fn is_closed_after_registering(&self) -> bool {
         self.births.closed.load(Ordering::SeqCst)
     }
@@ -309,33 +314,34 @@ impl<E: EndpointChoices> Domain<E> {
             return;
         }
         self.inlet.close();
-        let (wakers, incoming) = self.shared.with(|state| {
+        let (drivers, incoming) = self.shared.with(|state| {
             (
-                core::mem::take(&mut state.close_wakers),
+                core::mem::take(&mut state.close_waiters),
                 core::mem::take(&mut state.incoming_waiters),
             )
         });
         for waiter in incoming {
             waiter.notify();
         }
-        for waker in wakers {
-            waker.wake();
+        for driver in drivers {
+            driver.notify();
         }
     }
 
     /// Ready once the endpoint has been closed; otherwise arranges for the
-    /// task of `cx` to be woken when it is.
-    pub(crate) fn poll_closed(&self, cx: &mut Context<'_>) -> Poll<()> {
-        if self.is_closed() {
+    /// task registered in `wait` to be woken when it is.
+    fn poll_closed(&self, wait: &StopWait) -> Poll<()> {
+        // read as `is_closed_after_registering` says
+        let closed = || self.births.closed.load(Ordering::SeqCst);
+        if closed() {
             return Poll::Ready(());
         }
-        self.shared.with(|state| {
-            let wakers = &mut state.close_wakers;
-            if !wakers.iter().any(|waker| waker.will_wake(cx.waker())) {
-                wakers.push(cx.waker().clone());
-            }
-        });
-        if self.is_closed() {
+        let Some(notice) = wait.first_for_close() else {
+            return Poll::Pending;
+        };
+        self.shared.with(|state| state.close_waiters.push(notice));
+        // a close in between did not find the notice
+        if closed() {
             Poll::Ready(())
         } else {
             Poll::Pending
@@ -365,18 +371,25 @@ impl<E: EndpointChoices> Domain<E> {
     }
 
     pub(crate) fn release_binding(&self, registration: &BindingRegistration) {
-        let incoming = self.shared.with(|state| {
+        let (incoming, driver) = self.shared.with(|state| {
             let declarations = &mut state.declarations;
             declarations.remove(registration);
             let capacity = declarations.capacity();
             if capacity >= 64 && declarations.len().saturating_mul(4) <= capacity {
                 declarations.shrink_to(capacity / 2);
             }
-            state
+            let incoming = state
                 .incoming_waiters
                 .extract_if(.., |waiter| waiter.binding.as_ref() == Some(registration))
-                .collect::<Vec<_>>()
+                .collect::<Vec<_>>();
+            let waiters = &mut state.close_waiters;
+            let driver = waiters
+                .iter()
+                .position(|waiter| waiter.binding == *registration)
+                .map(|index| waiters.swap_remove(index));
+            (incoming, driver)
         });
+        drop(driver);
         // A wake can immediately start another operation on this domain.
         for waiter in incoming {
             waiter.notify();
@@ -458,9 +471,10 @@ impl<E: EndpointChoices> RouteDatagram<LinkOf<E>> for Arc<Domain<E>> {
 /// A binding driver ends once the endpoint has been closed and no
 /// registration is left in its domain.
 impl<E: EndpointChoices> StopSignal for Arc<Domain<E>> {
-    fn poll_stop(&self, cx: &mut Context<'_>) -> Poll<()> {
-        match self.poll_closed(cx) {
-            Poll::Ready(()) => self.router.index().poll_empty(cx),
+    fn poll_stop(&self, wait: &StopWait, cx: &mut Context<'_>) -> Poll<()> {
+        wait.register(cx.waker());
+        match self.poll_closed(wait) {
+            Poll::Ready(()) => wait.poll_empty(self.router.index()),
             Poll::Pending => Poll::Pending,
         }
     }
@@ -555,7 +569,7 @@ impl<E: EndpointChoices> Births<E> {
             offered_versions,
             fully_deployed_versions,
             shared: SynchronizationOf::<E>::share(DomainState {
-                close_wakers: Vec::new(),
+                close_waiters: Vec::new(),
                 incoming_waiters: Vec::new(),
                 next_declaration_generation: BindingGeneration::default(),
                 declarations: HashMap::with_hasher(HashBuilderOf::<E>::default()),

@@ -3,6 +3,7 @@
 use core::{
     future::{Future as _, Pending},
     net::SocketAddr,
+    task::Waker,
     time::Duration,
 };
 
@@ -689,4 +690,5 @@ fn closing_the_endpoint_while_waiting_for_a_link_beside_releases_the_member() {
     assert!(handle.shared().dispatched_link(link.id()).is_some());
 }
 
+mod driver_stop;
 mod unclaimed;

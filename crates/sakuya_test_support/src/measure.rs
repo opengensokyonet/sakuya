@@ -19,7 +19,7 @@ use core::{
     future::Future,
     pin::Pin,
     sync::atomic::{AtomicU64, Ordering},
-    task::{Context, Poll, Waker},
+    task::{Context, Poll, RawWaker, RawWakerVTable, Waker},
 };
 use std::{
     alloc::{GlobalAlloc, Layout, System},
@@ -231,9 +231,88 @@ impl<F: Future> Future for Counted<F> {
     }
 }
 
+/// A task that counts its wakes, and whose waker makes copies that name
+/// another table of the same functions (`TwoTableTask`).
+///
+/// An executor's waker may do so: a table made in a generic function has an
+/// address in each unit of code the function is compiled in, and the copies
+/// come from another unit than the waker itself. `Waker::will_wake` compares
+/// the addresses, and takes a copy for the waker of another task.
+#[derive(Clone, Debug, Default)]
+pub struct TwoTableTask(Arc<AtomicU64>);
+
+/// The table of the waker a [`TwoTableTask`] is polled with.
+static GIVEN: RawWakerVTable =
+    RawWakerVTable::new(copy_task, wake_task, wake_task_by_ref, drop_task);
+/// The table of its copies.
+static COPIED: RawWakerVTable =
+    RawWakerVTable::new(copy_task, wake_task, wake_task_by_ref, drop_task);
+
+impl TwoTableTask {
+    /// The waker the task is polled with.
+    #[allow(unsafe_code)]
+    pub fn waker(&self) -> Waker {
+        let data = Arc::into_raw(Arc::clone(&self.0)).cast();
+        // SAFETY: `data` comes from `Arc::into_raw` of an `Arc<AtomicU64>`,
+        // and the waker owns that reference; the functions of both tables
+        // take it so, and the count is shared between threads.
+        unsafe { Waker::from_raw(RawWaker::new(data, &GIVEN)) }
+    }
+
+    /// How many wakers of it there are, copies among them.
+    pub fn wakers(&self) -> usize {
+        Arc::strong_count(&self.0) - 1
+    }
+
+    /// How often its waker and the copies of it were woken.
+    pub fn wakes(&self) -> u64 {
+        self.0.load(Ordering::Relaxed)
+    }
+}
+
+#[allow(unsafe_code)]
+unsafe fn copy_task(data: *const ()) -> RawWaker {
+    // SAFETY: `data` is a reference a waker of a `TwoTableTask` owns.
+    unsafe { Arc::increment_strong_count(data.cast::<AtomicU64>()) };
+    RawWaker::new(data, &COPIED)
+}
+
+#[allow(unsafe_code)]
+unsafe fn wake_task(data: *const ()) {
+    // SAFETY: as in `copy_task`; the waker gives its reference up.
+    unsafe { Arc::from_raw(data.cast::<AtomicU64>()) }.fetch_add(1, Ordering::Relaxed);
+}
+
+#[allow(unsafe_code)]
+unsafe fn wake_task_by_ref(data: *const ()) {
+    // SAFETY: as in `copy_task`; the waker keeps its reference.
+    unsafe { &*data.cast::<AtomicU64>() }.fetch_add(1, Ordering::Relaxed);
+}
+
+#[allow(unsafe_code)]
+unsafe fn drop_task(data: *const ()) {
+    // SAFETY: as in `copy_task`; the waker gives its reference up.
+    drop(unsafe { Arc::from_raw(data.cast::<AtomicU64>()) });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_two_table_task_counts_the_wakes_of_its_waker_and_its_copies() {
+        let task = TwoTableTask::default();
+        let waker = task.waker();
+        let copy = waker.clone();
+        assert!(!waker.will_wake(&copy), "the tables have two addresses");
+        assert!(copy.will_wake(&waker.clone()));
+        assert_eq!(waker.vtable(), copy.vtable());
+        waker.wake_by_ref();
+        copy.wake();
+        assert_eq!(task.wakes(), 2);
+        drop(waker);
+        assert_eq!(task.wakers(), 0);
+    }
 
     #[test]
     fn a_counted_future_counts_its_polls_and_wakes() {
