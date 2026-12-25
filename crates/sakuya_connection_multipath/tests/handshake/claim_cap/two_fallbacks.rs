@@ -29,19 +29,19 @@ use super::{
     *,
 };
 
-fn probe() -> Vec<u8> {
+pub(super) fn probe() -> Vec<u8> {
     let mut payload = Vec::new();
     write_path_challenge_frame(&mut payload, PathChallengeFrame::new(*b"probing_"));
     payload
 }
 
-fn ping() -> Vec<u8> {
+pub(super) fn ping() -> Vec<u8> {
     let mut payload = Vec::new();
     write_ping_frame(&mut payload, PingFrame);
     payload
 }
 
-fn client_abandon_at(pair: &fixture::ExtConnected, link: &TestLinkId) -> Duration {
+pub(super) fn client_abandon_at(pair: &fixture::ExtConnected, link: &TestLinkId) -> Duration {
     let at = LogicalPath::<ClientChoices, ExtParts>::below(
         ADDITIONAL_PATH,
         KeyAddress::below::<LinkPath<ClientChoices, ExtParts>, _, _>(
@@ -60,7 +60,7 @@ fn client_abandon_at(pair: &fixture::ExtConnected, link: &TestLinkId) -> Duratio
 }
 
 /// Let the time come to `at`, no timer much later than it is set for.
-fn run_to(at: Duration, poll: impl Fn()) {
+pub(super) fn run_to(at: Duration, poll: impl Fn()) {
     while common::now() < at {
         advance_to((common::now() + ms(20)).min(at));
         poll();
