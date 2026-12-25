@@ -1,13 +1,24 @@
 //! The host's receiver of the stream events panics, on both sets: in a frame
 //! that creates a stream, those who wait to accept one are woken all the
 //! same, with no lock of the set held; in a reclaim, the parts stay where the
-//! driver's panic finds who waits on them.
+//! driver's panic finds who waits on them; as a loan is given back, those who
+//! wait to write are woken; and in an accept, the waker it lets go is dropped
+//! under no lock.
 
-use core::{cell::Cell, future::Future, pin::pin, task::Poll};
+use core::{
+    cell::Cell,
+    future::Future,
+    num::NonZeroUsize,
+    pin::pin,
+    task::{Context, Poll, Waker},
+};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
+use bytes::{BufMut as _, Bytes};
 use sakuya_stream_sets::resets::Rfc9000StreamResets;
-use sakuya_stream_v1::send_options::urgency::Urgency;
+use sakuya_stream_v1::send_options::{
+    SendOptions, destination::AnyActiveLinkPath, urgency::Urgency,
+};
 use sakuya_wire_v1::stream_id::StreamId;
 
 use super::{
@@ -17,8 +28,8 @@ use super::{
         owned::OwnedStreamSet,
     },
     ComparedSet, Lender,
-    final_size::{Harness, PEER_UNI, Reader, on_both_sets, v},
-    publisher_panics::{Task, read},
+    final_size::{Harness, PEER_UNI, Reader, Writer, on_both_sets, v},
+    publisher_panics::{Task, drop_watch, read},
 };
 use crate::{
     send_strategy::ranked::KeyIntentTicket,
@@ -27,9 +38,13 @@ use crate::{
             layer_call::LayerCall,
             stream::{
                 AccountedEnd as _, IsReadingEnded as _, RemoteFinalSize as _, RemoteTermination,
+                StreamWrite as _, lending::StreamWriteLent as _,
             },
         },
-        events::{EventInitiator, NoPartEvents, SharedEvents, StreamDataMoved, StreamStateChange},
+        events::{
+            DataLocation, EventInitiator, NoPartEvents, SharedEvents, StreamDataMoved,
+            StreamStateChange,
+        },
     },
 };
 
@@ -40,15 +55,19 @@ on_both_sets!(
     a_stream_frame_wakes_who_waits_to_accept,
     a_stop_of_the_peer_wakes_who_waits_to_accept,
     a_reclaim_leaves_who_waits_to_the_drivers_panic,
+    giving_a_loan_back_wakes_who_waits_to_write,
+    a_waker_an_accept_lets_go_is_dropped_outside_the_locks,
 );
 
 // ---- the receiver of the events ----
 
-/// The events of a part the receiver panics at.
+/// The events the receiver panics at.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum PanicsAt {
     Made,
     Reclaimed,
+    /// Data moving from the application to the transport.
+    Appended,
 }
 
 std::thread_local! {
@@ -78,7 +97,14 @@ impl SharedEvents for PanickingEvents {
         assert!(PANICS_AT.get() != Some(at), "the events' receiver panics");
     }
 
-    fn stream_data_moved(&self, _: &StreamDataMoved) {}
+    fn stream_data_moved(&self, moved: &StreamDataMoved) {
+        if matches!(moved.to, DataLocation::Transport) {
+            assert!(
+                PANICS_AT.get() != Some(PanicsAt::Appended),
+                "the events' receiver panics"
+            );
+        }
+    }
 
     type PartEvents = NoPartEvents;
 
@@ -178,4 +204,68 @@ fn a_reclaim_leaves_who_waits_to_the_drivers_panic<S: ComparedSet>() {
         waiting.poll_accounted_beyond(&mut accounted.cx(), v(15)),
         Poll::Ready(Err(_))
     ));
+}
+
+/// A frame that opens two streams takes two of the three who wait to accept
+/// one. The third, polled again, gets the first of them, whose parts are made
+/// then; the waker its wait kept is let go.
+fn a_waker_an_accept_lets_go_is_dropped_outside_the_locks<S: ComparedSet>() {
+    let harness = Harness::<S>::new();
+    let accept = || LayerCall::new(harness.lender.clone(), S::accept_uni());
+    let [mut first, mut second, mut third] = [pin!(accept()), pin!(accept()), pin!(accept())];
+    let mut idle = Context::from_waker(Waker::noop());
+    assert!(first.as_mut().poll(&mut idle).is_pending());
+    assert!(second.as_mut().poll(&mut idle).is_pending());
+    let (dropped, waker) = drop_watch(&harness);
+    assert!(
+        third
+            .as_mut()
+            .poll(&mut Context::from_waker(&waker))
+            .is_pending()
+    );
+    drop(waker);
+    // the peer's second unidirectional stream, which opens the first too
+    harness.data(PEER_UNI + 4, 0, 10, false);
+
+    events_panic(PanicsAt::Made, || third.as_mut().poll(&mut idle).is_ready());
+
+    dropped.assert_dropped_outside();
+}
+
+// ---- giving a loan back ----
+
+/// A write waits while the storage lent for another takes all that the peer
+/// allows of the stream; the storage comes back with less in it.
+fn giving_a_loan_back_wakes_who_waits_to_write<S: ComparedSet>() {
+    let harness = Harness::<S>::new();
+    let (mut writer, _) = harness.writer();
+    let mut other = writer.clone();
+    let waiting = Task::new(&harness);
+    let options = SendOptions::new(Urgency::default(), AnyActiveLinkPath);
+    let write = |writer: &mut Writer<S>| {
+        let mut input = Bytes::from_static(b"w");
+        <Writer<S>>::poll_write(
+            &mut writer.write_view(&options),
+            &mut waiting.cx(),
+            &mut input,
+        )
+    };
+
+    events_panic(PanicsAt::Appended, || {
+        <Writer<S>>::poll_write_lent(
+            &mut writer.write_view(&options),
+            &mut Context::from_waker(Waker::noop()),
+            NonZeroUsize::new(100).expect("not zero"),
+            |lent| {
+                assert!(write(&mut other).is_pending());
+                lent.buffer().put_bytes(1, 10);
+                Ok::<_, ()>(10)
+            },
+        )
+        .is_ready()
+    });
+
+    waiting.assert_woken("to write");
+    harness.end(true);
+    assert!(matches!(write(&mut other), Poll::Ready(Err(_))));
 }

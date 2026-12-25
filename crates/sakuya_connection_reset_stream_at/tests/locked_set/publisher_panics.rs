@@ -31,9 +31,9 @@ use super::{
 
 /// A waker that counts its wakes and asks the stream it was registered with
 /// of its reading, which takes the stream's lock.
-struct Reentrant<R> {
-    wakes: Arc<Wakes>,
-    reader: Mutex<R>,
+pub(super) struct Reentrant<R> {
+    pub(super) wakes: Arc<Wakes>,
+    pub(super) reader: Mutex<R>,
 }
 
 impl<R: IsReadingEnded + Send + 'static> Wake for Reentrant<R> {
@@ -45,7 +45,7 @@ impl<R: IsReadingEnded + Send + 'static> Wake for Reentrant<R> {
 
 /// A client's set whose connection window is sixteen bytes: MAX_DATA is due
 /// once eight were read.
-fn small_window<S>(config: S::Config, events: S::Events, intake: S::Intake) -> Layer<S>
+pub(super) fn small_window<S>(config: S::Config, events: S::Events, intake: S::Intake) -> Layer<S>
 where
     S: StreamSet<(), TestTypes, ReliableStreamResets, SendParameters = Urgency>,
 {
@@ -62,7 +62,7 @@ where
     Layer(Rc::new(RefCell::new(S::new(facts, config, events, intake))))
 }
 
-fn resets<S>(layer: &Layer<S>)
+pub(super) fn resets<S>(layer: &Layer<S>)
 where
     S: StreamSet<(), TestTypes, ReliableStreamResets, SendParameters = Urgency>,
 {
@@ -73,22 +73,13 @@ where
         .expect("the first reset");
 }
 
-fn driver_panics<S>(layer: &Layer<S>)
-where
-    S: StreamSet<(), TestTypes, ReliableStreamResets, SendParameters = Urgency>,
-{
-    layer
-        .0
-        .borrow_mut()
-        .driver_panicked(LayerEnd::ZeroRttRejected);
-}
-
 /// A share waits for the reset, and another reads the reliable part; the
-/// read of its last byte has MAX_DATA published, which panics. `$waker`
-/// gives the waker of the wait, from the count of its wakes and the share
-/// that waits.
+/// read of its last byte panics, as `$panicking` has it run, and no panic of
+/// the driver follows. `$waker` gives
+/// the waker of the wait, from the count of its wakes and the share that
+/// waits.
 macro_rules! the_wait_for_the_reset_is_woken {
-    ($layer:expr, $Set:ty, $Ij:ty, $Share:ty, $waker:expr) => {{
+    ($layer:expr, $Set:ty, $Ij:ty, $Share:ty, $waker:expr, $panicking:expr) => {{
         let layer: Layer<$Set> = $layer;
         layer.data();
         let accept = LayerCall::new(
@@ -109,17 +100,23 @@ macro_rules! the_wait_for_the_reset_is_woken {
         let five = NonZeroUsize::new(5).expect("not zero");
         let read = pin!(reading.read_chunk_unpin(five)).poll(&mut context());
         assert!(matches!(read, Poll::Ready(Ok(Some(_)))));
-        PUBLISHING_PANICS.set(true);
-        let unwound = catch_unwind(AssertUnwindSafe(|| {
+        $panicking(|| {
             let _ = pin!(reading.read_chunk_unpin(five)).poll(&mut context());
-        }));
-        PUBLISHING_PANICS.set(false);
-        assert!(unwound.is_err(), "nothing was published");
-        driver_panics(&layer);
-
+        });
         assert!(wakes.0.load(Ordering::SeqCst) > 0, "nobody was woken");
         assert!(waiting.poll_reset_received(&mut cx).is_ready());
     }};
+}
+
+pub(super) use the_wait_for_the_reset_is_woken;
+
+/// Run `read`, in which publishing what it released panics.
+#[track_caller]
+fn publisher_panics(read: impl FnOnce()) {
+    PUBLISHING_PANICS.set(true);
+    let unwound = catch_unwind(AssertUnwindSafe(read));
+    PUBLISHING_PANICS.set(false);
+    assert!(unwound.is_err(), "nothing was published");
 }
 
 #[test]
@@ -135,12 +132,19 @@ fn a_panic_of_the_locked_sets_read_wakes_the_wait_for_the_reset() {
             reader: Mutex::new(waiting.clone()),
         }))
     };
-    the_wait_for_the_reset_is_woken!(layer, ReliableSet, (), SyncShare, waker);
+    the_wait_for_the_reset_is_woken!(layer, ReliableSet, (), SyncShare, waker, publisher_panics);
 }
 
 #[test]
 fn a_panic_of_the_owned_sets_read_wakes_the_wait_for_the_reset() {
     type Set = OwnedStreamSet<(), KeyIntentTicket, ReliableStreamResets>;
     let layer = small_window::<Set>(OwnedStreamSetConfig::default(), NoEvents, ());
-    the_wait_for_the_reset_is_woken!(layer, Set, _, LocalShare, |wakes, _| Waker::from(wakes));
+    the_wait_for_the_reset_is_woken!(
+        layer,
+        Set,
+        _,
+        LocalShare,
+        |wakes, _| Waker::from(wakes),
+        publisher_panics
+    );
 }

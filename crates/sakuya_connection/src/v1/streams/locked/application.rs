@@ -643,11 +643,7 @@ where
         // `end` is moved on, so that its lock is let go before this runs
         let mut readers = OnPanic::new(ReaderWakes::default(), ReaderWakes::wake);
         let result = self.with_locked_part(end, |end| {
-            let read = end.poll_read_with(stream_id, &shared.events, cx.waker(), read);
-            if let Poll::Ready(Ok(_)) = &read {
-                *readers.held() = end.readers_woken_by_read();
-            }
-            read
+            end.poll_read_with(stream_id, &shared.events, cx.waker(), readers.held(), read)
         });
         readers.disarm().wake();
         result.unwrap_or_else(|ended| Poll::Ready(Err(ended.into())))
@@ -1634,9 +1630,13 @@ where
         held: bool,
     ) -> Option<FoundStream<Lc, K, Rs, P>> {
         let _hold = publish.hold_wakes();
+        // declared before the lock, which is then let go first also when what
+        // follows panics: dropping a waker runs the code of its task
+        let let_go;
         // let go before the hold, also when what follows panics
         let mut set = set;
-        let (opened, let_go) = set.open_local(directionality, waiter);
+        let opened;
+        (opened, let_go) = set.open_local(directionality, waiter);
         let opened = opened.map(|id| (id, self.create_local_stream(&mut set, id, held)));
         set.sync_intents(publish);
         drop(set);
@@ -1667,12 +1667,16 @@ where
     /// ended.
     fn accept_in(
         &self,
-        mut set: MutexGuard<'_, SetStateOf<Lc, K, Rs, P>>,
+        set: MutexGuard<'_, SetStateOf<Lc, K, Rs, P>>,
         directionality: Directionality,
         waiter: StreamWaiter<'_>,
         held: bool,
     ) -> Poll<FoundStream<Lc, K, Rs, P>> {
-        let (accepted, let_go) = set.accept_peer(directionality, waiter);
+        // declared before the lock, as in `open_in`
+        let let_go;
+        let mut set = set;
+        let accepted;
+        (accepted, let_go) = set.accept_peer(directionality, waiter);
         let accepted = accepted.map(|id| {
             if !set.receivers.contains_key(&id) {
                 self.create_peer_stream(&mut set, id);

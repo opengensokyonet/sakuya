@@ -47,6 +47,7 @@ on_both_sets!(
     a_frame_that_ends_a_stream_wakes_who_waits_on_it,
     a_larger_stream_limit_wakes_who_waits_to_open,
     the_peers_parameters_wake_who_waits_to_open,
+    a_waker_a_wait_to_open_replaces_is_dropped_outside_the_locks,
 );
 
 // ---- who waits ----
@@ -103,6 +104,61 @@ impl Task {
             "the task that waits {waits} was woken under a lock"
         );
     }
+}
+
+// ---- a waker that is let go ----
+
+/// What became of a waker only the set keeps.
+#[derive(Default)]
+pub(super) struct Dropped {
+    times: AtomicUsize,
+    /// How often it was dropped while a lock was held.
+    under_a_lock: AtomicUsize,
+}
+
+impl Dropped {
+    #[track_caller]
+    pub(super) fn assert_dropped_outside(&self) {
+        assert_eq!(
+            self.times.load(Ordering::SeqCst),
+            1,
+            "the waker was not dropped"
+        );
+        assert_eq!(
+            self.under_a_lock.load(Ordering::SeqCst),
+            0,
+            "the waker was dropped under a lock"
+        );
+    }
+}
+
+struct DropWatch {
+    seen: Arc<Dropped>,
+    locks_free: LockWatch,
+}
+
+impl Wake for DropWatch {
+    fn wake(self: Arc<Self>) {}
+}
+
+impl Drop for DropWatch {
+    fn drop(&mut self) {
+        self.seen.times.fetch_add(1, Ordering::SeqCst);
+        if !(self.locks_free)() {
+            self.seen.under_a_lock.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+}
+
+/// A waker that looks at the locks of the set of `harness` as it is dropped,
+/// and what it saw.
+pub(super) fn drop_watch<S: ComparedSet>(harness: &Harness<S>) -> (Arc<Dropped>, Waker) {
+    let seen = Arc::new(Dropped::default());
+    let waker = Waker::from(Arc::new(DropWatch {
+        seen: Arc::clone(&seen),
+        locks_free: harness.drive(|set, _| S::lock_watch(set)),
+    }));
+    (seen, waker)
 }
 
 fn code() -> ApplicationErrorCode {
@@ -289,4 +345,37 @@ fn the_peers_parameters_wake_who_waits_to_open<S: ComparedSet>() {
         };
         harness.drive(|set, publish| set.peer_transport_parameters_known(publish, granted, ()));
     });
+}
+
+/// A poll that waits again lets the waker of the last one go, and then the
+/// publisher panics, at a STREAMS_BLOCKED of the bidirectional streams that
+/// did not go out before.
+fn a_waker_a_wait_to_open_replaces_is_dropped_outside_the_locks<S: ComparedSet>() {
+    let harness = Harness::<S>::new();
+    let lender = harness.lender.clone();
+    let open_bi = || {
+        lender
+            .with(|set, publish| S::try_open_bi(set, publish, &lender))
+            .expect("the layer goes on")
+    };
+    // the peer allows four of each
+    let _unidirectional: [_; 4] = core::array::from_fn(|_| harness.open_uni());
+    let _bidirectional: [_; 4] = core::array::from_fn(|_| open_bi().expect("a stream"));
+    let mut open = pin!(LayerCall::new(lender.clone(), S::open_uni()));
+    let (dropped, waker) = drop_watch(&harness);
+    assert!(
+        open.as_mut()
+            .poll(&mut Context::from_waker(&waker))
+            .is_pending()
+    );
+    drop(waker);
+    publisher_panics(open_bi);
+
+    publisher_panics(|| {
+        open.as_mut()
+            .poll(&mut Context::from_waker(Waker::noop()))
+            .is_pending()
+    });
+
+    dropped.assert_dropped_outside();
 }

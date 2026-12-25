@@ -1246,11 +1246,7 @@ where
     {
         let mut readers = OnPanic::new(ReaderWakes::default(), ReaderWakes::wake);
         let result = self.change_held_receiving(id, publish, |end, events, _| {
-            let read = end.poll_read_with(id, events, cx.waker(), read);
-            if let Poll::Ready(Ok(_)) = &read {
-                *readers.held() = end.readers_woken_by_read();
-            }
-            read
+            end.poll_read_with(id, events, cx.waker(), readers.held(), read)
         });
         readers.disarm().wake();
         result.unwrap_or_else(|ended| Poll::Ready(Err(ended.into())))

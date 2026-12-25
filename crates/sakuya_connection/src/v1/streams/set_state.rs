@@ -1583,8 +1583,8 @@ where
         waker: &Waker,
         wakes: &mut WriterWakes,
     ) -> Result<WriteOutcome, WriteError<WriteLimitReasonOf<Rs, P>, Lc>> {
-        let outcome = self.appending(events, |sender| {
-            let outcome = sender.write(input, marker);
+        let outcome = self.appending(events, |part| {
+            let outcome = part.sender.write(input, marker);
             let report = match &outcome {
                 Ok(WriteOutcome::Written(report)) => Some(*report),
                 _ => None,
@@ -1606,10 +1606,10 @@ where
     fn appending<R, E: SharedEvents>(
         &mut self,
         events: &E,
-        append: impl FnOnce(&mut SenderOf<Lc, Rs, P>) -> (R, Option<WriteReport>),
+        append: impl FnOnce(&mut Self) -> (R, Option<WriteReport>),
     ) -> R {
         let offset = recorded(events).map(|_| self.sender.written_end());
-        let (result, report) = append(&mut self.sender);
+        let (result, report) = append(self);
         if let Some(offset) = offset
             && let Some(report) = report
             && report.new_bytes > VarInt::ZERO
@@ -1705,11 +1705,16 @@ where
         flow_control.resume_admission(held);
         let before = self.sender.end_state();
         self.closing(events, |part| {
-            part.appending(events, |sender| ((), sender.append_loan(loan, marker)));
+            part.appending(events, |part| {
+                let report = part.sender.append_loan(loan, marker);
+                // taken out before the events' receiver, which may panic,
+                // hears of what was appended
+                if !part.writer.is_empty() || part.sender.end_state() != before {
+                    part.wake_writers(wakes);
+                }
+                ((), report)
+            });
         });
-        if !self.writer.is_empty() || self.sender.end_state() != before {
-            self.wake_writers(wakes);
-        }
     }
 
     /// The write that keeps `waker` waits for `wait`, which the streams of
@@ -1906,11 +1911,18 @@ where
     /// The data read moves from the transport to the application, given
     /// through `events`; so does the peer's reset the first time a read
     /// gives it, as it leaves the part in a state that keeps it.
+    ///
+    /// Whom a read that did not have to wait has to wake
+    /// ([`readers_woken_by_read`](Self::readers_woken_by_read)) is put into
+    /// `readers`, which comes empty, for the caller to wake once it let the
+    /// part's lock go. It is there before the events' receiver, which is the
+    /// host's and may panic, is called.
     pub(super) fn poll_read_with<E: SharedEvents, R>(
         &mut self,
         stream_id: StreamId,
         events: &E,
         waker: &Waker,
+        readers: &mut ReaderWakes,
         read: impl FnOnce(&mut Self) -> Result<ReadOutcome<R>, ReadErrorOf<Lc, Rs>>,
     ) -> Poll<Result<ReadOutcome<R>, ReadErrorOf<Lc, Rs>>> {
         let before = recorded(events).map(|_| {
@@ -1920,6 +1932,9 @@ where
             )
         });
         let result = read(self);
+        if let Ok(ReadOutcome::Data(_) | ReadOutcome::NoProgress | ReadOutcome::End) = &result {
+            *readers = self.readers_woken_by_read();
+        }
         if let Some((offset, state)) = before {
             let moved = match &result {
                 Ok(ReadOutcome::Data(_)) => {
@@ -1973,11 +1988,11 @@ where
         }
     }
 
-    /// The wakers to wake after a read that delivered data, by the caller once
-    /// it let the part's lock go: those of everyone who waits, if the read
-    /// took the last byte the peer owed before its reset, or the last before
-    /// a local limit. No frame wakes who waits for that.
-    pub(super) fn readers_woken_by_read(&mut self) -> ReaderWakes {
+    /// The wakers to wake after a read that delivered data, once the part's
+    /// lock is let go: those of everyone who waits, if the read took the last
+    /// byte the peer owed before its reset, or the last before a local limit.
+    /// No frame wakes who waits for that.
+    fn readers_woken_by_read(&mut self) -> ReaderWakes {
         if (!self.reader.is_empty() || self.reset_waits.is_some())
             && self.receiver.reset_received().is_some()
         {
