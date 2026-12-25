@@ -436,6 +436,12 @@ pub(super) struct SendingEnd<Lc, K, Rs: StreamResets, P> {
     /// Who waits for the stream, or its reliable part, to be acknowledged,
     /// each until its registration is dropped; made with the first of them.
     acknowledgment_waits: Option<WakerRegistry>,
+    /// Who waits for the final size, each until its registration is dropped;
+    /// made with the first of them.
+    final_size_waits: Option<WakerRegistry>,
+    /// The waker of the borrowed half of a held stream that waits for it, at
+    /// most one.
+    borrowed_final_size_wait: PartWaiters,
     shared_waits: Vec<SharedWait>,
     /// Whether the writers were woken for the end of the stream's sending.
     end_told: bool,
@@ -469,6 +475,8 @@ where
             reset_frame: EndFrameDelivery::NotSent,
             writer: PartWaiters::new(),
             acknowledgment_waits: None,
+            final_size_waits: None,
+            borrowed_final_size_wait: PartWaiters::new(),
             shared_waits: Vec::new(),
             end_told: false,
             budget_wake_pending: false,
@@ -514,6 +522,7 @@ where
             self.end_told = true;
             self.wake_writers(wakes);
         }
+        self.wake_final_size_waits(wakes);
     }
 
     /// Whether frames are still sent: the layer has not ended and the part
@@ -1882,6 +1891,7 @@ where
         self.sync_budget();
         wakes.release_shared(self.shared_waits.drain(..));
         wakes.let_go(&mut self.writer);
+        wakes.let_go(&mut self.borrowed_final_size_wait);
     }
 }
 
@@ -2150,7 +2160,7 @@ where
         forget_ticket(&mut self.data, publish);
         forget_ticket(&mut self.reset, publish);
         forget_ticket(&mut self.blocked, publish);
-        self.wake_writers(wakes);
+        self.wake_every_waiter(wakes);
     }
 }
 

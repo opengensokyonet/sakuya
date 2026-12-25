@@ -63,9 +63,9 @@ use crate::{
         application_handles::{
             layer_call::LayerLender,
             stream::{
-                AbortReading, AccountedEnd, CloseStream, IsReadingEnded, RemoteFinalSize,
-                ResetReceived, ResetStream, StopStream, StreamIdAccess, StreamWrite,
-                lending::StreamWriteLent,
+                AbortReading, AccountedEnd, CloseStream, IsReadingEnded, LocalFinalSize,
+                RemoteFinalSize, ResetReceived, ResetStream, StopStream, StreamIdAccess,
+                StreamWrite, lending::StreamWriteLent,
             },
             stream_layer::ApplicationStreams,
         },
@@ -135,7 +135,8 @@ trait ComparedSet:
         Lender<Self>,
         Place,
         role::Client,
-        SendStream: IntoShared<LocalShare, Shared: ComparedWriter>,
+        SendStream: LocalFinalSize<CloseCause = ()>
+                        + IntoShared<LocalShare, Shared: ComparedWriter>,
         ReceiveStream: RemoteFinalSize<CloseCause = ()>
                            + AccountedEnd
                            + IntoShared<LocalShare, Shared: ComparedReader>,
@@ -156,6 +157,7 @@ trait ComparedWriter:
         WriteLimitReason: Debug,
     > + StreamWriteLent
     + ResetStream
+    + LocalFinalSize
     + StreamIdAccess
     + Clone
     + 'static
@@ -170,6 +172,7 @@ impl<W> ComparedWriter for W where
             WriteLimitReason: Debug,
         > + StreamWriteLent
         + ResetStream
+        + LocalFinalSize
         + StreamIdAccess
         + Clone
         + 'static

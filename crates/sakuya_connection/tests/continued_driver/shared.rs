@@ -568,11 +568,14 @@ fn the_borrowed_halves_reset_stop_and_abandon_a_stream() {
 /// the connection ends, as a read's does.
 #[test]
 fn a_borrowed_halfs_wait_for_an_end_outlasts_the_borrow() {
-    use sakuya_connection::prelude::{AccountedEnd as _, RemoteFinalSize as _};
+    use sakuya_connection::prelude::{
+        AccountedEnd as _, LocalFinalSize as _, RemoteFinalSize as _,
+    };
     use sakuya_var_int::VarInt;
+    use sakuya_wire_v1::application_error::ApplicationErrorCode;
 
     let (mut client, handle, network, _server) = connected();
-    let (end, further) = (Outer::new(), Outer::new());
+    let (size, end, further) = (Outer::new(), Outer::new(), Outer::new());
     let zero = VarInt::from_u32(0);
     let (writer, reader) = client
         .with_stream_access(|access| {
@@ -592,10 +595,34 @@ fn a_borrowed_halfs_wait_for_an_end_outlasts_the_borrow() {
                 read.poll_accounted_beyond(&mut Context::from_waker(further.waker()), zero)
                     .is_pending()
             );
+            assert!(
+                access
+                    .writer(&writer)
+                    .unwrap()
+                    .poll_final_size(&mut Context::from_waker(size.waker()))
+                    .is_pending()
+            );
             (writer, reader)
         })
         .unwrap();
-    assert_eq!((end.wakes(), further.wakes()), (0, 0));
+    assert_eq!((size.wakes(), end.wakes(), further.wakes()), (0, 0, 0));
+
+    client
+        .with_stream_access(|access| {
+            let mut write = access.writer(&writer).unwrap();
+            write
+                .reset(ApplicationErrorCode::new(VarInt::from_u32(5)))
+                .unwrap();
+        })
+        .unwrap();
+    assert_eq!((size.wakes(), end.wakes(), further.wakes()), (1, 0, 0));
+    client
+        .with_stream_access(|access| {
+            let mut write = access.writer(&writer).unwrap();
+            let fixed = write.poll_final_size(&mut Context::from_waker(size.waker()));
+            assert!(matches!(fixed, Poll::Ready(Ok(fixed)) if fixed == zero));
+        })
+        .unwrap();
 
     handle.close(common::AppClose(73));
     let mut cx = Context::from_waker(network.client_outer.waker());

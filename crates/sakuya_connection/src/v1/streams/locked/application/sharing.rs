@@ -38,6 +38,7 @@ where
             stream_id: self.stream_id,
             shared: Arc::clone(&self.shared),
             holder: self.holder.take().map(C::from),
+            final_size_wait: self.final_size_wait.take(),
         }
     }
 }

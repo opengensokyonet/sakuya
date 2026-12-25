@@ -872,7 +872,7 @@ where
         let mut waiting = self.set.take_waiting();
         let mut wakes = WriterWakes::default();
         for part in self.set.senders.values_mut() {
-            part.end.wake_writers(&mut wakes);
+            part.end.wake_every_waiter(&mut wakes);
         }
         let mut readers = ReaderWakes::default();
         for part in self

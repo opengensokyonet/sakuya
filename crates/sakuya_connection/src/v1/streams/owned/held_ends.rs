@@ -189,6 +189,18 @@ where
         self.poll_held_all_acknowledged(id, registration, cx.waker())
     }
 
+    fn poll_local_final_size(
+        &mut self,
+        id: StreamId,
+        cx: &mut Context<'_>,
+    ) -> Poll<Result<VarInt, LayerEndedError<Lc>>> {
+        let (polled, earlier) = self
+            .held_sending(id)?
+            .poll_borrowed_local_final_size(cx.waker());
+        drop(earlier);
+        polled
+    }
+
     fn poll_remote_final_size(
         &mut self,
         id: StreamId,

@@ -1,6 +1,6 @@
 //! The waits for where a stream ends: what a receiving part keeps for those
 //! who wait for the peer's final size or for its data to reach beyond an
-//! offset, and what the part answers them.
+//! offset, and what the two parts answer them.
 
 use alloc::boxed::Box;
 use core::{
@@ -13,11 +13,13 @@ use sakuya_stream_v1::{
     connection::LayerEndedError,
     receive::remote_reset::RemoteResetFacts,
     receive_buffer::StreamReceiveBuffer,
+    send::write::FlushError,
+    send_options::urgency::SendUrgency,
     waker_registration::{WakerRegistration, WakerRegistry},
 };
 use sakuya_var_int::VarInt;
 
-use super::{PartWaiters, ReaderWakes, ReceivingEnd};
+use super::{PartWaiters, ReaderWakes, ReceivingEnd, SendingEnd, WriterWakes};
 use crate::v1::application_handles::stream::RemoteTermination;
 
 /// The waits of a receiving part for where the stream ends, apart from those of
@@ -243,6 +245,75 @@ impl<Lc, K, Rs: StreamResets, P> ReceivingEnd<Lc, K, Rs, P> {
 
 /// What a receiving part keeps of these waits, made with the first of them.
 pub(super) type KeptEndWaits = Option<Box<EndWaits>>;
+
+impl<Lc, K, Rs: StreamResets, P> SendingEnd<Lc, K, Rs, P>
+where
+    P: Clone + PartialEq + Default + SendUrgency,
+{
+    /// The final size of the sending, once its end is committed; while it is
+    /// not, `waker` is registered in `registration`, which must be empty.
+    pub(in crate::v1::streams) fn poll_local_final_size(
+        &mut self,
+        registration: &mut Option<WakerRegistration>,
+        waker: &Waker,
+    ) -> Poll<Result<VarInt, LayerEndedError<Lc>>> {
+        debug_assert!(registration.is_none(), "dropped under no lock of the set");
+        match self.local_final_size() {
+            Some(answer) => Poll::Ready(answer),
+            None => {
+                let waits = self.final_size_waits.get_or_insert_default();
+                *registration = Some(waits.register(waker));
+                Poll::Pending
+            }
+        }
+    }
+
+    /// [`poll_local_final_size`](Self::poll_local_final_size) for a holder
+    /// that keeps no registration: the part keeps `waker`, until the next
+    /// such poll or until it is given up. Also returns the one kept before,
+    /// for the caller to drop once it let the part go.
+    pub(in crate::v1::streams) fn poll_borrowed_local_final_size(
+        &mut self,
+        waker: &Waker,
+    ) -> (Poll<Result<VarInt, LayerEndedError<Lc>>>, PartWaiters) {
+        match self.local_final_size() {
+            Some(answer) => (Poll::Ready(answer), PartWaiters::new()),
+            None => {
+                let earlier = keep_only(&mut self.borrowed_final_size_wait, waker);
+                (Poll::Pending, earlier)
+            }
+        }
+    }
+
+    /// The final size once the end is committed, or the layer's end; `None`
+    /// while there is neither.
+    fn local_final_size(&mut self) -> Option<Result<VarInt, LayerEndedError<Lc>>> {
+        if let Err(FlushError::LayerEnded { source }) = self.sender.flush() {
+            return Some(Err(source));
+        }
+        self.sender.end_state().final_size().map(Ok)
+    }
+
+    /// After a change of the part: have those who wait for its final size
+    /// woken, through `wakes`, once it is fixed.
+    pub(super) fn wake_final_size_waits(&mut self, wakes: &mut WriterWakes) {
+        let waited = self.final_size_waits.is_some() || !self.borrowed_final_size_wait.is_empty();
+        if waited && self.sender.end_state().final_size().is_some() {
+            wakes.wake_registered(self.final_size_waits.take());
+            wakes.wake(&mut self.borrowed_final_size_wait);
+        }
+    }
+}
+
+impl<Lc, K, Rs: StreamResets, P> SendingEnd<Lc, K, Rs, P> {
+    /// Have everyone who waits on this part woken, through `wakes`: the layer
+    /// ended or the driver panicked.
+    pub(in crate::v1::streams) fn wake_every_waiter(&mut self, wakes: &mut WriterWakes) {
+        self.wake_writers(wakes);
+        wakes.wake_registered(self.final_size_waits.take());
+        wakes.wake(&mut self.borrowed_final_size_wait);
+    }
+}
 
 /// Keep `waker` alone in `kept`, and give what was there.
 fn keep_only(kept: &mut PartWaiters, waker: &Waker) -> PartWaiters {

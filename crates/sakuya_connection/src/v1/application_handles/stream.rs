@@ -1,7 +1,7 @@
 //! What a stream's parts can be asked besides reading and writing bytes, one
 //! trait for each kind of request ([`CloseStream`], [`ResetStream`],
 //! [`StopStream`], [`AbortReading`], [`IsReadingEnded`], [`ResetReceived`],
-//! [`RemoteFinalSize`], [`AccountedEnd`]), and
+//! [`RemoteFinalSize`], [`AccountedEnd`], [`LocalFinalSize`]), and
 //! the stream writer ([`StreamWriter`]), which holds what its writes send
 //! their data with. A handle of either part knows the stream's ID
 //! ([`StreamIdAccess`]). The share a writer holds takes the bytes
@@ -23,7 +23,7 @@ mod final_size;
 pub mod holder;
 pub mod lending;
 
-pub use final_size::{AccountedEnd, RemoteFinalSize, RemoteTermination};
+pub use final_size::{AccountedEnd, LocalFinalSize, RemoteFinalSize, RemoteTermination};
 
 use core::{
     fmt,

@@ -64,7 +64,7 @@ impl<S: StreamSet<(), TestTypes, ReliableStreamResets, SendParameters = Urgency>
             role: Role::Client,
             granted_to_peer: flow,
             granted_by_peer: flow,
-            peer_reset_support: None,
+            peer_reset_support: Some(PeerResetStreamAtSupport::from_peer_parameter(ResetStreamAt)),
         };
         Self(Rc::new(RefCell::new(S::new(facts, config, events, intake))))
     }

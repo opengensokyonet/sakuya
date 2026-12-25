@@ -1,5 +1,6 @@
 //! Where a stream ends, asked and waited for, on both sets: the peer's final
-//! size and how it was stated, and the accounted end.
+//! size and how it was stated, the accounted end, and the final size of this
+//! side's sending.
 
 use alloc::sync::Arc;
 use core::{
@@ -10,18 +11,21 @@ use core::{
 };
 use std::task::Wake;
 
-use bytes::BufMut as _;
+use bytes::{BufMut as _, Bytes};
 use nitori_sync::{IntoShared as _, LocalShare};
 use sakuya_stream_sets::resets::Rfc9000StreamResets;
 use sakuya_stream_v1::{
     connection::{CloseReason, LayerEnd},
-    send_options::urgency::Urgency,
+    send_options::{SendOptions, destination::AnyActiveLinkPath, urgency::Urgency},
 };
 use sakuya_var_int::{VarInt, VarIntField};
 use sakuya_wire_v1::{
     application_error::ApplicationErrorCode,
     encryption_level::EncryptionLevel,
-    frame::{reset_stream::ResetStreamFrame, stream::StreamFrame},
+    frame::{
+        max_data::MaxDataFrame, max_stream_data::MaxStreamDataFrame,
+        reset_stream::ResetStreamFrame, stop_sending::StopSendingFrame, stream::StreamFrame,
+    },
     role::Role,
     stream_count::StreamCount,
     stream_id::{Directionality, StreamId},
@@ -36,21 +40,24 @@ use super::{
         FlowControlParameters, SendBufferLimit, StreamSetFacts, StreamWaiter,
         frame_release_tests::Intake,
         held_ends::HeldEnds,
-        locked::tests::{TestPublisher, TestTypes, publisher},
-        send::StreamIntentKey,
+        locked::tests::{Read, TestPublisher, TestTypes, publisher, written_through},
+        send::{StreamIntentKey, StreamSetFrameSummary, StreamSummary},
     },
-    ComparedSet, Lender, Lent, Locked, Owned, Place, Rc, RefCell, role,
+    ComparedSet, ComparedWriter, Lender, Lent, Locked, Owned, Place, Rc, RefCell, role,
 };
 use crate::v1::application_handles::{
-    layer_call::LayerCall,
+    layer_call::{LayerCall, LayerLender as _},
     stream::{
-        AbortReading as _, AccountedEnd, IsReadingEnded as _, RemoteFinalSize, RemoteTermination,
-        ResetReceived as _, StopStream as _,
+        AbortReading as _, AccountedEnd, CloseStream as _, IsReadingEnded as _,
+        LocalFinalSize as _, RemoteFinalSize, RemoteTermination, ResetReceived as _,
+        ResetStream as _, StopStream as _, StreamWrite as _, lending::StreamWriteLent as _,
     },
     stream_layer::ApplicationStreams,
 };
 
+type Sending<S> = <S as ApplicationStreams<Lender<S>, Place, role::Client>>::SendStream;
 type Receiving<S> = <S as ApplicationStreams<Lender<S>, Place, role::Client>>::ReceiveStream;
+type Writer<S> = <Sending<S> as nitori_sync::IntoShared<LocalShare>>::Shared;
 type Reader<S> = <Receiving<S> as nitori_sync::IntoShared<LocalShare>>::Shared;
 
 /// Run `scenario`, generic over the set, on both sets.
@@ -82,6 +89,10 @@ on_both_sets!(
     each_share_keeps_one_waker_for_each_wait,
     a_dropped_share_withdraws_its_waits,
     a_share_takes_along_the_waits_of_the_handle_it_was,
+    a_close_and_a_reset_fix_the_final_size_of_the_sending,
+    the_peers_stop_fixes_the_final_size_of_the_sending,
+    only_the_end_wakes_the_wait_for_the_final_size_of_the_sending,
+    a_close_with_storage_lent_out_fixes_the_final_size_once_it_is_back,
     the_layers_end_ends_every_wait,
     a_drivers_panic_ends_every_wait,
     a_reclaimed_stream_still_answers,
@@ -168,6 +179,55 @@ impl<S: ComparedSet> Harness<S> {
             .expect("the final size stands");
     }
 
+    fn stop_sending(&self, stream: u32) {
+        let frame = StopSendingFrame::new(
+            field(stream),
+            VarIntField::shortest(ApplicationErrorCode::new(v(3))),
+        );
+        self.drive(|set, publish| set.on_stop_sending(publish, frame))
+            .expect("a stream of this side");
+    }
+
+    /// The peer raises its limits of `stream` and of the connection.
+    fn more_credit(&self, stream: u32) {
+        let frame = MaxStreamDataFrame::new(field(stream), VarIntField::shortest(v(500)));
+        self.drive(|set, publish| set.on_max_stream_data(publish, frame))
+            .expect("a stream of this side");
+        let frame = MaxDataFrame::new(VarIntField::shortest(v(5000)));
+        self.drive(|set, publish| set.on_max_data(publish, frame))
+            .expect("a higher limit");
+    }
+
+    /// Have the set write what `stream` has into a packet.
+    fn send(&self, stream: u32) -> Vec<Read> {
+        let key = StreamIntentKey::Stream(StreamId::from(v(stream)));
+        let frames = self.drive(|set, publish| written_through(set, publish, key, 100, true));
+        assert!(!frames.is_empty(), "nothing to send");
+        frames
+    }
+
+    /// [`send`](Self::send), and the peer acknowledges it.
+    fn send_and_acknowledge(&self, stream: u32) {
+        for frame in self.send(stream) {
+            let Read::Stream {
+                stream,
+                offset,
+                len,
+                fin,
+            } = frame
+            else {
+                panic!("not a STREAM frame: {frame:?}");
+            };
+            let summary = StreamSetFrameSummary::Stream(StreamSummary {
+                stream_id: stream,
+                offset,
+                len,
+                fin,
+            });
+            self.drive(|set, publish| set.on_frame_delivered(publish, summary));
+        }
+    }
+
     fn end(&self, panicked: bool) {
         let end: LayerEnd<()> = LayerEnd::ConnectionClosed(CloseReason::IdleTimeout);
         self.drive(|set, publish| {
@@ -194,6 +254,21 @@ impl<S: ComparedSet> Harness<S> {
     fn reader(&self, offset: u32) -> Reader<S> {
         self.data(PEER_UNI, offset, 10, false);
         self.accept_uni().into_shared()
+    }
+
+    fn open_uni(&self) -> Sending<S> {
+        let lender = self.lender.clone();
+        let opened = lender.with(|set, publish| S::try_open_uni(set, publish, &lender));
+        match opened {
+            Ok(Ok(writer)) => writer.share,
+            _ => panic!("a stream"),
+        }
+    }
+
+    fn writer(&self) -> (Writer<S>, u32) {
+        let writer: Writer<S> = self.open_uni().into_shared();
+        // the client's first unidirectional stream
+        (writer, 2)
     }
 
     /// The reads of the peer's unidirectional stream give MAX_STREAMS once
@@ -300,6 +375,27 @@ where
         }
         Poll::Pending => None,
     }
+}
+
+fn write<W: ComparedWriter>(writer: &mut W, len: usize) {
+    let options = SendOptions::new(Urgency::default(), AnyActiveLinkPath);
+    let mut input = Bytes::from(vec![1; len]);
+    let written = W::poll_write(
+        &mut writer.write_view(&options),
+        &mut Context::from_waker(Waker::noop()),
+        &mut input,
+    );
+    assert!(matches!(written, Poll::Ready(Ok(_))), "{written:?}");
+}
+
+/// The final size of the sending, or `None` while it is waited for.
+macro_rules! sent {
+    ($writer:expr, $task:expr) => {
+        match $writer.poll_final_size(&mut $task.cx()) {
+            Poll::Ready(size) => Some(size.expect("the layer goes on")),
+            Poll::Pending => None,
+        }
+    };
 }
 
 // ---- receiving ----
@@ -476,6 +572,18 @@ fn a_dropped_share_withdraws_its_waits<S: ComparedSet>() {
     harness.data(PEER_UNI, 10, 10, true);
     assert_eq!((end.woken(), further.woken()), (0, 0));
     assert_eq!((other_end.woken(), other_further.woken()), (1, 1));
+
+    let (mut writer, _) = harness.writer();
+    let mut other = writer.clone();
+    let (mine, theirs) = (Task::new(), Task::new());
+    assert_eq!(sent!(writer, mine), None);
+    drop(writer.clone());
+    assert!(mine.kept());
+    assert_eq!(sent!(other, theirs), None);
+    drop(writer);
+    assert!(!mine.kept());
+    other.close().expect("open");
+    assert_eq!((mine.woken(), theirs.woken()), (0, 1));
 }
 
 fn a_share_takes_along_the_waits_of_the_handle_it_was<S: ComparedSet>() {
@@ -489,6 +597,102 @@ fn a_share_takes_along_the_waits_of_the_handle_it_was<S: ComparedSet>() {
     assert!(end.kept() && further.kept());
     harness.data(PEER_UNI, 10, 10, true);
     assert_eq!((end.woken(), further.woken()), (1, 1));
+
+    let mut writer = harness.open_uni();
+    let task = Task::new();
+    assert_eq!(sent!(writer, task), None);
+    let mut shared: Writer<S> = writer.into_shared();
+    assert!(task.kept());
+    shared.close().expect("open");
+    assert_eq!(task.woken(), 1);
+}
+
+// ---- sending ----
+
+fn a_close_and_a_reset_fix_the_final_size_of_the_sending<S: ComparedSet>() {
+    for close in [false, true] {
+        let harness = Harness::<S>::new();
+        let (mut writer, stream) = harness.writer();
+        write(&mut writer, 12);
+        if !close {
+            // a reset keeps what was sent
+            harness.send(stream);
+        }
+        let task = Task::new();
+        assert_eq!(sent!(writer, task), None);
+        if close {
+            writer.close().expect("open");
+        } else {
+            writer.reset(ApplicationErrorCode::new(v(7))).expect("open");
+        }
+        assert_eq!(task.woken(), 1);
+        assert_eq!(sent!(writer, task), Some(v(12)), "nothing was acknowledged");
+        if close {
+            writer
+                .reset(ApplicationErrorCode::new(v(7)))
+                .expect("not acknowledged");
+            assert_eq!(sent!(writer, task), Some(v(12)));
+        }
+    }
+}
+
+fn the_peers_stop_fixes_the_final_size_of_the_sending<S: ComparedSet>() {
+    let harness = Harness::<S>::new();
+    let (mut writer, stream) = harness.writer();
+    write(&mut writer, 9);
+    harness.send(stream);
+    let task = Task::new();
+    assert_eq!(sent!(writer, task), None);
+    harness.stop_sending(stream);
+    assert_eq!(task.woken(), 1);
+    assert_eq!(sent!(writer, task), Some(v(9)));
+}
+
+fn only_the_end_wakes_the_wait_for_the_final_size_of_the_sending<S: ComparedSet>() {
+    let harness = Harness::<S>::new();
+    let (mut writer, stream) = harness.writer();
+    write(&mut writer, 8);
+    let (task, acknowledged) = (Task::new(), Task::new());
+    assert_eq!(sent!(writer, task), None);
+    let mut other = writer.clone();
+    let mut all = pin!(other.all_acknowledged());
+    assert!(all.as_mut().poll(&mut acknowledged.cx()).is_pending());
+    assert!(
+        task.kept() && acknowledged.kept(),
+        "neither takes the other's"
+    );
+    harness.more_credit(stream);
+    write(&mut writer, 8);
+    harness.send_and_acknowledge(stream);
+    assert_eq!(task.woken(), 0);
+    assert!(task.kept());
+    writer.close().expect("open");
+    assert_eq!(task.woken(), 1);
+    assert_eq!(sent!(writer, task), Some(v(16)));
+}
+
+fn a_close_with_storage_lent_out_fixes_the_final_size_once_it_is_back<S: ComparedSet>() {
+    let harness = Harness::<S>::new();
+    let (mut writer, _) = harness.writer();
+    write(&mut writer, 5);
+    let mut other = writer.clone();
+    let task = Task::new();
+    let options = SendOptions::new(Urgency::default(), AnyActiveLinkPath);
+    let written = <Writer<S>>::poll_write_lent(
+        &mut writer.write_view(&options),
+        &mut Context::from_waker(Waker::noop()),
+        core::num::NonZeroUsize::new(7).expect("not zero"),
+        |lent| {
+            other.close().expect("open");
+            assert_eq!(sent!(other, task), None, "the storage is still out");
+            let granted = lent.granted().get();
+            lent.buffer().put_bytes(1, granted);
+            Ok::<_, ()>(granted)
+        },
+    );
+    assert!(matches!(written, Poll::Ready(Ok(_))), "{written:?}");
+    assert_eq!(task.woken(), 1);
+    assert_eq!(sent!(other, task), Some(v(5 + 7)));
 }
 
 // ---- the borrowed halves of a selected set ----
@@ -511,28 +715,56 @@ where
     let Poll::Ready(Ok(receiving)) = accepted else {
         panic!("the peer opened a stream");
     };
+    let sending = harness.drive(|set, publish| {
+        set.open_held::<_, _>(publish, Directionality::Unidirectional, None)
+            .expect("a stream")
+    });
     let remote = |task: &Task| {
         harness.drive(|set, _| set.poll_remote_final_size(receiving, &mut task.cx(), None))
     };
     let further = |task: &Task, offset| {
         harness.drive(|set, _| set.poll_accounted_beyond(receiving, &mut task.cx(), v(offset)))
     };
-    let [replaced, end, beyond] = core::array::from_fn(|_| Task::new());
+    let local =
+        |task: &Task| harness.drive(|set, _| set.poll_local_final_size(sending, &mut task.cx()));
+
+    let [replaced, end, beyond, size] = core::array::from_fn(|_| Task::new());
     assert!(remote(&replaced).is_pending());
     assert!(remote(&end).is_pending());
     assert!(further(&beyond, 10).is_pending());
+    assert!(local(&size).is_pending());
     assert!(!replaced.kept(), "a later poll takes its place");
-    assert!(end.kept() && beyond.kept());
+    assert!(end.kept() && beyond.kept() && size.kept());
 
     harness.data(PEER_UNI, 10, 10, false);
     assert_eq!((end.woken(), beyond.woken()), (0, 1));
     harness.data(PEER_UNI, 20, 10, true);
     assert_eq!(end.woken(), 1);
     assert!(matches!(remote(&end), Poll::Ready(Ok(answer)) if answer == fin(30)));
+    harness.drive(|set, publish| {
+        set.reset::<_, _>(publish, sending, ApplicationErrorCode::new(v(7)))
+            .expect("open");
+    });
+    assert_eq!(size.woken(), 1);
+    assert!(matches!(local(&size), Poll::Ready(Ok(given)) if given == v(0)));
+
     // given back with a wait under way: nobody is woken, nothing is kept
     let abandoned = Task::new();
     assert!(further(&abandoned, 30).is_pending());
     harness.drive(|set, publish| set.reclaim_reader::<_, _>(publish, receiving));
+    assert_eq!(abandoned.woken(), 0);
+    assert!(!abandoned.kept());
+    let sending = harness.drive(|set, publish| {
+        set.open_held::<_, _>(publish, Directionality::Unidirectional, None)
+            .expect("a stream")
+    });
+    let abandoned = Task::new();
+    assert!(
+        harness
+            .drive(|set, _| set.poll_local_final_size(sending, &mut abandoned.cx()))
+            .is_pending()
+    );
+    harness.drive(|set, publish| set.reclaim_writer::<_, _>(publish, sending));
     assert_eq!(abandoned.woken(), 0);
     assert!(!abandoned.kept());
 }
@@ -554,7 +786,11 @@ where
         let Poll::Ready(Ok(receiving)) = accepted else {
             panic!("the peer opened a stream");
         };
-        let [end, beyond] = core::array::from_fn(|_| Task::new());
+        let sending = harness.drive(|set, publish| {
+            set.open_held::<_, _>(publish, Directionality::Unidirectional, None)
+                .expect("a stream")
+        });
+        let [end, beyond, size] = core::array::from_fn(|_| Task::new());
         harness.drive(|set, _| {
             assert!(
                 set.poll_remote_final_size(receiving, &mut end.cx(), None)
@@ -564,9 +800,13 @@ where
                 set.poll_accounted_beyond(receiving, &mut beyond.cx(), v(10))
                     .is_pending()
             );
+            assert!(
+                set.poll_local_final_size(sending, &mut size.cx())
+                    .is_pending()
+            );
         });
         harness.end(panicked);
-        assert_eq!((end.woken(), beyond.woken()), (1, 1));
+        assert_eq!((end.woken(), beyond.woken(), size.woken()), (1, 1, 1));
         // the lent halves come from a layer that goes on: the set answers
         // with its end all the same
         harness.drive(|set, _| {
@@ -575,6 +815,10 @@ where
                 Poll::Ready(Err(_))
             ));
             assert!(set.accounted_end(receiving).is_err());
+            assert!(matches!(
+                set.poll_local_final_size(sending, &mut size.cx()),
+                Poll::Ready(Err(_))
+            ));
         });
     }
 }
@@ -584,11 +828,13 @@ where
 fn ends_every_wait<S: ComparedSet>(panicked: bool) {
     let harness = Harness::<S>::new();
     let mut reader = harness.reader(0);
-    let [end, further] = core::array::from_fn(|_| Task::new());
+    let (mut writer, _) = harness.writer();
+    let [end, further, size] = core::array::from_fn(|_| Task::new());
     assert_eq!(answer(&mut reader, &end, None), None);
     assert_eq!(beyond(&mut reader, &further, 10), None);
+    assert_eq!(sent!(writer, size), None);
     harness.end(panicked);
-    assert_eq!((end.woken(), further.woken()), (1, 1));
+    assert_eq!((end.woken(), further.woken(), size.woken()), (1, 1, 1));
     assert!(matches!(
         reader.poll_final_size(&mut end.cx(), None),
         Poll::Ready(Err(_))
@@ -598,7 +844,11 @@ fn ends_every_wait<S: ComparedSet>(panicked: bool) {
         Poll::Ready(Err(_))
     ));
     assert!(reader.accounted_end().is_err());
-    assert!(!end.kept() && !further.kept());
+    assert!(matches!(
+        writer.poll_final_size(&mut size.cx()),
+        Poll::Ready(Err(_))
+    ));
+    assert!(!end.kept() && !further.kept() && !size.kept());
 }
 
 fn the_layers_end_ends_every_wait<S: ComparedSet>() {
@@ -628,4 +878,11 @@ fn a_reclaimed_stream_still_answers<S: ComparedSet>() {
         harness.end(panicked);
         assert_eq!((task.woken(), further.woken()), (1, 1));
     }
+
+    let harness = Harness::<S>::new();
+    let (mut writer, stream) = harness.writer();
+    write(&mut writer, 6);
+    writer.close().expect("open");
+    harness.send_and_acknowledge(stream);
+    assert_eq!(sent!(writer, Task::new()), Some(v(6)));
 }

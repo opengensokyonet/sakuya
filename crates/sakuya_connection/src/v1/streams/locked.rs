@@ -304,7 +304,7 @@ impl<Lc, K, H, Rs: StreamResets, P, E> StreamSetShare<Lc, K, H, Rs, P, E> {
         wake_all(&mut waiting);
         for sender in senders {
             let mut wakes = WriterWakes::default();
-            sender.lock().wake_writers(&mut wakes);
+            sender.lock().wake_every_waiter(&mut wakes);
             wakes.settle(&shared.send_buffer_budget, &shared.connection_send);
         }
         for receiver in receivers {

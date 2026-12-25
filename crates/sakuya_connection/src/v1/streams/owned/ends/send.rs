@@ -33,7 +33,8 @@ use crate::v1::application_handles::{
     capabilities::ConnectionCloseCause,
     layer_call::LayerLender,
     stream::{
-        AllAcknowledgedError, CloseStream, ResetStream, StreamIdAccess, StreamWrite,
+        AllAcknowledgedError, CloseStream, LocalFinalSize, ResetStream, StreamIdAccess,
+        StreamWrite,
         holder::{ArcCounted, Exclusive, RcCounted, StreamHolder},
         lending::StreamWriteLent,
     },
@@ -127,6 +128,18 @@ where
         }
     }
 
+    /// The wait of [`LocalFinalSize`] on the stream `id`, with
+    /// `registration` empty.
+    pub(in crate::v1::streams::owned) fn poll_held_local_final_size(
+        &mut self,
+        id: StreamId,
+        registration: &mut Option<WakerRegistration>,
+        waker: &Waker,
+    ) -> Poll<Result<VarInt, LayerEndedError<Lc>>> {
+        self.held_sending(id)?
+            .poll_local_final_size(registration, waker)
+    }
+
     pub(in crate::v1::streams::owned) fn poll_held_reliable_acknowledged(
         &mut self,
         id: StreamId,
@@ -178,6 +191,8 @@ pub struct LentStreamSend<A, Ij, H: StreamHolder = Exclusive> {
     stream_id: StreamId,
     /// `None` only once it was let go or moved on.
     holder: Option<H>,
+    /// Registration of this handle's last pending [`LocalFinalSize`] poll.
+    final_size_wait: Option<WakerRegistration>,
     give_back: fn(&A, StreamId),
     places: PhantomData<fn() -> Ij>,
 }
@@ -197,6 +212,7 @@ impl<A, Ij> LentStreamSend<A, Ij> {
             lender,
             stream_id,
             holder: Some(Exclusive::default()),
+            final_size_wait: None,
             // once the layer ended there is nothing to give back to
             give_back: |lender, id| {
                 let _ = lender.with(|set, publish| {
@@ -222,6 +238,7 @@ impl<A, Ij> LentStreamSend<A, Ij> {
             lender: self.lender.clone(),
             stream_id: self.stream_id,
             holder: self.holder.take().map(H::from),
+            final_size_wait: self.final_size_wait.take(),
             give_back: self.give_back,
             places: PhantomData,
         }
@@ -261,6 +278,7 @@ impl<A: Clone, Ij, H: StreamHolder + Clone> Clone for LentStreamSend<A, Ij, H> {
             lender: self.lender.clone(),
             stream_id: self.stream_id,
             holder: self.holder.clone(),
+            final_size_wait: None,
             give_back: self.give_back,
             places: PhantomData,
         }
@@ -277,6 +295,7 @@ impl<A, Ij, H: StreamHolder> IsExclusive for LentStreamSend<A, Ij, H> {
 /// sending part.
 impl<A, Ij, H: StreamHolder> Drop for LentStreamSend<A, Ij, H> {
     fn drop(&mut self) {
+        drop(self.final_size_wait.take());
         if self.holder.take().is_some_and(H::let_go) {
             (self.give_back)(&self.lender, self.stream_id);
         }
@@ -556,5 +575,31 @@ where
         self.lender
             .with(|set, publish| set.reset_through(&mut placed::<_, P, Ij>(publish), id, code))
             .unwrap_or_else(|ended| Err(ended.into()))
+    }
+}
+
+impl<A, Lc, K, Rs, P, E, Ij, H: StreamHolder> LocalFinalSize for LentStreamSend<A, Ij, H>
+where
+    A: LayerLender<Set = OwnedStreamSet<Lc, K, Rs, P, E>, CloseCause = Lc>,
+    A::Publisher: StrategyPublisherForTicket<StreamIntent<P>, Ij, K>,
+    Rs: StreamResets,
+    P: Clone + PartialEq + Default + SendUrgency,
+    E: SharedEvents,
+{
+    fn poll_final_size(
+        &mut self,
+        cx: &mut Context<'_>,
+    ) -> Poll<Result<VarInt, LayerEndedError<Lc>>> {
+        // dropped while nothing is borrowed
+        let earlier = self.final_size_wait.take();
+        let id = self.stream_id;
+        let mut registration = None;
+        let polled = self
+            .lender
+            .with(|set, _| set.poll_held_local_final_size(id, &mut registration, cx.waker()))
+            .unwrap_or_else(|ended| Poll::Ready(Err(ended)));
+        self.final_size_wait = registration;
+        drop(earlier);
+        polled
     }
 }

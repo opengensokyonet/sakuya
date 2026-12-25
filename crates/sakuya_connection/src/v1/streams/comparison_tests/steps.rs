@@ -42,9 +42,10 @@ use super::{
         },
     },
     AbortReading as _, AccountedEnd as _, ApplicationStreams, CloseStream as _, ComparedReader,
-    ComparedSet, ComparedWriter, IsReadingEnded as _, LayerLender as _, Lender, Lent, Place,
-    Random, Rc, RefCell, RemoteFinalSize as _, ResetReceived as _, ResetStream as _, SplitMix64,
-    StopStream as _, StreamIdAccess as _, StreamWrite as _, StreamWriteLent as _,
+    ComparedSet, ComparedWriter, IsReadingEnded as _, LayerLender as _, Lender, Lent,
+    LocalFinalSize as _, Place, Random, Rc, RefCell, RemoteFinalSize as _, ResetReceived as _,
+    ResetStream as _, SplitMix64, StopStream as _, StreamIdAccess as _, StreamWrite as _,
+    StreamWriteLent as _,
     peer::{self, Peer, count, v},
     role,
 };
@@ -439,6 +440,9 @@ impl<S: ComparedSet> Run<S> {
             10 | 11 => {
                 let flushed = pin!(writer.flush()).poll(cx);
                 note(&mut text, "flush", flushed);
+            }
+            12 if self.random.one_in(2) => {
+                note(&mut text, "final size", writer.poll_final_size(cx));
             }
             12 | 13 => {
                 let mut writer = writer.clone();

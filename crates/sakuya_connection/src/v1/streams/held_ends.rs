@@ -281,6 +281,22 @@ pub trait HeldEnds<Lc, I: HostSendStrategyTypes, X: StreamResets>: StreamSet<Lc,
         offset: VarInt,
     ) -> Poll<Result<VarInt, LayerEndedError<Lc>>>;
 
+    /// Waits for the final size of the sending part of `id`, as
+    /// [`LocalFinalSize`] says, with the waker kept as by
+    /// [`poll_remote_final_size`](Self::poll_remote_final_size). It changes no
+    /// intent.
+    ///
+    /// # Errors
+    ///
+    /// As [`LocalFinalSize`].
+    ///
+    /// [`LocalFinalSize`]: crate::v1::application_handles::stream::LocalFinalSize
+    fn poll_local_final_size(
+        &mut self,
+        id: StreamId,
+        cx: &mut Context<'_>,
+    ) -> Poll<Result<VarInt, LayerEndedError<Lc>>>;
+
     /// Reads from the receiving part of `id` into `destination`; `Ok(0)`
     /// at the end of the stream or for no room, as nitori_io's `Read` has
     /// it, and `Pending` with the waker of `cx` kept while nothing is there

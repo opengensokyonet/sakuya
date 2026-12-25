@@ -1,5 +1,6 @@
-//! The peer's end of a stream whose reset keeps a reliable part: how far it
-//! still owes.
+//! The final size of a stream whose reset keeps a reliable part: how far the
+//! peer still owes, and the final size of a reset that keeps one of this
+//! side's.
 
 use core::{future::Future as _, pin::pin};
 use std::sync::atomic::Ordering;
@@ -10,14 +11,17 @@ use sakuya_connection::{
     send_strategy::ranked::KeyIntentTicket,
     v1::{
         application_handles::{
-            layer_call::LayerCall,
-            stream::{AccountedEnd as _, RemoteFinalSize as _, RemoteTermination},
+            layer_call::{LayerCall, LayerLender},
+            stream::{
+                AccountedEnd as _, LocalFinalSize as _, RemoteFinalSize as _, RemoteTermination,
+            },
             stream_layer::ApplicationStreams,
         },
         events::NoEvents,
         streams::owned::{OwnedStreamSet, OwnedStreamSetConfig},
     },
 };
+use sakuya_stream_v1::send_options::{SendOptions, urgency::Urgency};
 
 use super::{
     await_reset::{Layer, Wakes},
@@ -32,8 +36,22 @@ fn reset_owing(owed_end: u32) -> RemoteTermination {
     }
 }
 
+/// Ten bytes written through `writer`.
+fn write_ten<W: StreamWrite<Destination = AnyActiveLinkPath, Parameters = Urgency>>(
+    writer: &mut W,
+    options: &SendOptions<Urgency, AnyActiveLinkPath>,
+) {
+    let written = W::poll_write(
+        &mut writer.write_view(options),
+        &mut context(),
+        &mut Bytes::from_static(&[1; 10]),
+    );
+    assert!(matches!(written, Poll::Ready(Ok(_))));
+}
+
 /// The wait for the peer's end gives the reliable size as what it still owes,
-/// and is woken as the peer lowers it.
+/// and is woken as the peer lowers it; then this side's reset at four bytes
+/// fixes the final size of the sending.
 macro_rules! the_owed_end_follows_the_reliable_size {
     ($layer:expr, $Set:ty, $Ij:ty) => {{
         let layer: Layer<$Set> = $layer;
@@ -87,6 +105,27 @@ macro_rules! the_owed_end_follows_the_reliable_size {
             Poll::Ready(Ok(answer)) if answer == reset_owing(0)
         ));
         assert!(matches!(reader.accounted_end(), Ok(end) if end == v(20)));
+
+        let lender = layer.clone();
+        let opened = lender.with(|set, publish| {
+            <$Set as ApplicationStreams<Layer<$Set>, $Ij, role::Client>>::try_open_uni(
+                set, publish, &lender,
+            )
+        });
+        let Ok(Ok(mut writer)) = opened else {
+            panic!("a stream");
+        };
+        let options = SendOptions::new(Urgency::default(), AnyActiveLinkPath);
+        write_ten(&mut writer.share, &options);
+        assert!(writer.poll_final_size(&mut cx).is_pending());
+        writer
+            .reset_at(ApplicationErrorCode::new(v(4)), v(4))
+            .expect("the peer allows it");
+        assert_eq!(woken(), 4);
+        assert!(matches!(
+            writer.poll_final_size(&mut cx),
+            Poll::Ready(Ok(size)) if size == v(4)
+        ));
     }};
 }
 

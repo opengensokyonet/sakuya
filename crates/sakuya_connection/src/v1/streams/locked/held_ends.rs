@@ -209,6 +209,20 @@ where
         }
     }
 
+    fn poll_local_final_size(
+        &mut self,
+        id: StreamId,
+        cx: &mut Context<'_>,
+    ) -> Poll<Result<VarInt, LayerEndedError<Lc>>> {
+        match self.shared.held_sending(id) {
+            Some(part) => self
+                .shared
+                .sending_access(&part)
+                .poll_borrowed_local_final_size(cx),
+            None => Poll::Ready(Err(held_part_gone(id))),
+        }
+    }
+
     fn poll_remote_final_size(
         &mut self,
         id: StreamId,

@@ -103,8 +103,8 @@ use crate::{
             capabilities::ConnectionCloseCause,
             stream::{
                 AbortReading, AccountedEnd, AllAcknowledgedError, CloseStream, IsReadingEnded,
-                RemoteFinalSize, RemoteTermination, ResetReceived, ResetStream, StopStream,
-                StreamWrite, StreamWriter,
+                LocalFinalSize, RemoteFinalSize, RemoteTermination, ResetReceived, ResetStream,
+                StopStream, StreamWrite, StreamWriter,
                 holder::{Exclusive, StreamHolder},
                 lending::StreamWriteLent,
             },
@@ -490,6 +490,38 @@ where
         end.poll_all_acknowledged(registration, cx.waker())
     }
 
+    /// One poll of [`LocalFinalSize`], with `registration` empty. Once the
+    /// layer ended, its end, also for a part that is done.
+    pub(super) fn poll_local_final_size(
+        &mut self,
+        registration: &mut Option<WakerRegistration>,
+        cx: &mut Context<'_>,
+    ) -> Poll<Result<VarInt, LayerEndedError<Lc>>> {
+        self.end_once_done()?;
+        let mut end = self.part.lock();
+        if let Some(marked) = self.shared.panic_end() {
+            return Poll::Ready(Err(LayerEndedError::new(marked.clone())));
+        }
+        end.poll_local_final_size(registration, cx.waker())
+    }
+
+    /// [`poll_local_final_size`](Self::poll_local_final_size) for a holder
+    /// that keeps no registration.
+    pub(super) fn poll_borrowed_local_final_size(
+        &mut self,
+        cx: &mut Context<'_>,
+    ) -> Poll<Result<VarInt, LayerEndedError<Lc>>> {
+        self.end_once_done()?;
+        let mut end = self.part.lock();
+        if let Some(marked) = self.shared.panic_end() {
+            return Poll::Ready(Err(LayerEndedError::new(marked.clone())));
+        }
+        let (polled, earlier) = end.poll_borrowed_local_final_size(cx.waker());
+        drop(end);
+        drop(earlier);
+        polled
+    }
+
     /// One poll of a wait for the reliable part to be acknowledged, with
     /// `registration` empty.
     pub(super) fn poll_reliable_acknowledged(
@@ -845,6 +877,8 @@ pub struct LockedStreamSendShare<
     pub(super) shared: Arc<StreamSetShare<Lc, K, H, Rs, P, E>>,
     /// `None` only once it was let go or moved on.
     holder: Option<C>,
+    /// Registration of this handle's last pending [`LocalFinalSize`] poll.
+    final_size_wait: Option<WakerRegistration>,
 }
 
 /// This side's share of a stream's receiving part in a [`LockedStreamSet`]
@@ -918,6 +952,7 @@ where
             stream_id: self.stream_id,
             shared: Arc::clone(&self.shared),
             holder: self.holder.clone(),
+            final_size_wait: None,
         }
     }
 }
@@ -1057,6 +1092,7 @@ where
     /// Once the driver panicked, nothing is given up: the part is not
     /// changed any more.
     fn drop(&mut self) {
+        drop(self.final_size_wait.take());
         if self.holder.take().is_some_and(C::let_go) {
             self.access().give_up();
         }
@@ -1381,6 +1417,29 @@ where
     }
 }
 
+impl<Lc, K, Rs: StreamResets, P, H, E, C> LocalFinalSize
+    for LockedStreamSendShare<Lc, K, Rs, P, H, E, C>
+where
+    P: Clone + PartialEq + Default + SendUrgency,
+    H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K> + HoldWakes + Clone,
+    E: SharedEvents,
+    C: StreamHolder,
+{
+    fn poll_final_size(
+        &mut self,
+        cx: &mut Context<'_>,
+    ) -> Poll<Result<VarInt, LayerEndedError<Lc>>> {
+        // dropped under no lock of the set
+        let earlier = self.final_size_wait.take();
+        let polled = self
+            .shared
+            .sending_access(&self.part)
+            .poll_local_final_size(&mut self.final_size_wait, cx);
+        drop(earlier);
+        polled
+    }
+}
+
 nitori_call::family_receiver!(
     impl [
         Lc,
@@ -1700,6 +1759,7 @@ where
             stream_id: id,
             shared: Arc::clone(shared),
             holder: Some(Exclusive::default()),
+            final_size_wait: None,
         })
     });
     let reader = receiving.map(|part| LockedStreamReceiveShare {

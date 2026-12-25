@@ -32,9 +32,9 @@ use crate::{
         application_handles::{
             capabilities::ConnectionCloseCause,
             stream::{
-                AbortReading, AccountedEnd, AllAcknowledgedError, CloseStream, RemoteFinalSize,
-                RemoteTermination, ResetStream, StopStream, StreamIdAccess, StreamWrite,
-                lending::StreamWriteLent,
+                AbortReading, AccountedEnd, AllAcknowledgedError, CloseStream, LocalFinalSize,
+                RemoteFinalSize, RemoteTermination, ResetStream, StopStream, StreamIdAccess,
+                StreamWrite, lending::StreamWriteLent,
             },
         },
         send::SendTypes,
@@ -577,5 +577,31 @@ where
     fn abort_reading(&mut self, code: ApplicationErrorCode) {
         self.streams
             .abort_reading::<P::Intent, _>(self.publisher, self.id, code);
+    }
+}
+
+/// The waker stays with the stream once the borrow ends, as that of a write
+/// does, until the holder polls again or its
+/// [`HeldWriter`](super::HeldWriter) is dropped.
+impl<T, P, F> LocalFinalSize for SelectedWriter<'_, T, P, F>
+where
+    T: Choices,
+    P: ConnectionErrorsOf + StreamSetPositions,
+    SendTypes<T, P>: HostSendStrategyTypes,
+    F: StreamSetFamily<SendParameters = SendParametersOf<T>>
+        + ComponentPublishing<SendTypes<T, P>, StreamIntent<SendParametersOf<T>>>,
+    PublisherOf<T, P>: StrategyPublisherFor<StreamIntent<SendParametersOf<T>>, P::Intent> + 'static,
+    SelectedSetOf<T, P, F>: HeldEnds<
+            CloseCauseOf<T, P>,
+            SendTypes<T, P>,
+            StreamResetsOfParts<P>,
+            SendParameters = SendParametersOf<T>,
+        >,
+{
+    fn poll_final_size(
+        &mut self,
+        cx: &mut Context<'_>,
+    ) -> Poll<Result<VarInt, LayerEndedError<CloseCauseOf<T, P>>>> {
+        self.streams.poll_local_final_size(self.id, cx)
     }
 }
