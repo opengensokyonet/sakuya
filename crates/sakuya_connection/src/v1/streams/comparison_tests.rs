@@ -25,6 +25,7 @@
 
 mod final_size;
 mod peer;
+mod publisher_panics;
 mod steps;
 
 use steps::{Acknowledged, Step};
@@ -52,7 +53,7 @@ use super::{
     frame_release_tests::{Intake, Ticket, published_through},
     locked::{
         LockedStreamSet, LockedStreamSetConfig,
-        tests::{TestPublisher, TestTypes},
+        tests::{TestPublisher, TestTypes, lock_watch},
     },
     owned::{OwnedStreamSet, OwnedStreamSetConfig},
     send::StreamIntentKey,
@@ -146,7 +147,13 @@ trait ComparedSet:
 
     /// The keys of the intents published since the last call.
     fn published(publish: &mut TestPublisher, intake: &Intake) -> Vec<StreamIntentKey>;
+
+    /// Whether no lock of a stream or of `set` is held, as far as `set`
+    /// has any.
+    fn lock_watch(set: &Self) -> LockWatch;
 }
+
+type LockWatch = Box<dyn Fn() -> bool + Send + Sync>;
 
 /// What the steps do with a writer.
 trait ComparedWriter:
@@ -224,6 +231,11 @@ impl ComparedSet for OwnedStreamSet<(), KeyIntentTicket, Rfc9000StreamResets> {
     fn published(publish: &mut TestPublisher, _: &Intake) -> Vec<StreamIntentKey> {
         published_through(publish)
     }
+
+    /// The set has no locks.
+    fn lock_watch(_: &Self) -> LockWatch {
+        Box::new(|| true)
+    }
 }
 
 impl ComparedSet for LockedStreamSet<(), Ticket, Intake, Rfc9000StreamResets> {
@@ -242,6 +254,10 @@ impl ComparedSet for LockedStreamSet<(), Ticket, Intake, Rfc9000StreamResets> {
 
     fn published(_: &mut TestPublisher, intake: &Intake) -> Vec<StreamIntentKey> {
         intake.published()
+    }
+
+    fn lock_watch(set: &Self) -> LockWatch {
+        Box::new(lock_watch(set))
     }
 }
 

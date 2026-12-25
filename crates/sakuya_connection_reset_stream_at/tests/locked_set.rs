@@ -6,6 +6,8 @@
 mod await_reset;
 #[path = "locked_set/final_size.rs"]
 mod final_size;
+#[path = "locked_set/publisher_panics.rs"]
+mod publisher_panics;
 #[path = "locked_set/reliable_acknowledged.rs"]
 mod reliable_acknowledged;
 
@@ -135,6 +137,8 @@ impl SendStrategyTypes for TestTypes {
     }
 
     fn min_lengths(intent: &TestIntents) -> MinimumLengths {
+        // the publisher asks this of every intent it takes
+        publishing();
         inner(intent).min_lengths()
     }
 
@@ -183,6 +187,7 @@ impl IntentPublisher<StreamIntent<Urgency>, AnyActiveLinkPath> for TestPublish {
     type Ticket = TestTicket;
 
     fn publish_to(&mut self, _: StreamIntent<Urgency>, _: AnyActiveLinkPath) -> TestTicket {
+        publishing();
         TestTicket
     }
 
@@ -199,6 +204,16 @@ impl IntentPublisher<StreamIntent<Urgency>, AnyActiveLinkPath> for TestPublish {
     fn waits_too_large(&self, _: &TestTicket) -> bool {
         false
     }
+}
+
+thread_local! {
+    /// Whether publishing an intent panics on this thread.
+    static PUBLISHING_PANICS: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
+}
+
+/// Panic if publishing is to panic.
+fn publishing() {
+    assert!(!PUBLISHING_PANICS.get(), "publishing panics");
 }
 
 // ---- the set ----

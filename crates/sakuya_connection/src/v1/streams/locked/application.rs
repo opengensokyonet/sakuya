@@ -92,9 +92,9 @@ use super::{
 use crate::v1::streams::lending::{LentStorageView, LoanOf, StorageLender};
 use crate::v1::streams::send::SendingEndedError;
 use crate::v1::streams::set_state::{
-    ChunkOf, ConnectionReceive, MarkerOf, ReadErrorOf, ReaderWakes, ReceivingEnd, SendingEnd,
-    WriteLimitReasonOf, WriterWakes, new_receiving_end, new_sending_end, read_block, read_count,
-    recorded,
+    ChunkOf, ConnectionReceive, MarkerOf, OnPanic, ReadErrorOf, ReaderWakes, ReceivingEnd,
+    SendingEnd, WriteLimitReasonOf, WriterWakes, new_receiving_end, new_sending_end, read_block,
+    read_count, recorded,
 };
 use crate::{
     send_strategy::{HoldWakes, IntentPublisher},
@@ -132,35 +132,6 @@ pub(super) struct SendingAccess<'a, Lc, K, Rs: StreamResets, P, H, E> {
     part: &'a SendingPart<Lc, K, Rs, P>,
     pub(super) shared: &'a StreamSetShare<Lc, K, H, Rs, P, E>,
     publish: H,
-}
-
-/// Holds a value, which its closure gets when this is dropped, as a panic
-/// unwinds.
-struct OnPanic<T, F: FnOnce(T)>(Option<(T, F)>);
-
-impl<T, F: FnOnce(T)> OnPanic<T, F> {
-    fn new(held: T, settle: F) -> Self {
-        Self(Some((held, settle)))
-    }
-
-    fn held(&mut self) -> &mut T {
-        // invariant: only `disarm` and the drop take it, which end `self`.
-        &mut self.0.as_mut().expect("held until it ends").0
-    }
-
-    /// The value, with nothing left to be run.
-    fn disarm(mut self) -> T {
-        // invariant: as in `held`.
-        self.0.take().expect("held until it ends").0
-    }
-}
-
-impl<T, F: FnOnce(T)> Drop for OnPanic<T, F> {
-    fn drop(&mut self) {
-        if let Some((held, settle)) = self.0.take() {
-            settle(held);
-        }
-    }
 }
 
 impl<'a, Lc, K, Rs: StreamResets, P, H, E> SendingAccess<'a, Lc, K, Rs, P, H, E>
@@ -240,6 +211,22 @@ where
         Ok((result, id))
     }
 
+    /// With the part's lock let go, reclaim the stream `id` if it is done,
+    /// unless the change only lent storage, and then wake whom the change
+    /// left in `wakes`.
+    fn reclaim_then_settle(&mut self, id: StreamId, wakes: WriterWakes) {
+        let shared = self.shared;
+        let mut unsettled = OnPanic::new(wakes, |wakes| {
+            wakes.settle(&shared.send_buffer_budget, &shared.connection_send);
+        });
+        if !unsettled.held().only_lent {
+            shared.reclaim_if_done(self.part, id, &mut self.publish);
+        }
+        unsettled
+            .disarm()
+            .settle(&shared.send_buffer_budget, &shared.connection_send);
+    }
+
     /// Change the part with `change` under its lock, and bring its intents
     /// to what is due then; with the lock let go, reclaim the stream if it
     /// is done (`StreamSetShare::reclaim_if_done`), and then wake whom
@@ -254,14 +241,7 @@ where
         let _hold = self.publish.hold_wakes();
         let mut wakes = WriterWakes::default();
         let (result, id) = self.change_part(&mut wakes, change)?;
-        if !wakes.only_lent {
-            self.shared
-                .reclaim_if_done(self.part, id, &mut self.publish);
-        }
-        wakes.settle(
-            &self.shared.send_buffer_budget,
-            &self.shared.connection_send,
-        );
+        self.reclaim_then_settle(id, wakes);
         Ok(result)
     }
 
@@ -276,12 +256,7 @@ where
             return;
         };
         self.part.let_go();
-        self.shared
-            .reclaim_if_done(self.part, id, &mut self.publish);
-        wakes.settle(
-            &self.shared.send_buffer_budget,
-            &self.shared.connection_send,
-        );
+        self.reclaim_then_settle(id, wakes);
     }
 
     /// The write that keeps `waker` waits for `wait`, under the part's lock
@@ -627,7 +602,9 @@ where
     /// driver panicked, nothing changes.
     pub(super) fn give_up(&mut self) {
         let _hold = self.publish.hold_wakes();
-        let Ok(readers) = self.change_part(ReceivingEnd::give_up) else {
+        // outside the part's lock also when what follows panics
+        let mut readers = ReaderWakes::default();
+        let Ok(()) = self.change_part(|end| readers = end.give_up()) else {
             return;
         };
         self.shared
@@ -663,21 +640,17 @@ where
         {
             return Poll::Ready(Ok(data));
         }
+        // `end` is moved on, so that its lock is let go before this runs
+        let mut readers = OnPanic::new(ReaderWakes::default(), ReaderWakes::wake);
         let result = self.with_locked_part(end, |end| {
             let read = end.poll_read_with(stream_id, &shared.events, cx.waker(), read);
-            let readers = match &read {
-                Poll::Ready(Ok(_)) => end.readers_woken_by_read(),
-                _ => ReaderWakes::default(),
-            };
-            (read, readers)
-        });
-        match result {
-            Ok((read, readers)) => {
-                readers.wake();
-                read
+            if let Poll::Ready(Ok(_)) = &read {
+                *readers.held() = end.readers_woken_by_read();
             }
-            Err(ended) => Poll::Ready(Err(ended.into())),
-        }
+            read
+        });
+        readers.disarm().wake();
+        result.unwrap_or_else(|ended| Poll::Ready(Err(ended.into())))
     }
 
     /// See [`ResetReceived::poll_reset_received`], with `registration` empty.
@@ -794,13 +767,13 @@ where
 
     /// See [`AbortReading::abort_reading`].
     pub(super) fn abort_reading(&mut self, code: ApplicationErrorCode) {
-        let readers = self.with_part(|end| {
+        let mut readers = OnPanic::new(ReaderWakes::default(), ReaderWakes::wake);
+        // once the driver panicked nothing changes, and nobody is taken out
+        let _ = self.with_part(|end| {
             end.receiver.abort_reading(code);
-            end.take_readers()
+            *readers.held() = end.take_readers();
         });
-        if let Ok(readers) = readers {
-            readers.wake();
-        }
+        readers.disarm().wake();
     }
 
     /// See [`IsReadingEnded::is_reading_ended`]; once the driver panicked, no

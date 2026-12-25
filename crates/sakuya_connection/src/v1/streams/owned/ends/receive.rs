@@ -24,8 +24,8 @@ use sakuya_var_int::VarInt;
 use sakuya_wire_v1::{application_error::ApplicationErrorCode, stream_id::StreamId};
 
 use super::super::{
-    ChunkOf, IntentPublisher, OwnedStreamSet, PlacedPublisher, ReadErrorOf, SharedEvents,
-    StrategyPublisherForTicket, StreamIntent, held_part_gone, placed,
+    ChunkOf, IntentPublisher, OnPanic, OwnedStreamSet, PlacedPublisher, ReadErrorOf, ReaderWakes,
+    SharedEvents, StrategyPublisherForTicket, StreamIntent, held_part_gone, placed,
 };
 use crate::v1::application_handles::{
     capabilities::ConnectionCloseCause,
@@ -63,13 +63,13 @@ where
     ) where
         H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K>,
     {
-        let readers = self.change_held_receiving(id, publish, |end, _, _| {
+        let mut readers = OnPanic::new(ReaderWakes::default(), ReaderWakes::wake);
+        // once the driver panicked nothing changes, and nobody is taken out
+        let _ = self.change_held_receiving(id, publish, |end, _, _| {
             end.receiver.abort_reading(code);
-            end.take_readers()
+            *readers.held() = end.take_readers();
         });
-        if let Ok(readers) = readers {
-            readers.wake();
-        }
+        readers.disarm().wake();
     }
 
     /// The wait of [`ResetReceived`] on the stream `id`, with `registration`

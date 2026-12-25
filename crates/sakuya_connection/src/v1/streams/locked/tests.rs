@@ -96,6 +96,8 @@ impl SendStrategyTypes for TestTypes {
     }
 
     fn min_lengths(intent: &TestIntents) -> MinimumLengths {
+        // the publisher asks this of every intent it takes
+        crate::v1::streams::frame_release_tests::publishing();
         inner(intent).min_lengths()
     }
 
@@ -134,6 +136,37 @@ where
         events,
         TestPublish,
     )
+}
+
+/// Whether the locks of `set` are free, as far as a waker can tell that
+/// looks at them: the set's, the receive flow controller's, and that of each
+/// part the set has now, also one that leaves the tables later.
+pub(in crate::v1::streams) fn lock_watch<Lc, K, H, Rs, P, E>(
+    set: &LockedStreamSet<Lc, K, H, Rs, P, E>,
+) -> impl Fn() -> bool + use<Lc, K, H, Rs, P, E>
+where
+    Rs: StreamResets,
+{
+    use std::sync::TryLockError::WouldBlock;
+
+    let shared = Arc::clone(&set.shared);
+    let (senders, receivers): (Vec<_>, Vec<_>) = {
+        let state = lock(&shared.set);
+        (
+            state.senders.values().cloned().collect(),
+            state.receivers.values().cloned().collect(),
+        )
+    };
+    move || {
+        !matches!(shared.set.try_lock(), Err(WouldBlock))
+            && !matches!(shared.connection_receive.try_lock(), Err(WouldBlock))
+            && senders
+                .iter()
+                .all(|part| !matches!(part.end.try_lock(), Err(WouldBlock)))
+            && receivers
+                .iter()
+                .all(|part| !matches!(part.end.try_lock(), Err(WouldBlock)))
+    }
 }
 
 /// The set `set` as the driver lends it: a stream set over the test

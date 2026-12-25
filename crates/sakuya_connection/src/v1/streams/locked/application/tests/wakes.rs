@@ -21,6 +21,11 @@ pub(super) struct Seen {
 }
 
 impl Seen {
+    /// How often its task was woken.
+    pub(super) fn count(&self) -> usize {
+        self.wakes.load(Ordering::SeqCst)
+    }
+
     /// Its task was woken, and no lock was held whenever its waker ran.
     #[track_caller]
     pub(super) fn assert_woken_outside(&self) {
@@ -29,7 +34,7 @@ impl Seen {
     }
 
     #[track_caller]
-    fn assert_outside(&self) {
+    pub(super) fn assert_outside(&self) {
         assert_eq!(
             self.under_a_lock.load(Ordering::SeqCst),
             0,
@@ -74,8 +79,10 @@ fn is_free<X>(taken: &std::sync::TryLockResult<X>) -> bool {
 }
 
 pub(super) fn every_lock_is_free<K, H, E>(set: &SharedOf<K, H, E>) -> bool {
-    let Ok(state) = set.set.try_lock() else {
-        return false;
+    let state = match set.set.try_lock() {
+        Ok(state) => state,
+        Err(std::sync::TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+        Err(std::sync::TryLockError::WouldBlock) => return false,
     };
     let senders: Vec<_> = state.senders.values().cloned().collect();
     let receivers: Vec<_> = state.receivers.values().cloned().collect();

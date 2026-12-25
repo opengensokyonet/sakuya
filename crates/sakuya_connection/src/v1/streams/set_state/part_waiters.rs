@@ -6,6 +6,14 @@
 //! which may use the same stream at once, or drop a capability of it. So a
 //! change made under a part's lock only takes the wakers out of the part;
 //! whoever took the lock wakes and drops them once it let it go.
+//!
+//! What was taken out is nowhere else: the driver's panic only finds the
+//! wakers still in the parts. The code called before they are woken, the
+//! strategy's publisher above all, is the host's and may panic, so whoever
+//! holds them across such a call keeps them in an [`OnPanic`], which wakes
+//! them as the panic unwinds. A task woken early polls again and keeps its
+//! waker anew. The guard is declared before the locks, which are then let go
+//! before it runs.
 
 use alloc::{sync::Arc, task::Wake, vec::Vec};
 use core::{
@@ -20,10 +28,47 @@ use sakuya_stream_v1::{
 };
 use smallvec::SmallVec;
 
+/// Holds a value, which its closure gets when this is dropped, as a panic
+/// unwinds or a return leaves it behind.
+pub(in crate::v1::streams) struct OnPanic<T, F: FnOnce(T)>(Option<(T, F)>);
+
+impl<T, F: FnOnce(T)> OnPanic<T, F> {
+    pub(in crate::v1::streams) fn new(held: T, settle: F) -> Self {
+        Self(Some((held, settle)))
+    }
+
+    pub(in crate::v1::streams) fn held(&mut self) -> &mut T {
+        // invariant: only `disarm` and the drop take it, which end `self`.
+        &mut self.0.as_mut().expect("held until it ends").0
+    }
+
+    /// The value, with nothing left to be run.
+    pub(in crate::v1::streams) fn disarm(mut self) -> T {
+        // invariant: as in `held`.
+        self.0.take().expect("held until it ends").0
+    }
+}
+
+impl<T, F: FnOnce(T)> Drop for OnPanic<T, F> {
+    fn drop(&mut self) {
+        if let Some((held, settle)) = self.0.take() {
+            settle(held);
+        }
+    }
+}
+
 /// The wakers of those who wait on one part of a stream (`PartWaiters`):
 /// one task most often, and several when the holders of a shared part wait
 /// at once, each of which is woken.
 pub(in crate::v1::streams) type PartWaiters = SmallVec<[Waker; 1]>;
+
+/// Wake those who waited to open or to accept a stream, taken out of the set,
+/// under no lock of it.
+pub(in crate::v1::streams) fn wake_waiting(waiting: Vec<Waker>) {
+    for waker in waiting {
+        waker.wake();
+    }
+}
 
 /// Keep `waker` among `waiters`, unless one there wakes the same task.
 pub(super) fn keep_part_waiter(waiters: &mut PartWaiters, waker: &Waker) {

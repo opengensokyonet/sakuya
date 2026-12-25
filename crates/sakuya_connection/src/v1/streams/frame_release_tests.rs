@@ -10,9 +10,15 @@
 //! operation of the application follows that would bring the intent up to
 //! date, so a set that publishes it later leaves the peer without credit.
 
-use std::sync::{Arc, Mutex};
+use std::{
+    panic::{AssertUnwindSafe, catch_unwind},
+    sync::{Arc, Mutex},
+};
 
-use core::task::{Poll, Waker};
+use core::{
+    cell::Cell,
+    task::{Poll, Waker},
+};
 use nitori_hetero::sum::Sum1;
 use sakuya_stream_sets::resets::{Rfc9000StreamResets, StreamResets};
 use sakuya_stream_v1::send_options::{destination::AnyActiveLinkPath, urgency::Urgency};
@@ -218,6 +224,29 @@ fn owned_data_released_by_the_kinds_reset_frame_has_max_data_sent() {
     });
 }
 
+// ---- a strategy that panics ----
+
+thread_local! {
+    /// Whether publishing an intent panics on this thread: in the intake of
+    /// the locked set, and in the strategy types the owned set's publisher
+    /// is made over.
+    static PUBLISHING_PANICS: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Panic if publishing is to panic.
+pub(super) fn publishing() {
+    assert!(!PUBLISHING_PANICS.get(), "publishing panics");
+}
+
+/// Run `operation`, in which the publisher panics, and catch the panic.
+#[track_caller]
+pub(super) fn publisher_panics<R>(operation: impl FnOnce() -> R) {
+    PUBLISHING_PANICS.set(true);
+    let unwound = catch_unwind(AssertUnwindSafe(operation));
+    PUBLISHING_PANICS.set(false);
+    assert!(unwound.is_err(), "nothing was published");
+}
+
 // ---- the locked set, which publishes through its own intake ----
 
 /// A ticket that does nothing.
@@ -258,6 +287,7 @@ impl IntentPublisher<StreamIntent<Urgency>, AnyActiveLinkPath> for Intake {
     type Ticket = Ticket;
 
     fn publish_to(&mut self, intent: StreamIntent<Urgency>, _: AnyActiveLinkPath) -> Ticket {
+        publishing();
         self.published
             .lock()
             .expect("not poisoned")

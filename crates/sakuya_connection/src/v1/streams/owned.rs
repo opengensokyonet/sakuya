@@ -94,10 +94,10 @@ use super::{
         StreamIntentKey, StreamSetFrameSummary, StreamSummary, StreamsBlockedSummary,
     },
     set_state::{
-        ChunkOf, ConnectionIntents, ConnectionReceive, DataIntentSync, MarkerOf, PartDone,
+        ChunkOf, ConnectionIntents, ConnectionReceive, DataIntentSync, MarkerOf, OnPanic, PartDone,
         ReadErrorOf, ReaderWakes, ReceivingEnd, SendingEnd, SetState, WriteLimitReasonOf,
         WriterWakes, max_data_frame, new_receiving_end, new_sending_end, part_made, part_reclaimed,
-        read_block, read_count, state_after, state_before,
+        read_block, read_count, state_after, state_before, wake_waiting,
     },
 };
 use crate::{
@@ -347,24 +347,33 @@ where
     where
         H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K>,
     {
+        let Self {
+            set,
+            events,
+            panic_end,
+            send_buffer_budget,
+            connection_send,
+            ..
+        } = self;
+        let end = found(&mut set.senders, &mut set.held_senders, id, find)?;
+        let before = state_before(events, end);
         let mut wakes = WriterWakes::default();
-        let result = {
-            let Self { set, events, .. } = self;
-            let end = found(&mut set.senders, &mut set.held_senders, id, find)?;
-            let before = state_before(events, end);
-            let mut data_sync = DataIntentSync::Refresh;
-            let result = change(end, events, publish, &mut data_sync, &mut wakes);
-            end.after_change(&mut wakes);
-            if !wakes.only_lent {
-                end.sync_intents_after(publish, data_sync);
-            }
-            state_after(events, id, before, end, trigger);
-            result
-        };
-        if !wakes.only_lent {
-            self.reclaim_if_done(id, publish);
+        let mut unsettled = OnPanic::new(&mut wakes, |wakes| {
+            core::mem::take(wakes).settle(send_buffer_budget, connection_send);
+        });
+        let mut data_sync = DataIntentSync::Refresh;
+        let result = change(end, events, publish, &mut data_sync, unsettled.held());
+        end.after_change(unsettled.held());
+        let only_lent = unsettled.held().only_lent;
+        if !only_lent {
+            end.sync_intents_after(publish, data_sync);
         }
-        wakes.settle(&self.send_buffer_budget, &self.connection_send);
+        state_after(events, id, before, end, trigger);
+        if !only_lent {
+            Self::reclaim_if_done(set, events, panic_end.is_some(), id, publish);
+        }
+        unsettled.disarm();
+        wakes.settle(send_buffer_budget, connection_send);
         Some(result)
     }
 
@@ -391,6 +400,7 @@ where
             set,
             connection_receive,
             events,
+            panic_end,
             ..
         } = self;
         let end = found(&mut set.receivers, &mut set.held_receivers, id, find)?;
@@ -408,7 +418,7 @@ where
         }
         end.sync_intents(id, publish);
         state_after(events, id, before, end, trigger);
-        self.reclaim_if_done(id, publish);
+        Self::reclaim_if_done(set, events, panic_end.is_some(), id, publish);
         Some(result)
     }
 
@@ -469,14 +479,18 @@ where
     /// the held parts. Then the connection's intents are brought to what is
     /// due. Nothing is reclaimed once the layer ended or the driver
     /// panicked, nor a stream reclaimed already.
-    fn reclaim_if_done<H>(&mut self, id: StreamId, publish: &mut H)
-    where
+    fn reclaim_if_done<H>(
+        set: &mut OwnedSetStateOf<Lc, K, Rs, P>,
+        events: &E,
+        panicked: bool,
+        id: StreamId,
+        publish: &mut H,
+    ) where
         H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K>,
     {
-        if self.panic_end.is_some() || self.set.end.is_some() {
+        if panicked || set.end.is_some() {
             return;
         }
-        let set = &mut self.set;
         let sending = set.senders.get(&id);
         let receiving = set.receivers.get(&id);
         // invariant: a stream gets every part it has when it is created, and
@@ -493,13 +507,13 @@ where
             return;
         }
         if let Some(part) = set.senders.remove(&id) {
-            part_reclaimed(&self.events, id, &part.end);
+            part_reclaimed(events, id, &part.end);
             if part.held {
                 set.held_senders.insert(id, part);
             }
         }
         if let Some(part) = set.receivers.remove(&id) {
-            part_reclaimed(&self.events, id, &part.end);
+            part_reclaimed(events, id, &part.end);
             if part.held {
                 set.held_receivers.insert(id, part);
             }
@@ -648,6 +662,7 @@ where
             set,
             connection_receive,
             events,
+            panic_end,
             ..
         } = self;
         let Some(part) = set.receivers.get_mut(&id) else {
@@ -660,9 +675,9 @@ where
         connection_receive.sync_intents(publish);
         end.sync_intents(id, publish);
         state_after(events, id, before, end, EventInitiator::Remote);
-        let readers = end.take_frame_readers();
-        self.reclaim_if_done(id, publish);
-        readers.wake();
+        let readers = OnPanic::new(end.take_frame_readers(), ReaderWakes::wake);
+        Self::reclaim_if_done(set, events, panic_end.is_some(), id, publish);
+        readers.disarm().wake();
         Ok(())
     }
 
@@ -777,9 +792,9 @@ where
     where
         H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K>,
     {
-        let mut waiting = self.set.on_max_streams(&frame);
+        let waiting = OnPanic::new(self.set.on_max_streams(&frame), wake_waiting);
         self.set.sync_intents(publish);
-        wake_all(&mut waiting);
+        wake_waiting(waiting.disarm());
     }
 
     fn on_stream_data_blocked_through<H>(
@@ -818,7 +833,8 @@ where
         if self.set.end.is_some() {
             return;
         }
-        let mut waiting = self.set.peer_parameters_known(&granted, reset_support);
+        let waiting = self.set.peer_parameters_known(&granted, reset_support);
+        let waiting = OnPanic::new(waiting, wake_waiting);
         self.on_max_data_through(publish, max_data_frame(granted.initial_max_data.get()));
         let senders: Vec<StreamId> = self.set.senders.keys().copied().collect();
         for id in senders {
@@ -834,34 +850,46 @@ where
                 },
             );
         }
-        wake_all(&mut waiting);
+        wake_waiting(waiting.disarm());
     }
 
     fn layer_ended_now<H>(&mut self, publish: &mut H, end: LayerEnd<Lc>)
     where
         H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K>,
     {
-        let Some(mut waiting) = self.set.layer_ended(end.clone(), publish) else {
+        let Some(waiting) = self.set.layer_ended(end.clone(), publish) else {
             return;
         };
-        self.connection_receive.layer_ended(publish);
-        let mut wakes = WriterWakes::default();
-        for part in self.set.senders.values_mut() {
-            part.end.layer_ended(end.clone(), publish, &mut wakes);
+        // Who waits is collected here while the publisher is still called.
+        let waiting = OnPanic::new(waiting, wake_waiting);
+        let Self {
+            set,
+            connection_receive,
+            send_buffer_budget,
+            connection_send,
+            ..
+        } = self;
+        connection_receive.layer_ended(publish);
+        let mut wakes = OnPanic::new(WriterWakes::default(), |wakes: WriterWakes| {
+            wakes.settle(send_buffer_budget, connection_send);
+        });
+        for part in set.senders.values_mut() {
+            part.end.layer_ended(end.clone(), publish, wakes.held());
         }
-        let mut readers = ReaderWakes::default();
-        for part in self
-            .set
+        let mut readers = OnPanic::new(ReaderWakes::default(), ReaderWakes::wake);
+        for part in set
             .receivers
             .values_mut()
-            .chain(self.set.held_receivers.values_mut())
+            .chain(set.held_receivers.values_mut())
         {
-            readers.extend(part.end.layer_ended(end.clone(), publish));
+            readers
+                .held()
+                .extend(part.end.layer_ended(end.clone(), publish));
         }
-        wakes.settle(&self.send_buffer_budget, &self.connection_send);
-        readers.wake();
-        self.send_buffer_budget.wake_all();
-        wake_all(&mut waiting);
+        wakes.disarm().settle(send_buffer_budget, connection_send);
+        readers.disarm().wake();
+        send_buffer_budget.wake_all();
+        wake_waiting(waiting.disarm());
     }
 
     fn driver_panicked_now(&mut self, end: LayerEnd<Lc>) {
@@ -1208,21 +1236,16 @@ where
     where
         H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K>,
     {
+        let mut readers = OnPanic::new(ReaderWakes::default(), ReaderWakes::wake);
         let result = self.change_held_receiving(id, publish, |end, events, _| {
             let read = end.poll_read_with(id, events, cx.waker(), read);
-            let readers = match &read {
-                Poll::Ready(Ok(_)) => end.readers_woken_by_read(),
-                _ => ReaderWakes::default(),
-            };
-            (read, readers)
-        });
-        match result {
-            Ok((read, readers)) => {
-                readers.wake();
-                read
+            if let Poll::Ready(Ok(_)) = &read {
+                *readers.held() = end.readers_woken_by_read();
             }
-            Err(ended) => Poll::Ready(Err(ended.into())),
-        }
+            read
+        });
+        readers.disarm().wake();
+        result.unwrap_or_else(|ended| Poll::Ready(Err(ended.into())))
     }
 
     fn poll_read_into_through<H, O: BufMut + ?Sized>(

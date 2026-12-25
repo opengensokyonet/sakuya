@@ -55,10 +55,11 @@ use crate::v1::application_handles::{
     stream_layer::ApplicationStreams,
 };
 
-type Sending<S> = <S as ApplicationStreams<Lender<S>, Place, role::Client>>::SendStream;
-type Receiving<S> = <S as ApplicationStreams<Lender<S>, Place, role::Client>>::ReceiveStream;
-type Writer<S> = <Sending<S> as nitori_sync::IntoShared<LocalShare>>::Shared;
-type Reader<S> = <Receiving<S> as nitori_sync::IntoShared<LocalShare>>::Shared;
+pub(super) type Sending<S> = <S as ApplicationStreams<Lender<S>, Place, role::Client>>::SendStream;
+pub(super) type Receiving<S> =
+    <S as ApplicationStreams<Lender<S>, Place, role::Client>>::ReceiveStream;
+pub(super) type Writer<S> = <Sending<S> as nitori_sync::IntoShared<LocalShare>>::Shared;
+pub(super) type Reader<S> = <Receiving<S> as nitori_sync::IntoShared<LocalShare>>::Shared;
 
 /// Run `scenario`, generic over the set, on both sets.
 macro_rules! on_both_sets {
@@ -78,6 +79,8 @@ macro_rules! on_both_sets {
         }
     };
 }
+
+pub(super) use on_both_sets;
 
 on_both_sets!(
     a_fin_behind_a_gap_is_told_and_leaves_the_reading_as_it_is,
@@ -102,7 +105,7 @@ on_both_sets!(
 
 // ---- the set and its peer ----
 
-fn v(value: u32) -> VarInt {
+pub(super) fn v(value: u32) -> VarInt {
     VarInt::from_u32(value)
 }
 
@@ -111,18 +114,18 @@ fn field(stream: u32) -> VarIntField<StreamId> {
 }
 
 /// The first unidirectional stream of the peer, a server.
-const PEER_UNI: u32 = 3;
+pub(super) const PEER_UNI: u32 = 3;
 
 static SEVENS: [u8; 64] = [7; 64];
 
 /// A set of a client and what its peer sends it.
-struct Harness<S> {
-    lender: Lender<S>,
+pub(super) struct Harness<S> {
+    pub(super) lender: Lender<S>,
     intake: Intake,
 }
 
 impl<S: ComparedSet> Harness<S> {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         let flow = FlowControlParameters {
             initial_max_data: InitialMaxData::new(v(1000)),
             initial_max_stream_data_bidi_local: InitialMaxStreamDataBidiLocal::new(v(100)),
@@ -153,13 +156,13 @@ impl<S: ComparedSet> Harness<S> {
         }
     }
 
-    fn drive<R>(&self, op: impl FnOnce(&mut S, &mut TestPublisher) -> R) -> R {
+    pub(super) fn drive<R>(&self, op: impl FnOnce(&mut S, &mut TestPublisher) -> R) -> R {
         let lent = &mut *self.lender.0.borrow_mut();
         op(&mut lent.set, &mut lent.publish)
     }
 
     /// A STREAM frame of the peer with `len` bytes of `stream` at `offset`.
-    fn data(&self, stream: u32, offset: u32, len: usize, fin: bool) {
+    pub(super) fn data(&self, stream: u32, offset: u32, len: usize, fin: bool) {
         let at = (offset > 0).then(|| VarIntField::shortest(v(offset)));
         let frame = StreamFrame::new(field(stream), at, &SEVENS[..len], fin)
             .expect("a short frame")
@@ -169,7 +172,7 @@ impl<S: ComparedSet> Harness<S> {
             .expect("within the limits");
     }
 
-    fn reset(&self, stream: u32, final_size: u32) {
+    pub(super) fn reset(&self, stream: u32, final_size: u32) {
         let frame = ResetStreamFrame::new(
             field(stream),
             VarIntField::shortest(ApplicationErrorCode::new(v(2))),
@@ -179,7 +182,7 @@ impl<S: ComparedSet> Harness<S> {
             .expect("the final size stands");
     }
 
-    fn stop_sending(&self, stream: u32) {
+    pub(super) fn stop_sending(&self, stream: u32) {
         let frame = StopSendingFrame::new(
             field(stream),
             VarIntField::shortest(ApplicationErrorCode::new(v(3))),
@@ -228,7 +231,7 @@ impl<S: ComparedSet> Harness<S> {
         }
     }
 
-    fn end(&self, panicked: bool) {
+    pub(super) fn end(&self, panicked: bool) {
         let end: LayerEnd<()> = LayerEnd::ConnectionClosed(CloseReason::IdleTimeout);
         self.drive(|set, publish| {
             if panicked {
@@ -251,12 +254,12 @@ impl<S: ComparedSet> Harness<S> {
 
     /// A reader of the peer's unidirectional stream, opened by ten bytes at
     /// `offset`.
-    fn reader(&self, offset: u32) -> Reader<S> {
+    pub(super) fn reader(&self, offset: u32) -> Reader<S> {
         self.data(PEER_UNI, offset, 10, false);
         self.accept_uni().into_shared()
     }
 
-    fn open_uni(&self) -> Sending<S> {
+    pub(super) fn open_uni(&self) -> Sending<S> {
         let lender = self.lender.clone();
         let opened = lender.with(|set, publish| S::try_open_uni(set, publish, &lender));
         match opened {
@@ -265,7 +268,7 @@ impl<S: ComparedSet> Harness<S> {
         }
     }
 
-    fn writer(&self) -> (Writer<S>, u32) {
+    pub(super) fn writer(&self) -> (Writer<S>, u32) {
         let writer: Writer<S> = self.open_uni().into_shared();
         // the client's first unidirectional stream
         (writer, 2)

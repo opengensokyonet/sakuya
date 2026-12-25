@@ -100,8 +100,8 @@ use super::lending::LoanOf;
 mod final_size;
 use final_size::KeptEndWaits;
 mod part_waiters;
+pub(super) use part_waiters::{OnPanic, ReaderWakes, WriterWakes, wake_waiting};
 use part_waiters::{PartWaiters, SharedWait, keep_part_waiter};
-pub(super) use part_waiters::{ReaderWakes, WriterWakes};
 
 /// The marker of the data of the default set: the send parameters `P` to
 /// any active link path, the one destination of this set.

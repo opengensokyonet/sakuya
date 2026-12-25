@@ -148,8 +148,9 @@ use snafu::ResultExt;
 
 use super::feedback::{self, StreamFeedbackHost};
 use super::set_state::{
-    self, ConnectionIntents, ConnectionReceive, DataIntentSync, MarkerOf, PartDone, PartState,
-    ReceivingEnd, SendingEnd, SetState, WriterWakes, new_receiving_end, new_sending_end, recorded,
+    self, ConnectionIntents, ConnectionReceive, DataIntentSync, MarkerOf, OnPanic, PartDone,
+    PartState, ReaderWakes, ReceivingEnd, SendingEnd, SetState, WriterWakes, new_receiving_end,
+    new_sending_end, recorded, wake_waiting,
 };
 use super::{
     FlowControlParameters, ReceivingPartFrameSnafu, ResetStreamSnafu, SendBufferLimit,
@@ -749,18 +750,23 @@ where
     ) -> R {
         let _hold = publish.hold_wakes();
         let mut wakes = WriterWakes::default();
+        // before the part's lock, which is let go before this runs
+        let mut unsettled = OnPanic::new(&mut wakes, |wakes| {
+            core::mem::take(wakes).settle(&self.send_buffer_budget, &self.connection_send);
+        });
         let result = {
             let mut end = part.lock();
             let before = self.state_before(&*end);
             let mut data_sync = DataIntentSync::Refresh;
-            let result = change(&mut end, publish, &mut data_sync, &mut wakes);
-            end.after_change(&mut wakes);
+            let result = change(&mut end, publish, &mut data_sync, unsettled.held());
+            end.after_change(unsettled.held());
             end.sync_intents_after(publish, data_sync);
             part.note_done(&end);
             self.state_after(id, before, &*end, trigger);
             result
         };
         self.reclaim_if_done(part, id, publish);
+        unsettled.disarm();
         wakes.settle(&self.send_buffer_budget, &self.connection_send);
         result
     }
@@ -821,8 +827,9 @@ where
             self.state_after(id, before, &*end, EventInitiator::Remote);
             end.take_frame_readers()
         };
+        let readers = OnPanic::new(readers, ReaderWakes::wake);
         self.reclaim_if_done(part, id, publish);
-        readers.wake();
+        readers.disarm().wake();
         Ok(())
     }
 
@@ -1182,10 +1189,11 @@ where
         frame: MaxStreamsFrame,
     ) -> Result<(), StreamSetFrameErrorOf<Rs>> {
         let publish = &mut self.intake;
-        let mut waiting = self
-            .shared
-            .with_set(publish, |set, _| set.on_max_streams(&frame));
-        wake_all(&mut waiting);
+        let mut waiting = OnPanic::new(Vec::new(), wake_waiting);
+        self.shared.with_set(publish, |set, _| {
+            *waiting.held() = set.on_max_streams(&frame);
+        });
+        wake_waiting(waiting.disarm());
         Ok(())
     }
 
@@ -1267,20 +1275,19 @@ where
             .connection_send
             .on_max_data(granted_by_peer.initial_max_data.get());
         let limit = shared.connection_send.limit();
-        let (mut waiting, senders) = shared.with_set(publish, |set, _| {
+        let mut waiting = OnPanic::new(Vec::new(), wake_waiting);
+        let senders = shared.with_set(publish, |set, _| {
             if set.end.is_some() {
-                return (Vec::new(), Vec::new());
+                return Vec::new();
             }
-            let waiting = set.peer_parameters_known(&granted_by_peer, peer_reset_support);
+            *waiting.held() = set.peer_parameters_known(&granted_by_peer, peer_reset_support);
             set.connection.data_blocked_signal.on_limit_raised(limit);
-            let senders = set
-                .senders
+            set.senders
                 .iter()
                 .map(|(id, part)| (*id, Arc::clone(part)))
-                .collect();
-            (waiting, senders)
+                .collect::<Vec<_>>()
         });
-        wake_all(&mut waiting);
+        wake_waiting(waiting.disarm());
         for (id, part) in senders {
             let limit = shared.facts.send_limit(&granted_by_peer, id);
             shared.change_sender(

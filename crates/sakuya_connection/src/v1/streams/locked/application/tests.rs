@@ -81,6 +81,8 @@ struct Intake {
     published: Arc<Mutex<Vec<StreamIntentKey>>>,
     /// Whether to panic instead.
     panics: Arc<AtomicBool>,
+    /// Which withdrawal from now on panics, counted from one; zero for none.
+    panicking_withdrawal: Arc<AtomicUsize>,
 }
 
 impl Intake {
@@ -113,6 +115,12 @@ impl IntentPublisher<StreamIntent<Urgency>, AnyActiveLinkPath> for Intake {
     }
 
     fn withdraw(&mut self, ticket: Ticket) {
+        let left = &self.panicking_withdrawal;
+        let at = left.load(Ordering::Relaxed);
+        if at > 0 {
+            left.store(at - 1, Ordering::Relaxed);
+            assert!(at > 1, "the intake panics");
+        }
         ticket.withdraw();
     }
 
@@ -1409,6 +1417,7 @@ mod data_blocked;
 mod driver_wakes;
 mod lending;
 mod local_end;
+mod publisher_panics;
 mod read_write;
 mod reclaimed_end;
 mod send_buffer_limit;
