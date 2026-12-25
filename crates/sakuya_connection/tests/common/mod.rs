@@ -958,13 +958,6 @@ impl sakuya_connection::frame_source::FrameSource for TestLocalConnectionIds {
     ) {
         self.0.lost(space, summary);
     }
-    fn unfulfilled(
-        &mut self,
-        item: u64,
-        cause: sakuya_stream_v1::send_options::destination::Unfulfilled,
-    ) {
-        self.0.unfulfilled(item, cause);
-    }
 }
 
 impl sakuya_connection::connection_id::local::PendingNewConnectionIds for TestLocalConnectionIds {

@@ -109,7 +109,6 @@ pub use sakuya_recovery_v1::receive_journals::MaxAckRanges;
 pub use sakuya_stream_v1::connection::{
     CloseReason, ImmediateClose, LayerEnd, TransportImmediateClose,
 };
-pub use sakuya_stream_v1::send_options::destination::Unfulfilled;
 pub use sakuya_test_support::driving::{
     ClientHandshakeConfig, Configured, Direct, ServerHandshakeConfig, share,
 };

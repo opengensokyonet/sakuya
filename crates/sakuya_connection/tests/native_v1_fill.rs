@@ -23,7 +23,6 @@ use sakuya_link::EcnMarking;
 use sakuya_recovery_v1::{
     packet_number_space::PacketNumberSpaceKind, send_journals::PacketSendAttempt,
 };
-use sakuya_stream_v1::send_options::destination::Unfulfilled;
 use sakuya_wire_v1::{
     frame::{
         ping::PingFrame,
@@ -121,7 +120,6 @@ impl FrameSource for Fillers {
 
     fn delivered(&mut self, _: PacketNumberSpaceKind, _: u8) {}
     fn lost(&mut self, _: PacketNumberSpaceKind, _: &u8) {}
-    fn unfulfilled(&mut self, _: Filler, _: Unfulfilled) {}
 }
 
 struct FillerBranch;

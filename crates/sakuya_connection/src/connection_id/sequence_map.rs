@@ -6,7 +6,6 @@ use sakuya_wire_v1::frame::write::{DelimitedFrame, InFlightClass};
 use std::collections::{BTreeMap, BTreeSet, btree_map};
 
 use sakuya_recovery_v1::packet_number_space::PacketNumberSpaceKind;
-use sakuya_stream_v1::send_options::destination::Unfulfilled;
 use sakuya_var_int::{VarInt, VarIntField};
 use sakuya_wire_v1::connection_id::{ConnectionId, StatelessResetToken};
 use sakuya_wire_v1::frame::retire_connection_id::RetireConnectionIdFrame;
@@ -405,9 +404,6 @@ impl<Id, R: ResetTokenRegistrar> FrameSource for SequenceMapDestinationConnectio
     fn lost(&mut self, _: PacketNumberSpaceKind, summary: &RetireConnectionIdSummary) {
         PendingRetireConnectionIds::on_lost(self, summary.sequence);
     }
-
-    /// A retirement is the driver's content, which no strategy ends.
-    fn unfulfilled(&mut self, _: u64, _: Unfulfilled) {}
 }
 
 /// Checks a NEW_CONNECTION_ID frame with `sequence`, `id` and `token`

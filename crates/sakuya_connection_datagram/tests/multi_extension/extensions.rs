@@ -552,10 +552,6 @@ pub mod custom_ext {
         fn lost(&mut self, _: PacketNumberSpaceKind, summary: &CustomSummary) {
             self.queue.lost.push(summary.tag);
         }
-
-        fn unfulfilled(&mut self, tag: u8, cause: Unfulfilled) {
-            self.queue.unfulfilled.push((tag, cause));
-        }
     }
 
     #[allow(

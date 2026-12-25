@@ -71,7 +71,6 @@ use sakuya_connection::{
     write::{OpenPacket, PacketPosition, PacketWriting, SummaryOf, Supplied},
 };
 use sakuya_recovery_v1::packet_number_space::PacketNumberSpaceKind;
-use sakuya_stream_v1::send_options::destination::Unfulfilled;
 use sakuya_var_int::VarIntField;
 use sakuya_wire::parts::{Alternative, Sum3};
 use sakuya_wire_multipath::{frame::path_ack::PathAckFrame, path_id::PathId};
@@ -385,8 +384,6 @@ where
     fn delivered(&mut self, _: PacketNumberSpaceKind, _: Self::Summary) {}
 
     fn lost(&mut self, _: PacketNumberSpaceKind, _: &Self::Summary) {}
-
-    fn unfulfilled(&mut self, (): (), _: Unfulfilled) {}
 }
 
 struct WriteNewId<'w, D> {
@@ -420,8 +417,6 @@ impl<D: PendingNewConnectionIds> FrameSource for WriteNewId<'_, D> {
     fn delivered(&mut self, _: PacketNumberSpaceKind, _: Self::Summary) {}
 
     fn lost(&mut self, _: PacketNumberSpaceKind, _: &Self::Summary) {}
-
-    fn unfulfilled(&mut self, _: u64, _: Unfulfilled) {}
 }
 
 struct WriteRetireId<'w, D> {
@@ -455,8 +450,6 @@ impl<D: PendingRetireConnectionIds> FrameSource for WriteRetireId<'_, D> {
     fn delivered(&mut self, _: PacketNumberSpaceKind, _: Self::Summary) {}
 
     fn lost(&mut self, _: PacketNumberSpaceKind, _: &Self::Summary) {}
-
-    fn unfulfilled(&mut self, _: u64, _: Unfulfilled) {}
 }
 
 /// Wake the senders when a path whose own packets cannot carry its ACK or

@@ -19,7 +19,6 @@
 //! [`LinkPathCongestionState::pmtu_probe_awaited`]: super::recovery::LinkPathCongestionState::pmtu_probe_awaited
 
 use sakuya_recovery_v1::packet_number_space::PacketNumberSpaceKind;
-use sakuya_stream_v1::send_options::destination::Unfulfilled;
 use sakuya_wire_v1::frame::ping::PingFrame;
 use sakuya_wire_v1::frame::write::InFlightClass;
 
@@ -27,7 +26,7 @@ use super::{component_events::PmtuProbePendingChanged, confirmation::HandshakeCo
 use crate::{
     component_event::Happened,
     feedback::InjectSummary,
-    frame_source::{FrameSource, FrameSourceKind, IgnoredFeedback},
+    frame_source::{FrameSource, FrameSourceKind},
     send_strategy::{
         LinkPathRoleKind, MinimumLengths, SendIntent,
         ranked::{RankedIntent, SendPriority, SendRank},
@@ -162,9 +161,6 @@ impl FrameSource for PendingPmtuProbe {
     fn delivered(&mut self, _: PacketNumberSpaceKind, _: PmtuProbeSummary) {}
 
     fn lost(&mut self, _: PacketNumberSpaceKind, _: &PmtuProbeSummary) {}
-
-    /// The probe is the driver's content, which no strategy ends.
-    fn unfulfilled(&mut self, _: usize, _: Unfulfilled) {}
 }
 
 /// The PING of a datagram size probe, as a kind of frame source.
@@ -174,7 +170,4 @@ pub enum PmtuProbeFrames {}
 impl FrameSourceKind for PmtuProbeFrames {
     type Item<'a> = usize;
     type Summary<I> = PmtuProbeSummary;
-    /// Nothing is done when a frame comes back, and the source is found
-    /// only in the link path's lineage.
-    type Feedback = IgnoredFeedback<Self>;
 }

@@ -23,7 +23,7 @@ use sakuya_recovery_v1::{
     pto::{ProbeCount, SecondProbe},
     receive_journals::{ReceiveJournals, ReceivedEcnCounts},
 };
-use sakuya_stream_v1::send_options::{destination::Unfulfilled, urgency::Urgency};
+use sakuya_stream_v1::send_options::urgency::Urgency;
 use sakuya_var_int::{VarInt, VarIntField, VarIntWidth};
 use sakuya_wire_v1::connection_id::{ConnectionId, StatelessResetToken};
 use sakuya_wire_v1::frame::{
@@ -56,8 +56,8 @@ use crate::{
     feedback::InjectSummary,
     frame_source::{
         FrameSource, FrameSourceItemsOf, FrameSourceKind, FrameSourcePart, HandshakePacket,
-        IgnoredFeedback, InitialPacket, OneRttPacket, OneRttProbePacket, PacketKind,
-        PartsFrameSources, SettlingProbePacket, ZeroRttPacket,
+        InitialPacket, OneRttPacket, OneRttProbePacket, PacketKind, PartsFrameSources,
+        SettlingProbePacket, ZeroRttPacket,
     },
     send_strategy::{
         FrameSourceSet, MinimumLengths, PathValidationFrame, PlannedPacketKind, SendIntent,
@@ -906,9 +906,6 @@ where
     fn lost(&mut self, space: PacketNumberSpaceKind, ack: &AckSummary<I>) {
         self.state.ack_lost(space, ack.before);
     }
-
-    /// An ACK intent is the driver's content, which no strategy ends.
-    fn unfulfilled(&mut self, _: PacketNumberSpaceKind, _: Unfulfilled) {}
 }
 
 /// The probe datagrams a link path's last probe timeout wants sent, by
@@ -1052,9 +1049,6 @@ impl FrameSource for PendingProbePings {
     fn delivered(&mut self, _: PacketNumberSpaceKind, _: ProbePingSummary) {}
 
     fn lost(&mut self, _: PacketNumberSpaceKind, _: &ProbePingSummary) {}
-
-    /// The driver's pending PINGs outlive an unfulfilled plan.
-    fn unfulfilled(&mut self, _: PacketNumberSpaceKind, _: Unfulfilled) {}
 }
 
 // ---- where the frame sources are ----
@@ -1076,9 +1070,6 @@ pub enum ProbePingFrames {}
 impl FrameSourceKind for ProbePingFrames {
     type Item<'a> = PacketNumberSpaceKind;
     type Summary<I> = ProbePingSummary;
-    /// Nothing is done when a frame comes back, and the source is found
-    /// only in the link path's lineage.
-    type Feedback = IgnoredFeedback<Self>;
 }
 
 /// The RETIRE_CONNECTION_ID frames of the destination connection ID
@@ -1136,8 +1127,6 @@ impl<B: CryptoSendBuffer> FrameSource for CryptoSender<B> {
     fn lost(&mut self, _: PacketNumberSpaceKind, summary: &CryptoSummary) {
         self.lost(summary.level, summary.offset, summary.len);
     }
-
-    fn unfulfilled(&mut self, _: CryptoLevel, _: Unfulfilled) {}
 }
 
 /// A server's HANDSHAKE_DONE frame, as a kind of frame source.

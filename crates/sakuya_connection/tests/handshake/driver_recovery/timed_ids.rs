@@ -18,7 +18,6 @@ use sakuya_connection::{
     write::{OpenPacket, PacketPosition, PacketWriting, SummaryOf, Supplied},
 };
 use sakuya_recovery_v1::packet_number_space::PacketNumberSpaceKind;
-use sakuya_stream_v1::send_options::destination::Unfulfilled;
 use sakuya_wire_v1::{
     connection_id::{ConnectionId, StatelessResetToken},
     frame::write::InFlightClass,
@@ -189,9 +188,5 @@ impl FrameSource for TimedDestination {
 
     fn lost(&mut self, space: PacketNumberSpaceKind, summary: &Self::Summary) {
         self.ids.lost(space, summary);
-    }
-
-    fn unfulfilled(&mut self, item: u64, cause: Unfulfilled) {
-        self.ids.unfulfilled(item, cause);
     }
 }

@@ -918,8 +918,7 @@ pub trait SendIntentPart {
     type FrameSources: crate::frame_source::FrameSourceKinds;
 
     /// The item of the part's frame sources that `intent` stands for,
-    /// whatever kind of packet would carry it: what an intent not fulfilled
-    /// is handed back to its frame source as.
+    /// whatever kind of packet would carry it.
     fn intent_item(
         intent: &Self::SendIntents,
     ) -> <Self::FrameSources as crate::frame_source::FrameSourceKinds>::Items<'_>;
@@ -1416,7 +1415,7 @@ pub trait LinkPathSendPlanner<I: SendStrategyTypes>: Sized {
 
     /// The link path's role is now `role`; whether the plan may change. The
     /// intents the planner ends for it go to `ended`: the driver hands each
-    /// back to its frame source as not fulfilled
+    /// back to the part it came from as not fulfilled
     /// ([`Unfulfilled::Ended`](sakuya_stream_v1::send_options::destination::Unfulfilled::Ended)).
     fn role_changed(
         &mut self,

@@ -225,10 +225,6 @@ impl<R, I> FrameSource for EagerConnectionIds<R, I> {
         disclose(Disclosed::Lost(summary.sequence));
         self.0.lost(space, summary);
     }
-
-    fn unfulfilled(&mut self, item: u64, cause: Unfulfilled) {
-        self.0.unfulfilled(item, cause);
-    }
 }
 
 /// A client as [`resuming_client_config`] makes it, whose connections

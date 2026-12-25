@@ -97,5 +97,3 @@ pub struct AckSummary<I> {
     /// gives it.
     pub before: AckDue<I>,
 }
-
-// ---- feedback in a lineage ----

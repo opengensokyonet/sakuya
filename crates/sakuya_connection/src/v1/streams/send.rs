@@ -160,9 +160,8 @@ impl<P: 'static> nitori_driver::driver::ExternalAuthority for StreamIntent<P> {
     type Authority = crate::SakuyaAuth;
 }
 
-/// What a frame source of the streams finds an intent by
-/// (`StreamIntentKey`): the frame, and the stream or the directionality it
-/// is about.
+/// Which frame of the streams an intent is for (`StreamIntentKey`): the
+/// frame, and the stream or the directionality it is about.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum StreamIntentKey {
     /// STREAM frames of the stream.
@@ -186,7 +185,7 @@ pub enum StreamIntentKey {
 }
 
 impl<P> StreamIntent<P> {
-    /// What the intent's frame source finds it by.
+    /// The frame the intent is for, and what it is about.
     pub fn key(&self) -> StreamIntentKey {
         match *self {
             Self::Stream { stream_id, .. } => StreamIntentKey::Stream(stream_id),
@@ -434,7 +433,7 @@ pub enum StreamSetFrameSummary {
 
 /// One of the nine kinds of frame sources of the stream set
 /// (`StreamFrameKind`): how an item of it is supplied to the set, and how
-/// its items and summaries go back to the set.
+/// its summaries go back to the set.
 pub trait StreamFrameKind: FrameSourceKind {
     /// The summary of a frame of the kind, as instants do not matter to it.
     type FrameSummary: Copy;
@@ -458,13 +457,10 @@ pub trait StreamFrameKind: FrameSourceKind {
 
     /// The summary as the set takes it back.
     fn set_summary(summary: Self::FrameSummary) -> StreamSetFrameSummary;
-
-    /// The intent `item` stands for.
-    fn key(item: Self::Item<'_>) -> StreamIntentKey;
 }
 
 /// The kinds of the stream set's frame sources: their items, summaries and
-/// how each is given to the set and found in a lineage.
+/// how each is given to the set.
 macro_rules! stream_frame_kinds {
     ($(
         $(#[$doc:meta])*
@@ -473,7 +469,6 @@ macro_rules! stream_frame_kinds {
             summary: $summary:ident,
             variant: $variant:ident,
             supply: |$set:ident, $publish:ident, $it:pat_param, $packet:ident| $supply:expr,
-            key: |$key_item:pat_param| $key:expr,
         }
     )*) => {$(
         $(#[$doc])*
@@ -509,10 +504,6 @@ macro_rules! stream_frame_kinds {
             fn set_summary(summary: $summary) -> StreamSetFrameSummary {
                 StreamSetFrameSummary::$variant(summary)
             }
-
-            fn key($key_item: $item) -> StreamIntentKey {
-                $key
-            }
         }
 
     )*};
@@ -526,7 +517,6 @@ stream_frame_kinds! {
         summary: StreamSummary,
         variant: Stream,
         supply: |set, publish, (stream_id, urgency), packet| set.supply_stream(publish, stream_id, urgency, packet),
-        key: |(stream_id, _)| StreamIntentKey::Stream(stream_id),
     }
     /// The streams' reset frames, as a kind of frame source: RESET_STREAM,
     /// or the frame of the reset target the set's reset kind gives, such as
@@ -536,7 +526,6 @@ stream_frame_kinds! {
         summary: ResetStreamSummary,
         variant: ResetStream,
         supply: |set, publish, stream_id, packet| set.supply_reset_stream(publish, stream_id, packet),
-        key: |stream_id| StreamIntentKey::ResetStream(stream_id),
     }
     /// The streams' STOP_SENDING frames, as a kind of frame source.
     StopSendingFrames {
@@ -544,7 +533,6 @@ stream_frame_kinds! {
         summary: StopSendingSummary,
         variant: StopSending,
         supply: |set, publish, stream_id, packet| set.supply_stop_sending(publish, stream_id, packet),
-        key: |stream_id| StreamIntentKey::StopSending(stream_id),
     }
     /// The connection's MAX_DATA frames, as a kind of frame source.
     MaxDataFrames {
@@ -552,7 +540,6 @@ stream_frame_kinds! {
         summary: MaxDataSummary,
         variant: MaxData,
         supply: |set, publish, (), packet| set.supply_max_data(publish, packet),
-        key: |()| StreamIntentKey::MaxData,
     }
     /// The streams' MAX_STREAM_DATA frames, as a kind of frame source.
     MaxStreamDataFrames {
@@ -560,7 +547,6 @@ stream_frame_kinds! {
         summary: MaxStreamDataSummary,
         variant: MaxStreamData,
         supply: |set, publish, stream_id, packet| set.supply_max_stream_data(publish, stream_id, packet),
-        key: |stream_id| StreamIntentKey::MaxStreamData(stream_id),
     }
     /// The MAX_STREAMS frames of the peer's streams, as a kind of frame
     /// source.
@@ -569,7 +555,6 @@ stream_frame_kinds! {
         summary: MaxStreamsSummary,
         variant: MaxStreams,
         supply: |set, publish, directionality, packet| set.supply_max_streams(publish, directionality, packet),
-        key: |directionality| StreamIntentKey::MaxStreams(directionality),
     }
     /// The connection's DATA_BLOCKED frames, as a kind of frame source.
     DataBlockedFrames {
@@ -577,7 +562,6 @@ stream_frame_kinds! {
         summary: DataBlockedSummary,
         variant: DataBlocked,
         supply: |set, publish, (), packet| set.supply_data_blocked(publish, packet),
-        key: |()| StreamIntentKey::DataBlocked,
     }
     /// The streams' STREAM_DATA_BLOCKED frames, as a kind of frame source.
     StreamDataBlockedFrames {
@@ -585,7 +569,6 @@ stream_frame_kinds! {
         summary: StreamDataBlockedSummary,
         variant: StreamDataBlocked,
         supply: |set, publish, stream_id, packet| set.supply_stream_data_blocked(publish, stream_id, packet),
-        key: |stream_id| StreamIntentKey::StreamDataBlocked(stream_id),
     }
     /// The STREAMS_BLOCKED frames of this side's streams, as a kind of
     /// frame source.
@@ -594,7 +577,6 @@ stream_frame_kinds! {
         summary: StreamsBlockedSummary,
         variant: StreamsBlocked,
         supply: |set, publish, directionality, packet| set.supply_streams_blocked(publish, directionality, packet),
-        key: |directionality| StreamIntentKey::StreamsBlocked(directionality),
     }
 }
 

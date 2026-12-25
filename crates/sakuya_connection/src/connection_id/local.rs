@@ -48,8 +48,6 @@ use sakuya_wire_v1::{
 };
 use snafu::Snafu;
 
-use sakuya_stream_v1::send_options::destination::Unfulfilled;
-
 use crate::{
     feedback::InjectSummary,
     frame_source::FrameSource,
@@ -785,9 +783,6 @@ impl<R, I> FrameSource for SequenceMapLocalConnectionIdStrategy<R, I> {
     fn lost(&mut self, _: PacketNumberSpaceKind, summary: &NewConnectionIdSummary) {
         PendingNewConnectionIds::on_lost(self, summary.sequence);
     }
-
-    /// A disclosure is the driver's content, which no strategy ends.
-    fn unfulfilled(&mut self, _: u64, _: Unfulfilled) {}
 }
 
 /// The NEW_CONNECTION_ID frame of the connection ID numbered `sequence`,

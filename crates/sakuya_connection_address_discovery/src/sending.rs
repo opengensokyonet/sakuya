@@ -33,7 +33,6 @@ use sakuya_connection::{
     write::{ClassOfSource, OpenPacket, PacketPosition, PacketWriting, SummaryOf, Supplied},
 };
 use sakuya_recovery_v1::packet_number_space::PacketNumberSpaceKind;
-use sakuya_stream_v1::send_options::destination::Unfulfilled;
 use sakuya_var_int::VarInt;
 use sakuya_wire::parts::{Alternative, In, Sum1};
 use sakuya_wire_address_discovery::ObservedAddressFrame;
@@ -241,8 +240,6 @@ impl<K: PartialEq, L: PartialEq> FrameSource for Reports<'_, K, L> {
     fn delivered(&mut self, _: PacketNumberSpaceKind, _: Self::Summary) {}
 
     fn lost(&mut self, _: PacketNumberSpaceKind, _: &Self::Summary) {}
-
-    fn unfulfilled(&mut self, _: &ObservedAddressIntent, _: Unfulfilled) {}
 }
 
 impl<'loan, 'slot, T, P, W, Position, Pub, Paths, A, D>

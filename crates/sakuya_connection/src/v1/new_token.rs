@@ -25,7 +25,6 @@ use sakuya_wire_v1::frame::write::InFlightClass;
 use bytes::Bytes;
 
 use sakuya_recovery_v1::packet_number_space::PacketNumberSpaceKind;
-use sakuya_stream_v1::send_options::destination::Unfulfilled;
 use sakuya_var_int::{VarInt, VarIntWidth};
 use sakuya_wire::version::Version;
 use sakuya_wire_v1::frame::new_token::NewTokenFrame;
@@ -211,9 +210,6 @@ impl<Ti> FrameSource for NewTokenSource<Ti> {
             token.in_flight = false;
         }
     }
-
-    /// The tokens are the driver's content, which no strategy ends.
-    fn unfulfilled(&mut self, (): (), _: Unfulfilled) {}
 }
 
 /// What a client keeps of NEW_TOKEN frames to send: nothing, as a client
@@ -243,9 +239,6 @@ impl FrameSource for NoNewTokens {
     fn delivered(&mut self, _: PacketNumberSpaceKind, _: NewTokenSummary) {}
 
     fn lost(&mut self, _: PacketNumberSpaceKind, _: &NewTokenSummary) {}
-
-    /// A client has no token waiting, so none goes unfulfilled.
-    fn unfulfilled(&mut self, (): (), _: Unfulfilled) {}
 }
 
 /// What issues the NEW_TOKEN tokens of a side for links whose peers are

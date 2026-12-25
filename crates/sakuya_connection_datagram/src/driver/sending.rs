@@ -26,7 +26,6 @@ use sakuya_connection::{
     write::{ClassOfSource, OpenPacket, PacketPosition, PacketWriting, SummaryOf, Supplied},
 };
 use sakuya_recovery_v1::packet_number_space::PacketNumberSpaceKind;
-use sakuya_stream_v1::send_options::destination::Unfulfilled;
 use sakuya_wire::parts::Sum1;
 use sakuya_wire_v1::frame::write::InFlightClass;
 
@@ -132,16 +131,6 @@ where
     fn lost(&mut self, _: PacketNumberSpaceKind, summary: &DatagramSummary) {
         if let Some(queues) = self.queues.as_deref_mut() {
             queues.on_frame_lost(*summary);
-        }
-    }
-
-    fn unfulfilled(&mut self, intent: &DatagramIntent<Urgency>, cause: Unfulfilled) {
-        if let Some(queues) = self.queues.as_deref_mut() {
-            queues.on_intent_unfulfilled::<I, _>(
-                self.publisher.publisher_mut(),
-                intent.key(),
-                cause,
-            );
         }
     }
 }

@@ -65,7 +65,6 @@ use sakuya_wire_v1::frame::write::InFlightClass;
 use sakuya_recovery_v1::{
     packet_number_space::PacketNumberSpaceKind, pto::probe_timeout, rtt::RttEstimate,
 };
-use sakuya_stream_v1::send_options::destination::Unfulfilled;
 
 use sakuya_wire_v1::frame::{PATH_DATA_LEN, path_challenge::PathChallengeFrame};
 
@@ -74,7 +73,7 @@ use crate::{
     clock::InstantOf,
     component_event::Happened,
     feedback::InjectSummary,
-    frame_source::{FrameSource, FrameSourceKind, IgnoredFeedback},
+    frame_source::{FrameSource, FrameSourceKind},
     send_strategy::{
         MinimumLengths, PathValidationFrame, SendIntent,
         ranked::{RankedIntent, SendPriority, SendRank},
@@ -665,9 +664,6 @@ where
     fn delivered(&mut self, _: PacketNumberSpaceKind, _: PathChallengeSummary) {}
 
     fn lost(&mut self, _: PacketNumberSpaceKind, _: &PathChallengeSummary) {}
-
-    /// The challenge is the driver's content, which no strategy ends.
-    fn unfulfilled(&mut self, (): (), _: Unfulfilled) {}
 }
 
 /// The PATH_CHALLENGE frames, as a kind of frame source.
@@ -677,9 +673,6 @@ pub enum PathChallengeFrames {}
 impl FrameSourceKind for PathChallengeFrames {
     type Item<'a> = ();
     type Summary<I> = PathChallengeSummary;
-    /// Nothing is done when a frame comes back, and the source is found
-    /// only in the link path's lineage.
-    type Feedback = IgnoredFeedback<Self>;
 }
 
 /// The probe timeout of a path from `rtt`, in the Application Data space,

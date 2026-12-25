@@ -13,7 +13,6 @@ use sakuya_connection::{
     },
 };
 use sakuya_recovery_v1::packet_number_space::PacketNumberSpaceKind;
-use sakuya_stream_v1::send_options::destination::Unfulfilled;
 use sakuya_wire_multipath::frame::{
     path_abandon::PathAbandonFrame,
     path_limits::{MaxPathIdFrame, PathCidsBlockedFrame, PathsBlockedFrame},
@@ -199,10 +198,6 @@ impl<F: PathLimitPolicy, A: LocalAbandonRecords, S: FnMut(PathId)> FrameSource
 
     fn lost(&mut self, _: PacketNumberSpaceKind, summary: &Self::Summary) {
         summary.lost(Some(self.paths), &mut self.abandons);
-    }
-
-    fn unfulfilled(&mut self, _: Self::Item<'_>, _: Unfulfilled) {
-        // Gathered directly from the path table, without publication.
     }
 }
 

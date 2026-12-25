@@ -35,7 +35,6 @@
 use alloc::collections::VecDeque;
 
 use sakuya_recovery_v1::packet_number_space::PacketNumberSpaceKind;
-use sakuya_stream_v1::send_options::destination::Unfulfilled;
 use sakuya_wire_v1::frame::write::InFlightClass;
 use sakuya_wire_v1::frame::{PATH_DATA_LEN, path_response::PathResponseFrame, ping::PingFrame};
 
@@ -43,7 +42,7 @@ use super::component_events::PathResponsePendingChanged;
 use crate::{
     component_event::Happened,
     feedback::InjectSummary,
-    frame_source::{FrameSource, FrameSourceKind, IgnoredFeedback},
+    frame_source::{FrameSource, FrameSourceKind},
     send_strategy::{
         MinimumLengths, PathValidationFrame, SendIntent,
         ranked::{RankedIntent, SendPriority, SendRank},
@@ -199,9 +198,6 @@ impl FrameSource for PathResponseSource<'_> {
     fn delivered(&mut self, _: PacketNumberSpaceKind, _: PathResponseSummary) {}
 
     fn lost(&mut self, _: PacketNumberSpaceKind, _: &PathResponseSummary) {}
-
-    /// The response is the driver's content, which no strategy ends.
-    fn unfulfilled(&mut self, _: [u8; PATH_DATA_LEN], _: Unfulfilled) {}
 }
 
 /// The PATH_RESPONSE frames, as a kind of frame source.
@@ -211,7 +207,4 @@ pub enum PathResponseFrames {}
 impl FrameSourceKind for PathResponseFrames {
     type Item<'a> = [u8; PATH_DATA_LEN];
     type Summary<I> = PathResponseSummary;
-    /// Nothing is done when a frame comes back, and the source is found
-    /// only in the link path's lineage.
-    type Feedback = IgnoredFeedback<Self>;
 }

@@ -27,7 +27,6 @@ use bytes::BytesMut;
 use sakuya_recovery_v1::{
     packet_number_space::PacketNumberSpaceKind, send_journals::PacketSendAttempt,
 };
-use sakuya_stream_v1::send_options::destination::Unfulfilled;
 use sakuya_wire_v1::frame::write::{
     DelimitedFrame, FlightClass, FlightClassType, InFlightClass, ToPacketEndFrame,
 };
@@ -79,11 +78,6 @@ impl FrameSource for PaddingFrameSource {
     fn delivered(&mut self, _: PacketNumberSpaceKind, _: PaddingSummary) {}
 
     fn lost(&mut self, _: PacketNumberSpaceKind, _: &PaddingSummary) {}
-
-    /// PADDING is never planned: it has no intents.
-    fn unfulfilled(&mut self, item: !, _: Unfulfilled) {
-        match item {}
-    }
 }
 
 // ---- flight classes ----

@@ -20,7 +20,6 @@ use std::collections::VecDeque;
 use bytes::Bytes;
 
 use sakuya_recovery_v1::packet_number_space::PacketNumberSpaceKind;
-use sakuya_stream_v1::send_options::destination::Unfulfilled;
 use sakuya_wire::version::Version;
 use sakuya_wire_v1::frame::handshake_done::HandshakeDoneFrame;
 
@@ -110,9 +109,6 @@ impl FrameSource for HandshakeDoneSource {
             *self = Self::Waiting;
         }
     }
-
-    /// The frame is the driver's content, which no strategy ends.
-    fn unfulfilled(&mut self, (): (), _: Unfulfilled) {}
 }
 
 /// What a client's [`ClientOnlyState`] is made from, which the connection
@@ -245,9 +241,6 @@ impl<Tk, Rp> FrameSource for ClientOnlyState<Tk, Rp> {
     fn delivered(&mut self, _: PacketNumberSpaceKind, _: HandshakeDoneSummary) {}
 
     fn lost(&mut self, _: PacketNumberSpaceKind, _: &HandshakeDoneSummary) {}
-
-    /// A client has no HANDSHAKE_DONE waiting, so none goes unfulfilled.
-    fn unfulfilled(&mut self, (): (), _: Unfulfilled) {}
 }
 
 #[cfg(test)]

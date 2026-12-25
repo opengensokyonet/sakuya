@@ -13,7 +13,6 @@ use core::marker::PhantomData;
 use sakuya_wire_v1::frame::write::FlightClassType;
 
 use sakuya_recovery_v1::packet_number_space::PacketNumberSpaceKind;
-use sakuya_stream_v1::send_options::destination::Unfulfilled;
 use sakuya_wire::parts::{FullList, FullSum, List0, List7, Sum0, for_list_sum_shapes};
 
 use crate::{
@@ -65,12 +64,6 @@ pub trait FrameSource {
     /// before it was settled. `summary` stays in the packet's record while
     /// it is kept, for a late acknowledgment.
     fn lost(&mut self, space: PacketNumberSpaceKind, summary: &Self::Summary);
-
-    /// An intent of this source, the one `item` stands for, was not
-    /// fulfilled for `cause`: its publishing was refused, or the strategy
-    /// ended it after taking it. The end of the layer the source lives on is
-    /// not one; the source learns of it otherwise.
-    fn unfulfilled(&mut self, item: Self::Item<'_>, cause: Unfulfilled);
 }
 
 /// A frame source borrowed is that frame source: what a kind of frame
@@ -100,10 +93,6 @@ impl<S: FrameSource + ?Sized> FrameSource for &mut S {
     fn lost(&mut self, space: PacketNumberSpaceKind, summary: &Self::Summary) {
         (**self).lost(space, summary);
     }
-
-    fn unfulfilled(&mut self, item: Self::Item<'_>, cause: Unfulfilled) {
-        (**self).unfulfilled(item, cause);
-    }
 }
 
 // ---- kinds of frame sources ----
@@ -119,22 +108,6 @@ pub trait FrameSourceKind {
     type Item<'a>;
     /// The summary of one frame of the source.
     type Summary<I>;
-    /// The kind whose source the summaries and the unfulfilled intents of
-    /// this kind use. Kinds whose frames need no feedback name
-    /// [`IgnoredFeedback`] instead.
-    type Feedback: FrameSourceKind + ?Sized = Self;
-}
-
-/// The kind whose source takes the summaries and unfulfilled intents of
-/// the kind `K` and does nothing with them (`IgnoredFeedback`): the
-/// [`Feedback`](FrameSourceKind::Feedback) of a kind whose frames need
-/// nothing when they are acknowledged or lost, such as a probe's PING.
-#[derive(Debug)]
-pub struct IgnoredFeedback<K>(PhantomData<fn() -> K>);
-
-impl<K: FrameSourceKind> FrameSourceKind for IgnoredFeedback<K> {
-    type Item<'a> = K::Item<'a>;
-    type Summary<I> = K::Summary<I>;
 }
 
 /// The kinds of frame sources a part lists: a list of
