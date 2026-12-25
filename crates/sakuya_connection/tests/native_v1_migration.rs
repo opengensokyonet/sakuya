@@ -40,6 +40,8 @@ mod fallback;
 mod last_connection_id;
 #[path = "native_v1_migration/late_ce.rs"]
 mod late_ce;
+#[path = "native_v1_migration/late_validation.rs"]
+mod late_validation;
 #[path = "native_v1_migration/minimum.rs"]
 mod minimum;
 #[path = "native_v1_migration/moved_recovery.rs"]
