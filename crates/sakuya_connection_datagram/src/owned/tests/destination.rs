@@ -45,7 +45,6 @@ fn publishes_the_current_choice_and_keeps_the_fallback_for_the_same_datagram() {
             Bytes::from_static(b"data"),
             Urgency::default(),
             Destination::PreferPrimary,
-            true,
             &mut SettledWakes::default(),
         )
         .expect("taken");

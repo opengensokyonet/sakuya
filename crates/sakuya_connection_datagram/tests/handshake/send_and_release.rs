@@ -1,25 +1,27 @@
-//! A datagram whose outcome no one asks for is sent in one borrow of the
-//! connection at most.
+//! How often a send and the drop of its ticket borrow the connection, and what
+//! a send refused leaves.
 
-use std::{cell::Cell, rc::Rc, task::Poll};
+use std::{cell::Cell, num::NonZeroUsize, rc::Rc, task::Poll};
 
 use bytes::Bytes;
+use nitori_io::{Value, calls::SendError, prelude::*};
 use nitori_sync::SharedState;
 use sakuya_connection::{
     connection_driver::ConnectionDriver, prelude::*,
     v1::application_handles::connection::ConnectionHandle,
 };
 use sakuya_connection_datagram::{
-    DatagramConnectionArgs,
-    application::{DatagramReader, Datagrams, SendDatagramError},
+    DatagramConnectionArgs, DatagramOverflow, DatagramQueueBounds,
+    application::{Datagrams, SendDatagramError},
 };
 use sakuya_var_int::VarInt;
 use sakuya_wire_datagram::MaxDatagramFrameSize;
 
 use crate::{
-    BORROWS_FOR_AN_OPERATION, ClientDriver,
+    BORROWS_FOR_AN_OPERATION, ClientDriver, QueueConfig,
     fixtures::poll_now,
     loopback::{Client, handshake},
+    poll_datagram,
 };
 
 /// The client's connection, which counts how often it is borrowed through
@@ -39,10 +41,11 @@ impl SharedState for Counted {
     }
 }
 
-/// `send_and_release` is one operation, also when it fails; `send` and then
-/// the release of the ticket are two. The peer receives both datagrams.
+/// A send is one operation, also when it fails, and the drop of its ticket one
+/// more. The peer receives a datagram whose ticket was dropped at once as it
+/// does one whose ticket was kept a while.
 #[test]
-fn a_datagram_is_sent_and_released_in_one_operation() {
+fn a_send_borrows_once_and_the_drop_of_its_ticket_once_more() {
     let mut sent = false;
     let mut received = Vec::new();
     handshake(
@@ -62,22 +65,24 @@ fn a_datagram_is_sent_and_released_in_one_operation() {
                 let Poll::Ready(Ok(layer)) = poll_now(handle.established()) else {
                     return false;
                 };
-                let writer = layer.datagram_writer();
+                let mut writer = layer.datagram_writer();
                 borrows.set(0);
+                // the ticket goes with the statement
                 writer
-                    .send_and_release(Bytes::from_static(b"at once"))
+                    .sync_send_unpin(Bytes::from_static(b"at once"), ())
+                    .expect("the server announced support");
+                assert_eq!(borrows.take(), 2 * BORROWS_FOR_AN_OPERATION);
+
+                let ticket = writer
+                    .sync_send_unpin(Bytes::from_static(b"by its ticket"), ())
                     .expect("the server announced support");
                 assert_eq!(borrows.take(), BORROWS_FOR_AN_OPERATION);
-
-                writer
-                    .send(Bytes::from_static(b"by its ticket"))
-                    .expect("the server announced support")
-                    .release();
-                assert_eq!(borrows.take(), 2 * BORROWS_FOR_AN_OPERATION);
+                drop(ticket);
+                assert_eq!(borrows.take(), BORROWS_FOR_AN_OPERATION);
 
                 assert!(
                     writer
-                        .send_and_release(Bytes::from(vec![0; 65536]))
+                        .sync_send_unpin(Bytes::from(vec![0; 65536]), ())
                         .is_err()
                 );
                 assert_eq!(borrows.take(), BORROWS_FOR_AN_OPERATION);
@@ -86,8 +91,8 @@ fn a_datagram_is_sent_and_released_in_one_operation() {
             let Poll::Ready(Ok(server)) = poll_now(run.server_handle.established()) else {
                 return false;
             };
-            while let Poll::Ready(datagram) = poll_now(server.datagram_reader().recv()) {
-                received.push(datagram.expect("the layer goes on").into_bytes());
+            while let Poll::Ready(datagram) = poll_datagram(&mut server.datagram_reader()) {
+                received.push(datagram.expect("the layer goes on").value);
             }
             received.len() == 2
         },
@@ -112,11 +117,72 @@ fn it_fails_once_the_layer_ended() {
     let Poll::Ready(Ok(layer)) = poll_now(handle.established()) else {
         panic!("the layer was established");
     };
-    let writer = layer.datagram_writer();
+    let mut writer = layer.datagram_writer();
     borrows.set(0);
     assert!(matches!(
-        writer.send_and_release(Bytes::from_static(b"late")),
-        Err(SendDatagramError::LayerEnded { .. })
+        writer.sync_send_unpin(Bytes::from_static(b"late"), ()),
+        Err(SendError::Receiver {
+            source: SendDatagramError::LayerEnded { .. }
+        })
     ));
     assert_eq!(borrows.take(), BORROWS_FOR_AN_OPERATION);
+    let empty = writer.sync_send_item_unpin(&mut None::<Value<Bytes, &()>>);
+    assert!(matches!(empty, Ok(None)));
+}
+
+/// An empty slot is answered with `None`; an item the queues refuse, as too
+/// large or with the send queue full, stays in its slot.
+#[test]
+fn a_refused_item_stays_in_its_slot() {
+    handshake(
+        |_| DatagramConnectionArgs {
+            queues: QueueConfig {
+                send: DatagramQueueBounds {
+                    datagrams: NonZeroUsize::MIN,
+                    bytes: 1024,
+                    overflow: DatagramOverflow::RejectNew,
+                },
+                ..QueueConfig::default()
+            },
+            ..DatagramConnectionArgs::default()
+        },
+        |run| {
+            let Poll::Ready(Ok(client)) = poll_now(run.client_handle.established()) else {
+                return false;
+            };
+            let mut writer = client.datagram_writer();
+            let empty = writer.sync_send_item_unpin(&mut None::<Value<Bytes, &()>>);
+            assert!(matches!(empty, Ok(None)));
+            let slot_of = |value| {
+                Some(Value {
+                    value,
+                    metadata: &(),
+                })
+            };
+            let held =
+                |slot: &Option<Value<Bytes, &()>>| slot.as_ref().map(|item| item.value.len());
+
+            let mut slot = slot_of(Bytes::from(vec![0; 65536]));
+            assert!(matches!(
+                writer.sync_send_item_unpin(&mut slot),
+                Err(SendDatagramError::TooLarge { .. })
+            ));
+            assert_eq!(held(&slot), Some(65536));
+
+            // nothing is driven in between: the first fills the queue
+            let mut slot = slot_of(Bytes::from_static(b"first"));
+            assert!(matches!(
+                writer.sync_send_item_unpin(&mut slot),
+                Ok(Some(_))
+            ));
+            assert_eq!(held(&slot), None);
+            let mut slot = slot_of(Bytes::from_static(b"second"));
+            assert!(matches!(
+                writer.sync_send_item_unpin(&mut slot),
+                Err(SendDatagramError::QueueFull)
+            ));
+            assert_eq!(held(&slot), Some(6));
+            true
+        },
+    );
 }

@@ -216,10 +216,10 @@ fn a_higher_limit_of_the_peer_ends_the_wait_on_the_early_layer() {
 fn a_rejection_ends_the_watch_and_drops_what_was_sent_for_no_ticket() {
     let mut pair = EarlyClient::new(1300, 1200);
     let mut watch = pair.layer.watch_datagram_payload_size(AnyActiveLinkPath);
-    let writer = pair.layer.datagram_writer();
+    let mut writer = pair.layer.datagram_writer();
     watch.read();
     writer
-        .send_and_release(Bytes::from_static(b"written"))
+        .sync_send_unpin(Bytes::from_static(b"written"), ())
         .expect("the client remembers a limit");
     pair.run_client();
     assert!(
@@ -236,7 +236,7 @@ fn a_rejection_ends_the_watch_and_drops_what_was_sent_for_no_ticket() {
     // It is taken under the remembered limit, and fits no packet of the link
     // path: it is still in the queue as the layer ends.
     writer
-        .send_and_release(Bytes::from(vec![0; 1290]))
+        .sync_send_unpin(Bytes::from(vec![0; 1290]), ())
         .expect("within the remembered limit");
     let unread = watch.clone();
     let mut waiting = Waiting::new(unread.changed());
@@ -252,11 +252,13 @@ fn a_rejection_ends_the_watch_and_drops_what_was_sent_for_no_ticket() {
         );
     }
     assert_eq!(watch.read(), None);
-    let late = writer.send_and_release(Bytes::from_static(b"late"));
+    let late = writer.sync_send_unpin(Bytes::from_static(b"late"), ());
     assert!(
         matches!(
             &late,
-            Err(SendDatagramError::LayerEnded { source })
+            Err(SendError::Receiver {
+                source: SendDatagramError::LayerEnded { source }
+            })
                 if matches!(source.end(), LayerEnd::ZeroRttRejected)
         ),
         "{late:?}"
@@ -264,7 +266,7 @@ fn a_rejection_ends_the_watch_and_drops_what_was_sent_for_no_ticket() {
 
     layer
         .datagram_writer()
-        .send_and_release(Bytes::from_static(b"fresh"))
+        .sync_send_unpin(Bytes::from_static(b"fresh"), ())
         .expect("the server announced support");
     let server = poll_now(pair.server_handle.established());
     let Poll::Ready(Ok(server)) = server else {
@@ -273,15 +275,15 @@ fn a_rejection_ends_the_watch_and_drops_what_was_sent_for_no_ticket() {
     let first = until("a datagram on the layer that follows", || {
         pair.run_client();
         pair.run_server();
-        poll_now(server.datagram_reader().recv())
+        poll_datagram(&mut server.datagram_reader())
     })
     .unwrap();
-    assert!(!first.received_zero_rtt());
-    assert_eq!(first.into_bytes(), Bytes::from_static(b"fresh"));
+    assert!(!first.metadata.received_zero_rtt());
+    assert_eq!(first.value, Bytes::from_static(b"fresh"));
     for _ in 0..100 {
         pair.run_client();
         pair.run_server();
         advance_to(common::now() + ms(1));
     }
-    assert!(poll_now(server.datagram_reader().recv()).is_pending());
+    assert!(poll_datagram(&mut server.datagram_reader()).is_pending());
 }

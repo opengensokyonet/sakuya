@@ -116,8 +116,8 @@ fn the_client_accepts_early_data_when_the_peer_keeps_extension_parameters() {
     let received = pair
         .receive_at_server()
         .expect("the server received the early DATAGRAM");
-    assert!(received.received_zero_rtt());
-    assert_eq!(received.into_bytes().as_ref(), payload);
+    assert!(received.metadata.received_zero_rtt());
+    assert_eq!(received.value.as_ref(), payload);
 }
 
 /// The 0-RTT keys are never updated. Without an answer of the server, the

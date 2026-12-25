@@ -24,12 +24,15 @@ use std::{
 use bytes::Bytes;
 use futures_util::future::join_all;
 use kasen_handshake::client::ServerTarget;
-use nitori_io::{ReadChunkHostExt as _, calls::WriteAllHostExt as _};
+use nitori_io::{
+    ReadChunkHostExt as _, ReceiveItemHostExt as _,
+    calls::{SendHostExt as _, WriteAllHostExt as _},
+};
 use sakuya_connection::prelude::*;
 use sakuya_connection::{
     shared::SharedConnectionDriver, v1::application_handles::connection::ConnectionHandle,
 };
-use sakuya_connection_datagram::application::{DatagramReader as _, Datagrams as _};
+use sakuya_connection_datagram::application::Datagrams as _;
 use sakuya_connection_handshake::connection_io::{HandshakeIo, SharedHandshakeIo};
 use sakuya_endpoint_v1::{
     config::BindingDeclarations,
@@ -71,8 +74,8 @@ mod datagrams;
 /// whether every one came back.
 macro_rules! exchange_datagrams {
     ($layer:expr, $number:expr) => {{
-        use bytes::Buf as _;
         use datagrams::Sending;
+        use nitori_io::calls::SendError;
         use sakuya_connection_datagram::application::SendDatagramError;
         let writer = $layer.datagram_writer();
         let limits = writer.datagram_limits();
@@ -81,17 +84,20 @@ macro_rules! exchange_datagrams {
             $number
         );
         let reader = $layer.datagram_reader();
-        let reader = &reader;
         datagrams::exchange(
             limits.guaranteed,
-            |payload| match writer.send_and_release(payload) {
-                Ok(()) => Sending::Taken,
-                Err(SendDatagramError::QueueFull) => Sending::Full,
+            // the ticket is dropped: the datagram goes all the same
+            |payload| match writer.clone().sync_send_unpin(payload, ()) {
+                Ok(_) => Sending::Taken,
+                Err(SendError::Receiver {
+                    source: SendDatagramError::QueueFull,
+                }) => Sending::Full,
                 Err(error) => Sending::Refused(crate::report(&error)),
             },
-            move || async move {
-                let mut datagram = reader.recv().await.ok()?;
-                Some(datagram.copy_to_bytes(datagram.remaining()))
+            || {
+                // a wait given up goes with its reader
+                let mut reader = reader.clone();
+                async move { Some(reader.receive_item_unpin().await.ok()??.value) }
             },
         )
         .await

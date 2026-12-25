@@ -12,11 +12,13 @@
 use alloc::{collections::BTreeMap, sync::Arc};
 use std::sync::Mutex;
 
-use bytes::Bytes;
+use nitori_io::Value;
 use sakuya_link::record_queue::{BoxedRecordQueue, RecordQueue as _};
 use sakuya_wire_v1::encryption_level::EncryptionLevel;
 
-use crate::{DatagramQueueBounds, ReceiveStep, lock, receive_step, send::DatagramKey};
+use crate::{
+    DatagramItem, DatagramQueueBounds, ReceiveStep, lock, receive_step, send::DatagramKey,
+};
 
 /// What the queues of one layer leave (`Remains`), with `T` for each
 /// datagram whose ticket names it by its key.
@@ -67,13 +69,17 @@ impl<T> SharedRemains<T> {
         step
     }
 
-    /// The next datagram received that was not read, as `read` makes it.
-    pub(crate) fn pop_received<R>(
+    /// The next datagram received that was not read, with the metadata
+    /// `metadata` makes of its packet's level.
+    pub(crate) fn pop_received<M>(
         &self,
-        read: impl FnOnce(EncryptionLevel, Bytes) -> R,
-    ) -> Option<R> {
+        metadata: impl FnOnce(EncryptionLevel) -> M,
+    ) -> Option<DatagramItem<M>> {
         let record = lock(&self.0).received.pop_front()?;
-        Some(read(record.meta, record.bytes))
+        Some(Value {
+            value: record.bytes,
+            metadata: metadata(record.meta),
+        })
     }
 
     /// How many datagrams received were not read.

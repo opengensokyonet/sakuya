@@ -7,11 +7,12 @@
 use alloc::sync::Arc;
 use core::{
     fmt,
-    future::{Future, poll_fn},
-    task::Poll,
+    pin::Pin,
+    task::{Context, Poll, Waker},
 };
 
 use bytes::Bytes;
+use nitori_io::ReceiveItem;
 use sakuya_connection::{
     send_strategy::{HoldWakes, IntentTicketWithdraw, SendIntentHandle},
     v1::{
@@ -25,12 +26,13 @@ use sakuya_stream_v1::{
         destination::{AnyActiveLinkPath, SendDestination},
         urgency::Urgency,
     },
+    waker_registration::WakerRegistration,
 };
 
 use super::QueuesShare;
 use crate::{
-    DatagramSide,
-    application::{DatagramFrameLimits, DatagramReader, DatagramSend, SendDatagramError},
+    DatagramItem, DatagramSide,
+    application::{DatagramFrameLimits, DatagramSend, SendDatagramError},
     remains::SharedRemains,
     send::{DatagramIntent, DatagramProgress, DatagramTicket},
 };
@@ -116,20 +118,6 @@ where
         }
     }
 
-    fn send_and_release_with(
-        &self,
-        payload: Bytes,
-        parameters: &Urgency,
-        destination: &D,
-    ) -> Result<(), SendDatagramError<Lc>> {
-        match &self.queue {
-            SendQueueReach::Queues(shared) => {
-                shared.send_and_release(payload, *parameters, destination.clone())
-            }
-            SendQueueReach::Ended(end) => Err(LayerEndedError::new(end.clone()).into()),
-        }
-    }
-
     /// Nothing fits once the layer ended.
     fn datagram_limits(&self) -> DatagramFrameLimits {
         match &self.queue {
@@ -147,8 +135,14 @@ where
 /// (`LockedDatagramReader`): it holds the queues' shared state, so a receive
 /// borrows no connection and may run on any thread. A clone reads the same
 /// datagrams.
+///
+/// It receives through [`ReceiveItem`]. A wait that is dropped leaves its
+/// waker with the reader until the reader is polled again, gets a datagram or
+/// is dropped.
 pub struct LockedDatagramReader<Lc, K, S: DatagramSide, H, E = NoEvents, D = AnyActiveLinkPath> {
     queue: ReceiveQueueReach<Lc, K, S, H, E, D>,
+    /// The latest wait.
+    waiting: Option<WakerRegistration>,
 }
 
 /// What a reader reaches.
@@ -167,6 +161,7 @@ impl<Lc, K, S: DatagramSide, H, E, D> LockedDatagramReader<Lc, K, S, H, E, D> {
     pub(super) fn new(shared: Arc<QueuesShare<Lc, K, S, H, E, D>>) -> Self {
         Self {
             queue: ReceiveQueueReach::Queues(shared),
+            waiting: None,
         }
     }
 
@@ -176,6 +171,7 @@ impl<Lc, K, S: DatagramSide, H, E, D> LockedDatagramReader<Lc, K, S, H, E, D> {
     ) -> Self {
         Self {
             queue: ReceiveQueueReach::Ended { left, end },
+            waiting: None,
         }
     }
 }
@@ -189,7 +185,10 @@ impl<Lc, K, S: DatagramSide, H, E, D> Clone for LockedDatagramReader<Lc, K, S, H
                 end: end.clone(),
             },
         };
-        Self { queue }
+        Self {
+            queue,
+            waiting: None,
+        }
     }
 }
 
@@ -206,8 +205,7 @@ impl<Lc, K, S: DatagramSide, H, E, D> ConnectionCloseCause
     type CloseCause = Lc;
 }
 
-/// Each poll takes the queues' lock.
-impl<Lc, K, S, H, E, D> DatagramReader for LockedDatagramReader<Lc, K, S, H, E, D>
+impl<Lc, K, S, H, E, D> ReceiveQueueReach<Lc, K, S, H, E, D>
 where
     K: IntentTicketWithdraw,
     S: DatagramSide,
@@ -215,27 +213,59 @@ where
     D: SendDestination<Current = D>,
     H: SendIntentHandle<DatagramIntent<Urgency>, D, Outcome = K> + HoldWakes,
 {
-    type Received = S::Received;
-    type Recv<'a>
-        = impl Future<Output = Result<S::Received, LayerEndedError<Lc>>> + 'a
-    where
-        Self: 'a;
-
-    fn recv(&self) -> Self::Recv<'_> {
-        let mut registration = None;
-        poll_fn(move |cx| match &self.queue {
-            ReceiveQueueReach::Queues(shared) => {
+    /// The next datagram, or a wait kept in `registration` in place of the
+    /// earlier one.
+    fn poll_receive(
+        &self,
+        registration: &mut Option<WakerRegistration>,
+        waker: &Waker,
+    ) -> Poll<Result<DatagramItem<S::Metadata>, LayerEndedError<Lc>>> {
+        match self {
+            Self::Queues(shared) => {
                 // dropped once the queues' lock is let go
                 let earlier = registration.take();
-                let polled = shared.poll_receive(&mut registration, cx.waker());
+                let polled = shared.poll_receive(registration, waker);
                 drop(earlier);
                 polled
             }
-            ReceiveQueueReach::Ended { left, end } => Poll::Ready(
+            Self::Ended { left, end } => Poll::Ready(
                 left.as_ref()
-                    .and_then(|left| left.pop_received(S::received))
+                    .and_then(|left| left.pop_received(S::metadata))
                     .ok_or_else(|| LayerEndedError::new(end.clone())),
             ),
-        })
+        }
+    }
+}
+
+nitori_call::family_receiver!(impl [Lc, K, S: DatagramSide, H, E, D] for LockedDatagramReader<Lc, K, S, H, E, D>);
+
+/// Nothing of it is pinned.
+impl<Lc, K, S: DatagramSide, H, E, D> Unpin for LockedDatagramReader<Lc, K, S, H, E, D> {}
+
+/// Each poll takes the queues' lock. The source ends with
+/// [`LayerEndedError`], never with `None`.
+impl<Lc, K, S, H, E, D> ReceiveItem for LockedDatagramReader<Lc, K, S, H, E, D>
+where
+    K: IntentTicketWithdraw,
+    S: DatagramSide,
+    E: SharedEvents,
+    D: SendDestination<Current = D>,
+    H: SendIntentHandle<DatagramIntent<Urgency>, D, Outcome = K> + HoldWakes,
+{
+    type Item = Bytes;
+    type Metadata = S::Metadata;
+    type Error = LayerEndedError<Lc>;
+
+    fn poll_receive_item<'visit>(
+        host: Pin<&mut Self::ReceiverView<'visit>>,
+        cx: &mut Context<'_>,
+    ) -> Poll<Result<Option<DatagramItem<S::Metadata>>, Self::Error>>
+    where
+        Self: 'visit,
+    {
+        let this = host.get_pin_mut().get_mut();
+        this.queue
+            .poll_receive(&mut this.waiting, cx.waker())
+            .map_ok(Some)
     }
 }

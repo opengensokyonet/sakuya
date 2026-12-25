@@ -6,6 +6,8 @@ mod native_link;
 
 use std::{cell::RefCell, rc::Rc, task::Poll};
 
+use nitori_io::prelude::*;
+
 use nitori_driver::{
     driver::ViewField,
     nitori_hetero::{List, list_pat},
@@ -124,17 +126,20 @@ macro_rules! endpoint {
             let layer = layer_for(&mut *self.$driver);
             layer
                 .datagram_writer()
-                .send(Bytes::from_static(payload))
-                .expect("the peer accepts DATAGRAM")
-                .release();
+                .sync_send_unpin(Bytes::from_static(payload), ())
+                .expect("the peer accepts DATAGRAM");
         }
 
         pub(super) fn $receive(&mut self) -> Option<$received> {
-            use datagram::application::{DatagramReader as _, Datagrams as _};
+            use datagram::application::Datagrams as _;
 
             let layer = layer_for(&mut *self.$driver);
-            match fixtures::poll_now(layer.datagram_reader().recv()) {
-                Poll::Ready(datagram) => Some(datagram.expect("DATAGRAM queues are open")),
+            match fixtures::poll_now(layer.datagram_reader().receive_item_unpin()) {
+                Poll::Ready(datagram) => Some(
+                    datagram
+                        .expect("DATAGRAM queues are open")
+                        .expect("a datagram reader never ends"),
+                ),
                 Poll::Pending => None,
             }
         }
@@ -242,12 +247,12 @@ impl Pair {
     endpoint!(
         client, client_link, ClientChoices, ClientParts;
         check check_parameters_at_client;
-        send send_from_client; receive receive_at_client -> Bytes;
+        send send_from_client; receive receive_at_client -> nitori_io::Value<Bytes, ()>;
     );
     endpoint!(
         server, server_link, ServerChoices, ServerParts;
         check check_parameters_at_server;
-        send send_from_server; receive receive_at_server -> datagram::ServerReceivedDatagram;
+        send send_from_server; receive receive_at_server -> nitori_io::Value<Bytes, datagram::ServerDatagramMetadata>;
     );
 }
 
@@ -278,11 +283,13 @@ fn negotiates_both_extensions_and_exchanges_datagrams_after_handshake() {
         }
     }
     assert_eq!(
-        received_at_client.as_deref(),
+        received_at_client
+            .as_ref()
+            .map(|datagram| datagram.value.as_ref()),
         Some(to_client.as_slice()),
         "client did not receive its DATAGRAM within {DEADLINE_MILLIS} ms",
     );
     let received = received_at_server.expect("server did not receive its DATAGRAM");
-    assert!(!received.received_zero_rtt());
-    assert_eq!(received.into_bytes().as_ref(), to_server);
+    assert!(!received.metadata.received_zero_rtt());
+    assert_eq!(received.value.as_ref(), to_server);
 }

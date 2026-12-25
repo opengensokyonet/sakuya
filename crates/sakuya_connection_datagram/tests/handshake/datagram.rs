@@ -3,17 +3,19 @@
 //! tests send and receive through the handles of the established layers
 //! the connection handles give. The module that declares this one gives
 //! the parts of the composition, in its order, and the harness for them.
+use crate::poll_datagram;
+use nitori_io::calls::SendError;
+use nitori_io::prelude::*;
 use std::{num::NonZeroUsize, task::Poll};
 
 use bytes::Bytes;
-use nitori_io::{ReadChunkHostExt as _, calls::WriteAllHostExt as _};
 use nitori_sync::{IntoShared, LocalShare};
 use sakuya_connection::{
     prelude::*, send_strategy::AnyActiveLinkPath,
     v1::application_handles::established_layer::TryOpenStreamError,
 };
 use sakuya_connection_datagram::application::{
-    DatagramPayloadSize, DatagramReader, DatagramSend, Datagrams, DroppedDatagrams,
+    DatagramPayloadSize, DatagramSend, Datagrams, DroppedDatagrams,
 };
 use sakuya_stream_v1::connection::LayerEndedError;
 use sakuya_var_int::VarInt;
@@ -21,7 +23,6 @@ use sakuya_wire_v1::role::Role;
 
 use sakuya_connection_datagram::{
     self as datagram, DatagramConnectionArgs, DatagramOverflow, DatagramQueueBounds,
-    ServerReceivedDatagram,
     application::SendDatagramError,
     driver::test_queue_constructions,
     send::{DatagramSettlement, DatagramState},
@@ -112,17 +113,16 @@ fn one_layer_handle_opens_streams_and_exchanges_datagrams() {
             assert_eq!(test_queue_constructions(), before);
             client
                 .datagram_writer()
-                .send(Bytes::from_static(b"ping"))
-                .expect("the server announced support")
-                .release();
+                .sync_send_unpin(Bytes::from_static(b"ping"), ())
+                .expect("the server announced support");
             assert_eq!(test_queue_constructions(), before + 1);
             sent = true;
         }
         if received.is_none()
-            && let Poll::Ready(datagram) = poll_now(server.datagram_reader().recv())
+            && let Poll::Ready(datagram) = poll_datagram(&mut server.datagram_reader())
         {
-            let datagram: ServerReceivedDatagram = datagram.expect("the layer goes on");
-            received = Some(datagram.into_bytes());
+            let datagram = datagram.expect("the layer goes on");
+            received = Some(datagram.value);
         }
         if received.is_some() {
             assert!(
@@ -165,10 +165,13 @@ fn a_panic_in_the_clients_poll_ends_the_waits_on_its_datagrams() {
             return false;
         };
         let reader = client.datagram_reader();
-        let mut receiving = Waiting::new(async move { reader.recv().await });
+        let mut receiving = Waiting::new(async move {
+            let mut reader = reader;
+            reader.receive_item_unpin().await
+        });
         let mut ticket = client
             .datagram_writer()
-            .send(Bytes::from_static(b"ping"))
+            .sync_send_unpin(Bytes::from_static(b"ping"), ())
             .expect("the server announced support");
         assert_eq!(ticket.state(), DatagramState::Waiting);
         let mut settling = Waiting::new(async move {
@@ -198,7 +201,7 @@ fn a_panic_in_the_clients_poll_ends_the_waits_on_its_datagrams() {
         ticket.state(),
         DatagramState::Withdrawn(datagram::send::DatagramWithdrawCause::LayerEnded)
     );
-    ticket.release();
+    drop(ticket);
     let layer = layer.expect("the client's layer");
     for told in ends_of(&layer) {
         assert!(panicked(told.expect("the layer ended").end()));
@@ -219,8 +222,13 @@ where
         Err(TryOpenStreamError::LayerEnded { source }) => Some(source),
         _ => None,
     };
-    let sent = match layer.datagram_writer().send(Bytes::from_static(b"late")) {
-        Err(SendDatagramError::LayerEnded { source }) => Some(source),
+    let sent = match layer
+        .datagram_writer()
+        .sync_send_unpin(Bytes::from_static(b"late"), ())
+    {
+        Err(SendError::Receiver {
+            source: SendDatagramError::LayerEnded { source },
+        }) => Some(source),
         _ => None,
     };
     [opened, sent]
@@ -257,7 +265,7 @@ fn a_panic_in_the_clients_poll_settles_a_datagram_in_flight_as_lost() {
             ticket = Some(
                 client
                     .datagram_writer()
-                    .send(Bytes::from_static(b"ping"))
+                    .sync_send_unpin(Bytes::from_static(b"ping"), ())
                     .expect("the server announced support"),
             );
         }
@@ -269,7 +277,7 @@ fn a_panic_in_the_clients_poll_settles_a_datagram_in_flight_as_lost() {
             ticket,
             client
                 .datagram_writer()
-                .send(Bytes::from_static(b"pong"))
+                .sync_send_unpin(Bytes::from_static(b"pong"), ())
                 .expect("the server announced support"),
         );
         let mut settling = Waiting::new(async move {
@@ -290,8 +298,8 @@ fn a_panic_in_the_clients_poll_settles_a_datagram_in_flight_as_lost() {
     };
     assert_eq!(settlement, DatagramSettlement::Lost);
     assert_eq!(sent.state(), DatagramState::Lost);
-    sent.release();
-    ticket.expect("sent").release();
+    drop(sent);
+    ticket.expect("sent");
     drop(later);
 }
 
@@ -323,12 +331,11 @@ fn what_a_layer_received_is_read_after_it_ended_and_its_drops_still_count() {
                 let Poll::Ready(Ok(client)) = poll_now(run.client_handle.established()) else {
                     return false;
                 };
-                let writer = client.datagram_writer();
+                let mut writer = client.datagram_writer();
                 for payload in [&b"one"[..], b"two", b"three"] {
                     writer
-                        .send(Bytes::from_static(payload))
-                        .expect("the server announced support")
-                        .release();
+                        .sync_send_unpin(Bytes::from_static(payload), ())
+                        .expect("the server announced support");
                 }
                 sent = true;
             }
@@ -353,11 +360,11 @@ fn what_a_layer_received_is_read_after_it_ended_and_its_drops_still_count() {
                     "the layer ended with the close"
                 );
                 assert!(!run.server_ended, "the connection closes");
-                let Poll::Ready(first) = poll_now(server.datagram_reader().recv()) else {
+                let Poll::Ready(first) = poll_datagram(&mut server.datagram_reader()) else {
                     panic!("what was received is there at once");
                 };
-                let first: ServerReceivedDatagram = first.expect("received before the end");
-                during_close = Some((first.into_bytes(), server.dropped_datagrams()));
+                let first = first.expect("received before the end");
+                during_close = Some((first.value, server.dropped_datagrams()));
             }
             run.server_ended
         },
@@ -368,21 +375,22 @@ fn what_a_layer_received_is_read_after_it_ended_and_its_drops_still_count() {
         "read while the connection closes"
     );
     let server = server_layer.expect("the server's layer");
-    let Poll::Ready(Ok(second)) = poll_now(server.datagram_reader().recv()) else {
+    let Poll::Ready(Ok(second)) = poll_datagram(&mut server.datagram_reader()) else {
         panic!("the second is read once the connection ended");
     };
-    assert_eq!(second.into_bytes(), Bytes::from_static(b"two"));
+    assert_eq!(second.value, Bytes::from_static(b"two"));
     assert!(matches!(
-        poll_now(server.datagram_reader().recv()),
+        poll_datagram(&mut server.datagram_reader()),
         Poll::Ready(Err(_))
     ));
     assert_eq!(server.dropped_datagrams(), 1);
 }
 
 /// A ticket made one that can be cloned: the clones read the same datagram,
-/// and dropping one of them does not withdraw it; dropping the last withdraws a datagram not written yet.
+/// and dropping one of them does not withdraw it. A datagram whose ticket was
+/// dropped before it was written is sent too.
 #[test]
-fn a_shared_ticket_settles_its_datagram_and_its_last_drop_withdraws() {
+fn a_shared_ticket_settles_its_datagram_and_dropping_tickets_withdraws_nothing() {
     let mut tickets = None;
     let mut received = Vec::new();
     let mut settled = None;
@@ -396,7 +404,7 @@ fn a_shared_ticket_settles_its_datagram_and_its_last_drop_withdraws() {
         if tickets.is_none() {
             let ticket = client
                 .datagram_writer()
-                .send(Bytes::from_static(b"shared"))
+                .sync_send_unpin(Bytes::from_static(b"shared"), ())
                 .expect("the server announced support");
             let ticket = IntoShared::<LocalShare>::into_shared(ticket);
             let other = ticket.clone();
@@ -404,14 +412,14 @@ fn a_shared_ticket_settles_its_datagram_and_its_last_drop_withdraws() {
             tickets = Some(other);
             let dropped = client
                 .datagram_writer()
-                .send(Bytes::from_static(b"dropped"))
+                .sync_send_unpin(Bytes::from_static(b"dropped"), ())
                 .expect("the server announced support");
             assert_eq!(dropped.state(), DatagramState::Waiting);
             drop(dropped);
         }
-        while let Poll::Ready(datagram) = poll_now(server.datagram_reader().recv()) {
-            let datagram: ServerReceivedDatagram = datagram.expect("the layer goes on");
-            received.push(datagram.into_bytes());
+        while let Poll::Ready(datagram) = poll_datagram(&mut server.datagram_reader()) {
+            let datagram = datagram.expect("the layer goes on");
+            received.push(datagram.value);
         }
         if let Some(ticket) = &mut tickets
             && settled.is_none()
@@ -419,15 +427,19 @@ fn a_shared_ticket_settles_its_datagram_and_its_last_drop_withdraws() {
         {
             settled = Some(settlement);
         }
-        settled.is_some()
+        settled.is_some() && received.len() == 2
     });
+    received.sort();
     assert_eq!(
         received,
-        [Bytes::from_static(b"shared")],
-        "the drop of one clone withdrew nothing, the drop of the last its datagram"
+        [
+            Bytes::from_static(b"dropped"),
+            Bytes::from_static(b"shared")
+        ],
+        "no drop withdrew a datagram"
     );
     assert_eq!(settled, Some(DatagramSettlement::Acknowledged));
-    tickets.expect("sent").release();
+    tickets.expect("sent");
 }
 
 #[test]
@@ -444,28 +456,27 @@ fn a_client_and_a_server_exchange_datagrams() {
             return false;
         };
         if ticket.is_none() {
-            let writer = client.datagram_writer();
+            let mut writer = client.datagram_writer();
             ticket = Some(
                 writer
-                    .send(Bytes::from_static(b"ping"))
+                    .sync_send_unpin(Bytes::from_static(b"ping"), ())
                     .expect("the server announced support"),
             );
         }
-        if !answered && let Poll::Ready(received) = poll_now(server.datagram_reader().recv()) {
-            let received: ServerReceivedDatagram = received.expect("the layer goes on");
-            assert!(!received.received_zero_rtt());
-            assert_eq!(received.into_bytes(), Bytes::from_static(b"ping"));
+        if !answered && let Poll::Ready(received) = poll_datagram(&mut server.datagram_reader()) {
+            let received = received.expect("the layer goes on");
+            assert!(!received.metadata.received_zero_rtt());
+            assert_eq!(received.value, Bytes::from_static(b"ping"));
             server
                 .datagram_writer()
-                .send(Bytes::from_static(b"pong"))
-                .expect("the client announced support")
-                .release();
+                .sync_send_unpin(Bytes::from_static(b"pong"), ())
+                .expect("the client announced support");
             answered = true;
         }
         if answer.is_none()
-            && let Poll::Ready(received) = poll_now(client.datagram_reader().recv())
+            && let Poll::Ready(received) = poll_datagram(&mut client.datagram_reader())
         {
-            answer = Some(received.expect("the layer goes on"));
+            answer = Some(received.expect("the layer goes on").value);
         }
         if let Some(ticket) = &mut ticket
             && settled.is_none()
@@ -490,7 +501,7 @@ fn a_client_and_a_server_exchange_datagrams() {
     assert_eq!(settled, Some(DatagramSettlement::Acknowledged));
     let ticket = ticket.expect("sent");
     assert_eq!(ticket.state(), DatagramState::Acknowledged);
-    ticket.release();
+    drop(ticket);
 }
 
 /// A server that announces no `max_datagram_frame_size` takes no
@@ -502,17 +513,22 @@ fn nothing_is_sent_to_a_server_that_did_not_announce_support() {
         let Poll::Ready(Ok(client)) = poll_now(run.client_handle.established()) else {
             return false;
         };
-        let writer = client.datagram_writer();
+        let mut writer = client.datagram_writer();
         assert_eq!(client.datagram_payload_size(&AnyActiveLinkPath), Some(0));
         refused = Some(
             writer
-                .send(Bytes::from_static(b"ping"))
-                .map(|ticket| ticket.release()),
+                .sync_send_unpin(Bytes::from_static(b"ping"), ())
+                .map(drop),
         );
         true
     });
     assert!(
-        matches!(refused, Some(Err(SendDatagramError::NotSupportedByPeer))),
+        matches!(
+            refused,
+            Some(Err(SendError::Receiver {
+                source: SendDatagramError::NotSupportedByPeer
+            }))
+        ),
         "{refused:?}"
     );
 }
@@ -526,15 +542,15 @@ fn a_datagram_over_the_servers_limit_is_too_large() {
         let Poll::Ready(Ok(client)) = poll_now(run.client_handle.established()) else {
             return false;
         };
-        let writer = client.datagram_writer();
+        let mut writer = client.datagram_writer();
         let limits = writer.datagram_limits();
         assert_eq!(client.datagram_payload_size(&AnyActiveLinkPath), Some(97));
         let at_limit = writer
-            .send(Bytes::from(vec![0; 97]))
-            .map(|ticket| ticket.release());
+            .sync_send_unpin(Bytes::from(vec![0; 97]), ())
+            .map(drop);
         let over = writer
-            .send(Bytes::from(vec![0; 98]))
-            .map(|ticket| ticket.release());
+            .sync_send_unpin(Bytes::from(vec![0; 98]), ())
+            .map(drop);
         results = Some((limits.peer, at_limit, over));
         true
     });
@@ -542,7 +558,12 @@ fn a_datagram_over_the_servers_limit_is_too_large() {
     assert_eq!(limit, 97);
     assert!(at_limit.is_ok(), "{at_limit:?}");
     assert!(
-        matches!(over, Err(SendDatagramError::TooLarge { limit: 97 })),
+        matches!(
+            over,
+            Err(SendError::Receiver {
+                source: SendDatagramError::TooLarge { limit: 97 }
+            })
+        ),
         "{over:?}"
     );
 }

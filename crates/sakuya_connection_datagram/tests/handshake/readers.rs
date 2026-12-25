@@ -15,24 +15,29 @@ use std::{
 };
 
 use bytes::Bytes;
+use nitori_call::Receiver;
+use nitori_io::{ReceiveItem, prelude::*};
 use sakuya_connection::{prelude::*, v1::application_handles::connection::ConnectionHandle};
 use sakuya_connection_datagram::{
     DatagramConnectionArgs, DatagramOverflow, DatagramQueueBounds,
-    application::{DatagramReader, Datagrams},
+    application::Datagrams,
     send::{DatagramSettlement, DatagramWithdrawCause},
 };
 
 use crate::{
-    BORROWS_FOR_AN_OPERATION, QueueConfig, fixtures::poll_now, loopback::handshake,
+    BORROWS_FOR_AN_OPERATION, QueueConfig, fixtures::poll_now, loopback::handshake, poll_datagram,
     send_and_release::Counted,
 };
 
 /// What `reader` reads of a layer that ended; `None` for the end.
-fn read(reader: &impl DatagramReader<Received = Bytes>) -> Option<Bytes> {
-    let Poll::Ready(read) = poll_now(reader.recv()) else {
+fn read<R>(reader: &mut R) -> Option<Bytes>
+where
+    R: Receiver<Family = R> + ReceiveItem<Item = Bytes> + Unpin,
+{
+    let Poll::Ready(read) = poll_datagram(reader) else {
         panic!("the layer ended");
     };
-    read.ok()
+    read.ok().map(|datagram| datagram.value)
 }
 
 /// A task whose wakers are counted by its [`Arc`].
@@ -64,7 +69,7 @@ fn a_reader_borrows_the_connection_as_its_queues_need() {
                 for payload in [&b"one"[..], b"two"] {
                     server
                         .datagram_writer()
-                        .send_and_release(Bytes::from_static(payload))
+                        .sync_send_unpin(Bytes::from_static(payload), ())
                         .expect("the client announced support");
                 }
                 sent = true;
@@ -86,8 +91,8 @@ fn a_reader_borrows_the_connection_as_its_queues_need() {
                 (readers, borrows)
             });
             for reader in readers {
-                if let Poll::Ready(datagram) = poll_now(reader.recv()) {
-                    received.push(datagram.expect("the layer goes on"));
+                if let Poll::Ready(datagram) = poll_datagram(reader) {
+                    received.push(datagram.expect("the layer goes on").value);
                 }
                 assert_eq!(borrows.take(), BORROWS_FOR_AN_OPERATION);
             }
@@ -116,47 +121,48 @@ fn what_was_left_is_read_by_readers_taken_before_and_after_the_end() {
                 for payload in [&b"first"[..], b"one", b"two"] {
                     server
                         .datagram_writer()
-                        .send_and_release(Bytes::from_static(payload))
+                        .sync_send_unpin(Bytes::from_static(payload), ())
                         .expect("the client announced support");
                 }
                 sent = true;
             }
-            let reader = client.datagram_reader();
-            let Poll::Ready(first) = poll_now(reader.recv()) else {
+            let mut reader = client.datagram_reader();
+            let Poll::Ready(first) = poll_datagram(&mut reader) else {
                 return false;
             };
-            assert_eq!(first.expect("the layer goes on"), &b"first"[..]);
+            assert_eq!(first.expect("the layer goes on").value, &b"first"[..]);
             taken = Some((client, reader));
             true
         },
     );
     // the drivers were dropped with the run
-    let (client, before) = taken.expect("a datagram came");
-    let after = client.datagram_reader();
-    assert_eq!(read(&after), Some(Bytes::from_static(b"one")));
-    assert_eq!(read(&before), Some(Bytes::from_static(b"two")));
-    assert_eq!(read(&after), None);
-    assert_eq!(read(&before), None);
+    let (client, mut before) = taken.expect("a datagram came");
+    let mut after = client.datagram_reader();
+    assert_eq!(read(&mut after), Some(Bytes::from_static(b"one")));
+    assert_eq!(read(&mut before), Some(Bytes::from_static(b"two")));
+    assert_eq!(read(&mut after), None);
+    assert_eq!(read(&mut before), None);
 }
 
-/// A receive and a ticket's wait given up keep no waker of their task, and
-/// neither does one another task took over.
+/// A ticket's wait given up keeps no waker of its task, and a reader keeps
+/// that of its latest poll only until it is polled again or dropped; neither
+/// keeps one another task took over.
 #[test]
-fn a_wait_given_up_keeps_no_waker() {
+fn a_wait_given_up_keeps_no_waker_past_its_reader_or_the_next_poll() {
     handshake(
         |_| DatagramConnectionArgs::default(),
         |run| {
             let Poll::Ready(Ok(client)) = poll_now(run.client_handle.established()) else {
                 return false;
             };
-            let reader = client.datagram_reader();
+            let mut reader = client.datagram_reader();
             let mut ticket = client
                 .datagram_writer()
-                .send(Bytes::from_static(b"waits"))
+                .sync_send_unpin(Bytes::from_static(b"waits"), ())
                 .expect("the server announced support");
             let tasks = [(); 2].map(|()| Arc::new(Task::default()));
             {
-                let mut receive = pin!(reader.recv());
+                let mut receive = pin!(reader.receive_item_unpin());
                 let mut settled = pin!(ticket.settled());
                 for task in &tasks {
                     let waker = Waker::from(Arc::clone(task));
@@ -167,12 +173,68 @@ fn a_wait_given_up_keeps_no_waker() {
                 assert_eq!(Arc::strong_count(&tasks[0]), 1, "taken over");
                 assert_eq!(Arc::strong_count(&tasks[1]), 3, "both wait");
             }
-            assert_eq!(Arc::strong_count(&tasks[1]), 1, "given up");
+            assert_eq!(Arc::strong_count(&tasks[1]), 2, "the reader keeps it");
+            assert!(poll_datagram(&mut reader).is_pending());
+            assert_eq!(Arc::strong_count(&tasks[1]), 1, "polled again");
+            assert!(poll_as(&mut reader, &tasks[1]));
+            drop(reader);
+            assert_eq!(Arc::strong_count(&tasks[1]), 1, "the reader dropped");
             assert!(tasks.iter().all(|task| !task.woken.load(Ordering::Relaxed)));
-            ticket.release();
+            drop(ticket);
             true
         },
     );
+}
+
+/// Whether `reader`, polled by `task`, waits.
+fn poll_as<R>(reader: &mut R, task: &Arc<Task>) -> bool
+where
+    R: Receiver<Family = R> + ReceiveItem<Item = Bytes> + Unpin,
+{
+    let waker = Waker::from(Arc::clone(task));
+    let mut cx = Context::from_waker(&waker);
+    pin!(reader.receive_item_unpin()).poll(&mut cx).is_pending()
+}
+
+/// A reader keeps one waker at most: polled by two tasks in turn, a datagram
+/// wakes the latter only; a reader dropped is woken no more.
+#[test]
+fn a_datagram_wakes_the_latest_task_of_a_reader_only() {
+    let tasks = [(); 3].map(|()| Arc::new(Task::default()));
+    let mut waiting = None;
+    handshake(
+        |_| DatagramConnectionArgs::default(),
+        |run| {
+            let (Poll::Ready(Ok(client)), Poll::Ready(Ok(server))) = (
+                poll_now(run.client_handle.established()),
+                poll_now(run.server_handle.established()),
+            ) else {
+                return false;
+            };
+            let Some(reader) = &mut waiting else {
+                let mut reader = client.datagram_reader();
+                let mut dropped = reader.clone();
+                assert!(poll_as(&mut dropped, &tasks[2]));
+                assert!(poll_as(&mut reader, &tasks[0]));
+                assert!(poll_as(&mut reader, &tasks[1]));
+                drop(dropped);
+                assert_eq!(tasks.each_ref().map(Arc::strong_count), [1, 2, 1]);
+                server
+                    .datagram_writer()
+                    .sync_send_unpin(Bytes::from_static(b"one"), ())
+                    .expect("the client announced support");
+                waiting = Some(reader);
+                return false;
+            };
+            if !tasks[1].woken.load(Ordering::Relaxed) {
+                return false;
+            }
+            assert_eq!(read(reader), Some(Bytes::from_static(b"one")));
+            true
+        },
+    );
+    let woken = tasks.map(|task| task.woken.load(Ordering::Relaxed));
+    assert_eq!(woken, [false, true, false]);
 }
 
 thread_local! {
@@ -208,9 +270,9 @@ fn a_datagram_dropped_for_a_new_one_wakes_its_ticket_with_the_connection_free() 
             let Poll::Ready(Ok(client)) = poll_now(run.client_handle.established()) else {
                 return false;
             };
-            let writer = client.datagram_writer();
+            let mut writer = client.datagram_writer();
             let mut oldest = writer
-                .send(Bytes::from_static(b"oldest"))
+                .sync_send_unpin(Bytes::from_static(b"oldest"), ())
                 .expect("the server announced support");
             let mut settled = pin!(oldest.settled());
             let waker = Waker::from(Arc::new(Runs));
@@ -221,7 +283,7 @@ fn a_datagram_dropped_for_a_new_one_wakes_its_ticket_with_the_connection_free() 
                 let (free, connection) = (Rc::clone(&free), run.client.clone());
                 move || free.borrow_mut().push(connection.try_borrow_mut().is_ok())
             })));
-            let sent = writer.send(Bytes::from_static(b"new"));
+            let sent = writer.sync_send_unpin(Bytes::from_static(b"new"), ());
             ON_WAKE.set(None);
             assert_eq!(*free.borrow(), [true], "woken once, with it free");
             assert_eq!(
@@ -230,7 +292,7 @@ fn a_datagram_dropped_for_a_new_one_wakes_its_ticket_with_the_connection_free() 
                     DatagramWithdrawCause::DroppedOldest
                 ))
             );
-            sent.expect("the oldest made room").release();
+            sent.expect("the oldest made room");
             true
         },
     );

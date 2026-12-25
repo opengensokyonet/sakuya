@@ -13,12 +13,21 @@ fn the_record_and_the_queues_read_the_same_unread_datagrams() {
     for data in [&b"one"[..], b"two", b"three", b"four"] {
         lent(&mut queues).on_datagram_frame(EncryptionLevel::OneRtt, frame(data));
     }
-    assert_eq!(record.pop_received(), Some(Bytes::from_static(b"one")));
+    assert_eq!(
+        record.pop_received().map(|datagram| datagram.value),
+        Some(Bytes::from_static(b"one"))
+    );
     lent(&mut queues).layer_ended(&mut Publisher::default(), idle());
     let mut late = lent(&mut queues).remains();
     assert_eq!(recv(&handle), Poll::Ready(Ok(Bytes::from_static(b"two"))));
-    assert_eq!(record.pop_received(), Some(Bytes::from_static(b"three")));
-    assert_eq!(late.pop_received(), Some(Bytes::from_static(b"four")));
+    assert_eq!(
+        record.pop_received().map(|datagram| datagram.value),
+        Some(Bytes::from_static(b"three"))
+    );
+    assert_eq!(
+        late.pop_received().map(|datagram| datagram.value),
+        Some(Bytes::from_static(b"four"))
+    );
     assert!(matches!(recv(&handle), Poll::Ready(Err(error)) if *error.end() == idle()));
     assert_eq!(record.pop_received(), None);
 }
@@ -35,7 +44,13 @@ fn the_record_keeps_what_was_unread_once_the_queues_are_gone() {
     lent(&mut queues).layer_ended(&mut Publisher::default(), idle());
     drop((queues, handle));
     assert_eq!(record.dropped(), 1);
-    assert_eq!(record.pop_received(), Some(Bytes::from_static(b"one")));
-    assert_eq!(record.pop_received(), Some(Bytes::from_static(b"two")));
+    assert_eq!(
+        record.pop_received().map(|datagram| datagram.value),
+        Some(Bytes::from_static(b"one"))
+    );
+    assert_eq!(
+        record.pop_received().map(|datagram| datagram.value),
+        Some(Bytes::from_static(b"two"))
+    );
     assert_eq!(record.pop_received(), None);
 }

@@ -10,7 +10,8 @@
 //!
 //! Dropping a handle that a component gave out may borrow the connection
 //! again: the last handle of a part of a stream gives the part back to the
-//! stream set, and a [`LayerCall`] that waits, as one that opens or accepts a
+//! stream set, the last ticket of a datagram sent gives the datagram back to
+//! queues the connection holds, and a [`LayerCall`] that waits, as one that opens or accepts a
 //! stream, withdraws its wait. On the thread that borrows the connection
 //! already, that borrow panics with a `RefCell` and never returns with a
 //! `Mutex`.

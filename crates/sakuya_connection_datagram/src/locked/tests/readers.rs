@@ -18,24 +18,24 @@ fn poll_with<F: Future>(
 /// them, and the other goes on waiting for the next.
 #[test]
 fn each_reader_waits_on_its_own() {
-    let (mut queues, _core, handle) = receiving(DatagramQueueBounds::default());
-    let other = handle.reader.clone();
+    let (mut queues, _core, mut handle) = receiving(DatagramQueueBounds::default());
+    let mut other = handle.reader.clone();
     let wakes = [(); 2].map(|()| Arc::new(CountingWake::default()));
-    let mut first = pin!(handle.reader.recv());
-    let mut second = pin!(other.recv());
+    let mut first = pin!(handle.reader.receive_item_unpin());
+    let mut second = pin!(other.receive_item_unpin());
     assert!(poll_with(first.as_mut(), &wakes[0]).is_pending());
     assert!(poll_with(second.as_mut(), &wakes[1]).is_pending());
     lent(&mut queues).on_datagram_frame(EncryptionLevel::OneRtt, frame(b"one"));
     assert_eq!([wakes[0].count(), wakes[1].count()], [1, 1]);
     assert_eq!(
-        poll_with(second.as_mut(), &wakes[1]),
+        poll_with(second.as_mut(), &wakes[1]).map_ok(bytes_of),
         Poll::Ready(Ok(Bytes::from_static(b"one")))
     );
     assert!(poll_with(first.as_mut(), &wakes[0]).is_pending());
     lent(&mut queues).on_datagram_frame(EncryptionLevel::OneRtt, frame(b"two"));
     assert_eq!([wakes[0].count(), wakes[1].count()], [2, 1]);
     assert_eq!(
-        poll_with(first.as_mut(), &wakes[0]),
+        poll_with(first.as_mut(), &wakes[0]).map_ok(bytes_of),
         Poll::Ready(Ok(Bytes::from_static(b"two")))
     );
 }
@@ -44,11 +44,11 @@ fn each_reader_waits_on_its_own() {
 /// datagram from no one: another that waits was woken as well and reads it.
 #[test]
 fn a_woken_receive_given_up_leaves_its_datagram_to_another() {
-    let (mut queues, _core, handle) = receiving(DatagramQueueBounds::default());
-    let other = handle.reader.clone();
+    let (mut queues, _core, mut handle) = receiving(DatagramQueueBounds::default());
+    let mut other = handle.reader.clone();
     let wakes = [(); 2].map(|()| Arc::new(CountingWake::default()));
-    let mut given_up = Box::pin(handle.reader.recv());
-    let mut waiting = pin!(other.recv());
+    let mut given_up = Box::pin(handle.reader.receive_item_unpin());
+    let mut waiting = pin!(other.receive_item_unpin());
     assert!(poll_with(given_up.as_mut(), &wakes[0]).is_pending());
     assert!(poll_with(waiting.as_mut(), &wakes[1]).is_pending());
     lent(&mut queues).on_datagram_frame(EncryptionLevel::OneRtt, frame(b"one"));
@@ -56,23 +56,29 @@ fn a_woken_receive_given_up_leaves_its_datagram_to_another() {
     drop(given_up);
     assert_eq!(wakes[1].count(), 1, "the other is woken");
     assert_eq!(
-        poll_with(waiting.as_mut(), &wakes[1]),
+        poll_with(waiting.as_mut(), &wakes[1]).map_ok(bytes_of),
         Poll::Ready(Ok(Bytes::from_static(b"one")))
     );
 }
 
-/// A receive given up takes no datagram and leaves no waker; the reader
-/// reads what comes after.
+/// A receive given up takes no datagram. Its reader keeps the waker until it
+/// is polled again or dropped; the handle's reader reads what comes after.
 #[test]
 fn a_receive_given_up_takes_nothing() {
     let (mut queues, _core, handle) = receiving(DatagramQueueBounds::default());
     let wakes = Arc::new(CountingWake::default());
-    {
-        let mut given_up = pin!(handle.reader.recv());
-        assert!(poll_with(given_up.as_mut(), &wakes).is_pending());
-        assert_eq!(Arc::strong_count(&wakes), 2);
-    }
-    assert_eq!(Arc::strong_count(&wakes), 1, "nothing keeps the waker");
+    let mut reader = handle.reader.clone();
+    assert!(poll_with(pin!(reader.receive_item_unpin()), &wakes).is_pending());
+    assert_eq!(Arc::strong_count(&wakes), 2, "the reader keeps it");
+    assert!(poll_now(reader.receive_item_unpin()).is_pending());
+    assert_eq!(
+        Arc::strong_count(&wakes),
+        1,
+        "polled again, it keeps it no more"
+    );
+    assert!(poll_with(pin!(reader.receive_item_unpin()), &wakes).is_pending());
+    drop(reader);
+    assert_eq!(Arc::strong_count(&wakes), 1, "dropped, a reader keeps none");
     lent(&mut queues).on_datagram_frame(EncryptionLevel::OneRtt, frame(b"kept"));
     assert_eq!(wakes.count(), 0);
     assert_eq!(recv(&handle), Poll::Ready(Ok(Bytes::from_static(b"kept"))));
@@ -90,20 +96,24 @@ fn a_reader_taken_after_the_end_reads_what_is_left() {
     lent(&mut queues).layer_ended(&mut Publisher::default(), idle());
     let left = lent(&mut queues).remains();
     drop(queues);
-    let late: ReaderOf<NoEvents> = LockedDatagramReader::ended(Some(left.left.clone()), idle());
+    let mut late: ReaderOf<NoEvents> = LockedDatagramReader::ended(Some(left.left.clone()), idle());
     assert_eq!(
-        poll_now(late.recv()),
+        poll_now(late.receive_item_unpin()).map_ok(bytes_of),
         Poll::Ready(Ok(Bytes::from_static(b"one")))
     );
     assert_eq!(recv(&handle), Poll::Ready(Ok(Bytes::from_static(b"two"))));
     assert_eq!(
-        poll_now(late.clone().recv()),
+        poll_now(late.clone().receive_item_unpin()).map_ok(bytes_of),
         Poll::Ready(Ok(Bytes::from_static(b"three")))
     );
-    assert!(matches!(poll_now(late.recv()), Poll::Ready(Err(error)) if *error.end() == idle()));
+    assert!(
+        matches!(poll_now(late.receive_item_unpin()), Poll::Ready(Err(error)) if *error.end() == idle())
+    );
     assert!(matches!(recv(&handle), Poll::Ready(Err(error)) if *error.end() == idle()));
-    let without: ReaderOf<NoEvents> = LockedDatagramReader::ended(None, idle());
-    assert!(matches!(poll_now(without.recv()), Poll::Ready(Err(error)) if *error.end() == idle()));
+    let mut without: ReaderOf<NoEvents> = LockedDatagramReader::ended(None, idle());
+    assert!(
+        matches!(poll_now(without.receive_item_unpin()), Poll::Ready(Err(error)) if *error.end() == idle())
+    );
 }
 
 /// Wakes the thread that waits.
@@ -135,10 +145,14 @@ fn wait_for<F: Future>(future: F) -> F::Output {
 /// of the acknowledgment.
 #[test]
 fn the_handles_work_on_other_threads() {
-    let (mut queues, mut core, handle, writer) = sending(1200, DatagramQueueBounds::default());
+    let (mut queues, mut core, handle, mut writer) = sending(1200, DatagramQueueBounds::default());
     let ticket = std::thread::scope(|scope| {
         scope
-            .spawn(|| writer.send(Bytes::from_static(b"apart")).expect("taken"))
+            .spawn(|| {
+                writer
+                    .sync_send_unpin(Bytes::from_static(b"apart"), ())
+                    .expect("taken")
+            })
             .join()
             .expect("the writer's thread")
     });
@@ -146,13 +160,15 @@ fn the_handles_work_on_other_threads() {
     let mut planner = planner(&mut core);
     let mut read = std::thread::scope(|scope| {
         let readers = [(); 2].map(|()| {
-            let reader = handle.reader.clone();
-            scope.spawn(move || wait_for(reader.recv()).expect("the layer goes on"))
+            let mut reader = handle.reader.clone();
+            scope.spawn(move || {
+                bytes_of(wait_for(reader.receive_item_unpin()).expect("the layer goes on"))
+            })
         });
         let settled = [ticket.clone(), ticket].map(|mut ticket| {
             scope.spawn(move || {
                 let settlement = wait_for(ticket.settled());
-                ticket.release();
+                drop(ticket);
                 settlement
             })
         });

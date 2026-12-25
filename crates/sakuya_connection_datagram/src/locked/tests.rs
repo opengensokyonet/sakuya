@@ -1,6 +1,8 @@
 //! The queues alone, and with the ranked strategy's intake and planner and
 //! the DATAGRAM frame source: the bounds of each queue, the layer's end,
 //! the limits the peer sets, and a withdrawal racing the supply.
+use nitori_io::{Value, calls::SendError, prelude::*};
+
 use core::{
     cell::RefCell,
     future::Future,
@@ -25,7 +27,7 @@ mod wakes;
 
 use super::*;
 use crate::{
-    application::{DatagramReader as _, DatagramWriter},
+    application::DatagramWriter,
     send::{
         DatagramSettlement, DatagramState, WithdrawReport,
         tests::{SummaryWriter, TestSide, TestSources, TestTypes, Written, datagram_summary},
@@ -75,12 +77,8 @@ type Writer = WriterOf<NoEvents>;
 /// strategy types, so that their methods know them.
 fn lent<E: SharedEvents>(
     queues: &mut QueuesOf<E>,
-) -> &mut impl DatagramQueues<
-    (),
-    TestTypes,
-    Remains = LockedDatagramQueuesRemains<Bytes>,
-    Received = Bytes,
-> {
+) -> &mut impl DatagramQueues<(), TestTypes, Remains = LockedDatagramQueuesRemains<()>, Metadata = ()>
+{
     queues
 }
 
@@ -170,8 +168,15 @@ fn poll_now<F: core::future::Future>(future: F) -> Poll<F::Output> {
     pin!(future).poll(&mut Context::from_waker(Waker::noop()))
 }
 
+/// The next datagram, or the end, as a reader of its own reads it now; a wait
+/// goes with that reader.
 fn recv<E: SharedEvents>(handle: &HandleOf<E>) -> Poll<Result<Bytes, LayerEndedError<()>>> {
-    poll_now(handle.reader.recv())
+    poll_now(handle.reader.clone().receive_item_unpin()).map(|received| received.map(bytes_of))
+}
+
+/// The bytes of an item received: a datagram reader never ends with `None`.
+fn bytes_of(item: Option<Value<Bytes, ()>>) -> Bytes {
+    item.expect("a datagram reader never ends").value
 }
 
 fn received<E: SharedEvents>(handle: &HandleOf<E>) -> Vec<Bytes> {
@@ -273,7 +278,7 @@ fn the_guaranteed_size_is_what_any_link_path_in_use_carries() {
 /// through a writer apart from the connection.
 #[test]
 fn the_peers_size_of_this_handshake_holds_what_is_sent_after() {
-    let (mut queues, _core, _handle, writer) = sending(100, DatagramQueueBounds::default());
+    let (mut queues, _core, _handle, mut writer) = sending(100, DatagramQueueBounds::default());
     lent(&mut queues)
         .peer_transport_parameters_known(MaxDatagramFrameSize::new(VarInt::from_u32(1200)));
     assert_eq!(
@@ -284,18 +289,19 @@ fn the_peers_size_of_this_handshake_holds_what_is_sent_after() {
         }
     );
     writer
-        .send(Bytes::from(vec![0; 500]))
-        .expect("within the new limit")
-        .release();
+        .sync_send_unpin(Bytes::from(vec![0; 500]), ())
+        .expect("within the new limit");
 }
 
 /// A peer without a `max_datagram_frame_size` other than 0 takes nothing.
 #[test]
 fn nothing_is_sent_to_a_peer_that_did_not_announce_support() {
-    let (_queues, _core, _handle, writer) = sending(0, DatagramQueueBounds::default());
+    let (_queues, _core, _handle, mut writer) = sending(0, DatagramQueueBounds::default());
     assert!(matches!(
-        writer.send(Bytes::from_static(b"no")),
-        Err(SendDatagramError::NotSupportedByPeer)
+        writer.sync_send_unpin(Bytes::from_static(b"no"), ()),
+        Err(SendError::Receiver {
+            source: SendDatagramError::NotSupportedByPeer
+        })
     ));
     assert_eq!(
         writer.datagram_limits(),
@@ -310,7 +316,7 @@ fn nothing_is_sent_to_a_peer_that_did_not_announce_support() {
 /// payload: 100 takes 97 bytes (1 + 2 + 97).
 #[test]
 fn a_datagram_over_the_peers_limit_is_too_large() {
-    let (_queues, _core, _handle, writer) = sending(100, DatagramQueueBounds::default());
+    let (_queues, _core, _handle, mut writer) = sending(100, DatagramQueueBounds::default());
     assert_eq!(
         writer.datagram_limits(),
         DatagramFrameLimits {
@@ -319,12 +325,13 @@ fn a_datagram_over_the_peers_limit_is_too_large() {
         }
     );
     writer
-        .send(Bytes::from(vec![0; 97]))
-        .expect("within the limit")
-        .release();
+        .sync_send_unpin(Bytes::from(vec![0; 97]), ())
+        .expect("within the limit");
     assert!(matches!(
-        writer.send(Bytes::from(vec![0; 98])),
-        Err(SendDatagramError::TooLarge { limit: 97 })
+        writer.sync_send_unpin(Bytes::from(vec![0; 98]), ()),
+        Err(SendError::Receiver {
+            source: SendDatagramError::TooLarge { limit: 97 }
+        })
     ));
 }
 
@@ -332,25 +339,39 @@ fn a_datagram_over_the_peers_limit_is_too_large() {
 /// drops the oldest withdraws it, and its ticket says so.
 #[test]
 fn a_full_send_queue_refuses_or_drops_the_oldest() {
-    let (_queues, _core, _handle, writer) =
+    let (_queues, _core, _handle, mut writer) =
         sending(1200, bounds(2, 1000, DatagramOverflow::RejectNew));
-    let first = writer.send(Bytes::from_static(b"one")).unwrap();
-    let second = writer.send(Bytes::from_static(b"two")).unwrap();
+    let first = writer
+        .sync_send_unpin(Bytes::from_static(b"one"), ())
+        .unwrap();
+    let second = writer
+        .sync_send_unpin(Bytes::from_static(b"two"), ())
+        .unwrap();
     assert!(matches!(
-        writer.send(Bytes::from_static(b"three")),
-        Err(SendDatagramError::QueueFull)
+        writer.sync_send_unpin(Bytes::from_static(b"three"), ()),
+        Err(SendError::Receiver {
+            source: SendDatagramError::QueueFull
+        })
     ));
     // a withdrawn one leaves room
     assert_eq!(first.withdraw(), WithdrawReport::Withdrawn);
-    let third = writer.send(Bytes::from_static(b"three")).unwrap();
+    let third = writer
+        .sync_send_unpin(Bytes::from_static(b"three"), ())
+        .unwrap();
     assert_eq!(second.state(), DatagramState::Waiting);
     drop((second, third));
 
-    let (_queues, _core, _handle, writer) =
+    let (_queues, _core, _handle, mut writer) =
         sending(1200, bounds(2, 1000, DatagramOverflow::DropOldest));
-    let mut first = writer.send(Bytes::from_static(b"one")).unwrap();
-    let second = writer.send(Bytes::from_static(b"two")).unwrap();
-    let third = writer.send(Bytes::from_static(b"three")).unwrap();
+    let mut first = writer
+        .sync_send_unpin(Bytes::from_static(b"one"), ())
+        .unwrap();
+    let second = writer
+        .sync_send_unpin(Bytes::from_static(b"two"), ())
+        .unwrap();
+    let third = writer
+        .sync_send_unpin(Bytes::from_static(b"three"), ())
+        .unwrap();
     assert_eq!(
         first.state(),
         DatagramState::Withdrawn(DatagramWithdrawCause::DroppedOldest)
@@ -365,33 +386,41 @@ fn a_full_send_queue_refuses_or_drops_the_oldest() {
     assert_eq!(second.state(), DatagramState::Waiting);
     assert_eq!(third.state(), DatagramState::Waiting);
     // larger than the whole queue: refused, the others kept
-    let (_queues, _core, _handle, writer) =
+    let (_queues, _core, _handle, mut writer) =
         sending(1200, bounds(4, 8, DatagramOverflow::DropOldest));
-    let kept = writer.send(Bytes::from_static(b"four")).unwrap();
+    let kept = writer
+        .sync_send_unpin(Bytes::from_static(b"four"), ())
+        .unwrap();
     assert!(matches!(
-        writer.send(Bytes::from_static(b"ninebytes")),
-        Err(SendDatagramError::QueueFull)
+        writer.sync_send_unpin(Bytes::from_static(b"ninebytes"), ()),
+        Err(SendError::Receiver {
+            source: SendDatagramError::QueueFull
+        })
     ));
     assert_eq!(kept.state(), DatagramState::Waiting);
-    kept.release();
+    drop(kept);
 }
 
 /// Once the layer ended, sending fails with the end, and the datagrams
 /// still waiting are withdrawn.
 #[test]
 fn the_layers_end_withdraws_what_waits_and_fails_sends() {
-    let (mut queues, _core, _handle, writer) = sending(1200, DatagramQueueBounds::default());
-    let waiting = writer.send(Bytes::from_static(b"waiting")).unwrap();
+    let (mut queues, _core, _handle, mut writer) = sending(1200, DatagramQueueBounds::default());
+    let waiting = writer
+        .sync_send_unpin(Bytes::from_static(b"waiting"), ())
+        .unwrap();
     lent(&mut queues).layer_ended(&mut Publisher::default(), idle());
     assert_eq!(
         waiting.state(),
         DatagramState::Withdrawn(DatagramWithdrawCause::LayerEnded)
     );
     assert!(matches!(
-        writer.send(Bytes::from_static(b"late")),
-        Err(SendDatagramError::LayerEnded { .. })
+        writer.sync_send_unpin(Bytes::from_static(b"late"), ()),
+        Err(SendError::Receiver {
+            source: SendDatagramError::LayerEnded { .. }
+        })
     ));
-    waiting.release();
+    drop(waiting);
 }
 
 // ---- with the strategy ----
@@ -490,7 +519,7 @@ fn pacing_can_release_a_single_datagram_smaller_than_the_path_maximum() {
     let mut planner = planner(&mut core);
     let ticket = writer
         .with_send_options(Urgency::default(), AnyActiveLinkPath)
-        .send(Bytes::from_static(b"ping"))
+        .sync_send_unpin(Bytes::from_static(b"ping"), ())
         .expect("taken");
     let driver = sakuya_connection::send_strategy::DriverContent::default();
     let mut cx = Context::from_waker(Waker::noop());
@@ -525,21 +554,20 @@ fn pacing_can_release_a_single_datagram_smaller_than_the_path_maximum() {
 /// only, and its queue counts it as gone once written.
 #[test]
 fn a_datagram_sent_through_the_strategy_is_written_and_acknowledged() {
-    let (mut queues, mut core, _handle, writer) =
+    let (mut queues, mut core, _handle, mut writer) =
         sending(1200, bounds(1, 1000, DatagramOverflow::RejectNew));
     let mut planner = planner(&mut core);
     let mut ticket = writer
         .borrow_with_send_options(Urgency::default(), AnyActiveLinkPath)
-        .send(Bytes::from_static(b"ping"))
+        .sync_send_unpin(Bytes::from_static(b"ping"), ())
         .expect("taken");
     let mut written = supply_next(&mut queues, &mut planner, &mut core, || {}).expect("planned");
     assert_eq!(written.bytes, [0x31, 0x04, b'p', b'i', b'n', b'g']);
     assert_eq!(ticket.state(), DatagramState::Sent);
     // the queue counted it as gone at once
     writer
-        .send(Bytes::from_static(b"next"))
-        .expect("room for one more")
-        .release();
+        .sync_send_unpin(Bytes::from_static(b"next"), ())
+        .expect("room for one more");
     lent(&mut queues).on_frame_lost(datagram_summary(written.summaries[0]));
     assert_eq!(ticket.state(), DatagramState::Lost);
     lent(&mut queues).on_frame_delivered(datagram_summary(written.summaries.remove(0)));
@@ -547,7 +575,58 @@ fn a_datagram_sent_through_the_strategy_is_written_and_acknowledged() {
         poll_now(ticket.settled()),
         Poll::Ready(DatagramSettlement::Acknowledged)
     );
-    ticket.release();
+    drop(ticket);
+}
+
+/// A ticket dropped with nothing awaited leaves its datagram to be written,
+/// and once it is written nothing of it is kept.
+#[test]
+fn a_dropped_ticket_leaves_its_datagram_to_be_written_and_forgotten() {
+    let (mut queues, mut core, _handle, mut writer) = sending(1200, DatagramQueueBounds::default());
+    let mut planner = planner(&mut core);
+    let ticket = writer
+        .sync_send_unpin(Bytes::from_static(b"data"), ())
+        .expect("taken");
+    let cell = Arc::downgrade(
+        lock(&queues.shared.state)
+            .waiting
+            .values()
+            .next()
+            .expect("in the queue"),
+    );
+    drop(ticket);
+    assert!(cell.upgrade().is_some(), "until it is written");
+    let written = supply_next(&mut queues, &mut planner, &mut core, || {}).expect("planned");
+    assert_eq!(written.bytes, [0x31, 0x04, b'd', b'a', b't', b'a']);
+    assert!(cell.upgrade().is_none(), "no record is kept");
+    let state = lock(&queues.shared.state);
+    assert!(state.waiting.is_empty() && state.tickets.is_empty());
+}
+
+/// A ticket dropped while its datagram is in flight leaves no record, and what
+/// comes of the packet afterwards does nothing.
+#[test]
+fn a_ticket_dropped_in_flight_leaves_no_record() {
+    let (mut queues, mut core, _handle, mut writer) = sending(1200, DatagramQueueBounds::default());
+    let mut planner = planner(&mut core);
+    let ticket = writer
+        .sync_send_unpin(Bytes::from_static(b"data"), ())
+        .expect("taken");
+    let written = supply_next(&mut queues, &mut planner, &mut core, || {}).expect("planned");
+    let cell = lock(&queues.shared.state)
+        .in_flight
+        .values()
+        .next()
+        .expect("its fate is open")
+        .clone();
+    assert!(cell.upgrade().is_some(), "its ticket asks");
+    drop(ticket);
+    assert!(cell.upgrade().is_none());
+    lent(&mut queues).on_frame_lost(datagram_summary(written.summaries[0]));
+    lent(&mut queues).on_frame_delivered(datagram_summary(written.summaries[0]));
+    let state = lock(&queues.shared.state);
+    assert!(state.in_flight.is_empty() && state.waiting.is_empty() && state.tickets.is_empty());
+    assert_eq!(state.waiting_bytes, 0);
 }
 
 /// Withdrawn on another thread just as the driver supplies it, a datagram
@@ -557,11 +636,13 @@ fn a_datagram_sent_through_the_strategy_is_written_and_acknowledged() {
 /// side of the claim and of the write.
 #[test]
 fn a_withdrawal_racing_the_supply_takes_place_or_reports_the_datagram_consumed() {
-    let (mut queues, mut core, _handle, writer) = sending(1200, DatagramQueueBounds::default());
+    let (mut queues, mut core, _handle, mut writer) = sending(1200, DatagramQueueBounds::default());
     let mut planner = planner(&mut core);
     let (mut withdrawn, mut consumed) = (0, 0);
     for round in 0..400 {
-        let ticket = writer.send(Bytes::from_static(b"raced")).unwrap();
+        let ticket = writer
+            .sync_send_unpin(Bytes::from_static(b"raced"), ())
+            .unwrap();
         let barrier = Barrier::new(2);
         let (written, report) = std::thread::scope(|scope| {
             let barrier = &barrier;
@@ -597,10 +678,12 @@ fn a_withdrawal_racing_the_supply_takes_place_or_reports_the_datagram_consumed()
 /// carries its datagram again, with no send in between.
 #[test]
 fn an_unfulfilled_datagram_is_published_again_at_once() {
-    let (mut queues, mut core, _handle, writer) =
+    let (mut queues, mut core, _handle, mut writer) =
         sending(1200, bounds(1, 1000, DatagramOverflow::RejectNew));
     let mut planner = planner(&mut core);
-    let ticket = writer.send(Bytes::from_static(b"again")).expect("taken");
+    let ticket = writer
+        .sync_send_unpin(Bytes::from_static(b"again"), ())
+        .expect("taken");
     let driver = sakuya_connection::send_strategy::DriverContent::default();
     let Poll::Ready(PlannedDatagram::Fill(mut plan)) = planner.poll_plan(
         &mut core,
@@ -629,7 +712,7 @@ fn an_unfulfilled_datagram_is_published_again_at_once() {
     let written = supply_next(&mut queues, &mut planner, &mut core, || {}).expect("planned again");
     assert_eq!(written.bytes, [0x31, 0x05, b'a', b'g', b'a', b'i', b'n']);
     assert_eq!(ticket.state(), DatagramState::Sent);
-    ticket.release();
+    drop(ticket);
 }
 
 /// The driver's panic only marks the end: who waits to receive and the
@@ -639,17 +722,20 @@ fn an_unfulfilled_datagram_is_published_again_at_once() {
 /// nor end, and the strategy still holds its intent.
 #[test]
 fn the_drivers_panic_ends_the_waits_and_withdraws_nothing() {
-    let (mut queues, mut core, handle, writer) = sending(1200, DatagramQueueBounds::default());
+    let (mut queues, mut core, handle, mut writer) = sending(1200, DatagramQueueBounds::default());
     let receive_wakes = Arc::new(CountingWake::default());
     let receive_waker = Waker::from(Arc::clone(&receive_wakes));
-    let mut receive = pin!(handle.reader.recv());
+    let mut reader = handle.reader.clone();
+    let mut receive = pin!(reader.receive_item_unpin());
     assert!(
         receive
             .as_mut()
             .poll(&mut Context::from_waker(&receive_waker))
             .is_pending()
     );
-    let mut ticket = writer.send(Bytes::from_static(b"waiting")).expect("taken");
+    let mut ticket = writer
+        .sync_send_unpin(Bytes::from_static(b"waiting"), ())
+        .expect("taken");
     let settle_wakes = Arc::new(CountingWake::default());
     let settle_waker = Waker::from(Arc::clone(&settle_wakes));
     let mut settled = Box::pin(ticket.settled());
@@ -673,7 +759,7 @@ fn the_drivers_panic_ends_the_waits_and_withdraws_nothing() {
     assert_eq!(step, ReceiveStep::Kept, "the queue has room");
     assert!(matches!(
         receive.as_mut().poll(&mut Context::from_waker(&receive_waker)),
-        Poll::Ready(Ok(datagram)) if datagram == "unread"
+        Poll::Ready(Ok(Some(datagram))) if datagram.value == "unread"
     ));
     assert!(matches!(
         recv(&handle),
@@ -690,8 +776,8 @@ fn the_drivers_panic_ends_the_waits_and_withdraws_nothing() {
         DatagramState::Withdrawn(DatagramWithdrawCause::LayerEnded)
     );
     assert!(matches!(
-        writer.send(Bytes::from_static(b"late")),
-        Err(SendDatagramError::LayerEnded { source }) if *source.end() == idle()
+        writer.sync_send_unpin(Bytes::from_static(b"late"), ()),
+        Err(SendError::Receiver { source: SendDatagramError::LayerEnded { source } }) if *source.end() == idle()
     ));
     assert_eq!(ticket.withdraw(), WithdrawReport::Withdrawn);
     // the mark changed nothing: the queues did not end, the datagram
@@ -895,13 +981,17 @@ fn the_send_queue_gives_what_it_takes_and_what_it_drops() {
         },
         events.clone(),
     );
-    let writer = handle.datagram_writer();
-    let first = writer.send(Bytes::from_static(b"one")).expect("taken");
+    let mut writer = handle.datagram_writer();
+    let first = writer
+        .sync_send_unpin(Bytes::from_static(b"one"), ())
+        .expect("taken");
     assert_eq!(
         events.taken(),
         [RecordedDatagram::Moved(3, Application, Transport)]
     );
-    let second = writer.send(Bytes::from_static(b"second")).expect("taken");
+    let second = writer
+        .sync_send_unpin(Bytes::from_static(b"second"), ())
+        .expect("taken");
     assert_eq!(
         events.taken(),
         [
@@ -919,12 +1009,16 @@ fn the_send_queue_gives_what_it_takes_and_what_it_drops() {
         },
         events.clone(),
     );
-    let writer = handle.datagram_writer();
-    let kept = writer.send(Bytes::from_static(b"one")).expect("taken");
+    let mut writer = handle.datagram_writer();
+    let kept = writer
+        .sync_send_unpin(Bytes::from_static(b"one"), ())
+        .expect("taken");
     events.taken();
     assert!(matches!(
-        writer.send(Bytes::from_static(b"two")),
-        Err(SendDatagramError::QueueFull)
+        writer.sync_send_unpin(Bytes::from_static(b"two"), ()),
+        Err(SendError::Receiver {
+            source: SendDatagramError::QueueFull
+        })
     ));
     assert_eq!(events.taken(), [], "the refused send tells the application");
     drop(kept);
@@ -1144,9 +1238,11 @@ fn the_drivers_panic_leaves_what_was_received_and_the_peers_limit() {
 /// tickets read stays in what the queues leave.
 #[test]
 fn the_layers_end_loses_what_is_in_flight_and_leaves_the_held_tickets() {
-    let (mut queues, mut core, _handle, writer) = sending(1200, DatagramQueueBounds::default());
+    let (mut queues, mut core, _handle, mut writer) = sending(1200, DatagramQueueBounds::default());
     let mut publisher = Publisher::default();
-    let mut apart = writer.send(Bytes::from_static(b"apart")).expect("taken");
+    let mut apart = writer
+        .sync_send_unpin(Bytes::from_static(b"apart"), ())
+        .expect("taken");
     let key = lent(&mut queues)
         .send_held::<_, _, _>(
             &mut publisher,
@@ -1185,7 +1281,7 @@ fn the_layers_end_loses_what_is_in_flight_and_leaves_the_held_tickets() {
         remains.take_ticket(waiting),
         Some(WithdrawReport::Withdrawn)
     );
-    apart.release();
+    drop(apart);
 }
 
 /// A writer outlives the layer's queues, but keeps no datagram of a ticket
@@ -1238,11 +1334,11 @@ fn plan_once(planner: &mut Planner, core: &mut Core) {
 /// its wait goes on; once a link path can carry it, it waits as before.
 #[test]
 fn a_datagram_too_large_for_every_active_link_path_waits_as_too_large() {
-    let (_queues, mut core, _handle, writer) = sending(65535, DatagramQueueBounds::default());
+    let (_queues, mut core, _handle, mut writer) = sending(65535, DatagramQueueBounds::default());
     let mut first = active(&mut core, 1);
     let mut second = active(&mut core, 2);
     let mut ticket = writer
-        .send(Bytes::from(vec![0; 1200]))
+        .sync_send_unpin(Bytes::from(vec![0; 1200]), ())
         .expect("within the peer's limit");
     plan_once(&mut first, &mut core);
     assert_eq!(

@@ -1,7 +1,7 @@
 //! What the application does with datagrams: the capability the handle of
 //! an established layer gives for the layer's queues ([`Datagrams`]), the
 //! writer that sends ([`DatagramWriter`]), what it sends through
-//! ([`DatagramSend`]) and the reader that receives ([`DatagramReader`]);
+//! ([`DatagramSend`]) and the reader that receives ([`Datagrams::Reader`]);
 //! and, on the same handle, how much one datagram can hold now
 //! ([`DatagramPayloadSize`], [`WatchDatagramPayloadSize`]) and the wait for
 //! its changes ([`DatagramPayloadSizeWatcher`]).
@@ -17,9 +17,16 @@
 //! datagrams are sent with, as a stream writer does: as taken from the
 //! handle, the default parameters, to any active link path.
 
-use core::{fmt, future::Future};
+use core::{
+    fmt,
+    future::Future,
+    pin::Pin,
+    task::{Context, Poll},
+};
 
-use bytes::{Buf, Bytes};
+use bytes::Bytes;
+use nitori_call::Receiver;
+use nitori_io::{ReceiveItem, SendItem, Value};
 use sakuya_connection::v1::application_handles::capabilities::ConnectionCloseCause;
 use sakuya_stream_v1::{
     connection::LayerEndedError,
@@ -106,20 +113,6 @@ pub trait DatagramSend: ConnectionCloseCause {
         destination: &Self::Destination,
     ) -> Result<Self::Ticket, SendDatagramError<Self::CloseCause>>;
 
-    /// Takes `payload` as one datagram whose outcome no one asks for: the
-    /// same as [`send_with`](Self::send_with) with the ticket released at
-    /// once, in one operation that makes no ticket.
-    ///
-    /// # Errors
-    ///
-    /// As [`send_with`](Self::send_with).
-    fn send_and_release_with(
-        &self,
-        payload: Bytes,
-        parameters: &Self::Parameters,
-        destination: &Self::Destination,
-    ) -> Result<(), SendDatagramError<Self::CloseCause>>;
-
     /// What a datagram may hold: what fits any link path in use, and the
     /// peer's limit.
     fn datagram_limits(&self) -> DatagramFrameLimits;
@@ -140,15 +133,6 @@ impl<E: DatagramSend + ?Sized> DatagramSend for &E {
         (**self).send_with(payload, parameters, destination)
     }
 
-    fn send_and_release_with(
-        &self,
-        payload: Bytes,
-        parameters: &E::Parameters,
-        destination: &E::Destination,
-    ) -> Result<(), SendDatagramError<E::CloseCause>> {
-        (**self).send_and_release_with(payload, parameters, destination)
-    }
-
     fn datagram_limits(&self) -> DatagramFrameLimits {
         (**self).datagram_limits()
     }
@@ -163,6 +147,14 @@ impl<E: DatagramSend + ?Sized> DatagramSend for &E {
 /// sent with: the default parameters, to any active link path, until the
 /// application changes them. A clone sends to the same queue, with options
 /// of its own that start as this one's.
+///
+/// It sends through [`SendItem`], which reports the datagram's ticket. **A
+/// datagram taken is sent whatever becomes of its ticket:** a task that is
+/// cancelled drops its ticket, and what it left in the queue still goes. To
+/// keep it from going, withdraw the ticket before. With queues the connection
+/// holds, the last ticket of a datagram must not be dropped while the
+/// connection is borrowed
+/// ([`LentDatagramTicket`](crate::owned::LentDatagramTicket)).
 pub struct DatagramWriter<E: DatagramSend> {
     share: E,
     options: SendOptions<E::Parameters, E::Destination>,
@@ -223,36 +215,75 @@ impl<E: DatagramSend> DatagramWriter<E> {
     pub fn datagram_limits(&self) -> DatagramFrameLimits {
         self.share.datagram_limits()
     }
+}
 
-    /// Send `payload` as one datagram, with the writer's options.
-    ///
-    /// # Errors
-    ///
-    /// As [`DatagramSend::send_with`].
-    pub fn send(&self, payload: Bytes) -> Result<E::Ticket, SendDatagramError<E::CloseCause>> {
-        self.share.send_with(
-            payload,
-            self.options.parameters(),
-            self.options.destination(),
-        )
-    }
+/// Nothing of it is pinned.
+impl<E: DatagramSend> Unpin for DatagramWriter<E> {}
 
-    /// Send `payload` as one datagram, with the writer's options, when its
-    /// outcome does not matter: the same as [`send`](Self::send) with the
-    /// ticket released at once, in one operation. The datagram takes the
-    /// same room in the send queue, and its destination decides alike when
-    /// its intent is not fulfilled.
-    ///
-    /// # Errors
-    ///
-    /// As [`DatagramSend::send_with`].
-    pub fn send_and_release(&self, payload: Bytes) -> Result<(), SendDatagramError<E::CloseCause>> {
-        self.share.send_and_release_with(
-            payload,
-            self.options.parameters(),
-            self.options.destination(),
-        )
+nitori_call::family_receiver!(impl [E: DatagramSend] for DatagramWriter<E>);
+
+/// Sends each item as one datagram, with the writer's options, and reports
+/// its ticket. It never waits, and an item not taken stays in its slot. An
+/// empty slot answers `None`, also once the layer ended.
+impl<E: DatagramSend> SendItem<Bytes, ()> for DatagramWriter<E> {
+    type Report = E::Ticket;
+    type Error = SendDatagramError<E::CloseCause>;
+
+    fn poll_send_item<'visit>(
+        host: Pin<&mut Self::ReceiverView<'visit>>,
+        _: &mut Context<'_>,
+        value: &mut Option<Value<Bytes, &()>>,
+    ) -> Poll<Result<Option<E::Ticket>, Self::Error>>
+    where
+        Self: 'visit,
+    {
+        let this = &*host.get_pin_mut().get_mut();
+        Poll::Ready(send_from_slot(value, |payload, ()| {
+            this.share.send_with(
+                payload,
+                this.options.parameters(),
+                this.options.destination(),
+            )
+        }))
     }
+}
+
+/// As the writer sends without options, with those of the item in place of
+/// the writer's.
+impl<E: DatagramSend> SendItem<Bytes, SendOptions<E::Parameters, E::Destination>>
+    for DatagramWriter<E>
+{
+    type Report = E::Ticket;
+    type Error = SendDatagramError<E::CloseCause>;
+
+    fn poll_send_item<'visit>(
+        host: Pin<&mut Self::ReceiverView<'visit>>,
+        _: &mut Context<'_>,
+        value: &mut Option<Value<Bytes, &SendOptions<E::Parameters, E::Destination>>>,
+    ) -> Poll<Result<Option<E::Ticket>, Self::Error>>
+    where
+        Self: 'visit,
+    {
+        let this = &*host.get_pin_mut().get_mut();
+        Poll::Ready(send_from_slot(value, |payload, options| {
+            this.share
+                .send_with(payload, options.parameters(), options.destination())
+        }))
+    }
+}
+
+/// Sends the item in `slot`, which leaves it only once it was taken: its
+/// ticket.
+fn send_from_slot<O, T, C>(
+    slot: &mut Option<Value<Bytes, &O>>,
+    send: impl FnOnce(Bytes, &O) -> Result<T, SendDatagramError<C>>,
+) -> Result<Option<T>, SendDatagramError<C>> {
+    let Some(item) = slot else {
+        return Ok(None);
+    };
+    let ticket = send(item.value.clone(), item.metadata)?;
+    *slot = None;
+    Ok(Some(ticket))
 }
 
 impl<E> Clone for DatagramWriter<E>
@@ -357,8 +388,19 @@ pub trait DatagramPayloadSizeWatcher: ConnectionCloseCause + Clone {
 pub trait Datagrams: ConnectionCloseCause {
     /// What a writer sends through, as the layer's queues give it.
     type SendCapability: DatagramSend<CloseCause = Self::CloseCause>;
-    /// The reader the layer's queues give.
-    type Reader: DatagramReader<CloseCause = Self::CloseCause> + Clone;
+    /// The reader the layer's queues give: a source of whole datagrams, in
+    /// the order they arrived. Its metadata is what the side reads of each
+    /// ([`DatagramSide::Metadata`](crate::DatagramSide::Metadata)).
+    ///
+    /// Several readers of one layer may wait at once: each datagram goes to
+    /// one of them. Dropping a reader means nothing to the protocol. Once the
+    /// layer ended and every datagram it received was read, it fails with
+    /// [`LayerEndedError`]; it never ends with `None`.
+    type Reader: Receiver<Family = Self::Reader>
+        + ReceiveItem<Item = Bytes, Error = LayerEndedError<Self::CloseCause>>
+        + ConnectionCloseCause<CloseCause = Self::CloseCause>
+        + Clone
+        + Unpin;
 
     /// A writer that sends on the layer, with the default parameters, to any
     /// active link path; one taken once the layer ended reports the end.
@@ -367,29 +409,6 @@ pub trait Datagrams: ConnectionCloseCause {
     /// A reader of the datagrams the layer receives; one taken once the
     /// layer ended reads those left unread, then reports the end.
     fn datagram_reader(&self) -> Self::Reader;
-}
-
-/// Receiving the datagrams of a layer (`DatagramReader`).
-///
-/// Several readers of one layer may wait at once: each datagram goes to one
-/// of them. Dropping a reader means nothing to the protocol.
-pub trait DatagramReader: ConnectionCloseCause {
-    /// What the application reads of one datagram received.
-    type Received: Buf;
-    /// The future of [`recv`](Self::recv).
-    type Recv<'a>: Future<Output = Result<Self::Received, LayerEndedError<Self::CloseCause>>> + 'a
-    where
-        Self: 'a;
-
-    /// The next datagram received, in the order they arrived. Dropping the
-    /// future withdraws the wait: no datagram is lost by it, and nothing
-    /// keeps the task's waker.
-    ///
-    /// # Errors
-    ///
-    /// [`LayerEndedError`] once the layer ended and every datagram it
-    /// received was read.
-    fn recv(&self) -> Self::Recv<'_>;
 }
 
 /// How many datagrams a layer received were dropped because the receive

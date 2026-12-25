@@ -5,8 +5,9 @@
 use core::{num::NonZeroU64, time::Duration};
 
 use bytes::Bytes;
+use nitori_io::prelude::*;
 use sakuya_connection::v1::aead_usage::KeyUpdateThreshold;
-use sakuya_connection_datagram::application::{DatagramReader as _, Datagrams as _};
+use sakuya_connection_datagram::application::Datagrams as _;
 use sakuya_connection_multipath::{application::SetPathStatuses as _, paths::PathStatus};
 use sakuya_wire_multipath::path_id::PathId;
 use sakuya_wire_v1::role::Role;
@@ -77,10 +78,10 @@ fn run(wire: &Wire, layers: &Layers, milliseconds: u64) -> (usize, usize) {
         advance_to(common::now() + ms(1));
         deliver_to_server(wire, wire.net.poll_client());
         poll_server(wire);
-        while poll_now(layers.server.datagram_reader().recv()).is_ready() {
+        while poll_now(layers.server.datagram_reader().receive_item_unpin()).is_ready() {
             received.0 += 1;
         }
-        while poll_now(layers.client.datagram_reader().recv()).is_ready() {
+        while poll_now(layers.client.datagram_reader().receive_item_unpin()).is_ready() {
             received.1 += 1;
         }
     }
@@ -149,10 +150,16 @@ fn one_update_promotes_once(updater: Role) {
 
     run(&wire, &layers, 500);
     let mark = |mark| Bytes::from(vec![mark; LEN]);
-    let to_server = layers.client.datagram_writer().send(mark(0xc1));
-    to_server.expect("the client is live").release();
-    let to_client = layers.server.datagram_writer().send(mark(0x5e));
-    to_client.expect("the server is live").release();
+    let to_server = layers
+        .client
+        .datagram_writer()
+        .sync_send_unpin(mark(0xc1), ());
+    to_server.expect("the client is live");
+    let to_client = layers
+        .server
+        .datagram_writer()
+        .sync_send_unpin(mark(0x5e), ());
+    to_client.expect("the server is live");
     assert_eq!(run(&wire, &layers, 200), (1, 1), "both directions go on");
 }
 
@@ -243,7 +250,7 @@ fn update_while_path_zero_is_slow(wire: &Wire, layers: &Layers) {
             poll_server(wire);
             received_by_server(layers);
         }
-        while poll_now(layers.client.datagram_reader().recv()).is_ready() {}
+        while poll_now(layers.client.datagram_reader().receive_item_unpin()).is_ready() {}
     }
     assert_eq!(generation(Role::Server, Role::Client), 1);
     assert!(!first_receiving_keys_discarded(), "they are kept for long");
@@ -252,7 +259,7 @@ fn update_while_path_zero_is_slow(wire: &Wire, layers: &Layers) {
 /// The datagrams the server received since the last call.
 fn received_by_server(layers: &Layers) -> usize {
     let mut received = 0;
-    while poll_now(layers.server.datagram_reader().recv()).is_ready() {
+    while poll_now(layers.server.datagram_reader().receive_item_unpin()).is_ready() {
         received += 1;
     }
     received
@@ -281,7 +288,7 @@ fn an_update_waits_until_an_idle_path_can_tell_its_answer_from_the_generation_be
             break;
         }
         deliver_to_server(&wire, wire.net.poll_client());
-        while poll_now(layers.client.datagram_reader().recv()).is_ready() {}
+        while poll_now(layers.client.datagram_reader().receive_item_unpin()).is_ready() {}
     }
     assert_eq!(generation(Role::Server, Role::Server), 2);
     assert_eq!(generation(Role::Server, Role::Client), 1);
@@ -299,7 +306,7 @@ fn an_update_waits_until_an_idle_path_can_tell_its_answer_from_the_generation_be
             deliver_to_server(&wire, sent.into_iter().filter(|sent| sent.on_path_one));
         }
         poll_server(&wire);
-        while poll_now(layers.server.datagram_reader().recv()).is_ready() {
+        while poll_now(layers.server.datagram_reader().receive_item_unpin()).is_ready() {
             received += 1;
         }
     }

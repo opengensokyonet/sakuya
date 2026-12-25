@@ -295,7 +295,7 @@ enum Stage {
 /// How a datagram is withdrawn.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Withdrawal {
-    /// Its holder asked: it withdrew or dropped its ticket.
+    /// Its holder asked.
     Holder,
     /// Without its holder asking.
     Cause(DatagramWithdrawCause),
@@ -986,14 +986,11 @@ impl<K, D, P> DatagramCell<K, D, P> {
 /// `P` the parameters the datagram was sent with, `C` how the ticket is held:
 /// alone, until [`IntoShared`] makes one that can be cloned.
 ///
-/// Once the last holder drops its ticket, the datagram is withdrawn, if it
-/// was not written into a packet yet; [`release`](Self::release) lets it go
-/// without withdrawing it.
-#[must_use = "dropping the ticket withdraws the datagram; `release` lets it go without that"]
+/// Dropping it withdraws nothing: the datagram is still sent. Only a ticket
+/// held alone withdraws the datagram ([`withdraw`](Self::withdraw)).
 pub struct DatagramTicket<K: IntentTicketWithdraw, D, P, C: TicketHolder = Exclusive> {
     cell: Arc<DatagramCell<K, D, P>>,
-    /// `None` only once it was let go or moved on.
-    holder: Option<C>,
+    holder: C,
 }
 
 impl<K: IntentTicketWithdraw, D, P, C: TicketHolder> fmt::Debug for DatagramTicket<K, D, P, C> {
@@ -1020,15 +1017,15 @@ impl<K: IntentTicketWithdraw, D, P> DatagramTicket<K, D, P> {
     pub(crate) fn new(cell: Arc<DatagramCell<K, D, P>>) -> Self {
         Self {
             cell,
-            holder: Some(Exclusive::default()),
+            holder: Exclusive::default(),
         }
     }
 
     /// The same ticket, held as `C` says.
-    fn held_by<C: TicketHolder + From<Exclusive>>(mut self) -> DatagramTicket<K, D, P, C> {
+    fn held_by<C: TicketHolder + From<Exclusive>>(self) -> DatagramTicket<K, D, P, C> {
         DatagramTicket {
-            cell: Arc::clone(&self.cell),
-            holder: self.holder.take().map(C::from),
+            cell: self.cell,
+            holder: C::from(self.holder),
         }
     }
 
@@ -1040,8 +1037,7 @@ impl<K: IntentTicketWithdraw, D, P> DatagramTicket<K, D, P> {
     ///
     /// Once the driver of its queues panicked, it reports as it would, but
     /// changes nothing.
-    pub fn withdraw(mut self) -> WithdrawReport {
-        self.holder = None;
+    pub fn withdraw(self) -> WithdrawReport {
         self.cell.withdraw_for_holder()
     }
 }
@@ -1081,18 +1077,11 @@ where
 
 impl<K: IntentTicketWithdraw, D, P, C: TicketHolder> IsExclusive for DatagramTicket<K, D, P, C> {
     fn is_exclusive(&self) -> bool {
-        self.holder.as_ref().is_some_and(C::is_exclusive)
+        self.holder.is_exclusive()
     }
 }
 
 impl<K: IntentTicketWithdraw, D, P, C: TicketHolder> DatagramTicket<K, D, P, C> {
-    /// Let the datagram go without withdrawing it, if this holder is the
-    /// last: it is still sent, and nothing hears whether it is acknowledged
-    /// or lost. Otherwise only this holder lets go.
-    pub fn release(mut self) {
-        let _ = self.holder.take().map(C::let_go);
-    }
-
     /// Done once the datagram was acknowledged, declared lost, or withdrawn
     /// without its holder asking; called again, the same at once, unless a
     /// late acknowledgment of a lost datagram came between. A datagram that
@@ -1127,15 +1116,6 @@ where
         self.cell
             .state()
             .expect("a ticket that reads the state did not withdraw the datagram")
-    }
-}
-
-/// The last holder withdraws the datagram when it drops its ticket.
-impl<K: IntentTicketWithdraw, D, P, C: TicketHolder> Drop for DatagramTicket<K, D, P, C> {
-    fn drop(&mut self) {
-        if self.holder.take().is_some_and(C::let_go) {
-            self.cell.withdraw_for_holder();
-        }
     }
 }
 

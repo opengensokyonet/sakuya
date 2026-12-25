@@ -30,14 +30,9 @@ struct Finished {
     withdrawal: WithdrawReport,
 }
 
-enum Return {
-    Withdraw(DatagramKey),
-    Release(DatagramKey),
-}
-
 #[derive(Default)]
 struct Returns {
-    pending: Vec<Return>,
+    pending: Vec<DatagramKey>,
     task: Option<Waker>,
 }
 
@@ -47,10 +42,9 @@ fn lock(returns: &Mutex<Returns>) -> MutexGuard<'_, Returns> {
 
 /// A unique ticket for a datagram sent through [DatagramAccess].
 ///
-/// Drop requests withdrawal at the owner's next synchronization. A frame
-/// already written cannot be withdrawn. Call [Self::release] to leave the
-/// datagram queued instead. Neither operation reenters the connection.
-#[must_use = "dropping the ticket requests withdrawal of an unsent datagram"]
+/// Dropping it withdraws nothing: the datagram is still sent, and the owner
+/// stops tracking it at its next synchronization. Withdraw with
+/// [DatagramAccess::withdraw]. Neither reenters the connection.
 pub struct SelectedDatagramTicket {
     /// `None` once the datagram was given back.
     key: Option<DatagramKey>,
@@ -67,28 +61,6 @@ impl std::fmt::Debug for SelectedDatagramTicket {
 }
 
 impl SelectedDatagramTicket {
-    fn post(&mut self, action: impl FnOnce(DatagramKey) -> Return) {
-        let Some(key) = self.key.take() else {
-            return;
-        };
-        let Some(returns) = self.returns.upgrade() else {
-            return;
-        };
-        let task = {
-            let mut state = lock(&returns);
-            state.pending.push(action(key));
-            state.task.take()
-        };
-        if let Some(task) = task {
-            task.wake();
-        }
-    }
-
-    /// Give up tracking without withdrawing the datagram.
-    pub fn release(mut self) {
-        self.post(Return::Release);
-    }
-
     /// The last state once the owner has processed this layer's end.
     /// While active use [DatagramAccess::state] for live information.
     pub fn finished_state(&self) -> Option<DatagramState> {
@@ -115,7 +87,20 @@ impl SelectedDatagramTicket {
 
 impl Drop for SelectedDatagramTicket {
     fn drop(&mut self) {
-        self.post(Return::Withdraw);
+        let Some(key) = self.key.take() else {
+            return;
+        };
+        let Some(returns) = self.returns.upgrade() else {
+            return;
+        };
+        let task = {
+            let mut state = lock(&returns);
+            state.pending.push(key);
+            state.task.take()
+        };
+        if let Some(task) = task {
+            task.wake();
+        }
     }
 }
 
@@ -177,18 +162,14 @@ impl Tickets {
             if Weak::ptr_eq(&ticket.returns, &Arc::downgrade(returns)))
     }
 
-    pub(super) fn drain(&mut self, mut apply: impl FnMut(DatagramKey, bool)) {
+    pub(super) fn drain(&mut self, mut release: impl FnMut(DatagramKey)) {
         let Channel::Open(returns) = &self.channel else {
             return;
         };
         let pending = mem::take(&mut lock(returns).pending);
-        for action in pending {
-            let (key, withdraw) = match action {
-                Return::Withdraw(key) => (key, true),
-                Return::Release(key) => (key, false),
-            };
+        for key in pending {
             self.holders.remove(&key);
-            apply(key, withdraw);
+            release(key);
         }
     }
 
@@ -255,6 +236,10 @@ where
 
     /// Send with the selected queues, with a ticket only on success.
     ///
+    /// The queues hear of a dropped ticket the next time the owner
+    /// synchronizes them; until then they keep the datagram's record, one
+    /// withdrawn to make room too.
+    ///
     /// # Errors
     ///
     /// Returns the queue's refusal without creating a ticket.
@@ -268,23 +253,6 @@ where
             self.queues
                 .send_held::<Idx, _, _>(self.publisher, payload, parameters, destination)?;
         Ok(self.tickets.issue(key))
-    }
-
-    /// Send a datagram whose outcome no one asks for: as
-    /// [`send_with`](Self::send_with) with the ticket released at once, in
-    /// one operation that makes no ticket.
-    ///
-    /// # Errors
-    ///
-    /// Returns the queue's refusal; nothing is taken then.
-    pub fn send_and_release(
-        &mut self,
-        payload: Bytes,
-        parameters: &Urgency,
-        destination: &StrategyDestinationOf<I>,
-    ) -> Result<(), SendDatagramError<Lc>> {
-        self.queues
-            .send_and_release::<Idx, _, _>(self.publisher, payload, parameters, destination)
     }
 
     /// Read the live state. A ticket of a different activation returns None.

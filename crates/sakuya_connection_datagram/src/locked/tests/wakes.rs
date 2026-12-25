@@ -366,7 +366,7 @@ fn a_destination_is_asked_outside_the_locks() {
         .send(Bytes::from_static(b"new"), Urgency::default(), destination)
         .expect("taken");
     assert!(!locked.load(Ordering::SeqCst));
-    ticket.release();
+    drop(ticket);
 }
 
 #[test]
@@ -440,12 +440,13 @@ fn a_panic_withdrawing_from_the_strategy_leaves_the_waiter_to_the_panic_notifica
     }
 }
 
-/// A wait given up, by dropping its future or as another task takes it over,
-/// drops the task's waker at once, with the locks free.
+/// A waker a wait no longer needs is dropped with the locks free: that of a
+/// ticket's wait as its future is dropped, that of a reader as it is polled
+/// again or dropped, and that of either as another task takes the wait over.
 #[test]
 fn a_wait_given_up_drops_its_waker_outside_the_locks() {
     let queues = shared(Strategy::default());
-    let reader = LockedDatagramReader::new(Arc::clone(&queues));
+    let mut reader = LockedDatagramReader::new(Arc::clone(&queues));
     let mut ticket = queues
         .send(Bytes::from_static(b"waiting"), Urgency::default(), Nowhere)
         .expect("taken");
@@ -454,7 +455,7 @@ fn a_wait_given_up_drops_its_waker_outside_the_locks() {
         let (_, cell) = state.waiting.last_key_value().expect("in the queue");
         Arc::downgrade(cell)
     };
-    let mut recv = Box::pin(reader.recv());
+    let mut recv = Box::pin(reader.receive_item_unpin());
     let mut settled = Box::pin(ticket.settled());
     let mut waits: Vec<Arc<Seen>> = Vec::new();
     for _ in 0..3 {
@@ -470,6 +471,17 @@ fn a_wait_given_up_drops_its_waker_outside_the_locks() {
         waits.push(seen);
     }
     drop((recv, settled));
+    let latest = waits.last().expect("three waited");
+    assert_eq!(Arc::strong_count(latest), 2, "the reader keeps the latest");
+    assert!(poll_now(reader.receive_item_unpin()).is_pending());
+    assert_eq!(Arc::strong_count(latest), 1, "polled again, it lets it go");
+
+    let (seen, waker) = probe(&queues, Weak::clone(&cell));
+    let mut cx = Context::from_waker(&waker);
+    assert!(pin!(reader.receive_item_unpin()).poll(&mut cx).is_pending());
+    drop(waker);
+    drop(reader);
+    waits.push(seen);
     for seen in waits {
         assert_eq!(Arc::strong_count(&seen), 1, "nothing keeps the waker");
         assert_eq!(seen.wakes.load(Ordering::SeqCst), 0);

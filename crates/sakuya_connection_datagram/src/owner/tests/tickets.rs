@@ -19,6 +19,13 @@ fn issue(access: &mut Access<'_>) -> SelectedDatagramTicket {
         .unwrap()
 }
 
+/// Whether a ticket still holds the datagram of `key` in the owner's queues.
+fn held(owner: &mut Owner, publisher: &Publisher, key: DatagramKey) -> bool {
+    let state =
+        <Queues as DatagramQueues<(), TestTypes>>::ticket_state(queues(owner), publisher, key);
+    !matches!(state, DatagramState::Withdrawn(_))
+}
+
 fn published(publisher: &mut Publisher) -> DatagramKey {
     let changes = publisher.take_changes();
     let [PublisherChange::Published { intent, .. }] = changes.as_slice() else {
@@ -63,7 +70,7 @@ fn a_foreign_ticket_cannot_read_or_cancel_a_reused_key() {
 }
 
 #[test]
-fn only_drop_requests_withdrawal_and_the_latest_task_processes_it() {
+fn a_dropped_ticket_wakes_the_latest_task_and_withdraws_nothing() {
     let mut recorder = Recorder::new(Inbox::default());
     let mut owner = active(&recorder);
     let mut publisher = Publisher::default();
@@ -83,25 +90,30 @@ fn only_drop_requests_withdrawal_and_the_latest_task_processes_it() {
     assert_eq!(current.count(), 1);
     assert!(publisher.take_changes().is_empty());
     owner.synchronize::<TestTypes, Index>(Some(&mut publisher), &mut tickets);
-    assert!(matches!(
-        publisher.take_changes().as_slice(),
-        [PublisherChange::Withdrawn { .. }]
-    ));
+    assert!(
+        publisher.take_changes().is_empty(),
+        "the drop keeps the intent"
+    );
+    assert!(
+        !held(&mut owner, &publisher, key),
+        "the queues heard of the drop"
+    );
 
     tickets.register(&Waker::from(Arc::clone(&current)));
-    let released = issue(&mut Access::new(
+    let next = issue(&mut Access::new(
         queues(&mut owner),
         &mut publisher,
         &mut tickets,
     ));
-    let released_key = published(&mut publisher);
-    released.release();
+    let next_key = published(&mut publisher);
+    drop(next);
     assert_eq!(current.count(), 2);
     owner.synchronize::<TestTypes, Index>(Some(&mut publisher), &mut tickets);
     assert!(
         publisher.take_changes().is_empty(),
-        "release keeps the intent"
+        "the drop keeps the intent"
     );
+    assert!(!held(&mut owner, &publisher, next_key));
     <Recorder as Control<(), TestTypes, ByOwner>>::layer_ended::<Index, _>(
         &mut recorder,
         &mut publisher,
@@ -110,7 +122,7 @@ fn only_drop_requests_withdrawal_and_the_latest_task_processes_it() {
     owner.synchronize::<TestTypes, Index>(Some(&mut publisher), &mut tickets);
     let remains = owner.take_remains().unwrap();
     assert!(remains.ticket_state(key).is_none());
-    assert!(remains.ticket_state(released_key).is_none());
+    assert!(remains.ticket_state(next_key).is_none());
 }
 
 #[test]

@@ -1,16 +1,16 @@
-//! A datagram sent for no ticket is the same to the queues as one whose
-//! ticket was released at once.
+//! A datagram whose ticket is let go at once is the same to the queues as one
+//! whose ticket is held, but for what they keep for the holder.
 
 use super::{destination::Publications, *};
 use crate::send::tests::Preferred;
 
-/// How a datagram is sent whose outcome no one asks for.
+/// What becomes of the ticket of a datagram sent.
 #[derive(Clone, Copy, Debug)]
-enum Way {
-    /// Held by its key, then given back.
-    HeldThenReleased,
-    /// In one operation.
-    AtOnce,
+enum Holder {
+    /// It goes on holding the datagram by its key.
+    Keeps,
+    /// It gives the datagram back at once.
+    GivesBack,
 }
 
 /// What the queues keep: each datagram with its length, whether a ticket
@@ -38,37 +38,52 @@ fn kept<K, D>(queues: &OwnedDatagramQueues<(), K, TestSide, NoEvents, D>) -> Kep
     }
 }
 
-type Step = (Result<(), SendDatagramError<()>>, Kept, Vec<Seen>);
+/// What came of a send, the datagrams that wait then, their counts, and what
+/// the publisher took.
+type Step = (
+    Result<(), SendDatagramError<()>>,
+    Vec<(DatagramKey, usize)>,
+    (usize, usize),
+    Vec<Seen>,
+);
 
-/// Send datagrams of `lengths` through `queues` in the way `way`: what came
-/// of each, what the queues kept then, and what the publisher took.
-fn send_all(way: Way, queues: &mut Queues, lengths: &[usize]) -> Vec<Step> {
+/// Send datagrams of `lengths` through `queues`, each ticket as `holder`
+/// says: what came of each.
+fn send_all(holder: Holder, queues: &mut Queues, lengths: &[usize]) -> Vec<Step> {
     let mut publisher = Publisher::default();
     lengths
         .iter()
         .map(|&length| {
             let payload = Bytes::from(vec![0; length]);
             let (urgency, destination) = (Urgency::default(), AnyActiveLinkPath);
-            let sent = match way {
-                Way::HeldThenReleased => lent(queues)
-                    .send_held::<_, _, _>(&mut publisher, payload, &urgency, &destination)
-                    .map(|key| lent(queues).release_held(key)),
-                Way::AtOnce => lent(queues).send_and_release::<_, _, _>(
-                    &mut publisher,
-                    payload,
-                    &urgency,
-                    &destination,
-                ),
-            };
-            (sent, kept(queues), seen(&mut publisher))
+            let sent = lent(queues)
+                .send_held::<_, _, _>(&mut publisher, payload, &urgency, &destination)
+                .map(|key| {
+                    if matches!(holder, Holder::GivesBack) {
+                        lent(queues).release_held(key);
+                    }
+                });
+            if matches!(holder, Holder::GivesBack) {
+                let kept = kept(queues).datagrams;
+                assert!(kept.iter().all(|&(_, _, held, left)| !held && !left));
+            }
+            let waiting = queues
+                .datagrams
+                .iter()
+                .filter(|(_, datagram)| datagram.progress.is_waiting())
+                .map(|(&key, datagram)| (key, datagram.payload.len()))
+                .collect();
+            let counts = (queues.waiting, queues.waiting_bytes);
+            (sent, waiting, counts, seen(&mut publisher))
         })
         .collect()
 }
 
-/// Both ways take the same room, in datagrams and in bytes, drop the same
-/// oldest ones for it, and are refused alike.
+/// Holding the ticket or not, the datagrams take the same room, in datagrams
+/// and in bytes, the same oldest ones are dropped for it, and they are refused
+/// alike.
 #[test]
-fn it_takes_the_same_room_and_fails_alike() {
+fn a_released_datagram_takes_the_same_room_and_fails_alike() {
     type Made = fn() -> Queues;
     let cases: [(Made, &[usize]); 8] = [
         (|| sending(0, DatagramQueueBounds::default()), &[1]),
@@ -108,14 +123,14 @@ fn it_takes_the_same_room_and_fails_alike() {
     ];
     for (index, (made, lengths)) in cases.into_iter().enumerate() {
         assert_eq!(
-            send_all(Way::AtOnce, &mut made(), lengths),
-            send_all(Way::HeldThenReleased, &mut made(), lengths),
+            send_all(Holder::GivesBack, &mut made(), lengths),
+            send_all(Holder::Keeps, &mut made(), lengths),
             "case {index}"
         );
     }
 
     let mut queues = sending(1200, bounds(2, 10, DatagramOverflow::RejectNew));
-    let sent = send_all(Way::AtOnce, &mut queues, &[6, 5, 4, 0]);
+    let sent = send_all(Holder::GivesBack, &mut queues, &[6, 5, 4, 0]);
     let results: Vec<_> = sent.into_iter().map(|(result, ..)| result).collect();
     assert_eq!(
         results,
@@ -129,69 +144,61 @@ fn it_takes_the_same_room_and_fails_alike() {
     assert_eq!((queues.waiting, queues.waiting_bytes), (2, 10));
 }
 
-/// Its destination falls back when its intent is not fulfilled, as one
-/// whose ticket was released does; with nothing left, the queues forget it.
+/// Its destination falls back when its intent is not fulfilled; with nothing
+/// left, the queues forget it.
 #[test]
-fn its_destination_falls_back_alike() {
-    for way in [Way::HeldThenReleased, Way::AtOnce] {
-        let mut queues = OwnedDatagramQueues::<(), (), TestSide, NoEvents, Preferred>::made(
-            DatagramQueuesFacts {
-                peer: MaxDatagramFrameSize::new(VarInt::from_u32(1200)),
-            },
-            OwnedDatagramQueuesConfig::default(),
-            DatagramEventSink::new::<In<0>>(NoEvents),
-        );
-        let mut publications = Publications::default();
-        let ticket = matches!(way, Way::HeldThenReleased);
-        let key = queues
-            .send_through(
-                &mut publications,
-                Bytes::from_static(b"data"),
-                Urgency::default(),
-                Preferred::PreferPrimary,
-                ticket,
-                &mut SettledWakes::default(),
-            )
-            .expect("taken");
-        if ticket {
-            queues.release_held_now(key);
+fn a_released_datagrams_destination_falls_back() {
+    let mut queues = OwnedDatagramQueues::<(), (), TestSide, NoEvents, Preferred>::made(
+        DatagramQueuesFacts {
+            peer: MaxDatagramFrameSize::new(VarInt::from_u32(1200)),
+        },
+        OwnedDatagramQueuesConfig::default(),
+        DatagramEventSink::new::<In<0>>(NoEvents),
+    );
+    let mut publications = Publications::default();
+    let key = queues
+        .send_through(
+            &mut publications,
+            Bytes::from_static(b"data"),
+            Urgency::default(),
+            Preferred::PreferPrimary,
+            &mut SettledWakes::default(),
+        )
+        .expect("taken");
+    queues.release_held_now(key);
+    assert_eq!(kept(&queues).datagrams, [(key, 4, false, false)]);
+    queues.on_intent_unfulfilled_through(&mut publications, key, Unfulfilled::Rejected);
+    assert_eq!(
+        publications.0,
+        [(key, Preferred::Primary), (key, Preferred::Backup)]
+    );
+    assert_eq!((queues.waiting, queues.waiting_bytes), (1, 4));
+    queues.on_intent_unfulfilled_through(&mut publications, key, Unfulfilled::Ended);
+    assert_eq!(publications.0.len(), 2);
+    assert_eq!(
+        kept(&queues),
+        Kept {
+            datagrams: Vec::new(),
+            waiting: 0,
+            waiting_bytes: 0
         }
-        assert_eq!(kept(&queues).datagrams, [(key, 4, false, false)], "{way:?}");
-        queues.on_intent_unfulfilled_through(&mut publications, key, Unfulfilled::Rejected);
-        assert_eq!(
-            publications.0,
-            [(key, Preferred::Primary), (key, Preferred::Backup)],
-            "{way:?}"
-        );
-        assert_eq!((queues.waiting, queues.waiting_bytes), (1, 4), "{way:?}");
-        queues.on_intent_unfulfilled_through(&mut publications, key, Unfulfilled::Ended);
-        assert_eq!(publications.0.len(), 2, "{way:?}");
-        assert_eq!(
-            kept(&queues),
-            Kept {
-                datagrams: Vec::new(),
-                waiting: 0,
-                waiting_bytes: 0
-            },
-            "{way:?}"
-        );
-    }
+    );
 }
 
 /// It is written as any other, and forgotten then.
 #[test]
-fn it_is_sent_and_then_forgotten() {
+fn a_released_datagram_is_written_and_then_forgotten() {
     let mut queues = sending(1200, DatagramQueueBounds::default());
     let mut publisher = Publisher::default();
-    lent(&mut queues)
-        .send_and_release::<_, _, _>(
+    let key = lent(&mut queues)
+        .send_held::<_, _, _>(
             &mut publisher,
             Bytes::from_static(b"data"),
             &Urgency::default(),
             &AnyActiveLinkPath,
         )
         .expect("taken");
-    let key = *queues.datagrams.first_key_value().expect("waits").0;
+    lent(&mut queues).release_held(key);
     let (written, _) = supply::<NotLast>(&mut queues, &mut publisher, key, 1200);
     assert_eq!(written.bytes, [0x31, 0x04, b'd', b'a', b't', b'a']);
     assert_eq!((queues.waiting, queues.waiting_bytes), (0, 0));

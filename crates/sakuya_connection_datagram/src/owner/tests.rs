@@ -37,7 +37,7 @@ use crate::{
 type Index = (In<0>, In<0>);
 type Publisher = RankedSendPublisher<TestTypes>;
 type Queues = OwnedDatagramQueues<(), KeyIntentTicket, TestSide>;
-type Owner = State<(), Queues, (), crate::owned::OwnedDatagramQueuesRemains<Bytes>>;
+type Owner = State<(), Queues, (), crate::owned::OwnedDatagramQueuesRemains<()>>;
 type Recorder = Notifications<(), NoEvents>;
 
 fn size(bytes: u32) -> MaxDatagramFrameSize {
@@ -137,7 +137,10 @@ fn feedback_precedes_end_and_only_waiting_intents_are_withdrawn() {
     owner.synchronize::<TestTypes, Index>(Some(&mut publisher), &mut tickets);
     assert!(publisher.take_changes().is_empty());
     let mut remains = owner.take_remains().unwrap();
-    assert_eq!(remains.pop_received(), Some(Bytes::from_static(b"kept")));
+    assert_eq!(
+        remains.pop_received().map(|datagram| datagram.value),
+        Some(Bytes::from_static(b"kept"))
+    );
     assert_eq!(
         remains.ticket_state(sent),
         Some(DatagramState::Acknowledged)
@@ -229,10 +232,10 @@ fn a_driver_panic_preserves_the_first_end_and_leaves_the_publisher_alone() {
 
 mod tickets;
 
-/// A datagram sent for no ticket is published as any other, and the queues
-/// leave nothing of it to a holder.
+/// A datagram whose ticket is dropped at once is published as any other and is
+/// not withdrawn, and the queues leave nothing of it to a holder.
 #[test]
-fn a_datagram_sent_and_released_is_published_without_a_ticket() {
+fn a_datagram_whose_ticket_is_dropped_is_published_and_keeps_no_holder() {
     let mut recorder = Recorder::new(Inbox::default());
     let mut owner = active(&recorder);
     let mut publisher = Publisher::default();
@@ -244,18 +247,43 @@ fn a_datagram_sent_and_released_is_published_without_a_ticket() {
         &mut publisher,
         &mut tickets,
     );
-    access
-        .send_and_release(payload.clone(), &urgency, &destination)
-        .expect("taken");
+    drop(
+        access
+            .send_with(payload.clone(), &urgency, &destination)
+            .expect("taken"),
+    );
     assert!(matches!(
-        access.send_and_release(Bytes::from_static(&[0; 100]), &urgency, &destination),
+        access.send_with(Bytes::from_static(&[0; 100]), &urgency, &destination),
         Err(SendDatagramError::TooLarge { .. })
     ));
     let ticket = access
         .send_with(payload, &urgency, &destination)
         .expect("taken");
     assert_eq!(access.state(&ticket), Some(DatagramState::Waiting));
-    assert_eq!(publisher.take_changes().len(), 2, "both are published");
+    let changes = publisher.take_changes();
+    let [
+        PublisherChange::Published {
+            intent: dropped, ..
+        },
+        PublisherChange::Published { .. },
+    ] = changes.as_slice()
+    else {
+        panic!("both are published");
+    };
+    let dropped = crate::send::tests::inner(dropped).key();
+    owner.synchronize::<TestTypes, Index>(Some(&mut publisher), &mut tickets);
+    assert!(publisher.take_changes().is_empty(), "nothing is withdrawn");
+    assert!(
+        matches!(
+            <Queues as DatagramQueues<(), TestTypes>>::ticket_state(
+                queues(&mut owner),
+                &publisher,
+                dropped
+            ),
+            DatagramState::Withdrawn(_)
+        ),
+        "the queues heard of the drop: no ticket reads the record"
+    );
     <Recorder as Control<(), TestTypes, ByOwner>>::layer_ended::<Index, _>(
         &mut recorder,
         &mut publisher,
@@ -267,4 +295,6 @@ fn a_datagram_sent_and_released_is_published_without_a_ticket() {
         ticket.finished_state(),
         Some(DatagramState::Withdrawn(DatagramWithdrawCause::LayerEnded))
     );
+    let remains = owner.take_remains().unwrap();
+    assert!(remains.ticket_state(dropped).is_none());
 }

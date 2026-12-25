@@ -11,6 +11,7 @@ use std::{cell::RefCell, rc::Rc, task::Poll};
 
 use bytes::Bytes;
 use nitori_driver::nitori_hetero::sum::Sum4;
+use nitori_io::prelude::*;
 use sakuya_connection::{
     connection_driver::ConnectionDriver,
     kind::Established,
@@ -24,7 +25,7 @@ use sakuya_connection::{
 };
 use sakuya_connection_datagram::{
     self as datagram, DatagramChoices, DatagramConnectionArgs,
-    application::{DatagramPayloadSize as _, DatagramReader as _, Datagrams as _},
+    application::{DatagramPayloadSize as _, Datagrams as _},
     owned::OwnedDatagramQueuesConfig,
     send::{DatagramState, WithdrawReport},
 };
@@ -152,12 +153,11 @@ impl Layers {
 
     /// The client sends one datagram for each of `marks`, of `len` bytes.
     fn send(&self, marks: impl IntoIterator<Item = u8>, len: usize) {
-        let writer = self.client.datagram_writer();
+        let mut writer = self.client.datagram_writer();
         for mark in marks {
             writer
-                .send(Bytes::from(datagram(mark, len)))
-                .expect("the server announced DATAGRAM")
-                .release();
+                .sync_send_unpin(Bytes::from(datagram(mark, len)), ())
+                .expect("the server announced DATAGRAM");
         }
     }
 
@@ -171,10 +171,10 @@ impl Layers {
     /// to be whole.
     fn run_receiving(&self, wire: &mut Wire, milliseconds: u64, len: usize) -> Vec<u8> {
         Self::run_reading(wire, milliseconds, len, || {
-            match poll_now(self.server.datagram_reader().recv()) {
+            match poll_now(self.server.datagram_reader().receive_item_unpin()) {
                 Poll::Ready(read) => {
                     let datagram = read.expect("the layer goes on");
-                    Some(datagram.into_bytes())
+                    Some(datagram.expect("a datagram reader never ends").value)
                 }
                 Poll::Pending => None,
             }
@@ -185,10 +185,10 @@ impl Layers {
     /// application.
     fn run_receiving_at_client(&self, wire: &mut Wire, milliseconds: u64, len: usize) -> Vec<u8> {
         Self::run_reading(wire, milliseconds, len, || {
-            match poll_now(self.client.datagram_reader().recv()) {
+            match poll_now(self.client.datagram_reader().receive_item_unpin()) {
                 Poll::Ready(read) => {
                     let datagram = read.expect("the layer goes on");
-                    Some(datagram)
+                    Some(datagram.expect("a datagram reader never ends").value)
                 }
                 Poll::Pending => None,
             }
@@ -218,12 +218,11 @@ impl Layers {
 
     /// The server sends one datagram for each of `marks`, of `len` bytes.
     fn server_send(&self, marks: impl IntoIterator<Item = u8>, len: usize) {
-        let writer = self.server.datagram_writer();
+        let mut writer = self.server.datagram_writer();
         for mark in marks {
             writer
-                .send(Bytes::from(datagram(mark, len)))
-                .expect("the client announced DATAGRAM")
-                .release();
+                .sync_send_unpin(Bytes::from(datagram(mark, len)), ())
+                .expect("the client announced DATAGRAM");
         }
     }
 }
@@ -377,7 +376,7 @@ fn the_answer_for_the_datagram_size_and_the_frames_follow_the_regular_path() {
     let oversize = layers
         .client
         .datagram_writer()
-        .send(Bytes::from(datagram(0xee, capacity_one + 1)))
+        .sync_send_unpin(Bytes::from(datagram(0xee, capacity_one + 1)), ())
         .expect("the peer takes datagrams of this size");
     wire.run(50);
     assert_eq!(oversize.state(), DatagramState::WaitingTooLarge);

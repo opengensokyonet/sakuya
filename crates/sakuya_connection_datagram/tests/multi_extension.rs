@@ -9,6 +9,7 @@ mod extensions;
 #[path = "../../sakuya_connection/tests/common/handshake_native.rs"]
 mod fixtures;
 
+use nitori_io::prelude::*;
 use std::{cell::RefCell, rc::Rc, task::Poll};
 
 use bytes::Bytes;
@@ -41,10 +42,8 @@ use sakuya_connection::{
     },
 };
 use sakuya_connection_datagram::{
-    self as datagram, DatagramChoices, DatagramConnectionArgs,
-    application::{DatagramReader, Datagrams},
-    owned::OwnedDatagramQueuesConfig,
-    send::DatagramState,
+    self as datagram, DatagramChoices, DatagramConnectionArgs, application::Datagrams,
+    owned::OwnedDatagramQueuesConfig, send::DatagramState,
 };
 use sakuya_test_support::driving::{self, SharedStart};
 use sakuya_wire::parts::{In, List, Sum, list};
@@ -357,7 +356,7 @@ fn exchange_with_loss(sender: Role) {
         };
         enqueue_client_custom(&mut client.borrow_mut(), tag);
         c.datagram_writer()
-            .send(payload)
+            .sync_send_unpin(payload, ())
             .expect("server supports datagrams")
     };
     let send_server = |tag, payload| {
@@ -366,7 +365,7 @@ fn exchange_with_loss(sender: Role) {
         };
         enqueue_server_custom(&mut server.borrow_mut(), tag);
         s.datagram_writer()
-            .send(payload)
+            .sync_send_unpin(payload, ())
             .expect("client supports datagrams")
     };
     let client_queue = || read_client_custom(&mut client.borrow_mut());
@@ -394,15 +393,19 @@ fn exchange_with_loss(sender: Role) {
         let Poll::Ready(Ok(s)) = poll_now(server_handle.established()) else {
             panic!("server established");
         };
-        ready(s.datagram_reader().recv())
+        ready(s.datagram_reader().receive_item_unpin())
             .expect("server datagram")
-            .into_bytes()
+            .expect("a datagram reader never ends")
+            .value
     };
     let receive_client = || {
         let Poll::Ready(Ok(c)) = poll_now(client_handle.established()) else {
             panic!("client established");
         };
-        ready(c.datagram_reader().recv()).expect("client datagram")
+        ready(c.datagram_reader().receive_item_unpin())
+            .expect("client datagram")
+            .expect("a datagram reader never ends")
+            .value
     };
     assert_eq!(receive_server(), Bytes::from_static(b"hello-1"));
     assert_eq!(receive_client(), Bytes::from_static(b"reply-1"));
@@ -414,7 +417,7 @@ fn exchange_with_loss(sender: Role) {
                 step,
                 send_client,
                 |ticket| ticket.state(),
-                |ticket| ticket.release(),
+                drop,
                 client_queue,
                 server_queue,
             );
@@ -426,7 +429,7 @@ fn exchange_with_loss(sender: Role) {
                 step,
                 send_server,
                 |ticket| ticket.state(),
-                |ticket| ticket.release(),
+                drop,
                 server_queue,
                 client_queue,
             );
@@ -434,8 +437,8 @@ fn exchange_with_loss(sender: Role) {
         }
     };
     assert_eq!(received, Bytes::from_static(b"after-loss"));
-    hello.release();
-    reply.release();
+    drop(hello);
+    drop(reply);
 }
 
 #[test]

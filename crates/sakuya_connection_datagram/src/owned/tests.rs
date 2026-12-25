@@ -41,7 +41,7 @@ type Publisher = RankedSendPublisher<TestTypes>;
 /// over the test strategy types, so that their methods know them.
 fn lent<E: SharedEvents>(
     queues: &mut QueuesOf<E>,
-) -> &mut impl DatagramQueues<(), TestTypes, Remains = OwnedDatagramQueuesRemains<Bytes>, Received = Bytes>
+) -> &mut impl DatagramQueues<(), TestTypes, Remains = OwnedDatagramQueuesRemains<()>, Metadata = ()>
 {
     queues
 }
@@ -101,7 +101,9 @@ fn send<E: SharedEvents>(
 }
 
 fn recv<E: SharedEvents>(queues: &mut QueuesOf<E>) -> Poll<Result<Bytes, LayerEndedError<()>>> {
-    lent(queues).poll_receive(&mut None, Waker::noop())
+    lent(queues)
+        .poll_receive(&mut None, Waker::noop())
+        .map_ok(|datagram| datagram.value)
 }
 
 fn received<E: SharedEvents>(queues: &mut QueuesOf<E>) -> Vec<Bytes> {

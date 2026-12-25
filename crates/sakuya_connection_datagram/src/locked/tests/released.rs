@@ -1,19 +1,18 @@
-//! A datagram sent for no ticket is the same to the queues as one whose
-//! ticket was released at once, whether the ticket held it itself or named it
-//! by its key.
+//! A datagram whose ticket is dropped at once is the same to the queues whether
+//! the ticket held it itself or named it by its key.
+
+use nitori_io::calls::SendError;
 
 use super::*;
 use crate::send::tests::Preferred;
 
-/// How a datagram is sent whose outcome no one asks for.
+/// How a datagram is sent whose ticket is dropped at once.
 #[derive(Clone, Copy, Debug)]
 enum Way {
-    /// With a ticket that holds it, which is released.
-    TicketReleased,
+    /// With a ticket that holds it, which is dropped.
+    TicketDropped,
     /// Named by its key, then given back.
     HeldThenReleased,
-    /// In one operation.
-    AtOnce,
 }
 
 /// What the strategy was told.
@@ -125,13 +124,10 @@ fn send(way: Way, queues: &Shared, length: usize) -> Result<(), SendDatagramErro
     let payload = Bytes::from(vec![0; length]);
     let (urgency, destination) = (Urgency::default(), Preferred::PreferPrimary);
     match way {
-        Way::TicketReleased => queues
-            .send(payload, urgency, destination)
-            .map(|ticket| ticket.release()),
+        Way::TicketDropped => queues.send(payload, urgency, destination).map(drop),
         Way::HeldThenReleased => queues.send_held(payload, urgency, destination).map(|key| {
             queues.held_ticket(key, true).expect("held");
         }),
-        Way::AtOnce => queues.send_and_release(payload, urgency, destination),
     }
 }
 
@@ -150,7 +146,7 @@ fn send_all(way: Way, queues: &Shared, lengths: &[usize]) -> Vec<Step> {
         .collect()
 }
 
-/// Every way takes the same room, in datagrams and in bytes, drops the same
+/// Both ways take the same room, in datagrams and in bytes, drops the same
 /// oldest ones for it, and is refused alike.
 #[test]
 fn it_takes_the_same_room_and_fails_alike() {
@@ -192,18 +188,15 @@ fn it_takes_the_same_room_and_fails_alike() {
         ),
     ];
     for (index, (made, lengths)) in cases.into_iter().enumerate() {
-        let at_once = send_all(Way::AtOnce, &made(), lengths);
-        for other in [Way::TicketReleased, Way::HeldThenReleased] {
-            assert_eq!(
-                at_once,
-                send_all(other, &made(), lengths),
-                "case {index}, {other:?}"
-            );
-        }
+        assert_eq!(
+            send_all(Way::TicketDropped, &made(), lengths),
+            send_all(Way::HeldThenReleased, &made(), lengths),
+            "case {index}"
+        );
     }
 
     let queues = shared(1200, bounds(2, 10, DatagramOverflow::RejectNew));
-    let sent = send_all(Way::AtOnce, &queues, &[6, 5, 4, 0]);
+    let sent = send_all(Way::TicketDropped, &queues, &[6, 5, 4, 0]);
     let results: Vec<_> = sent.into_iter().map(|(result, ..)| result).collect();
     assert_eq!(
         results,
@@ -220,7 +213,7 @@ fn it_takes_the_same_room_and_fails_alike() {
 }
 
 /// Once it is written, the strategy's ticket is released, not withdrawn, in
-/// every way it is sent, and so is the one of a datagram whose ticket is held.
+/// both ways it is sent, and so is the one of a datagram whose ticket is held.
 #[test]
 fn writing_it_releases_the_strategys_ticket() {
     let write = |queues: &Shared| {
@@ -234,7 +227,7 @@ fn writing_it_releases_the_strategys_ticket() {
         Told::Published(DatagramKey::FIRST, Preferred::Primary),
         Told::Released(DatagramKey::FIRST),
     ];
-    for way in [Way::TicketReleased, Way::HeldThenReleased, Way::AtOnce] {
+    for way in [Way::TicketDropped, Way::HeldThenReleased] {
         let queues = shared(1200, DatagramQueueBounds::default());
         send(way, &queues, 4).expect("taken");
         write(&queues);
@@ -250,11 +243,11 @@ fn writing_it_releases_the_strategys_ticket() {
     assert_eq!(*lock(&queues.intake.0), told);
 }
 
-/// Its destination falls back when its intent is not fulfilled, as one
-/// whose ticket was released does; with nothing left, the queues forget it.
+/// Its destination falls back when its intent is not fulfilled; with nothing
+/// left, the queues forget it.
 #[test]
 fn its_destination_falls_back_alike() {
-    for way in [Way::TicketReleased, Way::HeldThenReleased, Way::AtOnce] {
+    for way in [Way::TicketDropped, Way::HeldThenReleased] {
         let queues = shared(1200, DatagramQueueBounds::default());
         send(way, &queues, 4).expect("taken");
         let key = DatagramKey::FIRST;
@@ -292,9 +285,9 @@ fn its_destination_falls_back_alike() {
 /// ended when it was taken fails with the end.
 #[test]
 fn a_writer_sends_it_and_it_is_then_forgotten() {
-    let (mut queues, mut core, _handle, writer) = sending(1200, DatagramQueueBounds::default());
+    let (mut queues, mut core, _handle, mut writer) = sending(1200, DatagramQueueBounds::default());
     writer
-        .send_and_release(Bytes::from_static(b"data"))
+        .sync_send_unpin(Bytes::from_static(b"data"), ())
         .expect("taken");
     let mut planner = planner(&mut core);
     let mut written = supply_next(&mut queues, &mut planner, &mut core, || {}).expect("planned");
@@ -304,9 +297,11 @@ fn a_writer_sends_it_and_it_is_then_forgotten() {
     assert!(state.waiting.is_empty() && state.in_flight.is_empty() && state.tickets.is_empty());
     drop(state);
 
-    let late: WriterOf<NoEvents> = DatagramWriter::new(LockedDatagramSendShare::ended(idle()));
+    let mut late: WriterOf<NoEvents> = DatagramWriter::new(LockedDatagramSendShare::ended(idle()));
     assert!(matches!(
-        late.send_and_release(Bytes::from_static(b"late")),
-        Err(SendDatagramError::LayerEnded { source }) if *source.end() == idle()
+        late.sync_send_unpin(Bytes::from_static(b"late"), ()),
+        Err(SendError::Receiver {
+            source: SendDatagramError::LayerEnded { source }
+        }) if *source.end() == idle()
     ));
 }

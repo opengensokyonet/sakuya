@@ -34,10 +34,10 @@
 //!   announce a `max_datagram_frame_size` other than 0, or that is larger
 //!   than the one it announced, closes the connection with
 //!   PROTOCOL_VIOLATION (§3); otherwise the queues take it. The application
-//!   receives through a [`DatagramReader`]. What it reads of a datagram is
-//!   the side's ([`DatagramSide::Received`]): a client reads the bytes, a
-//!   server a [`ServerReceivedDatagram`], which says whether it came in a
-//!   0-RTT packet.
+//!   receives through a [`ReceiveItem`] of a reader. An item is the bytes of
+//!   one datagram; its metadata is the side's ([`DatagramSide::Metadata`]): a
+//!   client's is empty, a server's ([`ServerDatagramMetadata`]) says whether
+//!   it came in a 0-RTT packet.
 //! - **Sending.** The application sends through a
 //!   [`DatagramWriter`](application::DatagramWriter): each datagram is one
 //!   send intent of its own ([`DatagramIntent`]), which carries the
@@ -107,11 +107,15 @@ use core::{
     task::{Context, Poll, Waker},
 };
 
-use sakuya_connection::v1::common_choices::V1Choices;
+use sakuya_connection::v1::{
+    application_handles::capabilities::ConnectionCloseCause, common_choices::V1Choices,
+};
 use sakuya_wire_v1::frame::write::InFlightClass;
 
 use bytes::{Buf, Bytes};
 use nitori_bytes::SplitTo;
+use nitori_call::Receiver;
+use nitori_io::{ReceiveItem, Value};
 use sakuya_link::record_queue::{BoxedRecordQueue, RecordQueue as _};
 use sakuya_stream_v1::{
     connection::{LayerEnd, LayerEndedError},
@@ -135,7 +139,7 @@ use sakuya_wire_v1::{
 use snafu::{Snafu, ensure};
 
 use self::{
-    application::{DatagramFrameLimits, DatagramReader, SendDatagramError},
+    application::{DatagramFrameLimits, SendDatagramError},
     send::{
         DatagramFrames, DatagramIntent, DatagramKey, DatagramSettlement, DatagramState,
         DatagramSummary, WithdrawReport,
@@ -299,32 +303,34 @@ pub type DatagramQueuesOf<T, L> = <DatagramQueuesFamilyOf<T> as DatagramQueuesFa
     SharedEventsOf<T, L>,
 >;
 
-/// What one side reads of a datagram it received (`DatagramSide`): the
-/// type, and how it is made from the frame's data and the encryption level
-/// of the packet it came in.
+/// What one side reads of a datagram it received beside its bytes
+/// (`DatagramSide`): the metadata, and how it is made from the encryption
+/// level of the packet the datagram came in.
 ///
 /// Whether a datagram came in a 0-RTT packet matters to a server only:
 /// only a client sends 0-RTT packets (RFC 9000 §17.2.3), so a client reads
-/// the bytes alone. Version 1's sides implement it ([`Client`],
-/// [`Server`]).
+/// no metadata. Version 1's sides implement it ([`Client`], [`Server`]).
 pub trait DatagramSide {
-    /// What the application reads of one datagram received.
-    type Received: Buf + Send + 'static;
+    /// What the application reads of one datagram received beside its bytes:
+    /// the metadata of a reader's items.
+    type Metadata: Send + 'static;
 
-    /// The datagram of `data`, which came in a packet of `level`.
-    fn received(level: EncryptionLevel, data: Bytes) -> Self::Received;
+    /// The metadata of a datagram which came in a packet of `level`.
+    fn metadata(level: EncryptionLevel) -> Self::Metadata;
 }
 
-/// A client reads the bytes.
+/// One datagram received, as a reader gives it (`DatagramItem`): its bytes,
+/// with the side's metadata `M` ([`DatagramSide::Metadata`]).
+pub type DatagramItem<M> = Value<Bytes, M>;
+
+/// A client reads the bytes alone.
 impl<Tls, Tk, Rp> DatagramSide for Client<Tls, Tk, Rp>
 where
     Client<Tls, Tk, Rp>: Side,
 {
-    type Received = Bytes;
+    type Metadata = ();
 
-    fn received(_: EncryptionLevel, data: Bytes) -> Bytes {
-        data
-    }
+    fn metadata(_: EncryptionLevel) {}
 }
 
 /// A server reads whether the datagram came in a 0-RTT packet, which may
@@ -333,49 +339,28 @@ impl<Tls, Ti> DatagramSide for Server<Tls, Ti>
 where
     Server<Tls, Ti>: Side,
 {
-    type Received = ServerReceivedDatagram;
+    type Metadata = ServerDatagramMetadata;
 
-    fn received(level: EncryptionLevel, data: Bytes) -> ServerReceivedDatagram {
-        ServerReceivedDatagram {
-            data,
+    fn metadata(level: EncryptionLevel) -> ServerDatagramMetadata {
+        ServerDatagramMetadata {
             zero_rtt: level == EncryptionLevel::ZeroRtt,
         }
     }
 }
 
-/// A datagram a server received (`ServerReceivedDatagram`): its bytes, read
-/// as a [`Buf`], and whether it came in a 0-RTT packet.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ServerReceivedDatagram {
-    data: Bytes,
+/// What a server reads of a datagram beside its bytes
+/// (`ServerDatagramMetadata`): whether it came in a 0-RTT packet.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ServerDatagramMetadata {
     zero_rtt: bool,
 }
 
-impl ServerReceivedDatagram {
+impl ServerDatagramMetadata {
     /// Whether the datagram came in a 0-RTT packet, which an attacker may
     /// replay (RFC 9001 §9.2). A server that takes no 0-RTT data receives
     /// none there, so it is `false` for every datagram.
-    pub fn received_zero_rtt(&self) -> bool {
+    pub fn received_zero_rtt(self) -> bool {
         self.zero_rtt
-    }
-
-    /// The bytes not read yet.
-    pub fn into_bytes(self) -> Bytes {
-        self.data
-    }
-}
-
-impl Buf for ServerReceivedDatagram {
-    fn remaining(&self) -> usize {
-        self.data.remaining()
-    }
-
-    fn chunk(&self) -> &[u8] {
-        self.data.chunk()
-    }
-
-    fn advance(&mut self, count: usize) {
-        self.data.advance(count);
     }
 }
 
@@ -419,7 +404,10 @@ pub trait DatagramQueues<Lc, I: HostSendStrategyTypes>: Sized {
     /// queues publish through.
     type Send<A: LayerLender<Set = Self, CloseCause = Lc>>;
     /// The reader of the datagrams received.
-    type Reader<A: LayerLender<Set = Self, CloseCause = Lc>>: DatagramReader<Received = Self::Received, CloseCause = Lc>
+    type Reader<A: LayerLender<Set = Self, CloseCause = Lc>>: Receiver<Family = Self::Reader<A>>
+        + ReceiveItem<Item = Bytes, Metadata = Self::Metadata, Error = LayerEndedError<Lc>>
+        + ConnectionCloseCause<CloseCause = Lc>
+        + Unpin
         + Clone;
     /// The ticket of a datagram sent, held alone.
     type Ticket<A: LayerLender<Set = Self, CloseCause = Lc>>;
@@ -439,9 +427,9 @@ pub trait DatagramQueues<Lc, I: HostSendStrategyTypes>: Sized {
     /// ([`ComponentIntake`](sakuya_connection::v1::send_planning::ComponentIntake)): `()` for queues that publish through the
     /// publisher.
     type Intake;
-    /// What the application reads of one datagram received: the side's
-    /// ([`DatagramSide::Received`]).
-    type Received;
+    /// What the application reads of one datagram received beside its bytes:
+    /// the side's ([`DatagramSide::Metadata`]).
+    type Metadata;
 
     /// The queues at first use, of the current facts `facts`, configured by
     /// `config`, with the handle for the events of the datagrams, placed in
@@ -605,27 +593,6 @@ pub trait DatagramQueues<Lc, I: HostSendStrategyTypes>: Sized {
             PublishOutcome<DatagramIntent<Urgency>, StrategyDestinationOf<I>, Outcome = Kp>,
         Pub: StrategyPublisherForTicket<DatagramIntent<Urgency>, Ij, Kp, StrategyDestinationOf<I>>;
 
-    /// Takes `payload` as one datagram that no ticket holds, as
-    /// [`send_held`](Self::send_held) followed at once by
-    /// [`release_held`](Self::release_held) does, in one operation: it takes
-    /// the same room in the send queue, and its destination decides alike
-    /// when its intent is not fulfilled.
-    ///
-    /// # Errors
-    ///
-    /// As [`send_held`](Self::send_held).
-    fn send_and_release<Ij, Kp, Pub>(
-        &mut self,
-        publish: &mut Pub,
-        payload: Bytes,
-        parameters: &Urgency,
-        destination: &StrategyDestinationOf<I>,
-    ) -> Result<(), SendDatagramError<Lc>>
-    where
-        StrategyPublisherOf<I>:
-            PublishOutcome<DatagramIntent<Urgency>, StrategyDestinationOf<I>, Outcome = Kp>,
-        Pub: StrategyPublisherForTicket<DatagramIntent<Urgency>, Ij, Kp, StrategyDestinationOf<I>>;
-
     /// The next datagram received, in the order they arrived; `Pending` with
     /// `waker` kept while none is there, until `registration`, which holds
     /// the wait then, is dropped.
@@ -642,7 +609,7 @@ pub trait DatagramQueues<Lc, I: HostSendStrategyTypes>: Sized {
         &mut self,
         registration: &mut Option<WakerRegistration>,
         waker: &Waker,
-    ) -> Poll<Result<Self::Received, LayerEndedError<Lc>>>;
+    ) -> Poll<Result<DatagramItem<Self::Metadata>, LayerEndedError<Lc>>>;
 
     /// What a datagram may hold: what fits any link path in use, and the
     /// peer's limit; both 0 once the layer ended.
@@ -697,12 +664,13 @@ pub trait DatagramQueues<Lc, I: HostSendStrategyTypes>: Sized {
 /// by these reads: a datagram that waited was withdrawn as the layer ended,
 /// and one whose packet's fate was not known was lost.
 pub trait DatagramLayerRemains {
-    /// What the application reads of one datagram received.
-    type Received;
+    /// What the application reads of one datagram received beside its
+    /// bytes.
+    type Metadata;
 
     /// The next datagram received that was not read, in the order they
     /// arrived; `None` once none is left.
-    fn pop_received(&mut self) -> Option<Self::Received>;
+    fn pop_received(&mut self) -> Option<DatagramItem<Self::Metadata>>;
 
     /// How many datagrams received were dropped because the receive queue
     /// was full.

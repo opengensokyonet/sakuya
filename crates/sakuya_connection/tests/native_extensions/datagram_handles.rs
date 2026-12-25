@@ -13,6 +13,7 @@ use std::{
 
 use bytes::Bytes;
 use nitori_driver::{driver::ViewField, structure::KeyAddress};
+use nitori_io::prelude::*;
 use sakuya_connection::{
     connection_driver::ConnectionDriver,
     kind::Connection,
@@ -30,7 +31,7 @@ use super::{
     link::Pair, server, server_configuration, tls_clock, v1,
 };
 use datagram::{
-    application::{DatagramReader, Datagrams},
+    application::Datagrams,
     send::{DatagramSettlement, DatagramState, DatagramWithdrawCause},
 };
 
@@ -72,7 +73,10 @@ impl SharedServer<'_> {
     }
 
     fn receive_at_client(&self) -> Option<Bytes> {
-        self.0.borrow_mut().receive_at_client()
+        self.0
+            .borrow_mut()
+            .receive_at_client()
+            .map(|datagram| datagram.value)
     }
 }
 
@@ -115,7 +119,7 @@ fn a_datagram_sent_through_the_handle_goes_out_and_is_acknowledged() {
         };
         let mut ticket = layer
             .datagram_writer()
-            .send(Bytes::from_static(b"through the handle"))
+            .sync_send_unpin(Bytes::from_static(b"through the handle"), ())
             .expect("the client accepts DATAGRAM");
 
         let mut received = None;
@@ -134,10 +138,11 @@ fn a_datagram_sent_through_the_handle_goes_out_and_is_acknowledged() {
         );
 
         two_unread_at_server(server);
-        let Poll::Ready(Ok(first)) = poll_now(layer.datagram_reader().recv()) else {
+        let Poll::Ready(Ok(Some(first))) = poll_now(layer.datagram_reader().receive_item_unpin())
+        else {
             panic!("the server received the client's datagram");
         };
-        assert_eq!(first.into_bytes().as_ref(), b"first");
+        assert_eq!(first.value.as_ref(), b"first");
     });
 }
 
@@ -150,7 +155,7 @@ fn what_the_queues_left_is_read_after_the_connection_closed() {
         };
         let ticket = layer
             .datagram_writer()
-            .send(Bytes::from_static(b"acknowledged before the close"))
+            .sync_send_unpin(Bytes::from_static(b"acknowledged before the close"), ())
             .expect("the client accepts DATAGRAM");
         two_unread_at_server(server);
         assert_eq!(ticket.state(), DatagramState::Acknowledged);
@@ -168,12 +173,14 @@ fn what_the_queues_left_is_read_after_the_connection_closed() {
 
         // Read for the first time once the tree ended.
         for expected in [b"first".as_slice(), b"second"] {
-            let Poll::Ready(Ok(datagram)) = poll_now(layer.datagram_reader().recv()) else {
+            let Poll::Ready(Ok(Some(datagram))) =
+                poll_now(layer.datagram_reader().receive_item_unpin())
+            else {
                 panic!("what was not read is read after the end");
             };
-            assert_eq!(datagram.into_bytes().as_ref(), expected);
+            assert_eq!(datagram.value.as_ref(), expected);
         }
-        let Poll::Ready(Err(end)) = poll_now(layer.datagram_reader().recv()) else {
+        let Poll::Ready(Err(end)) = poll_now(layer.datagram_reader().receive_item_unpin()) else {
             panic!("then the end is reported");
         };
         assert!(matches!(
@@ -194,7 +201,7 @@ fn what_the_queues_left_is_read_after_a_panic() {
         two_unread_at_server(server);
         let mut unsettled = layer
             .datagram_writer()
-            .send(Bytes::from_static(b"written, never acknowledged"))
+            .sync_send_unpin(Bytes::from_static(b"written, never acknowledged"), ())
             .expect("the client accepts DATAGRAM");
         // The server writes it into a packet the client never gets.
         common::advance_to(common::now() + common::ms(1));
@@ -212,12 +219,14 @@ fn what_the_queues_left_is_read_after_a_panic() {
         assert!(server.poll_ended());
 
         for expected in [b"first".as_slice(), b"second"] {
-            let Poll::Ready(Ok(datagram)) = poll_now(layer.datagram_reader().recv()) else {
+            let Poll::Ready(Ok(Some(datagram))) =
+                poll_now(layer.datagram_reader().receive_item_unpin())
+            else {
                 panic!("what was not read is read after the panic");
             };
-            assert_eq!(datagram.into_bytes().as_ref(), expected);
+            assert_eq!(datagram.value.as_ref(), expected);
         }
-        let Poll::Ready(Err(end)) = poll_now(layer.datagram_reader().recv()) else {
+        let Poll::Ready(Err(end)) = poll_now(layer.datagram_reader().receive_item_unpin()) else {
             panic!("then the end is reported");
         };
         assert!(matches!(
@@ -245,14 +254,14 @@ fn assert_pending_datagram_waits_end(
         };
         let mut ticket = layer
             .datagram_writer()
-            .send(Bytes::from_static(b"queued before the end"))
+            .sync_send_unpin(Bytes::from_static(b"queued before the end"), ())
             .expect("the client accepts DATAGRAM");
 
         let recv_waker = common::Outer::new();
         let settled_waker = common::Outer::new();
         let closed_waker = common::Outer::new();
-        let reader = layer.datagram_reader();
-        let mut recv = pin!(reader.recv());
+        let mut reader = layer.datagram_reader();
+        let mut recv = pin!(reader.receive_item_unpin());
         let mut settled = pin!(ticket.settled());
         let mut closed = pin!(handle.closed());
         assert!(recv_waker.poll(&mut recv).is_pending());

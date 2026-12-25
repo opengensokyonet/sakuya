@@ -9,10 +9,12 @@ use core::{
     fmt,
     future::{Future, poll_fn},
     marker::PhantomData,
-    task::Poll,
+    pin::Pin,
+    task::{Context, Poll, Waker},
 };
 
 use bytes::Bytes;
+use nitori_io::ReceiveItem;
 use nitori_sync::{IntoShared, IsExclusive, LocalShare, SendShare, SyncShare};
 use sakuya_connection::v1::{
     application_handles::{capabilities::ConnectionCloseCause, layer_call::LayerLender},
@@ -21,12 +23,13 @@ use sakuya_connection::v1::{
 use sakuya_stream_v1::{
     connection::LayerEndedError,
     send_options::{destination::SendDestination, urgency::Urgency},
+    waker_registration::WakerRegistration,
 };
 
 use super::{OwnedDatagramQueues, placed};
 use crate::{
-    DatagramSide,
-    application::{DatagramFrameLimits, DatagramReader, DatagramSend, SendDatagramError},
+    DatagramItem, DatagramSide,
+    application::{DatagramFrameLimits, DatagramSend, SendDatagramError},
     remains::SharedRemains,
     send::{
         DatagramKey, DatagramSettlement, DatagramState, GONE, SettledWakes, WithdrawReport,
@@ -95,7 +98,6 @@ where
                     payload,
                     *parameters,
                     destination.clone(),
-                    true,
                     &mut wakes,
                 )
                 .map(|key| (key, queues.left.clone()))
@@ -105,31 +107,8 @@ where
             key,
             left,
             holder: Some(Exclusive::default()),
-            give_back: |lender, left, key| {
-                withdraw(lender, left, key);
-            },
+            give_back,
         })
-    }
-
-    fn send_and_release_with(
-        &self,
-        payload: Bytes,
-        parameters: &Urgency,
-        destination: &D,
-    ) -> Result<(), SendDatagramError<Lc>> {
-        let mut wakes = SettledWakes::default();
-        self.lender.with_publisher(|queues, publish| {
-            queues
-                .send_through(
-                    &mut placed::<_, A::Place>(publish),
-                    payload,
-                    *parameters,
-                    destination.clone(),
-                    false,
-                    &mut wakes,
-                )
-                .map(drop)
-        })?
     }
 
     /// Nothing fits once the layer ended.
@@ -150,11 +129,17 @@ where
 ///
 /// The entry says how far it goes: one in an [`Rc`](alloc::rc::Rc) stays on
 /// its thread, and so does the reader.
+///
+/// It receives through [`ReceiveItem`]. A wait that is dropped leaves its
+/// waker with the reader until the reader is polled again, gets a datagram or
+/// is dropped.
 pub struct LentDatagramReader<A, S> {
     lender: A,
     /// What the queues leave, shared with them from the start; `None` when
     /// the layer ended without any.
     left: Option<SharedRemains<DatagramState>>,
+    /// The latest wait.
+    waiting: Option<WakerRegistration>,
     side: PhantomData<fn() -> S>,
 }
 
@@ -163,8 +148,34 @@ impl<A, S> LentDatagramReader<A, S> {
         Self {
             lender,
             left,
+            waiting: None,
             side: PhantomData,
         }
+    }
+}
+
+impl<A, Lc, K, S, E, D> LentDatagramReader<A, S>
+where
+    A: LayerLender<Set = OwnedDatagramQueues<Lc, K, S, E, D>, CloseCause = Lc>,
+    S: DatagramSide,
+    E: SharedEvents,
+{
+    /// The next datagram, or a wait kept in `registration` in place of the
+    /// earlier one.
+    fn poll_receive(
+        lender: &A,
+        left: Option<&SharedRemains<DatagramState>>,
+        registration: &mut Option<WakerRegistration>,
+        waker: &Waker,
+    ) -> Poll<Result<DatagramItem<S::Metadata>, LayerEndedError<Lc>>> {
+        // dropped once the layer is let go
+        let earlier = registration.take();
+        let polled = lender.with(|queues, _| queues.poll_receive_now(registration, waker));
+        drop(earlier);
+        polled.unwrap_or_else(|ended| {
+            let unread = left.and_then(|left| left.pop_received(S::metadata));
+            Poll::Ready(unread.ok_or(ended))
+        })
     }
 }
 
@@ -184,36 +195,38 @@ impl<A: LayerLender, S> ConnectionCloseCause for LentDatagramReader<A, S> {
     type CloseCause = A::CloseCause;
 }
 
-/// Once the layer ended, what the queues left is read first.
-impl<A, Lc, K, S, E, D> DatagramReader for LentDatagramReader<A, S>
+nitori_call::family_receiver!(impl [A, S] for LentDatagramReader<A, S>);
+
+/// Nothing of it is pinned.
+impl<A, S> Unpin for LentDatagramReader<A, S> {}
+
+/// Once the layer ended, what the queues left is read first; the source ends
+/// with [`LayerEndedError`] then, never with `None`.
+impl<A, Lc, K, S, E, D> ReceiveItem for LentDatagramReader<A, S>
 where
     A: LayerLender<Set = OwnedDatagramQueues<Lc, K, S, E, D>, CloseCause = Lc>,
     S: DatagramSide,
     E: SharedEvents,
 {
-    type Received = S::Received;
-    type Recv<'a>
-        = impl Future<Output = Result<S::Received, LayerEndedError<Lc>>> + 'a
-    where
-        Self: 'a;
+    type Item = Bytes;
+    type Metadata = S::Metadata;
+    type Error = LayerEndedError<Lc>;
 
-    fn recv(&self) -> Self::Recv<'_> {
-        let mut registration = None;
-        poll_fn(move |cx| {
-            // dropped once the layer is let go
-            let earlier = registration.take();
-            let polled = self
-                .lender
-                .with(|queues, _| queues.poll_receive_now(&mut registration, cx.waker()));
-            drop(earlier);
-            polled.unwrap_or_else(|ended| {
-                let unread = self
-                    .left
-                    .as_ref()
-                    .and_then(|left| left.pop_received(S::received));
-                Poll::Ready(unread.ok_or(ended))
-            })
-        })
+    fn poll_receive_item<'visit>(
+        host: Pin<&mut Self::ReceiverView<'visit>>,
+        cx: &mut Context<'_>,
+    ) -> Poll<Result<Option<DatagramItem<S::Metadata>>, Self::Error>>
+    where
+        Self: 'visit,
+    {
+        let this = host.get_pin_mut().get_mut();
+        Self::poll_receive(
+            &this.lender,
+            this.left.as_ref(),
+            &mut this.waiting,
+            cx.waker(),
+        )
+        .map_ok(Some)
     }
 }
 
@@ -225,12 +238,17 @@ where
 /// ended, it reads what the queues left.
 ///
 /// `H` is how the ticket is held: alone, until [`IntoShared`] makes one that
-/// can be cloned. Once the last holder drops its ticket, the datagram is
-/// withdrawn, if it was not written into a packet yet;
-/// [`release`](Self::release) lets it go without withdrawing it. Both borrow
-/// the layer: the last ticket is not dropped while the connection is borrowed
-/// (see [`layer_call`](sakuya_connection::v1::application_handles::layer_call)).
-#[must_use = "dropping the ticket withdraws the datagram; `release` lets it go without that"]
+/// can be cloned. Dropping it withdraws nothing: the datagram is still sent,
+/// and once the last holder drops its ticket the queues keep nothing for one.
+/// Only a ticket held alone withdraws the datagram
+/// ([`withdraw`](Self::withdraw)).
+///
+/// # Never drop the last ticket while the connection is borrowed
+///
+/// Dropping the last ticket of a datagram borrows the layer, as withdrawing it
+/// does. Where the connection is borrowed already, that panics with a
+/// `RefCell` and never returns with a `Mutex`
+/// ([`layer_call`](sakuya_connection::v1::application_handles::layer_call)).
 pub struct LentDatagramTicket<A, H: TicketHolder = Exclusive> {
     lender: A,
     pub(super) key: DatagramKey,
@@ -239,6 +257,21 @@ pub struct LentDatagramTicket<A, H: TicketHolder = Exclusive> {
     /// `None` only once it was let go or moved on.
     holder: Option<H>,
     give_back: fn(&A, &SharedRemains<DatagramState>, DatagramKey),
+}
+
+/// Give the datagram of `key` back without withdrawing it.
+fn give_back<A, Lc, K, S, E, D>(lender: &A, left: &SharedRemains<DatagramState>, key: DatagramKey)
+where
+    A: LayerLender<Set = OwnedDatagramQueues<Lc, K, S, E, D>, CloseCause = Lc>,
+    S: DatagramSide,
+    E: SharedEvents,
+{
+    if lender
+        .with(|queues, _| queues.release_held_now(key))
+        .is_err()
+    {
+        left.take_ticket(key);
+    }
 }
 
 /// Give the datagram of `key` back and withdraw it: what that reports.
@@ -334,8 +367,8 @@ impl<A, H: TicketHolder> fmt::Debug for LentDatagramTicket<A, H> {
     }
 }
 
-/// The last holder gives the datagram back when it drops its ticket, and it
-/// is withdrawn.
+/// The last holder gives the datagram back when it drops its ticket; it is
+/// still sent.
 impl<A, H: TicketHolder> Drop for LentDatagramTicket<A, H> {
     fn drop(&mut self) {
         if self.holder.take().is_some_and(H::let_go) {
@@ -377,23 +410,6 @@ where
     E: SharedEvents,
     H: TicketHolder,
 {
-    /// Let the datagram go without withdrawing it, if this holder is the
-    /// last: it is still sent, and nothing hears whether it is acknowledged
-    /// or lost. Otherwise only this holder lets go.
-    pub fn release(mut self) {
-        if !self.holder.take().is_some_and(H::let_go) {
-            return;
-        }
-        let key = self.key;
-        if self
-            .lender
-            .with(|queues, _| queues.release_held_now(key))
-            .is_err()
-        {
-            self.left.take_ticket(key);
-        }
-    }
-
     /// Where the datagram stands now: one that waits may wait as too large
     /// for now ([`DatagramState::WaitingTooLarge`]); once the layer ended, as
     /// its queues left it.

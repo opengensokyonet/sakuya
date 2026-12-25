@@ -22,14 +22,13 @@ use crate::DatagramSide;
 pub(crate) enum TestSide {}
 
 impl DatagramSide for TestSide {
-    type Received = Bytes;
+    type Metadata = ();
 
-    fn received(level: sakuya_wire_v1::encryption_level::EncryptionLevel, data: Bytes) -> Bytes {
+    fn metadata(level: sakuya_wire_v1::encryption_level::EncryptionLevel) {
         assert_eq!(
             level,
             sakuya_wire_v1::encryption_level::EncryptionLevel::OneRtt
         );
-        data
     }
 }
 
@@ -401,17 +400,14 @@ fn withdrawing_reports_whether_the_datagram_was_written() {
     assert!(!*lock(&strategy));
 }
 
-/// Dropping the ticket withdraws the datagram; releasing it does not.
+/// Dropping the ticket withdraws nothing.
 #[test]
-fn dropping_the_ticket_withdraws_and_releasing_it_does_not() {
+fn dropping_the_ticket_leaves_the_datagram_to_be_sent() {
     let (ticket, cell, strategy) = ticket_of(b"dropped");
     drop(ticket);
-    assert!(*lock(&strategy));
-    assert!(!cell.is_waiting());
-    let (ticket, cell, strategy) = ticket_of(b"released");
-    ticket.release();
     assert!(!*lock(&strategy));
-    assert!(cell.start_writing(), "a released datagram is still sent");
+    assert!(cell.is_waiting());
+    assert!(cell.start_writing(), "the datagram is still sent");
 }
 
 /// `settled` waits until the datagram is acknowledged, then gives that at
@@ -431,7 +427,7 @@ fn settled_waits_for_the_acknowledgment() {
         Poll::Ready(DatagramSettlement::Acknowledged)
     );
     assert_eq!(ticket.state(), DatagramState::Acknowledged);
-    ticket.release();
+    drop(ticket);
 }
 
 /// The strategy's ticket tells when a datagram that waits is too large for
@@ -446,7 +442,7 @@ fn a_ticket_reads_a_datagram_too_large_for_now() {
     assert!(poll_now(ticket.settled()).is_pending());
     *lock(&too_large) = false;
     assert_eq!(ticket.state(), DatagramState::Waiting);
-    ticket.release();
+    drop(ticket);
 }
 
 /// A handle that publishes to the recorded strategy, counting.
@@ -520,7 +516,7 @@ fn an_unfulfilled_datagram_falls_back_as_its_destination_says() {
     assert!(cell.start_writing());
     cell.resolve_unfulfilled(Unfulfilled::Ended, &publish);
     assert_eq!(*lock(&publish.0), 1, "nothing for a datagram written");
-    ticket.release();
+    drop(ticket);
 
     let (mut ticket, cell, strategy) = ticket_to(b"exhausted", Nowhere);
     cell.resolve_unfulfilled(Unfulfilled::Rejected, &publish);
@@ -539,44 +535,27 @@ fn an_unfulfilled_datagram_falls_back_as_its_destination_says() {
     assert_eq!(ticket.withdraw(), WithdrawReport::Withdrawn);
 }
 
-/// The clones of a ticket hold one datagram, whatever counts them: letting one
-/// go, also by releasing it, leaves the others, and the last one dropped
-/// withdraws; the last one released does not.
+/// The clones of a ticket hold one datagram, whatever counts them: dropping one
+/// leaves the others, and dropping the last withdraws nothing either.
 #[test]
-fn the_last_holder_of_a_shared_ticket_decides() {
+fn dropping_every_holder_of_a_shared_ticket_leaves_the_datagram_to_be_sent() {
     fn check<R>()
     where
         DatagramTicket<RecordingTicket, AnyActiveLinkPath, Urgency>: IntoShared<R>,
         <DatagramTicket<RecordingTicket, AnyActiveLinkPath, Urgency> as IntoShared<R>>::Shared:
-            Clone + IsExclusive + Release,
+            Clone + IsExclusive,
     {
-        for released in [false, true] {
-            let (ticket, _cell, strategy) = ticket_of(b"shared");
-            assert!(ticket.is_exclusive());
-            let ticket = IntoShared::<R>::into_shared(ticket);
-            let (second, last) = (ticket.clone(), ticket.clone());
-            assert!(!last.is_exclusive());
-            ticket.release_one();
-            drop(second);
-            assert!(last.is_exclusive());
-            assert!(!*lock(&strategy), "one still holds it");
-            if released {
-                last.release_one();
-            } else {
-                drop(last);
-            }
-            assert_eq!(*lock(&strategy), !released);
-        }
-    }
-
-    trait Release {
-        fn release_one(self);
-    }
-
-    impl<C: TicketHolder> Release for DatagramTicket<RecordingTicket, AnyActiveLinkPath, Urgency, C> {
-        fn release_one(self) {
-            self.release();
-        }
+        let (ticket, cell, strategy) = ticket_of(b"shared");
+        assert!(ticket.is_exclusive());
+        let ticket = IntoShared::<R>::into_shared(ticket);
+        let (second, last) = (ticket.clone(), ticket.clone());
+        assert!(!last.is_exclusive());
+        drop(ticket);
+        drop(second);
+        assert!(last.is_exclusive());
+        drop(last);
+        assert!(!*lock(&strategy), "the strategy's ticket is not withdrawn");
+        assert!(cell.start_writing(), "the datagram is still sent");
     }
 
     check::<LocalShare>();

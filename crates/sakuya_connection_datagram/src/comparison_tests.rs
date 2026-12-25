@@ -19,6 +19,8 @@ use core::{
     pin::Pin,
     task::{Context, Poll, Waker},
 };
+use nitori_call::Receiver;
+use nitori_io::{ReceiveItem, prelude::*};
 use std::{sync::Mutex, task::Wake};
 
 use bytes::Bytes;
@@ -48,7 +50,7 @@ use sakuya_wire_v1::{encryption_level::EncryptionLevel, frame::write::InFlightCl
 
 use crate::{
     DatagramEventSink, DatagramOverflow, DatagramQueueBounds, DatagramQueues, DatagramQueuesFacts,
-    application::{DatagramReader, DatagramSend},
+    application::DatagramSend,
     locked::{
         LockedDatagramQueues, LockedDatagramQueuesConfig,
         tests::{Core, Publish, Ticket, frame, idle},
@@ -114,14 +116,18 @@ impl<Q> DatagramLender for Entry<Q> {
 }
 
 /// Queues that are compared, with their handles.
-trait ComparedQueues: DatagramQueues<(), TestTypes, Received = Bytes> + 'static {
+trait ComparedQueues: DatagramQueues<(), TestTypes, Metadata = ()> + 'static {
     type Writer: DatagramSend<
             CloseCause = (),
             Parameters = Urgency,
             Destination = AnyActiveLinkPath,
             Ticket: ComparedTicket,
         >;
-    type Handed: DatagramReader<Received = Bytes, CloseCause = ()> + Clone + 'static;
+    type Handed: Receiver<Family = Self::Handed>
+        + ReceiveItem<Item = Bytes, Metadata = (), Error = LayerEndedError<()>>
+        + Clone
+        + Unpin
+        + 'static;
 
     /// The queues, and the strategy they publish to by themselves, if they
     /// do.
@@ -144,7 +150,6 @@ trait ComparedTicket: 'static {
     fn state(&self) -> DatagramState;
     fn settled(&mut self) -> impl Future<Output = DatagramSettlement>;
     fn withdraw(self) -> WithdrawReport;
-    fn release(self);
 }
 
 macro_rules! compared {
@@ -215,10 +220,6 @@ macro_rules! compared_ticket {
 
             fn withdraw(self) -> WithdrawReport {
                 self.withdraw()
-            }
-
-            fn release(self) {
-                self.release();
             }
         }
     };
@@ -370,8 +371,12 @@ impl<Q: ComparedQueues> Run<Q> {
             0..4 => self.send(),
             4 => format!("limits: {:?}", self.writer.datagram_limits()),
             5..9 => {
-                let reader = self.reader.clone();
-                let wait = Box::pin(async move { Given::Received(reader.recv().await) });
+                let mut reader = self.reader.clone();
+                // a wait given up takes its reader, and the waker with it
+                let wait = Box::pin(async move {
+                    let received = reader.receive_item_unpin().await;
+                    Given::Received(received.map(|item| item.expect("it never ends").value))
+                });
                 format!("recv: {}", self.poll(self.step, wait))
             }
             9 | 10 if !self.waits.is_empty() => {
@@ -403,10 +408,12 @@ impl<Q: ComparedQueues> Run<Q> {
         let payload = Bytes::from(vec![self.step as u8; len]);
         let (urgency, destination) = (Urgency::default(), AnyActiveLinkPath);
         let (sent, result) = if self.random.below(4) == 0 {
+            // the ticket is dropped at once
             let sent = self
                 .writer
-                .send_and_release_with(payload, &urgency, &destination);
-            (sent.is_ok(), format!("send and release {len}: {sent:?}"))
+                .send_with(payload, &urgency, &destination)
+                .map(drop);
+            (sent.is_ok(), format!("send and drop {len}: {sent:?}"))
         } else {
             let sent = self.writer.send_with(payload, &urgency, &destination);
             let result = format!("send {len}: {:?}", sent.as_ref().map(ComparedTicket::state));
@@ -437,10 +444,6 @@ impl<Q: ComparedQueues> Run<Q> {
                 "withdraw {place}: {:?}",
                 self.tickets.remove(place).withdraw()
             ),
-            6 => {
-                self.tickets.remove(place).release();
-                format!("release {place}")
-            }
             _ => {
                 drop(self.tickets.remove(place));
                 format!("drop {place}")

@@ -25,10 +25,12 @@ fn wait(queues: &Queues, core: &mut Core, planner: &mut Planner, window: usize) 
 
 #[test]
 fn a_datagram_sent_wakes_the_driver_outside_the_lock() {
-    let (queues, mut core, _handle, writer) = sending(1200, DatagramQueueBounds::default());
+    let (queues, mut core, _handle, mut writer) = sending(1200, DatagramQueueBounds::default());
     let mut planner = planner(&mut core);
     let seen = wait(&queues, &mut core, &mut planner, 12_000);
-    let _ticket = writer.send(Bytes::from_static(b"new")).expect("taken");
+    let _ticket = writer
+        .sync_send_unpin(Bytes::from_static(b"new"), ())
+        .expect("taken");
     seen.assert_woken_outside();
 }
 
@@ -37,12 +39,11 @@ fn a_datagram_sent_wakes_the_driver_outside_the_lock() {
 /// was not fulfilled, and all as the layer ends.
 #[test]
 fn a_datagram_withdrawn_wakes_the_driver_outside_the_lock() {
-    let withdrawing: [fn(&Queues, &Writer); 3] = [
+    let withdrawing: [fn(&Queues, &mut Writer); 3] = [
         |_, writer| {
             writer
-                .send(Bytes::from_static(b"new"))
-                .expect("the oldest makes room")
-                .release();
+                .sync_send_unpin(Bytes::from_static(b"new"), ())
+                .expect("the oldest makes room");
         },
         |queues, _| {
             queues
@@ -52,12 +53,14 @@ fn a_datagram_withdrawn_wakes_the_driver_outside_the_lock() {
         |queues, _| queues.shared.end(idle()),
     ];
     for withdraw in withdrawing {
-        let (queues, mut core, _handle, writer) =
+        let (queues, mut core, _handle, mut writer) =
             sending(1200, bounds(1, 1000, DatagramOverflow::DropOldest));
         let mut planner = planner(&mut core);
-        let _waiting = writer.send(Bytes::from_static(b"waiting")).expect("taken");
+        let _waiting = writer
+            .sync_send_unpin(Bytes::from_static(b"waiting"), ())
+            .expect("taken");
         let seen = wait(&queues, &mut core, &mut planner, 0);
-        withdraw(&queues, &writer);
+        withdraw(&queues, &mut writer);
         seen.assert_woken_outside();
     }
 }
@@ -66,10 +69,10 @@ fn a_datagram_withdrawn_wakes_the_driver_outside_the_lock() {
 /// with the plan: the write leaves nothing to plan again for.
 #[test]
 fn a_datagram_written_does_not_wake_the_driver_that_wrote_it() {
-    let (mut queues, mut core, _handle, writer) = sending(1200, DatagramQueueBounds::default());
+    let (mut queues, mut core, _handle, mut writer) = sending(1200, DatagramQueueBounds::default());
     let mut planner = planner(&mut core);
     writer
-        .send_and_release(Bytes::from_static(b"data"))
+        .sync_send_unpin(Bytes::from_static(b"data"), ())
         .expect("taken");
     let wakes = Arc::new(CountingWake::default());
     let waker = Waker::from(Arc::clone(&wakes));

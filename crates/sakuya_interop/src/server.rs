@@ -18,19 +18,21 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-use bytes::Buf as _;
 use bytes::Bytes;
 use futures_util::future::join;
 use nitori_crypto_aws_lc::AwsLcBackend;
 use tokio::{sync::mpsc, task::JoinSet};
 
 mod admission;
-use nitori_io::{ReadChunkHostExt as _, calls::WriteAllHostExt as _};
+use nitori_io::{
+    ReadChunkHostExt as _, ReceiveItemHostExt as _,
+    calls::{SendHostExt as _, WriteAllHostExt as _},
+};
 use sakuya_connection::prelude::*;
 use sakuya_connection::{
     shared::SharedConnectionDriver, v1::application_handles::connection::ConnectionHandle,
 };
-use sakuya_connection_datagram::application::{DatagramReader as _, Datagrams as _};
+use sakuya_connection_datagram::application::Datagrams as _;
 use sakuya_connection_handshake::connection_io::{HandshakeIo, SharedHandshakeIo};
 use sakuya_connection_reset_stream_at::ResetStreamAt as _;
 use sakuya_endpoint_v1::{
@@ -314,18 +316,18 @@ async fn serve(
             if extensions.datagram {
                 let layer = layer.clone();
                 requests.spawn_local(async move {
-                    let writer = layer.datagram_writer();
-                    let reader = layer.datagram_reader();
+                    let mut writer = layer.datagram_writer();
+                    let mut reader = layer.datagram_reader();
                     let mut echoed = 0_u64;
                     let end = loop {
-                        let mut datagram = match reader.recv().await {
-                            Ok(datagram) => datagram,
+                        let payload = match reader.receive_item_unpin().await {
+                            Ok(datagram) => datagram.expect("a datagram reader never ends").value,
                             Err(end) => break end,
                         };
-                        let payload = datagram.copy_to_bytes(datagram.remaining());
                         let size = payload.len();
-                        match writer.send_and_release(payload) {
-                            Ok(()) => echoed += 1,
+                        // the ticket is dropped: the datagram goes all the same
+                        match writer.sync_send_unpin(payload, ()) {
+                            Ok(_) => echoed += 1,
                             Err(error) => eprintln!(
                                 "sakuya server: connection {number}: a datagram of {size} bytes is not sent back: {}",
                                 crate::report(&error)

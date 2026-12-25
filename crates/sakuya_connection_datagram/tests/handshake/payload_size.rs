@@ -2,6 +2,8 @@
 //! its changes are watched there: a watch misses no change, whatever is
 //! read, waited for or dropped in between, and fails once the layer ended.
 
+use crate::poll_datagram;
+use nitori_io::prelude::*;
 use std::{cell::RefCell, sync::Arc, task::Poll};
 
 use sakuya_connection::{
@@ -14,8 +16,8 @@ use sakuya_connection::{
 use sakuya_connection_datagram::{
     DatagramConnectionArgs,
     application::{
-        DatagramPayloadSize, DatagramPayloadSizeWatcher, DatagramReader, Datagrams,
-        DroppedDatagrams, WatchDatagramPayloadSize,
+        DatagramPayloadSize, DatagramPayloadSizeWatcher, Datagrams, DroppedDatagrams,
+        WatchDatagramPayloadSize,
     },
     driver::test_queue_constructions,
 };
@@ -294,7 +296,7 @@ fn the_layers_end_fails_every_wait() {
         }
         assert_eq!(client.datagram_payload_size(&AnyActiveLinkPath), None);
         assert!(matches!(
-            poll_now(client.datagram_reader().recv()),
+            poll_datagram(&mut client.datagram_reader()),
             Poll::Ready(Err(_))
         ));
     });
@@ -316,9 +318,9 @@ fn datagrams_and_payload_size_watch_unify_close_cause() {
         L: Datagrams + WatchDatagramPayloadSize,
     {
         let watch = layer.watch_datagram_payload_size(destination);
-        let reader = layer.datagram_reader();
+        let mut reader = layer.datagram_reader();
         let watch_end = watch.changed().await.expect_err("layer ended");
-        let Err(reader_end) = reader.recv().await else {
+        let Err(reader_end) = reader.receive_item_unpin().await else {
             panic!("layer ended");
         };
         (watch_end, reader_end)

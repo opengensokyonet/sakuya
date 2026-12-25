@@ -143,25 +143,14 @@ fn the_part_announces_the_recommended_size_by_default() {
     assert_eq!(args.transport_parameters, list![Some(size(65535))]);
 }
 
-/// A server's datagram tells whether it came in a 0-RTT packet, and reads
-/// as its bytes.
+/// The metadata a server reads of a datagram tells whether it came in a 0-RTT
+/// packet.
 #[test]
-fn a_server_datagram_tells_whether_it_came_in_0_rtt() {
-    let data = Bytes::from_static(b"frame");
-    let early = ServerReceivedDatagram {
-        data: data.clone(),
-        zero_rtt: true,
-    };
+fn a_server_datagrams_metadata_tells_whether_it_came_in_0_rtt() {
+    let early = ServerDatagramMetadata { zero_rtt: true };
     assert!(early.received_zero_rtt());
-    let mut late = ServerReceivedDatagram {
-        data: data.clone(),
-        zero_rtt: false,
-    };
+    let late = ServerDatagramMetadata { zero_rtt: false };
     assert!(!late.received_zero_rtt());
-    assert_eq!(late.remaining(), 5);
-    late.advance(2);
-    assert_eq!(late.chunk(), b"ame");
-    assert_eq!(late.into_bytes(), Bytes::from_static(b"ame"));
 }
 
 /// A server that resumes keeps `max_datagram_frame_size` at least the one

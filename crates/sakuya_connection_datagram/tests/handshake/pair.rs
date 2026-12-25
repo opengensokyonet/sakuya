@@ -86,3 +86,17 @@ macro_rules! pair {
 
 #[path = "loopback.rs"]
 mod loopback;
+
+/// The next datagram `reader` has now, or the layer's end: a datagram reader
+/// never ends with `None`.
+fn poll_datagram<R>(
+    reader: &mut R,
+) -> std::task::Poll<Result<sakuya_connection_datagram::DatagramItem<R::Metadata>, R::Error>>
+where
+    R: nitori_call::Receiver<Family = R> + nitori_io::ReceiveItem<Item = bytes::Bytes> + Unpin,
+{
+    use nitori_io::ReceiveItemHostExt as _;
+
+    fixtures::poll_now(reader.receive_item_unpin())
+        .map(|received| received.map(|item| item.expect("a datagram reader never ends")))
+}

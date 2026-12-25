@@ -56,7 +56,7 @@ use core::{
 };
 use sakuya_wire_v1::frame::write::InFlightClass;
 
-use bytes::{Buf, Bytes};
+use bytes::Bytes;
 use sakuya_stream_v1::{
     connection::{LayerEnd, LayerEndedError},
     send_options::{
@@ -69,8 +69,9 @@ use sakuya_wire_datagram::{DatagramFrame, MaxDatagramFrameSize};
 use sakuya_wire_v1::encryption_level::EncryptionLevel;
 
 use super::{
-    DatagramDropped, DatagramEvent, DatagramEventSink, DatagramLayerRemains, DatagramOverflow,
-    DatagramQueueBounds, DatagramQueues, DatagramQueuesFacts, DatagramSide, ReceiveStep,
+    DatagramDropped, DatagramEvent, DatagramEventSink, DatagramItem, DatagramLayerRemains,
+    DatagramOverflow, DatagramQueueBounds, DatagramQueues, DatagramQueuesFacts, DatagramSide,
+    ReceiveStep,
     application::{DatagramFrameLimits, SendDatagramError},
     frame_len_with_length, peer_limits,
     remains::SharedRemains,
@@ -249,17 +250,17 @@ impl<K, D> OwnedDatagram<K, D> {
 
 /// What the queues of one layer leave once it ended
 /// (`OwnedDatagramQueuesRemains`), shared with them from the start: the
-/// datagrams received that the application has not read, of the side's type
-/// `R`, how many were dropped because the receive queue was full, and what
+/// datagrams received that the application has not read, with the side's
+/// metadata `M`, how many were dropped because the receive queue was full, and what
 /// each ticket that names its datagram by the key reads.
-pub struct OwnedDatagramQueuesRemains<R> {
+pub struct OwnedDatagramQueuesRemains<M> {
     left: SharedRemains<DatagramState>,
-    /// Makes what the application reads of a datagram received
-    /// ([`DatagramSide::received`]).
-    read: fn(EncryptionLevel, Bytes) -> R,
+    /// Makes the metadata of a datagram received
+    /// ([`DatagramSide::metadata`]).
+    metadata: fn(EncryptionLevel) -> M,
 }
 
-impl<R> fmt::Debug for OwnedDatagramQueuesRemains<R> {
+impl<M> fmt::Debug for OwnedDatagramQueuesRemains<M> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("OwnedDatagramQueuesRemains")
             .field("received", &self.left.unread())
@@ -269,11 +270,11 @@ impl<R> fmt::Debug for OwnedDatagramQueuesRemains<R> {
 }
 
 /// What each held ticket reads is as the layer's end leaves it.
-impl<R> DatagramLayerRemains for OwnedDatagramQueuesRemains<R> {
-    type Received = R;
+impl<M> DatagramLayerRemains for OwnedDatagramQueuesRemains<M> {
+    type Metadata = M;
 
-    fn pop_received(&mut self) -> Option<R> {
-        self.left.pop_received(self.read)
+    fn pop_received(&mut self) -> Option<DatagramItem<M>> {
+        self.left.pop_received(self.metadata)
     }
 
     fn dropped(&self) -> u64 {
@@ -299,7 +300,7 @@ pub struct OwnedDatagramQueuesFamily;
 
 impl super::DatagramQueuesFamily for OwnedDatagramQueuesFamily {
     type Config = OwnedDatagramQueuesConfig;
-    type Remains<S: DatagramSide> = OwnedDatagramQueuesRemains<S::Received>;
+    type Remains<S: DatagramSide> = OwnedDatagramQueuesRemains<S::Metadata>;
     type Queues<Lc, I: HostSendStrategyTypes, S: DatagramSide, E: SharedEvents + Clone + 'static>
         = OwnedDatagramQueues<
         Lc,
@@ -460,14 +461,14 @@ where
         &mut self,
         registration: &mut Option<WakerRegistration>,
         waker: &Waker,
-    ) -> Poll<Result<S::Received, LayerEndedError<Lc>>> {
+    ) -> Poll<Result<DatagramItem<S::Metadata>, LayerEndedError<Lc>>> {
         debug_assert!(
             registration.is_none(),
             "an earlier wait is dropped once nothing is borrowed"
         );
-        if let Some(datagram) = self.left.pop_received(S::received) {
+        if let Some(datagram) = self.left.pop_received(S::metadata) {
             if let Some(events) = self.events() {
-                let len = datagram.remaining();
+                let len = datagram.value.len();
                 events.give(DatagramEvent::DataMoved {
                     length: len,
                     from: DataLocation::Transport,
@@ -490,16 +491,14 @@ where
     // ---- sending ----
 
     /// Take `payload` into the send queue, publishing its intent through
-    /// `publish` with `parameters` to `destination`: its key. A ticket holds
-    /// it from the start if `held` says so. Who waited for one dropped to
-    /// make room goes to `wakes`.
+    /// `publish` with `parameters` to `destination`: its key, held
+    /// by a ticket. Who waited for one dropped to make room goes to `wakes`.
     fn send_through<H>(
         &mut self,
         publish: &mut H,
         payload: Bytes,
         parameters: Urgency,
         destination: D,
-        held: bool,
         wakes: &mut SettledWakes,
     ) -> Result<DatagramKey, SendDatagramError<Lc>>
     where
@@ -557,7 +556,7 @@ where
             destination,
             ticket: Some(ticket),
             progress: ProgressState::new(),
-            held,
+            held: true,
         };
         // no one waits for it yet
         drop(datagram.leave(key, &self.left));
@@ -775,10 +774,10 @@ where
 
     /// What the queues leave once the layer ended, which they share from the
     /// start.
-    fn remains_now(&self) -> OwnedDatagramQueuesRemains<S::Received> {
+    fn remains_now(&self) -> OwnedDatagramQueuesRemains<S::Metadata> {
         OwnedDatagramQueuesRemains {
             left: self.left.clone(),
-            read: S::received,
+            metadata: S::metadata,
         }
     }
 
@@ -822,9 +821,9 @@ where
     type Reader<A: LayerLender<Set = Self, CloseCause = Lc>> = LentDatagramReader<A, S>;
     type Ticket<A: LayerLender<Set = Self, CloseCause = Lc>> = LentDatagramTicket<A>;
     type Events = E;
-    type Remains = OwnedDatagramQueuesRemains<S::Received>;
+    type Remains = OwnedDatagramQueuesRemains<S::Metadata>;
     type Intake = ();
-    type Received = S::Received;
+    type Metadata = S::Metadata;
 
     fn new(
         facts: DatagramQueuesFacts,
@@ -889,7 +888,7 @@ where
         self.driver_panicked_now(end);
     }
 
-    fn remains(&self) -> OwnedDatagramQueuesRemains<S::Received> {
+    fn remains(&self) -> OwnedDatagramQueuesRemains<S::Metadata> {
         self.remains_now()
     }
 
@@ -946,39 +945,15 @@ where
             payload,
             *parameters,
             destination.clone(),
-            true,
             &mut SettledWakes::default(),
         )
-    }
-
-    fn send_and_release<Ij, Kp, Pub>(
-        &mut self,
-        publish: &mut Pub,
-        payload: Bytes,
-        parameters: &Urgency,
-        destination: &StrategyDestinationOf<I>,
-    ) -> Result<(), SendDatagramError<Lc>>
-    where
-        StrategyPublisherOf<I>:
-            PublishOutcome<DatagramIntent<Urgency>, StrategyDestinationOf<I>, Outcome = Kp>,
-        Pub: StrategyPublisherForTicket<DatagramIntent<Urgency>, Ij, Kp, StrategyDestinationOf<I>>,
-    {
-        self.send_through(
-            &mut placed::<_, Ij>(publish),
-            payload,
-            *parameters,
-            destination.clone(),
-            false,
-            &mut SettledWakes::default(),
-        )
-        .map(|_| ())
     }
 
     fn poll_receive(
         &mut self,
         registration: &mut Option<WakerRegistration>,
         waker: &Waker,
-    ) -> Poll<Result<S::Received, LayerEndedError<Lc>>> {
+    ) -> Poll<Result<DatagramItem<S::Metadata>, LayerEndedError<Lc>>> {
         self.poll_receive_now(registration, waker)
     }
 

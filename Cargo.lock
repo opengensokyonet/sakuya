@@ -917,6 +917,7 @@ dependencies = [
  "futures-util",
  "kasen_handshake",
  "nitori_bytes",
+ "nitori_call",
  "nitori_clock",
  "nitori_crypto",
  "nitori_crypto_aws_lc",

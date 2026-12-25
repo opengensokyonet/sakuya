@@ -150,8 +150,8 @@ fn the_native_datagram_receiver_checks_announced_size_and_delivers_from_a_logica
                 let Poll::Ready(Ok(received)) = received else {
                     panic!("the legal DATAGRAM was not delivered: {received:?}");
                 };
-                assert_eq!(received.received_zero_rtt(), early);
-                assert_eq!(received.into_bytes(), Bytes::from_static(b"data"));
+                assert_eq!(received.metadata.received_zero_rtt(), early);
+                assert_eq!(received.value, Bytes::from_static(b"data"));
             }
             assert!(
                 DatagramQueues::<Cause, QueueTypes>::poll_receive(queues, &mut None, Waker::noop())

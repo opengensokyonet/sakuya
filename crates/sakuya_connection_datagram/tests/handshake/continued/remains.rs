@@ -19,15 +19,17 @@ fn pair() -> SelectedPair {
 // Wait for each packet's ACK before sending the next. This fixes arrival
 // order without polling a reader or assuming a number of driver polls.
 fn fill(layer: &ServerLayer, mut exchange: impl FnMut()) {
-    let writer = layer.datagram_writer();
+    let mut writer = layer.datagram_writer();
     for payload in [&b"first"[..], b"second", b"overflow"] {
-        let mut ticket = writer.send(Bytes::from_static(payload)).unwrap();
+        let mut ticket = writer
+            .sync_send_unpin(Bytes::from_static(payload), ())
+            .unwrap();
         let settlement = until("DATAGRAM acknowledgment", || {
             exchange();
             poll_now(ticket.settled())
         });
         assert_eq!(settlement, DatagramSettlement::Acknowledged);
-        ticket.release();
+        drop(ticket);
     }
 }
 
@@ -95,12 +97,18 @@ fn a_direct_owner_drains_the_unread_queue_after_peer_close() {
     client
         .with_datagram_remains(|records| {
             assert_eq!(records.dropped(), 1);
-            assert_eq!(records.pop_received(), Some(Bytes::from_static(b"first")));
+            assert_eq!(
+                records.pop_received().map(|datagram| datagram.value),
+                Some(Bytes::from_static(b"first"))
+            );
         })
         .unwrap();
     client
         .with_datagram_remains(|records| {
-            assert_eq!(records.pop_received(), Some(Bytes::from_static(b"second")));
+            assert_eq!(
+                records.pop_received().map(|datagram| datagram.value),
+                Some(Bytes::from_static(b"second"))
+            );
             assert_eq!(records.pop_received(), None);
             assert_eq!(records.dropped(), 1);
         })
@@ -166,12 +174,18 @@ fn drain_shared(peer_close: bool) {
     first
         .with_datagram_remains(|records| {
             assert_eq!(records.dropped(), 1);
-            assert_eq!(records.pop_received(), Some(Bytes::from_static(b"first")));
+            assert_eq!(
+                records.pop_received().map(|datagram| datagram.value),
+                Some(Bytes::from_static(b"first"))
+            );
         })
         .unwrap();
     second
         .with_datagram_remains(|records| {
-            assert_eq!(records.pop_received(), Some(Bytes::from_static(b"second")));
+            assert_eq!(
+                records.pop_received().map(|datagram| datagram.value),
+                Some(Bytes::from_static(b"second"))
+            );
             assert_eq!(records.dropped(), 1);
         })
         .unwrap();

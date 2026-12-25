@@ -2,6 +2,7 @@
 //! however it ended and whichever queues the binary chose, while the
 //! connection's tree may still stand and after it is gone.
 
+use nitori_io::{Value, calls::SendError, prelude::*};
 use std::{
     panic::{AssertUnwindSafe, catch_unwind, panic_any},
     task::Poll,
@@ -16,8 +17,7 @@ use sakuya_connection::{
 use sakuya_connection_datagram::{
     DatagramConnectionArgs,
     application::{
-        DatagramFrameLimits, DatagramReader, DatagramSend, DatagramWriter, Datagrams,
-        SendDatagramError,
+        DatagramFrameLimits, DatagramSend, DatagramWriter, Datagrams, SendDatagramError,
     },
     send::{DatagramSettlement, DatagramState, DatagramWithdrawCause, WithdrawReport},
 };
@@ -93,7 +93,7 @@ fn arguments(server_takes: bool) -> impl Fn(Role) -> DatagramConnectionArgs<Queu
 }
 
 /// Nothing fits, and every send reports the end first, whatever the peer takes.
-fn check_writer<S>(writer: &DatagramWriter<S>, ending: Ending, when: &str)
+fn check_writer<S>(writer: &mut DatagramWriter<S>, ending: Ending, when: &str)
 where
     S: DatagramSend<Parameters: Default, Destination: From<AnyActiveLinkPath>>,
 {
@@ -105,17 +105,30 @@ where
     // the second is larger than any peer takes
     for len in [4, 1 << 17] {
         let payload = Bytes::from(vec![0; len]);
-        let ends = [
-            writer.send(payload.clone()).map(drop),
-            writer.send_and_release(payload),
-        ];
-        for sent in ends {
-            assert!(
-                matches!(&sent, Err(SendDatagramError::LayerEnded { source }) if ending.is(source.end())),
-                "{len} bytes, {ending:?}, {when}"
-            );
-        }
+        let sent = writer.sync_send_unpin(payload.clone(), ());
+        assert!(
+            matches!(
+                &sent,
+                Err(SendError::Receiver { source: SendDatagramError::LayerEnded { source } })
+                    if ending.is(source.end())
+            ),
+            "{len} bytes, {ending:?}, {when}"
+        );
+        // offered in a slot, it stays there
+        let mut slot = Some(Value {
+            value: payload,
+            metadata: &(),
+        });
+        let sent = writer.sync_send_item_unpin(&mut slot);
+        assert!(
+            matches!(&sent, Err(SendDatagramError::LayerEnded { source }) if ending.is(source.end())),
+            "{len} bytes, {ending:?}, {when}"
+        );
+        assert!(slot.is_some(), "{len} bytes, {ending:?}, {when}");
     }
+    // an empty slot is answered, with the layer ended too
+    let empty = writer.sync_send_item_unpin(&mut None::<Value<Bytes, &()>>);
+    assert!(matches!(empty, Ok(None)), "{ending:?}, {when}");
 }
 
 /// End the client's layer as `ending` says, with a receive and a ticket
@@ -133,16 +146,19 @@ fn end_as(ending: Ending, server_takes: bool) {
             ) else {
                 return false;
             };
-            let writer = client.datagram_writer();
+            let mut writer = client.datagram_writer();
             assert_eq!(writer.datagram_limits().peer > 0, server_takes);
             let reader = client.datagram_reader();
-            let mut receive = Waiting::new(async move { reader.recv().await });
+            let mut receive = Waiting::new(async move {
+                let mut reader = reader;
+                reader.receive_item_unpin().await
+            });
             assert!(receive.poll().is_pending(), "the server sent nothing");
             receiving = Some(receive);
             // one sent before the peer closes would leave before the end
             if server_takes && ending != Ending::ClosedByPeer {
                 let mut ticket = writer
-                    .send(Bytes::from_static(b"waits"))
+                    .sync_send_unpin(Bytes::from_static(b"waits"), ())
                     .expect("the server takes it");
                 let mut settle = Waiting::new(async move {
                     let settlement = ticket.settled().await;
@@ -186,16 +202,16 @@ fn end_as(ending: Ending, server_takes: bool) {
         if poll_now(client.ended()).is_pending() {
             return false;
         }
-        let writer = taken_before.as_ref().expect("taken above");
+        let writer = taken_before.as_mut().expect("taken above");
         check_writer(writer, ending, "taken before, as the layer ended");
-        check_writer(&client.datagram_writer(), ending, "taken then");
+        check_writer(&mut client.datagram_writer(), ending, "taken then");
         true
     });
     // the drivers were dropped with the run
     let client = layer.expect("the handshake completes");
-    let writer = taken_before.expect("taken with the layer");
-    check_writer(&writer, ending, "taken before, with the tree gone");
-    check_writer(&client.datagram_writer(), ending, "with the tree gone");
+    let mut writer = taken_before.expect("taken with the layer");
+    check_writer(&mut writer, ending, "taken before, with the tree gone");
+    check_writer(&mut client.datagram_writer(), ending, "with the tree gone");
 
     let mut receiving = receiving.expect("waits from the start");
     assert!(receiving.wakes() > 0, "the receive is woken, {ending:?}");

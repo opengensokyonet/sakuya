@@ -2,6 +2,8 @@
 //! enters the connection while its tree is being dropped: with the driving
 //! future, or by the first entry after a panic.
 
+use crate::poll_datagram;
+use nitori_io::prelude::*;
 use std::{
     cell::RefCell,
     num::NonZeroUsize,
@@ -17,7 +19,7 @@ use nitori_driver::structure::KeyAddress;
 use sakuya_connection::{kind::Connection, prelude::*};
 use sakuya_connection_datagram::{
     DatagramConnectionArgs, DatagramOverflow, DatagramQueueBounds,
-    application::{DatagramReader, Datagrams, DroppedDatagrams},
+    application::{Datagrams, DroppedDatagrams},
     send::{DatagramSettlement, DatagramState, DatagramWithdrawCause},
 };
 use sakuya_var_int::VarInt;
@@ -103,14 +105,13 @@ fn seen_as_the_tree_is_dropped(ending: Ending) -> Vec<(bool, Seen)> {
             for payload in [&b"one"[..], b"two", b"three"] {
                 server
                     .datagram_writer()
-                    .send(Bytes::from_static(payload))
-                    .expect("the client announced support")
-                    .release();
+                    .sync_send_unpin(Bytes::from_static(payload), ())
+                    .expect("the client announced support");
             }
             acknowledged = Some(
                 client
                     .datagram_writer()
-                    .send(Bytes::from_static(b"acknowledged"))
+                    .sync_send_unpin(Bytes::from_static(b"acknowledged"), ())
                     .expect("the server announced support"),
             );
             sent = true;
@@ -130,7 +131,7 @@ fn seen_as_the_tree_is_dropped(ending: Ending) -> Vec<(bool, Seen)> {
         let [waits, mut wakes] = [&b"waits"[..], b"wakes"].map(|payload| {
             client
                 .datagram_writer()
-                .send(Bytes::from_static(payload))
+                .sync_send_unpin(Bytes::from_static(payload), ())
                 .expect("the server announced support")
         });
         let entry: Rc<dyn Fn(bool)> = Rc::new({
@@ -139,8 +140,8 @@ fn seen_as_the_tree_is_dropped(ending: Ending) -> Vec<(bool, Seen)> {
             // one that reads
             let reader = client.datagram_reader();
             move |within| {
-                let read = match poll_now(reader.recv()) {
-                    Poll::Ready(read) => read.ok(),
+                let read = match poll_datagram(&mut reader.clone()) {
+                    Poll::Ready(read) => read.ok().map(|read| read.value),
                     Poll::Pending => panic!("the layer ended"),
                 };
                 let entry = (

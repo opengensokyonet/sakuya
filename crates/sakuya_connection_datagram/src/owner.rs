@@ -10,9 +10,8 @@
 //! [`RunningDatagrams::with_datagram_access`] issues a ticket for a send
 //! and lends it back to the queues for inspection or withdrawal. A ticket
 //! belongs to that activation alone. Its settled result remains available
-//! through [`SelectedDatagramTicket`] after the layer ends. A dropped
-//! ticket requests withdrawal. Use [`SelectedDatagramTicket::release`]
-//! to let the send proceed without tracking it.
+//! through [`SelectedDatagramTicket`] after the layer ends. Dropping a
+//! ticket withdraws nothing.
 //!
 //! To drain unread datagrams after the layer ends, call
 //! [`RunningDatagrams::with_datagram_remains`] on the driver owner or a
@@ -200,14 +199,8 @@ impl<D, Q, Lc, R> State<D, Q, Lc, R> {
             drop(saved);
             return true;
         }
-        if let Some(publish) = publisher {
-            tickets.drain(|key, withdraw| {
-                if withdraw {
-                    let _ = queues.withdraw_held::<Idx, _, _>(publish, key);
-                } else {
-                    queues.release_held(key);
-                }
-            });
+        if publisher.is_some() {
+            tickets.drain(|key| queues.release_held(key));
         }
         false
     }

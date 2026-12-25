@@ -1,5 +1,8 @@
 //! Resume with only streams selected for early writes, then add DATAGRAM.
 
+use crate::poll_datagram;
+use nitori_io::calls::SendError;
+use nitori_io::prelude::*;
 use std::{
     cell::RefCell,
     rc::Rc,
@@ -40,7 +43,7 @@ use crate::{
     datagram::{
         self, DatagramQueues,
         access::InDriver,
-        application::{DatagramReader, Datagrams},
+        application::Datagrams,
         driver::test_queue_constructions,
         owner::{DeferredDatagrams, RunningDatagrams, SelectedQueuesOf, UseDatagrams},
         send::{DatagramSettlement, DatagramState, WithdrawReport},
@@ -366,16 +369,18 @@ fn resumed_client_adds_datagrams_after_the_early_stream_selection() {
 
     // Only the ordinary server's writer has accessed a queue. Wait for the
     // ACK before borrowing the selected queues for the first time.
-    let writer = layer.datagram_writer();
+    let mut writer = layer.datagram_writer();
     assert_eq!(writer.datagram_limits().peer, 1197);
-    let mut ticket = writer.send(Bytes::from_static(b"request")).unwrap();
+    let mut ticket = writer
+        .sync_send_unpin(Bytes::from_static(b"request"), ())
+        .unwrap();
     assert_eq!(test_queue_constructions(), before + 1);
     let settlement = until("DATAGRAM acknowledgment", || {
         exchange();
         poll_now(ticket.settled())
     });
     assert_eq!(settlement, DatagramSettlement::Acknowledged);
-    ticket.release();
+    drop(ticket);
     assert_eq!(test_queue_constructions(), before + 2);
 
     let waiting = Outer::new();
@@ -394,7 +399,7 @@ fn resumed_client_adds_datagrams_after_the_early_stream_selection() {
             ) else {
                 panic!("the acknowledged DATAGRAM must be queued");
             };
-            assert_eq!(data, Bytes::from_static(b"request"));
+            assert_eq!(data.value, Bytes::from_static(b"request"));
             assert!(
                 <Queues as DatagramQueues<Cause, Strategy>>::poll_receive(
                     queues,
@@ -424,15 +429,15 @@ fn resumed_client_adds_datagrams_after_the_early_stream_selection() {
             ticket
         })
         .unwrap();
-    let reply: datagram::ServerReceivedDatagram = until("client reply", || {
+    let reply = until("client reply", || {
         poll_server();
         assert!(poll_client!(client, tls, cx).is_pending());
         deliver(&server_route, &server_link);
-        poll_now(layer.datagram_reader().recv())
+        poll_datagram(&mut layer.datagram_reader())
     })
     .unwrap();
-    assert!(!reply.received_zero_rtt());
-    assert_eq!(reply.into_bytes(), Bytes::from_static(b"reply"));
+    assert!(!reply.metadata.received_zero_rtt());
+    assert_eq!(reply.value, Bytes::from_static(b"reply"));
     let outcome = until("selected queue's acknowledgment", || {
         poll_server();
         assert!(poll_client!(client, tls, cx).is_pending());

@@ -2,6 +2,8 @@
 
 use core::cell::RefCell;
 
+use nitori_io::prelude::*;
+
 use super::*;
 
 /// Where the tests' datagrams go.
@@ -40,15 +42,6 @@ impl DatagramSend for Sent {
         Ok(())
     }
 
-    fn send_and_release_with(
-        &self,
-        payload: Bytes,
-        parameters: &Urgency,
-        destination: &Destination,
-    ) -> Result<(), SendDatagramError<()>> {
-        self.send_with(payload, parameters, destination)
-    }
-
     fn datagram_limits(&self) -> DatagramFrameLimits {
         DatagramFrameLimits {
             guaranteed: 0,
@@ -63,26 +56,35 @@ fn urgency(value: u8) -> Urgency {
 
 /// A writer starts with the default parameters, to any active link path;
 /// what the application changes holds for the datagrams from then on, and a
-/// borrowed writer's options for its own alone.
+/// borrowed writer's options, or an item's, for its own alone.
 #[test]
 fn a_writer_sends_with_the_options_it_has_then() {
     let sent = Sent::default();
     let mut writer = DatagramWriter::new(&sent);
-    let send = |writer: &DatagramWriter<&Sent>| writer.send(Bytes::new()).expect("taken");
-    send(&writer);
+    let send = |writer: &mut DatagramWriter<&Sent>| {
+        writer.sync_send_unpin(Bytes::new(), ()).expect("taken");
+    };
+    send(&mut writer);
     writer.set_urgency(urgency(1));
-    send(&writer);
+    send(&mut writer);
     *writer.send_options_mut().destination_mut() = Destination::Backup;
     let mut other = writer.clone();
     writer
         .borrow_with_send_options(urgency(7), Destination::AnyActive)
-        .send(Bytes::new())
+        .sync_send_unpin(Bytes::new(), ())
         .expect("taken");
     other.set_urgency(urgency(5));
-    send(&other);
-    send(&writer);
-    writer.send_and_release(Bytes::new()).expect("taken");
-    send(&writer.with_send_options(urgency(0), Destination::AnyActive));
+    send(&mut other);
+    send(&mut writer);
+    // the options of an item in place of the writer's, for it alone
+    writer
+        .sync_send_unpin(
+            Bytes::new(),
+            SendOptions::new(urgency(3), Destination::AnyActive),
+        )
+        .expect("taken");
+    send(&mut writer);
+    send(&mut writer.with_send_options(urgency(0), Destination::AnyActive));
     assert_eq!(
         sent.0.take(),
         [
@@ -91,6 +93,7 @@ fn a_writer_sends_with_the_options_it_has_then() {
             (urgency(7), Destination::AnyActive),
             (urgency(5), Destination::Backup),
             (urgency(1), Destination::Backup),
+            (urgency(3), Destination::AnyActive),
             (urgency(1), Destination::Backup),
             (urgency(0), Destination::AnyActive),
         ]
