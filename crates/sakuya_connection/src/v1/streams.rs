@@ -563,6 +563,11 @@ pub trait StreamSet<Lc, I: HostSendStrategyTypes, X: StreamResets>: Sized {
         Q: PacketPosition;
 
     /// The packet a frame of `summary` was written into was acknowledged.
+    ///
+    /// The data of STREAM frames that continue one another on a stream may
+    /// come as one summary, whichever packets they were written into, with
+    /// the FIN of the last. A set settles it by its range and does not look
+    /// for one frame it wrote.
     fn on_frame_delivered<Ij, Kp>(
         &mut self,
         publish: &mut StrategyPublisherOf<I>,

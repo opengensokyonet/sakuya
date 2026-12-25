@@ -30,6 +30,7 @@ use crate::{
     share::LogicalPathKeys,
     v1::{
         Choices, CloseCauseOf, SendParametersOf, Side, StreamSetFamilyOf,
+        ack::stream_data::DeliveredFrame,
         close_request::DatagramAcceptance,
         common_choices::V1Choices,
         component_events::{AckPendingChanged, SendIntentsChanged},
@@ -436,6 +437,21 @@ pub fn is_stream_feedback<I: Copy>(feedback: &SummaryFeedback<'_, FeedbackSummar
 /// Whether the stream set wrote the frame of this summary.
 pub(crate) fn is_stream_set_summary<I: Copy>(summary: &FeedbackSummary<I>) -> bool {
     matches!(source_summary(*summary), SourceSummary::Streams(_))
+}
+
+/// What the acknowledged frame of this summary means for stream data held
+/// back to be joined.
+pub(crate) fn delivered_frame<I: Copy>(summary: &FeedbackSummary<I>) -> DeliveredFrame {
+    match source_summary(*summary) {
+        SourceSummary::Streams(summary) => summary.into(),
+        SourceSummary::Ack(_)
+        | SourceSummary::RetireId(_)
+        | SourceSummary::HandshakeDone(_)
+        | SourceSummary::Crypto(_)
+        | SourceSummary::NewId(_)
+        | SourceSummary::NewToken(_)
+        | SourceSummary::Ignore => DeliveredFrame::Apart,
+    }
 }
 
 /// Return a summary to an established stream set if it belongs to that source.

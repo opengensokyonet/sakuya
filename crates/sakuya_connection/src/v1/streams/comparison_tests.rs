@@ -1,5 +1,8 @@
 //! The two stream sets give the application and the peer the same: one
 //! random sequence of operations runs on each, and every step is compared.
+//! Both get acknowledged stream data joined, as from the driver. The same
+//! sequences also run on each set with every acknowledged frame on its own,
+//! which gives the same as joined.
 //!
 //! A sequence comes from a seed ([`Random`]) and from what the steps before
 //! gave, so both sets meet the same operations until one answers
@@ -18,8 +21,13 @@
 mod peer;
 mod steps;
 
+use steps::{Acknowledged, Step};
+
 use alloc::rc::Rc;
-use core::{cell::RefCell, fmt::Debug};
+use core::{
+    cell::{Cell, RefCell},
+    fmt::Debug,
+};
 
 use kasen_handshake::role;
 use nitori_call::Receiver;
@@ -221,50 +229,75 @@ impl ComparedSet for LockedStreamSet<(), Ticket, Intake, Rfc9000StreamResets> {
     }
 }
 
+type Owned = OwnedStreamSet<(), KeyIntentTicket, Rfc9000StreamResets>;
+type Locked = LockedStreamSet<(), Ticket, Intake, Rfc9000StreamResets>;
+
 #[test]
 fn the_same_steps_give_the_same_on_both_sets() {
+    assert_same(["owned", "locked"], |seed| {
+        [
+            steps::run::<Owned>(seed, STEPS, Acknowledged::Joined).0,
+            steps::run::<Locked>(seed, STEPS, Acknowledged::Joined).0,
+        ]
+    });
+}
+
+/// An ACK whose stream data goes back joined gives the application and the
+/// peer what it gives with each frame on its own.
+#[test]
+fn joined_acknowledgments_give_the_same_as_each_frame_on_its_own() {
+    fn compare<S: ComparedSet>() {
+        let joined_frames = Cell::new(0);
+        assert_same(["apart", "joined"], |seed| {
+            let (apart, _) = steps::run::<S>(seed, STEPS, Acknowledged::Apart);
+            let (joined, frames) = steps::run::<S>(seed, STEPS, Acknowledged::Joined);
+            joined_frames.set(joined_frames.get() + frames);
+            [apart, joined]
+        });
+        let frames = joined_frames.get();
+        assert!(frames > 200, "only {frames} frames were joined");
+    }
+    compare::<Owned>();
+    compare::<Locked>();
+}
+
+/// Every seed gives the same steps in both of the runs `names` name.
+fn assert_same(names: [&str; 2], run: impl Fn(u64) -> [Vec<Step>; 2]) {
     let mut different = Vec::new();
     for seed in 0..SEEDS {
-        let owned =
-            steps::run::<OwnedStreamSet<(), KeyIntentTicket, Rfc9000StreamResets>>(seed, STEPS);
-        let locked =
-            steps::run::<LockedStreamSet<(), Ticket, Intake, Rfc9000StreamResets>>(seed, STEPS);
+        let [one, other] = run(seed);
         // one that ends sooner differs in the step before
-        if let Some(at) = owned
-            .iter()
-            .zip(&locked)
-            .position(|(owned, locked)| owned != locked)
-        {
-            different.push((at, seed, owned, locked));
+        if let Some(at) = one.iter().zip(&other).position(|(one, other)| one != other) {
+            different.push((at, seed, one, other));
         }
     }
-    let Some((at, seed, owned, locked)) = different.iter().min_by_key(|(at, ..)| *at) else {
+    let Some((at, seed, one, other)) = different.iter().min_by_key(|(at, ..)| *at) else {
         return;
     };
-    let before: String = owned[..*at]
+    let [first, second] = names;
+    let before: String = one[..*at]
         .iter()
         .enumerate()
         .map(|(index, step)| format!("  {index}: {step:?}\n"))
         .collect();
     let others: String = different
         .iter()
-        .map(|(at, seed, owned, locked)| {
+        .map(|(at, seed, one, other)| {
             format!(
-                "  seed {seed}: owned {:?}, locked {:?}\n",
-                owned[*at], locked[*at]
+                "  seed {seed}: {first} {:?}, {second} {:?}\n",
+                one[*at], other[*at]
             )
         })
         .collect();
     panic!(
         "{} of {SEEDS} seeds differ; the soonest, seed {seed}, after\n{before}at step {at}\n  \
-         owned:  {:?}\n  locked: {:?}\nthe first difference of each:\n{others}",
+         {first}: {:?}\n  {second}: {:?}\nthe first difference of each:\n{others}",
         different.len(),
-        owned[*at],
-        locked[*at],
+        one[*at],
+        other[*at],
     );
 }
 
-/// How many sequences run, and the steps the layer ends in one of: two
-/// seconds in a debug build.
+/// How many sequences run, and the steps the layer ends in one of.
 const SEEDS: u64 = 1000;
 const STEPS: usize = 200;

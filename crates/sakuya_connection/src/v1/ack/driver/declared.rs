@@ -8,7 +8,10 @@ use nitori_driver::{
     capability::Capability,
     need::{At, Cap, EachChild, EmptyPos, Fire, Members, Mut, OwnKey, Pos, Ref, Under, View},
 };
-use nitori_hetero::{List, list_pat, sum::Alternative};
+use nitori_hetero::{
+    List, list_pat,
+    sum::{self, Alternative},
+};
 use sakuya_recovery_v1::{
     factory::LendCongestion, packet_number_space::PacketNumberSpaceKind,
     send_journals::SentPacketState,
@@ -40,13 +43,16 @@ use crate::{
         ack::{
             AckError,
             recovery_driver::{ApplyAckSizes, SettleAckRecovery, SettleAckSizes},
+            stream_data::{DeliveredFrame, JoinStreamData},
         },
         close_request::DatagramAcceptance,
         component_events::SendIntentsChanged,
         confirmation::HandshakePhase,
         dispatch::frames_driver::ReceiveAck,
         driver_declarations::DispatchFeedbackCapability,
-        feedback::{FeedbackSummary, is_stream_set_summary, return_stream_feedback_fields},
+        feedback::{
+            FeedbackSummary, delivered_frame, is_stream_set_summary, return_stream_feedback_fields,
+        },
         key_phase::KeyPhaseNumbers,
         keys::{OneRttKeys, OneRttProtection},
         migration::rules::LinkPathMigrationOf,
@@ -488,10 +494,17 @@ where
         at: InstantOf<T>,
         space: PacketNumberSpaceKind,
     ) {
-        let mut summaries = packets
-            .into_iter()
-            .flat_map(|record| record.summaries)
-            .peekable();
+        let mut summaries = JoinStreamData::new(
+            packets.into_iter().flat_map(|record| record.summaries),
+            // An extension may follow the streams, so its frames keep their
+            // place among the data.
+            |summary| {
+                Alternative::<_, BasePartIndex>::get(summary)
+                    .map_or(DeliveredFrame::InOrder, delivered_frame)
+            },
+            |data| Alternative::<_, BasePartIndex>::inject(sum::inject(data)),
+        )
+        .peekable();
         while summaries.peek().is_some() {
             if let Some(summary) =
                 summaries.next_if(|summary| stream_set_summary::<T, P>(summary).is_none())

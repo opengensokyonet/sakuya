@@ -47,7 +47,9 @@ pub trait Control<Lc, I: HostSendStrategyTypes, X: StreamResets, Placement>: Siz
     /// Update the congestion window used by the send buffer limit.
     fn update_congestion_window(&mut self, window: usize);
 
-    /// Report that the packet carrying the frame was acknowledged.
+    /// Report that the packet carrying the frame was acknowledged. One
+    /// summary may stand for several STREAM frames, as
+    /// [`StreamSet::on_frame_delivered`] says.
     fn on_frame_delivered<Ij, Kp>(
         &mut self,
         publish: &mut StrategyPublisherOf<I>,

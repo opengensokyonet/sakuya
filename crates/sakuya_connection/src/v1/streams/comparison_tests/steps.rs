@@ -46,9 +46,12 @@ use super::{
     peer::{self, Peer, count, v},
     role,
 };
-use crate::v1::application_handles::{
-    layer_call::LayerCall,
-    stream::{AllAcknowledgedError, StreamWriter},
+use crate::v1::{
+    ack::stream_data::{DeliveredFrame, JoinStreamData},
+    application_handles::{
+        layer_call::LayerCall,
+        stream::{AllAcknowledgedError, StreamWriter},
+    },
 };
 
 /// The steps after the one the layer ends in.
@@ -70,15 +73,28 @@ pub(super) struct Step {
     published: Vec<String>,
 }
 
+/// How the frames one ACK acknowledges go back to the set.
+#[derive(Clone, Copy)]
+pub(super) enum Acknowledged {
+    /// Each frame on its own.
+    Apart,
+    /// With the stream data that continues joined, as the driver does.
+    Joined,
+}
+
 /// Run the steps of `seed` on a set of its own, whose layer ends in one of
-/// the first `steps`.
-pub(super) fn run<S: ComparedSet>(seed: u64, steps: usize) -> Vec<Step> {
-    let mut run = Run::<S>::new(seed, steps);
+/// the first `steps`. The number is of the frames joined to one before.
+pub(super) fn run<S: ComparedSet>(
+    seed: u64,
+    steps: usize,
+    acknowledged: Acknowledged,
+) -> (Vec<Step>, usize) {
+    let mut run = Run::<S>::new(seed, steps, acknowledged);
     let mut given = Vec::new();
     while given.len() < run.stop_at {
         given.push(run.step(given.len()));
     }
-    given
+    (given, run.joined)
 }
 
 /// A waker that notes the step it was made in.
@@ -115,6 +131,8 @@ struct Run<S: ComparedSet> {
     writers: Vec<Writer<S>>,
     readers: Vec<Reader<S>>,
     in_flight: Vec<StreamSetFrameSummary>,
+    acknowledged: Acknowledged,
+    joined: usize,
     /// The connection limit the peer sent last.
     send_credit: u32,
     /// The step the layer ends in, if it does not before.
@@ -126,7 +144,7 @@ struct Run<S: ComparedSet> {
 }
 
 impl<S: ComparedSet> Run<S> {
-    fn new(seed: u64, steps: usize) -> Self {
+    fn new(seed: u64, steps: usize, acknowledged: Acknowledged) -> Self {
         let mut random = Random(SplitMix64::new(seed));
         let receive_credit = [150, 100_000][random.below(2) as usize];
         let send_credit = [30, 120, 1000][random.below(3) as usize];
@@ -180,6 +198,8 @@ impl<S: ComparedSet> Run<S> {
             writers: Vec::new(),
             readers: Vec::new(),
             in_flight: Vec::new(),
+            acknowledged,
+            joined: 0,
             send_credit,
             ends_in,
             ended: false,
@@ -512,18 +532,40 @@ impl<S: ComparedSet> Run<S> {
                     return self.supply();
                 }
                 let place = self.random.pick(self.in_flight.len());
-                let summary = self.in_flight.remove(place);
-                let lost = self.random.one_in(4);
-                self.drive(|set, publish| {
-                    if lost {
-                        set.on_frame_lost(publish, summary);
-                    } else {
-                        set.on_frame_delivered(publish, summary);
+                if self.random.one_in(4) {
+                    let summary = self.in_flight[place];
+                    // the packet may still be acknowledged, late
+                    if self.random.one_in(2) {
+                        self.in_flight.remove(place);
                     }
-                });
-                format!("lost {lost}: {summary:?}")
+                    self.drive(|set, publish| set.on_frame_lost(publish, summary));
+                    return format!("lost: {summary:?}");
+                }
+                let end = place + 1 + self.random.pick(self.in_flight.len() - place);
+                let frames: Vec<_> = self.in_flight.drain(place..end).collect();
+                self.acknowledge(&frames);
+                format!("acknowledged: {frames:?}")
             }
         }
+    }
+
+    /// One ACK acknowledges `frames`.
+    fn acknowledge(&mut self, frames: &[StreamSetFrameSummary]) {
+        let summaries = match self.acknowledged {
+            Acknowledged::Apart => frames.to_vec(),
+            Acknowledged::Joined => JoinStreamData::new(
+                frames.iter().copied(),
+                |summary| DeliveredFrame::from(*summary),
+                StreamSetFrameSummary::Stream,
+            )
+            .collect(),
+        };
+        self.joined += frames.len() - summaries.len();
+        self.drive(|set, publish| {
+            for summary in summaries {
+                set.on_frame_delivered(publish, summary);
+            }
+        });
     }
 
     /// A frame the set does not take closes the connection.
@@ -553,7 +595,16 @@ impl<S: ComparedSet> Run<S> {
             14 => StreamIntentKey::MaxStreams(self.directionality()),
             _ => StreamIntentKey::StreamsBlocked(self.directionality()),
         };
+        if matches!(key, StreamIntentKey::Stream(_)) && self.random.one_in(2) {
+            // one packet after another with little room carries on the data
+            return (0..5).map(|_| self.supply_packet(key, 12)).collect();
+        }
         let room = 20 + self.random.below(60) as usize;
+        self.supply_packet(key, room)
+    }
+
+    /// Have the set write its frames of `key` into a packet with `room`.
+    fn supply_packet(&mut self, key: StreamIntentKey, room: usize) -> String {
         let last = self.random.one_in(2);
         let frames = self.drive(|set, publish| written_through(set, publish, key, room, last));
         let text = format!("supply {key:?} with {room}, last {last}: {frames:?}");

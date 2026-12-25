@@ -319,7 +319,8 @@ pub type StreamIntentTicketOf<T, L> = <StreamSetFamilyOf<T> as ComponentPublishi
 // ---- summaries ----
 
 /// The summary of a STREAM frame written into a packet: which data of which
-/// stream it carried, and whether the FIN.
+/// stream it carried, and whether the FIN. Once acknowledged, one may cover
+/// the data of several frames that continue one another.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct StreamSummary {
     /// The stream.

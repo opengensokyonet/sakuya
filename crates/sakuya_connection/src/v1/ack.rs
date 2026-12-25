@@ -36,7 +36,8 @@
 //!    address (RFC 9002 §6.2.1); the pacer of each is refilled to the
 //!    arrival.
 //! 3. Last, every summary of the acknowledged packets goes back to its
-//!    frame source as delivered, and then every summary of the packets
+//!    frame source as delivered, the data of STREAM frames that continue one
+//!    another as one range, and then every summary of the packets
 //!    declared lost as lost; those packets go back to the send journals,
 //!    which keep their records for three probe timeouts of the space for a
 //!    late acknowledgment.
@@ -78,6 +79,7 @@ use snafu::ensure;
 mod congestion;
 mod error;
 mod packets;
+pub(crate) mod stream_data;
 pub use error::AckError;
 #[doc(hidden)]
 pub mod driver;

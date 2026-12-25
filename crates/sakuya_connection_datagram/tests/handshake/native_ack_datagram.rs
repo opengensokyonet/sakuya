@@ -74,6 +74,7 @@ use super::*;
 type Summary = FeedbackSummaryOf<ServerChoices, ProtocolParts>;
 
 struct DatagramWrite<'a> {
+    room: usize,
     bytes: &'a mut BytesMut,
     summaries: &'a mut Vec<Summary>,
 }
@@ -83,7 +84,7 @@ impl PacketWriting for DatagramWrite<'_> {
     type FillToken = ();
 
     fn room(&self, _: FlightClass) -> usize {
-        MIN_DATAGRAM_SIZE - self.bytes.len()
+        self.room - self.bytes.len()
     }
 
     fn buffer(&mut self) -> &mut BytesMut {
@@ -232,6 +233,7 @@ fn write_datagram(driver: &mut Driver<NativeChoices>) -> (DatagramKey, Summary) 
             .unwrap();
             let packet = OpenPacket::<_, InFlightClass, NotLast>::new(
                 DatagramWrite {
+                    room: MIN_DATAGRAM_SIZE,
                     bytes: &mut bytes,
                     summaries: &mut summaries,
                 },
@@ -255,11 +257,14 @@ fn write_datagram(driver: &mut Driver<NativeChoices>) -> (DatagramKey, Summary) 
 }
 
 /// Open a stream, write its data and FIN, and have the stream set write them
-/// into one STREAM frame.
-fn write_finished_stream(driver: &mut Driver<NativeChoices>) -> (StreamId, Summary) {
-    let mut bytes = BytesMut::new();
-    let mut summaries = Vec::new();
-    let stream_id = driver
+/// into `FRAMES` STREAM frames of four bytes each.
+fn write_finished_stream<const FRAMES: usize>(
+    driver: &mut Driver<NativeChoices>,
+) -> (StreamId, [Summary; FRAMES]) {
+    // the type, the Stream ID, the Offset, the Length and four bytes
+    const ROOM: usize = 8;
+
+    driver
         .operate(&Layer::at(), |view| {
             let list_pat![streams, publisher] = view.into_fields::<List![
                 DriverStreamSetOf<ServerChoices, ProtocolParts>,
@@ -273,7 +278,8 @@ fn write_finished_stream(driver: &mut Driver<NativeChoices>) -> (StreamId, Summa
                 let (mut writer, _reader) = layer
                     .try_open_bi::<<ProtocolParts as StreamSetPositions>::Intent, role::Server>()
                     .expect("the peer grants a bidirectional stream");
-                let mut data = &b"data"[..];
+                let data = b"data".repeat(FRAMES);
+                let mut data = &data[..];
                 assert!(matches!(
                     writer.poll_write_with(
                         &mut Context::from_waker(Waker::noop()),
@@ -287,34 +293,42 @@ fn write_finished_stream(driver: &mut Driver<NativeChoices>) -> (StreamId, Summa
                 writer.close().unwrap();
                 writer.stream_id()
             };
-            let packet = OpenPacket::<_, InFlightClass, NotLast>::new(
-                DatagramWrite {
-                    bytes: &mut bytes,
-                    summaries: &mut summaries,
-                },
-                &(),
-            );
-            let _ = StreamSet::<Cause, QueueTypes, _>::supply_stream::<_, _, _, _, _>(
-                streams.streams_mut(),
-                publisher.publisher_mut(),
-                stream_id,
-                Default::default(),
-                packet,
-            );
-            stream_id
+            let summaries = core::array::from_fn(|index| {
+                let mut bytes = BytesMut::new();
+                let mut summaries = Vec::new();
+                // the first frame has no Offset
+                let room = ROOM - usize::from(index == 0);
+                let packet = OpenPacket::<_, InFlightClass, NotLast>::new(
+                    DatagramWrite {
+                        room,
+                        bytes: &mut bytes,
+                        summaries: &mut summaries,
+                    },
+                    &(),
+                );
+                let _ = StreamSet::<Cause, QueueTypes, _>::supply_stream::<_, _, _, _, _>(
+                    streams.streams_mut(),
+                    publisher.publisher_mut(),
+                    stream_id,
+                    Default::default(),
+                    packet,
+                );
+                let summary = summaries.pop().expect("the stream set wrote a frame");
+                assert!(summaries.is_empty());
+                let Sum2::V0(v1) = &summary else {
+                    panic!("a STREAM frame is version 1's");
+                };
+                let written = get::<StreamSummary, _, _>(v1).expect("a STREAM frame");
+                assert_eq!(written.stream_id, stream_id);
+                assert_eq!(written.offset.get(), 4 * index as u64);
+                assert_eq!(written.len, 4);
+                assert_eq!(written.fin, index + 1 == FRAMES);
+                summary
+            });
+            (stream_id, summaries)
         })
         .unwrap()
-        .unwrap();
-    let summary = summaries.pop().expect("the stream set wrote a frame");
-    assert!(summaries.is_empty());
-    let Sum2::V0(v1) = &summary else {
-        panic!("a STREAM frame is version 1's");
-    };
-    assert!(matches!(
-        get::<StreamSummary, _, _>(v1),
-        Some(StreamSummary { stream_id: written, len: 4, fin: true, .. }) if *written == stream_id
-    ));
-    (stream_id, summary)
+        .unwrap()
 }
 
 /// The streams whose sent data the server has seen acknowledged in full, in
@@ -524,14 +538,17 @@ fn an_ack_declares_the_earlier_datagram_lost_and_settles_its_ticket() {
         .unwrap();
 }
 
-#[test]
-fn an_ack_delivers_stream_frames_and_other_frames_interleaved_across_packets() {
+/// Sends `packets`, each with the frames of its summaries, and has one ACK
+/// acknowledge all of them.
+fn send_and_acknowledge(
+    driver: &mut Driver<NativeChoices>,
+    link: &TestLink,
+    packets: Vec<Vec<Summary>>,
+) {
     type LinkNode = LinkPath<ServerChoices, ProtocolParts>;
     type RecoveryNode = Recovery<ServerChoices, ProtocolParts>;
 
-    let (mut driver, link) = server();
     let path = Path::at(SoleLogicalPath);
-    let layer = Layer::at();
     let recovery = Path::below(
         SoleLogicalPath,
         KeyAddress::<Path, Path>::below::<LinkNode, _, _>(
@@ -539,34 +556,27 @@ fn an_ack_delivers_stream_frames_and_other_frames_interleaved_across_packets() {
             KeyAddress::<LinkNode, LinkNode>::child::<RecoveryNode, _>(()),
         ),
     );
-    let (a, stream_a) = write_finished_stream(&mut driver);
-    let (first_key, first_datagram) = write_datagram(&mut driver);
-    let (b, stream_b) = write_finished_stream(&mut driver);
-    let (c, stream_c) = write_finished_stream(&mut driver);
-    let (second_key, second_datagram) = write_datagram(&mut driver);
     let sent_at = ms(1);
     let numbers = driver
         .operate(&path, |view| {
             let journals =
                 ViewField::<PathSendJournalsOf<ServerChoices, ProtocolParts>>::into_field(view);
             let journal = journals.journals_mut().get_mut(ApplicationData).unwrap();
-            let ping = Summary::inject_summary(ProbePingSummary);
-            [
-                [stream_a, first_datagram, stream_b],
-                [stream_c, ping, second_datagram],
-            ]
-            .map(|summaries| {
-                let mut attempt = journal.start_attempt(link.id().clone());
-                let number = attempt.packet_number();
-                for summary in summaries {
-                    attempt.record_frame(summary, true, true);
-                }
-                let sealed = attempt
-                    .seal(MIN_DATAGRAM_SIZE, false, EcnMarking::NotEct)
-                    .unwrap();
-                journal.sent(sealed, sent_at);
-                number
-            })
+            packets
+                .into_iter()
+                .map(|summaries| {
+                    let mut attempt = journal.start_attempt(link.id().clone());
+                    let number = attempt.packet_number();
+                    for summary in summaries {
+                        attempt.record_frame(summary, true, true);
+                    }
+                    let sealed = attempt
+                        .seal(MIN_DATAGRAM_SIZE, false, EcnMarking::NotEct)
+                        .unwrap();
+                    journal.sent(sealed, sent_at);
+                    number
+                })
+                .collect::<Vec<_>>()
         })
         .unwrap()
         .unwrap();
@@ -575,8 +585,8 @@ fn an_ack_delivers_stream_frames_and_other_frames_interleaved_across_packets() {
             let losses =
                 ViewField::<RecoveryLossDetection<ServerChoices, ProtocolParts>>::into_field(view);
             let detection = losses.0.get_mut(ApplicationData).unwrap();
-            for number in numbers {
-                detection.accept(number, sent_at, true, false, None);
+            for number in &numbers {
+                detection.accept(*number, sent_at, true, false, None);
             }
         })
         .unwrap()
@@ -590,7 +600,7 @@ fn an_ack_delivers_stream_frames_and_other_frames_interleaved_across_packets() {
         at,
         link.id().clone(),
     );
-    let [first, last] = numbers;
+    let (first, last) = (numbers[0], *numbers.last().unwrap());
     let ack =
         AckFrame::from_packet_ranges([first..=last], VarIntField::shortest(VarInt::ZERO), None)
             .unwrap();
@@ -601,16 +611,69 @@ fn an_ack_delivers_stream_frames_and_other_frames_interleaved_across_packets() {
         .unwrap()
         .unwrap()
         .unwrap();
+}
 
-    assert_eq!(streams_with_all_data_received(), [a, b, c]);
+/// Every ticket of `keys` is acknowledged. This takes the queues' tickets, so
+/// it comes last. It settles none of them: a datagram whose delivery was not
+/// returned is not acknowledged here.
+fn assert_acknowledged(driver: &mut Driver<NativeChoices>, keys: &[DatagramKey]) {
     driver
-        .operate(&layer, |view| {
+        .operate(&Layer::at(), |view| {
             let queues = ViewField::<NativeQueues>::into_field(view).test_queues_mut();
             let tickets = DatagramQueues::<Cause, QueueTypes>::remains(queues);
-            for key in [first_key, second_key] {
-                assert_eq!(tickets.ticket_state(key), Some(DatagramState::Acknowledged));
+            for key in keys {
+                assert_eq!(
+                    tickets.ticket_state(*key),
+                    Some(DatagramState::Acknowledged)
+                );
             }
         })
         .unwrap()
         .unwrap();
+}
+
+#[test]
+fn an_ack_delivers_stream_frames_and_other_frames_interleaved_across_packets() {
+    let (mut driver, link) = server();
+    let (a, [stream_a]) = write_finished_stream(&mut driver);
+    let (first_key, first_datagram) = write_datagram(&mut driver);
+    let (b, [stream_b]) = write_finished_stream(&mut driver);
+    let (c, [stream_c]) = write_finished_stream(&mut driver);
+    let (second_key, second_datagram) = write_datagram(&mut driver);
+    let ping = Summary::inject_summary(ProbePingSummary);
+
+    send_and_acknowledge(
+        &mut driver,
+        &link,
+        vec![
+            vec![stream_a, first_datagram, stream_b],
+            vec![stream_c, ping, second_datagram],
+        ],
+    );
+
+    assert_eq!(streams_with_all_data_received(), [a, b, c]);
+    assert_acknowledged(&mut driver, &[first_key, second_key]);
+}
+
+#[test]
+fn an_ack_delivers_data_that_one_packet_after_another_continues() {
+    let (mut driver, link) = server();
+    let (a, [first, second, third, last]) = write_finished_stream(&mut driver);
+    let (key, datagram) = write_datagram(&mut driver);
+    let (b, [stream_b]) = write_finished_stream(&mut driver);
+    let ping = Summary::inject_summary(ProbePingSummary);
+
+    send_and_acknowledge(
+        &mut driver,
+        &link,
+        vec![
+            vec![first],
+            vec![ping, second],
+            vec![datagram, third],
+            vec![last, stream_b],
+        ],
+    );
+
+    assert_eq!(streams_with_all_data_received(), [a, b]);
+    assert_acknowledged(&mut driver, &[key]);
 }

@@ -6,7 +6,6 @@ pub use driver::EarlyFrameFeedback;
 #[doc(hidden)]
 #[nitori_driver::reexport_declarations(Capability)]
 pub use driver::ReturnSurvivingFeedback;
-pub(crate) use driver::is_stream_set_summary;
 #[doc(hidden)]
 pub use driver::{
     FeedbackAction, SurvivingFeedback, V1FeedbackFields, is_stream_feedback, restore_ack_fields,
@@ -15,6 +14,7 @@ pub use driver::{
 #[doc(hidden)]
 #[nitori_driver::reexport_declarations(Contribute)]
 pub use driver::{ReturnEarlyFrameFeedback, ReturnFrameFeedback};
+pub(crate) use driver::{delivered_frame, is_stream_set_summary};
 
 use kasen_handshake::crypto_stream::CryptoLevel;
 use sakuya_recovery_v1::ack_obligation::AckDue;
