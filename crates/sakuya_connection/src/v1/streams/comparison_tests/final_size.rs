@@ -96,11 +96,13 @@ on_both_sets!(
     the_peers_stop_fixes_the_final_size_of_the_sending,
     only_the_end_wakes_the_wait_for_the_final_size_of_the_sending,
     a_close_with_storage_lent_out_fixes_the_final_size_once_it_is_back,
+    a_reset_with_storage_lent_out_fixes_the_final_size_of_a_close_at_once,
     the_layers_end_ends_every_wait,
     a_drivers_panic_ends_every_wait,
     a_reclaimed_stream_still_answers,
     the_borrowed_halves_keep_their_waits_in_the_stream,
     the_layers_end_ends_the_waits_of_borrowed_halves,
+    the_borrowed_halves_of_a_reclaimed_stream_still_answer_and_wait,
 );
 
 // ---- the set and its peer ----
@@ -698,6 +700,40 @@ fn a_close_with_storage_lent_out_fixes_the_final_size_once_it_is_back<S: Compare
     assert_eq!(sent!(other, task), Some(v(5 + 7)));
 }
 
+/// A close with storage lent out fixes nothing; a reset does, without waiting
+/// for the storage, to what was sent, and the storage's return changes
+/// nothing of the answer.
+fn a_reset_with_storage_lent_out_fixes_the_final_size_of_a_close_at_once<S: ComparedSet>() {
+    let harness = Harness::<S>::new();
+    let (mut writer, stream) = harness.writer();
+    write(&mut writer, 5);
+    harness.send(stream);
+    write(&mut writer, 3);
+    let mut other = writer.clone();
+    let task = Task::new();
+    let options = SendOptions::new(Urgency::default(), AnyActiveLinkPath);
+    let written = <Writer<S>>::poll_write_lent(
+        &mut writer.write_view(&options),
+        &mut Context::from_waker(Waker::noop()),
+        core::num::NonZeroUsize::new(7).expect("not zero"),
+        |lent| {
+            other.close().expect("open");
+            assert_eq!(sent!(other, task), None, "the storage is still out");
+            other
+                .reset(ApplicationErrorCode::new(v(7)))
+                .expect("not acknowledged");
+            assert_eq!(task.woken(), 1);
+            assert_eq!(sent!(other, task), Some(v(5)));
+            let granted = lent.granted().get();
+            lent.buffer().put_bytes(1, granted);
+            Ok::<_, ()>(granted)
+        },
+    );
+    assert!(matches!(written, Poll::Ready(_)), "{written:?}");
+    assert_eq!(task.woken(), 1);
+    assert_eq!(sent!(other, task), Some(v(5)));
+}
+
 // ---- the borrowed halves of a selected set ----
 
 /// The halves keep no registration: the stream keeps their waker once the
@@ -824,6 +860,105 @@ where
             ));
         });
     }
+}
+
+/// A borrowed half finds its part by the stream's ID also once the stream was
+/// reclaimed: what was settled is answered, and what can still be waited for
+/// is ended by the layer's end.
+fn the_borrowed_halves_of_a_reclaimed_stream_still_answer_and_wait<S>()
+where
+    S: ComparedSet + HeldEnds<(), TestTypes, Rfc9000StreamResets, SendParameters = Urgency>,
+{
+    for panicked in [false, true] {
+        let harness = Harness::<S>::new();
+        harness.data(PEER_UNI, 0, 10, true);
+        let accepted = harness.drive(|set, _| {
+            set.poll_accept_held(
+                Directionality::Unidirectional,
+                StreamWaiter::new(&mut None, Waker::noop()),
+            )
+        });
+        let Poll::Ready(Ok(receiving)) = accepted else {
+            panic!("the peer opened a stream");
+        };
+        for expected in [10, 0] {
+            harness.drive(|set, publish| {
+                let mut into = Vec::new();
+                let read = set.poll_read_into(
+                    publish,
+                    receiving,
+                    &mut Context::from_waker(Waker::noop()),
+                    &mut into,
+                );
+                assert!(matches!(read, Poll::Ready(Ok(len)) if len == expected));
+            });
+        }
+        assert!(harness.reclaimed_a_peer_stream());
+
+        let [end, further] = core::array::from_fn(|_| Task::new());
+        harness.drive(|set, _| {
+            assert!(matches!(
+                set.poll_remote_final_size(receiving, &mut end.cx(), None),
+                Poll::Ready(Ok(answer)) if answer == fin(10)
+            ));
+            assert!(matches!(set.accounted_end(receiving), Ok(at) if at == v(10)));
+            assert!(matches!(
+                set.poll_accounted_beyond(receiving, &mut further.cx(), v(9)),
+                Poll::Ready(Ok(at)) if at == v(10)
+            ));
+            assert!(
+                set.poll_remote_final_size(receiving, &mut end.cx(), Some(fin(10)))
+                    .is_pending()
+            );
+            assert!(
+                set.poll_accounted_beyond(receiving, &mut further.cx(), v(10))
+                    .is_pending()
+            );
+        });
+        assert!(end.kept() && further.kept());
+        assert_eq!((end.woken(), further.woken()), (0, 0));
+
+        harness.end(panicked);
+        assert_eq!((end.woken(), further.woken()), (1, 1));
+        harness.drive(|set, _| {
+            assert!(matches!(
+                set.poll_remote_final_size(receiving, &mut end.cx(), Some(fin(10))),
+                Poll::Ready(Err(_))
+            ));
+            assert!(matches!(
+                set.poll_accounted_beyond(receiving, &mut further.cx(), v(10)),
+                Poll::Ready(Err(_))
+            ));
+        });
+    }
+
+    // the sending half: all of it is settled once the stream is reclaimed
+    let harness = Harness::<S>::new();
+    let sending = harness.drive(|set, publish| {
+        set.open_held::<_, _>(publish, Directionality::Unidirectional, None)
+            .expect("a stream")
+    });
+    let task = Task::new();
+    harness.drive(|set, publish| {
+        let written = set.poll_write(
+            publish,
+            sending,
+            &mut task.cx(),
+            None,
+            &mut Bytes::from_static(b"sealed"),
+            &SendOptions::default(),
+        );
+        assert!(matches!(written, Poll::Ready(Ok(_))));
+        set.close::<_, _>(publish, sending).expect("open");
+    });
+    harness.send_and_acknowledge(2);
+    harness.drive(|set, _| {
+        assert!(matches!(
+            set.poll_local_final_size(sending, &mut task.cx()),
+            Poll::Ready(Ok(size)) if size == v(6)
+        ));
+    });
+    assert!(!task.kept());
 }
 
 // ---- the end of the layer ----
