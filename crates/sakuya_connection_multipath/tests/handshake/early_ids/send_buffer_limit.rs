@@ -5,16 +5,17 @@
 //! and with one path the limit is that of its window alone.
 
 use super::*;
-use core::task::{Context, Poll, Waker};
+use core::{
+    pin::Pin,
+    task::{Context, Poll, Waker},
+};
 use sakuya_connection::v1::streams::{SendBufferLimit, owned::OwnedStreamSetConfig};
 use sakuya_connection_multipath::{application::SetPathStatuses as _, paths::PathStatus};
-use sakuya_stream_v1::{
-    send::flow_control::SharedSendBufferBudget, send_options::destination::AnyActiveLinkPath,
-};
+use sakuya_stream_v1::send::flow_control::SharedSendBufferBudget;
 use sakuya_wire_multipath::frame::path_status::{
     PathStatusBackupFrame, codec::write_path_status_backup_frame,
 };
-use v1::application_handles::stream::StreamWrite;
+use v1::application_handles::stream::{StreamWrite, StreamWriter};
 
 /// The limit before any acknowledgment: the floor of the default limit.
 const FLOOR: usize = 32 * 1024;
@@ -28,8 +29,8 @@ const STREAM_CREDIT: usize = 16_384;
 const STREAMS: usize = 4;
 
 /// The client's streams, with the bytes each took so far.
-struct Streams<W, R> {
-    writers: Vec<W>,
+struct Streams<E: StreamWrite, R> {
+    writers: Vec<StreamWriter<E>>,
     _readers: Vec<R>,
     taken: [usize; STREAMS],
 }
@@ -37,7 +38,7 @@ struct Streams<W, R> {
 fn open_streams(
     links: &TwoLinks,
 ) -> Streams<
-    impl StreamWrite<Parameters: Default, Destination: From<AnyActiveLinkPath>> + use<>,
+    impl StreamWrite<Parameters: Unpin, Destination: Unpin> + Unpin + use<>,
     impl Sized + use<>,
 > {
     let handle = ConnectionHandle::new(Rc::clone(&links.client));
@@ -52,9 +53,9 @@ fn open_streams(
     }
 }
 
-impl<W, R> Streams<W, R>
+impl<E, R> Streams<E, R>
 where
-    W: StreamWrite<Parameters: Default, Destination: From<AnyActiveLinkPath>>,
+    E: StreamWrite<Parameters: Unpin, Destination: Unpin> + Unpin,
 {
     /// Offers every stream the rest of its credit once; the bytes they took.
     fn fill(&mut self) -> usize {
@@ -62,11 +63,10 @@ where
         for (writer, taken) in self.writers.iter_mut().zip(&mut self.taken) {
             let data = vec![0u8; STREAM_CREDIT - *taken];
             let mut input = &data[..];
-            let written = writer.poll_write_with(
+            let written = Pin::new(writer).poll_write(
                 &mut Context::from_waker(Waker::noop()),
                 &mut input,
-                &Default::default(),
-                &AnyActiveLinkPath.into(),
+                &(),
             );
             match written {
                 Poll::Ready(Ok(_)) => {

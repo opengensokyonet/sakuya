@@ -17,23 +17,13 @@ fn a_blocked_write_wakes_and_keeps_the_first_stop_code() {
     let mut cx = Context::from_waker(&waker);
     let mut input = Bytes::from_static(b"abc");
     assert!(matches!(
-        writer.poll_write_with(
-            &mut cx,
-            &mut input,
-            &Default::default(),
-            &sakuya_stream_v1::send_options::destination::AnyActiveLinkPath
-        ),
+        Pin::new(&mut writer).poll_write(&mut cx, &mut input, &()),
         Poll::Ready(Ok(_))
     ));
     assert_eq!(&input[..], b"c");
     assert!(
-        writer
-            .poll_write_with(
-                &mut cx,
-                &mut input,
-                &Default::default(),
-                &sakuya_stream_v1::send_options::destination::AnyActiveLinkPath
-            )
+        Pin::new(&mut writer)
+            .poll_write(&mut cx, &mut input, &())
             .is_pending()
     );
     lent(&mut set)
@@ -48,7 +38,7 @@ fn a_blocked_write_wakes_and_keeps_the_first_stop_code() {
         stop_sending_code: ApplicationErrorCode::new(v(7)),
     };
     assert!(matches!(
-        writer.poll_write_with(&mut cx, &mut input, &Default::default(), &sakuya_stream_v1::send_options::destination::AnyActiveLinkPath),
+        Pin::new(&mut writer).poll_write(&mut cx, &mut input, &()),
         Poll::Ready(Err(WriteError::Reset { source })) if source == expected
     ));
     assert_eq!(&input[..], b"c");

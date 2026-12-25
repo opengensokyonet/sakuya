@@ -6,8 +6,7 @@ use core::{
     task::{Context, Poll, Waker},
 };
 
-use bytes::{Buf, BufMut, Bytes, BytesMut};
-use nitori_io::{LentBuffer, LentOutcome};
+use bytes::{Buf, BufMut, Bytes};
 use sakuya_stream_sets::resets::StreamResets;
 use sakuya_stream_v1::{
     connection::LayerEndedError,
@@ -39,7 +38,7 @@ use crate::{
             StreamWaiter, StreamWaiterToken,
             held_ends::HeldEnds,
             held_part_gone,
-            lending::{LoanEnd, LoanOf},
+            lending::LoanOf,
             send::StreamIntent,
             set_state::{
                 ChunkOf, MarkerOf, ReadErrorOf, ReceiveTerminationReasonOf, WriteLimitReasonOf,
@@ -159,29 +158,7 @@ where
         if let Some(part) = self.shared.held_sending(id) {
             self.shared
                 .sending_access(&part)
-                .give_loan_back(loan, LoanEnd::Append, options);
-        }
-    }
-
-    fn poll_write_lent<Ij, Kp, T, A>(
-        &mut self,
-        _: &mut StrategyPublisherOf<I>,
-        id: StreamId,
-        cx: &mut Context<'_>,
-        wanted: NonZeroUsize,
-        parameters: &P,
-        destination: &AnyActiveLinkPath,
-        fill: impl for<'l> FnOnce(&mut LentBuffer<&'l mut BytesMut>) -> Result<T, A>,
-    ) -> Poll<Result<LentOutcome<(), T, A>, WriteError<WriteLimitReasonOf<Rs, P>, Lc>>> {
-        match self.shared.held_sending(id) {
-            Some(part) => self.shared.sending_access(&part).poll_write_lent_with(
-                cx,
-                wanted,
-                parameters,
-                destination,
-                fill,
-            ),
-            None => Poll::Ready(Err(held_part_gone(id).into())),
+                .give_loan_back(loan, options);
         }
     }
 

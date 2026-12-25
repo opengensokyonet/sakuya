@@ -17,8 +17,8 @@ use super::{
 use crate::v1::application_handles::{
     layer_call::{LayerCall, LayerLender, LayerOperation},
     stream::{
-        AbortReading, IsReadingEnded, ResetReceived, ResetStream, StopStream, StreamIdAccess,
-        StreamWrite, StreamWriter,
+        AbortReading, CloseStream, IsReadingEnded, ResetReceived, ResetStream, StopStream,
+        StreamIdAccess, StreamWriter,
     },
     stream_layer::ApplicationStreams,
 };
@@ -331,13 +331,9 @@ fn an_accepted_writer_writes_closes_and_gives_up_when_dropped() {
     assert_eq!((writer.stream_id(), reader.stream_id()), (id(1), id(1)));
     layer.seen();
     let mut input = Bytes::from_static(&[1; 4]);
-    let written = writer.poll_write_with(
-        &mut Context::from_waker(Waker::noop()),
-        &mut input,
-        &Urgency::default(),
-        &AnyActiveLinkPath,
-    );
-    assert!(matches!(written, Poll::Ready(Ok(report)) if report.new_bytes == v(4)));
+    let written =
+        Pin::new(&mut writer).poll_write(&mut Context::from_waker(Waker::noop()), &mut input, &());
+    assert!(matches!(written, Poll::Ready(Ok(Some(taken))) if taken.count.get() == 4));
     assert!(matches!(&layer.seen()[..], [Seen::Published(_)]));
     writer.close().expect("open");
     writer.reset(code(3)).expect("not acknowledged yet");

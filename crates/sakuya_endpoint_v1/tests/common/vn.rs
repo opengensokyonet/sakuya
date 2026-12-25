@@ -449,7 +449,7 @@ macro_rules! exchange_bidi_streams {
         use nitori_io::{ReadChunkHostExt as _, calls::WriteAllHostExt as _};
         use sakuya_connection::v1::application_handles::{
             established_layer::{AcceptStreams as _, OpenStreams as _},
-            stream::StreamWrite as _,
+            stream::CloseStream as _,
         };
         let client_layer =
             crate::common::udp::within("client established", $client_conn.established())

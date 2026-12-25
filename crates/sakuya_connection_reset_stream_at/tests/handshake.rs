@@ -457,7 +457,7 @@ where
 /// the layer ended: the same type of error, with no bound that says so.
 fn told_by_close_and_reset<W>(writer: &mut W) -> [LayerEndedError<W::CloseCause>; 2]
 where
-    W: StreamWrite + ResetsAt,
+    W: CloseStream + ResetsAt,
 {
     let Err(CloseError::LayerEnded { source: by_close }) = writer.close() else {
         panic!("the layer ended");

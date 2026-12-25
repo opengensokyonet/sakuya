@@ -14,6 +14,7 @@ use bytes::{BufMut as _, Bytes};
 use nitori_sync::{IntoShared, LocalShare};
 use sakuya_stream_v1::{
     connection::{CloseReason, LayerEnd, LayerEndedError},
+    send::write::{WriteError, WriteReport},
     send_options::{SendOptions, destination::AnyActiveLinkPath, urgency::Urgency},
 };
 use sakuya_var_int::VarIntField;
@@ -40,9 +41,10 @@ use super::{
             StopSendingSummary, StreamIntentKey, StreamSetFrameSummary, StreamSummary,
         },
     },
-    AbortReading as _, ApplicationStreams, ComparedSet, IsReadingEnded as _, LayerLender as _,
-    Lender, Lent, Place, Random, Rc, RefCell, ResetReceived as _, ResetStream as _, SplitMix64,
-    StopStream as _, StreamIdAccess as _, StreamWrite as _, StreamWriteLent as _,
+    AbortReading as _, ApplicationStreams, CloseStream as _, ComparedSet, ComparedWriter,
+    IsReadingEnded as _, LayerLender as _, Lender, Lent, Place, Random, Rc, RefCell,
+    ResetReceived as _, ResetStream as _, SplitMix64, StopStream as _, StreamIdAccess as _,
+    StreamWrite as _, StreamWriteLent as _,
     peer::{self, Peer, count, v},
     role,
 };
@@ -369,20 +371,16 @@ impl<S: ComparedSet> Run<S> {
                 let mut view = writer.write_view(&options);
                 for (at, (lend, len)) in writes.into_iter().enumerate() {
                     if lend {
-                        let written = Writer::<S>::poll_write_lent_view(
-                            &mut view,
-                            cx,
-                            some(len + 1),
-                            |lent| {
+                        let written =
+                            Writer::<S>::poll_write_lent(&mut view, cx, some(len + 1), |lent| {
                                 let granted = lent.granted().get();
                                 lent.buffer().put_bytes(3, granted);
                                 Ok::<_, ()>(granted)
-                            },
-                        );
+                            });
                         note(&mut text, "lend in a view", (len, written));
                     } else {
                         let mut input = Bytes::from(vec![4; len]);
-                        let written = Writer::<S>::poll_write_view(&mut view, cx, &mut input);
+                        let written = Writer::<S>::poll_write(&mut view, cx, &mut input);
                         note(&mut text, "write in a view", (len, written));
                     }
                     // taken at once: the strategy's publisher forgets an
@@ -397,12 +395,7 @@ impl<S: ComparedSet> Run<S> {
                         (0, 1) => note(&mut text, "reset beside it", other.reset(code)),
                         (0, 2 | 3) => {
                             let mut input = Bytes::from(vec![5; 3]);
-                            let written = other.poll_write_with(
-                                cx,
-                                &mut input,
-                                &Urgency::default(),
-                                &AnyActiveLinkPath,
-                            );
+                            let written = write_once(other, cx, &mut input);
                             note(&mut text, "write beside it", written);
                         }
                         _ => {}
@@ -410,9 +403,11 @@ impl<S: ComparedSet> Run<S> {
                 }
             }
             0..6 => {
+                // a long one is taken without a copy
+                let long = self.random.one_in(4);
+                let len = if long { 1025 + len } else { len };
                 let mut input = Bytes::from(vec![1; len]);
-                let written =
-                    writer.poll_write_with(cx, &mut input, &Urgency::default(), &AnyActiveLinkPath);
+                let written = write_once(writer, cx, &mut input);
                 note(&mut text, "write", (len, written));
             }
             6 | 7 => {
@@ -421,11 +416,11 @@ impl<S: ComparedSet> Run<S> {
                 // another handle may close the stream in the meantime
                 let mut other = self.random.one_in(4).then(|| writer.clone());
                 let mut closed = None;
-                let written = writer.poll_write_lent_with(
+                let options = SendOptions::new(Urgency::default(), AnyActiveLinkPath);
+                let written = Writer::<S>::poll_write_lent(
+                    &mut writer.write_view(&options),
                     cx,
                     wanted,
-                    &Urgency::default(),
-                    &AnyActiveLinkPath,
                     |lent| {
                         closed = other.as_mut().map(|other| other.close());
                         if put {
@@ -749,6 +744,17 @@ impl<S: ComparedSet> Run<S> {
             woken: Arc::clone(&self.woken),
         }))
     }
+}
+
+/// Write from `input` through a view of its own, the one write of a poll.
+#[allow(clippy::type_complexity)] // the write's result
+fn write_once<W: ComparedWriter>(
+    writer: &mut W,
+    cx: &mut Context<'_>,
+    input: &mut Bytes,
+) -> Poll<Result<WriteReport, WriteError<W::WriteLimitReason, W::CloseCause>>> {
+    let options = SendOptions::new(Urgency::default(), AnyActiveLinkPath);
+    W::poll_write(&mut writer.write_view(&options), cx, input)
 }
 
 /// Add what `what` gave to `text`.

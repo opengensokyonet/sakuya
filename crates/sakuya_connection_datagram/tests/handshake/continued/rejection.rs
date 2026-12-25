@@ -2,10 +2,11 @@
 
 use super::*;
 use kasen_handshake::client::checks::encrypted_extensions::EarlyDataOutcome;
-use nitori_io::ReadChunkHostExt as _;
+use nitori_io::{PollWriteExt as _, ReadChunkHostExt as _};
 use sakuya_connection::{
     shared::SharedConnectionDriver,
     v1::{
+        application_handles::stream::StreamWriter,
         continuation::{ContinueFrom, Start},
         streams::{
             locked::LockedStreamSetFamily,
@@ -17,7 +18,7 @@ use sakuya_connection::{
 };
 use sakuya_stream_v1::connection::LayerEnd;
 use sakuya_wire_v1::{encryption_level::EncryptionLevel, stream_id::Directionality};
-use std::num::NonZeroUsize;
+use std::{num::NonZeroUsize, pin::Pin};
 
 type Early = SelectedStreams<LateChoices, Parts, OwnedStreamSetFamily>;
 type Intent = <Parts as StreamSetPositions>::Intent;
@@ -93,9 +94,10 @@ fn write(
     mut bytes: &[u8],
     finish: bool,
 ) {
+    let mut writer = StreamWriter::new(writer);
     let mut cx = Context::from_waker(std::task::Waker::noop());
     assert!(matches!(
-        writer.poll_write_with(&mut cx, &mut bytes, &Urgency::default(), &AnyActiveLinkPath,),
+        Pin::new(&mut writer).poll_write(&mut cx, &mut bytes, &()),
         Poll::Ready(Ok(_))
     ));
     assert!(bytes.is_empty());

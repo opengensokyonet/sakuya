@@ -86,7 +86,7 @@ use super::{
     StreamWaiter, StreamWaiterToken,
     feedback::{self, StreamFeedbackHost},
     held_part_gone,
-    lending::{LoanEnd, LoanOf},
+    lending::LoanOf,
     native_set::peer_reset_support::PeerResetSupport,
     send::{
         DataBlockedSummary, MaxDataSummary, MaxStreamDataSummary, MaxStreamsSummary,
@@ -1072,7 +1072,7 @@ where
     {
         self.poll_admitted(publish, id, cx, |end, events, waker, wakes| {
             if let Some(loan) = back.take() {
-                end.give_loan_back(events, loan, LoanEnd::Append, marker, wakes);
+                end.give_loan_back(events, loan, marker, wakes);
             }
             Ok(match end.write_from(events, input, marker, waker, wakes)? {
                 WriteOutcome::Written(report) => Ok(report),
@@ -1111,17 +1111,13 @@ where
         publish: &mut H,
         id: StreamId,
         loan: LoanOf,
-        end: LoanEnd,
         marker: &MarkerOf<P>,
-    ) -> Option<WriteReport>
-    where
+    ) where
         H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K>,
     {
-        self.change_held_sending(id, publish, |part, events, wakes| {
-            part.give_loan_back(events, loan, end, marker, wakes)
-        })
-        .ok()
-        .flatten()
+        let _ = self.change_held_sending(id, publish, |part, events, wakes| {
+            part.give_loan_back(events, loan, marker, wakes);
+        });
     }
 
     /// Has `attempt` make a write into the held part of `id`, with the waker

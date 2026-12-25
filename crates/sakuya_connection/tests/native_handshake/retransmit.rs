@@ -2,13 +2,14 @@
 
 use std::{
     cell::RefCell,
+    pin::Pin,
     sync::atomic::Ordering,
     task::{Context, Waker},
     time::Duration,
 };
 
 use kasen_handshake::role;
-use nitori_io::ReadChunkHostExt as _;
+use nitori_io::{PollWriteExt as _, ReadChunkHostExt as _};
 use sakuya_connection::prelude::*;
 use sakuya_connection::v1::{
     CloseCauseOf,
@@ -21,7 +22,6 @@ use sakuya_connection::v1::{
         native_set::{DriverStreamSetOf, StreamSetPositions},
     },
 };
-use sakuya_stream_v1::send_options::destination::AnyActiveLinkPath;
 use sakuya_test_support::lent_layer::LentLayer;
 
 use super::*;
@@ -106,7 +106,7 @@ fn a_lost_one_rtt_stream_is_retransmitted_after_pto_and_acknowledged() {
             .expect("the server grants streams");
         let mut input = Bytes::from_static(DATA);
         assert!(matches!(
-            writer.poll_write_with(&mut cx, &mut input, &Default::default(), &AnyActiveLinkPath,),
+            Pin::new(&mut writer).poll_write(&mut cx, &mut input, &()),
             Poll::Ready(Ok(_))
         ));
         assert!(input.is_empty());

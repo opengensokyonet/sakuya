@@ -14,11 +14,12 @@ use core::{
     marker::PhantomData,
     num::{NonZeroU64, NonZeroUsize},
     ops::Range,
+    pin::Pin,
     task::{Context, Poll, Waker},
 };
 
 use nitori_driver::nitori_hetero::sum::Sum3;
-use nitori_io::ReadChunkHostExt as _;
+use nitori_io::{PollWriteExt as _, ReadChunkHostExt as _};
 use sakuya_connection::{prelude::*, v1::aead_usage::KeyUpdateThreshold};
 use sakuya_connection_multipath::application::AbandonPaths as _;
 use sakuya_wire_multipath::{error::APPLICATION_ABANDON_PATH, frame::Frame, path_id::PathId};
@@ -122,11 +123,10 @@ fn has(flights: &[Flight], frame: &Seen) -> bool {
 macro_rules! write_all {
     ($writer:expr, $data:expr) => {{
         let mut input = &$data[..];
-        let written = $writer.poll_write_with(
+        let written = Pin::new(&mut $writer).poll_write(
             &mut Context::from_waker(Waker::noop()),
             &mut input,
-            &Default::default(),
-            &sakuya_stream_v1::send_options::destination::AnyActiveLinkPath,
+            &(),
         );
         assert!(matches!(written, Poll::Ready(Ok(_))), "{written:?}");
         assert!(input.is_empty(), "the stream takes all the bytes");

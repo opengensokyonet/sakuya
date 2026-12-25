@@ -19,23 +19,13 @@ fn a_reset_wakes_a_write_that_waits_through_another_share() {
         let mut cx = Context::from_waker(&waker);
         let mut input = Bytes::from_static(b"abc");
         assert!(
-            second
-                .poll_write_with(
-                    &mut cx,
-                    &mut input,
-                    &Default::default(),
-                    &sakuya_stream_v1::send_options::destination::AnyActiveLinkPath
-                )
+            Pin::new(&mut second)
+                .poll_write(&mut cx, &mut input, &())
                 .is_ready()
         );
         assert!(
-            second
-                .poll_write_with(
-                    &mut cx,
-                    &mut input,
-                    &Default::default(),
-                    &sakuya_stream_v1::send_options::destination::AnyActiveLinkPath
-                )
+            Pin::new(&mut second)
+                .poll_write(&mut cx, &mut input, &())
                 .is_pending()
         );
 
@@ -48,7 +38,7 @@ fn a_reset_wakes_a_write_that_waits_through_another_share() {
             initiated_by: EndSource::Application,
         };
         assert!(matches!(
-            second.poll_write_with(&mut cx, &mut input, &Default::default(), &sakuya_stream_v1::send_options::destination::AnyActiveLinkPath),
+            Pin::new(&mut second).poll_write(&mut cx, &mut input, &()),
             Poll::Ready(Err(WriteError::Reset { source })) if source == expected
         ));
         assert_eq!(&input[..], b"c");
@@ -66,35 +56,20 @@ fn a_close_wakes_a_write_that_waits_through_another_share() {
         let mut cx = Context::from_waker(&waker);
         let mut input = Bytes::from_static(b"abc");
         assert!(
-            second
-                .poll_write_with(
-                    &mut cx,
-                    &mut input,
-                    &Default::default(),
-                    &sakuya_stream_v1::send_options::destination::AnyActiveLinkPath
-                )
+            Pin::new(&mut second)
+                .poll_write(&mut cx, &mut input, &())
                 .is_ready()
         );
         assert!(
-            second
-                .poll_write_with(
-                    &mut cx,
-                    &mut input,
-                    &Default::default(),
-                    &sakuya_stream_v1::send_options::destination::AnyActiveLinkPath
-                )
+            Pin::new(&mut second)
+                .poll_write(&mut cx, &mut input, &())
                 .is_pending()
         );
 
         first.close().expect("the stream was open");
         assert_eq!(wakes.count(), 1);
         assert!(matches!(
-            second.poll_write_with(
-                &mut cx,
-                &mut input,
-                &Default::default(),
-                &sakuya_stream_v1::send_options::destination::AnyActiveLinkPath
-            ),
+            Pin::new(&mut second).poll_write(&mut cx, &mut input, &()),
             Poll::Ready(Err(WriteError::Closed))
         ));
     }

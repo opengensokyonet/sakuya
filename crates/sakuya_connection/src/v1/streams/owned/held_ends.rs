@@ -3,11 +3,10 @@
 
 use core::{
     num::NonZeroUsize,
-    task::{Context, Poll, Waker, ready},
+    task::{Context, Poll, Waker},
 };
 
-use bytes::{Buf, BufMut, Bytes, BytesMut};
-use nitori_io::{LentBuffer, LentOutcome};
+use bytes::{Buf, BufMut, Bytes};
 use sakuya_stream_sets::resets::StreamResets;
 use sakuya_stream_v1::{
     connection::LayerEndedError,
@@ -18,7 +17,7 @@ use sakuya_stream_v1::{
         write::{FlushError, WriteError, WriteReport},
     },
     send_buffer::{StreamSendBuffer, offset_map::OffsetMapStreamSendBuffer},
-    send_options::{SendOptions, destination::AnyActiveLinkPath, urgency::SendUrgency},
+    send_options::{destination::AnyActiveLinkPath, urgency::SendUrgency},
     waker_registration::WakerRegistration,
 };
 use sakuya_wire_v1::{
@@ -41,7 +40,7 @@ use crate::{
         streams::{
             StreamWaiter, StreamWaiterToken,
             held_ends::HeldEnds,
-            lending::{LoanEnd, LoanOf, fill_loan},
+            lending::LoanOf,
             send::StreamIntent,
             set_state::{
                 ChunkOf, MarkerOf, ReadErrorOf, ReceiveTerminationReasonOf, WriteLimitReasonOf,
@@ -149,31 +148,7 @@ where
         StrategyPublisherOf<I>: StrategyPublisherForTicket<StreamIntent<P>, Ij, Kp>,
     {
         let publish = &mut placed::<_, P, Ij>(publish);
-        self.give_loan_back_through(publish, id, loan, LoanEnd::Append, options);
-    }
-
-    fn poll_write_lent<Ij, Kp, T, A>(
-        &mut self,
-        publish: &mut StrategyPublisherOf<I>,
-        id: StreamId,
-        cx: &mut Context<'_>,
-        wanted: NonZeroUsize,
-        parameters: &P,
-        destination: &AnyActiveLinkPath,
-        fill: impl for<'l> FnOnce(&mut LentBuffer<&'l mut BytesMut>) -> Result<T, A>,
-    ) -> Poll<Result<LentOutcome<(), T, A>, WriteError<WriteLimitReasonOf<Rs, P>, Lc>>>
-    where
-        StrategyPublisherOf<I>: StrategyPublisherForTicket<StreamIntent<P>, Ij, Kp>,
-    {
-        let publish = &mut placed::<_, P, Ij>(publish);
-        let marker = SendOptions::new(parameters.clone(), *destination);
-        let mut loan = None;
-        ready!(self.poll_lend_through(publish, id, cx, &mut loan, &marker, wanted))?;
-        // invariant: what was lent is in `loan`.
-        let loan = loan.expect("storage was lent");
-        Poll::Ready(Ok(fill_loan(loan, fill, |loan, end| {
-            self.give_loan_back_through(publish, id, loan, end, &marker)
-        })))
+        self.give_loan_back_through(publish, id, loan, options);
     }
 
     fn close<Ij, Kp>(

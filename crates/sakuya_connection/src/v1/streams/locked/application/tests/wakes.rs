@@ -381,7 +381,7 @@ fn giving_a_stream_up_drops_its_wakers_outside_the_locks() {
     assert_eq!(Arc::strong_count(&seen), 1, "no waker is kept");
 }
 
-/// An input that runs its first part as it is read, and then panics.
+/// An input that runs its first part once its bytes were read, and then panics.
 pub(super) struct PanickingInput<F: FnMut()>(pub(super) F, pub(super) Bytes);
 
 impl<F: FnMut()> Buf for PanickingInput<F> {
@@ -393,8 +393,9 @@ impl<F: FnMut()> Buf for PanickingInput<F> {
         &self.1
     }
 
-    fn advance(&mut self, count: usize) {
-        self.1.advance(count);
+    fn advance(&mut self, _: usize) {
+        (self.0)();
+        panic!("the input panics");
     }
 
     fn copy_to_bytes(&mut self, _: usize) -> Bytes {
@@ -405,25 +406,20 @@ impl<F: FnMut()> Buf for PanickingInput<F> {
 
 /// A write whose input panics gives back what it had reserved, here all there
 /// was, which wakes a write of another stream that found none meanwhile, with
-/// the writer still held.
-fn a_write_whose_input_panics_wakes_the_other(layer: &Layer) {
+/// the writer still held. An input of `len` bytes is copied into lent storage,
+/// or taken without a copy when it is long.
+fn a_write_whose_input_panics_wakes_the_other(layer: &Layer, len: usize) {
     let mut first = open_writer(layer);
     let mut other = open_writer(layer);
     let (seen, waker) = probe(layer);
     let mut waiting = Bytes::from(vec![2; 5]);
-    let options = *first.send_options_mut();
     let mut input = PanickingInput(
         || assert!(poll_write(&mut other, &mut waiting, &waker).is_pending()),
-        Bytes::from(vec![1; 10]),
+        Bytes::from(vec![1; len]),
     );
 
     let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        first.poll_write_with(
-            &mut Context::from_waker(Waker::noop()),
-            &mut input,
-            options.parameters(),
-            options.destination(),
-        )
+        Pin::new(&mut first).poll_write(&mut Context::from_waker(Waker::noop()), &mut input, &())
     }));
 
     assert!(unwound.is_err());
@@ -434,8 +430,10 @@ fn a_write_whose_input_panics_wakes_the_other(layer: &Layer) {
 
 #[test]
 fn a_write_whose_input_panics_wakes_who_waits_for_the_credit_it_took() {
-    let (_set, layer, _intake, _publish) = client(1000, 10);
-    a_write_whose_input_panics_wakes_the_other(&layer);
+    for len in [10, 2000] {
+        let (_set, layer, _intake, _publish) = client(1000, 10);
+        a_write_whose_input_panics_wakes_the_other(&layer, len);
+    }
 }
 
 /// The driver panicked while it took an acknowledgment, after the data was let
@@ -473,8 +471,10 @@ fn a_writer_gives_no_budget_back_once_the_driver_panicked() {
 
 #[test]
 fn a_write_whose_input_panics_wakes_who_waits_for_the_budget_it_took() {
-    let (_set, layer, _intake, _publish) = client_with_budget(1000, 1000, fixed(10));
-    a_write_whose_input_panics_wakes_the_other(&layer);
+    for len in [10, 2000] {
+        let (_set, layer, _intake, _publish) = client_with_budget(1000, 1000, fixed(10));
+        a_write_whose_input_panics_wakes_the_other(&layer, len);
+    }
 }
 
 /// The driver's panic is marked after a write found that it must wait and

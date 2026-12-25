@@ -1,5 +1,5 @@
 use std::{
-    pin::pin,
+    pin::{Pin, pin},
     sync::{
         Mutex,
         atomic::{AtomicBool, AtomicUsize, Ordering},
@@ -11,10 +11,13 @@ use std::{
 };
 
 use bytes::Bytes;
-use nitori_io::{ReadChunkHostExt as _, calls::WriteAllHostExt as _};
+use nitori_io::{Filled, PollWriteExt as _, ReadChunkHostExt as _, calls::WriteAllHostExt as _};
 use nitori_sync::{IntoShared, SyncShare};
 use sakuya_stream_sets::resets::Rfc9000StreamResets;
-use sakuya_stream_v1::{connection::CloseReason, send_options::urgency::Urgency};
+use sakuya_stream_v1::{
+    connection::CloseReason,
+    send_options::{SendOptions, urgency::Urgency},
+};
 use sakuya_var_int::VarIntField;
 use sakuya_wire_v1::{
     encryption_level::EncryptionLevel,
@@ -372,12 +375,11 @@ fn block_on<F: Future>(future: F) -> F::Output {
 
 type Writer = StreamWriter<LockedStreamSendShare<(), Ticket, Rfc9000StreamResets, Urgency, Intake>>;
 
-/// Write `input` once through `writer`, with its own options.
+/// Write `input` once through `writer`.
 fn poll_write(writer: &mut Writer, input: &mut Bytes, waker: &Waker) -> Poll<usize> {
     let mut cx = Context::from_waker(waker);
-    let options = *writer.send_options_mut();
-    match writer.poll_write_with(&mut cx, input, options.parameters(), options.destination()) {
-        Poll::Ready(Ok(report)) => Poll::Ready(report.new_bytes.get() as usize),
+    match Pin::new(writer).poll_write(&mut cx, input, &()) {
+        Poll::Ready(Ok(taken)) => Poll::Ready(taken.map_or(0, |taken| taken.count.get())),
         Poll::Ready(Err(error)) => panic!("the write fails: {error:?}"),
         Poll::Pending => Poll::Pending,
     }
@@ -586,9 +588,8 @@ fn every_wait_ends_with_the_same_end_of_the_layer() {
         poll_once(accept.as_mut(), &waker),
         Poll::Ready(Err(error)) if error == expected
     ));
-    let options = *writer.send_options_mut();
     assert!(matches!(
-        writer.poll_write_with(&mut cx, &mut input, options.parameters(), options.destination()),
+        Pin::new(&mut writer).poll_write(&mut cx, &mut input, &()),
         Poll::Ready(Err(WriteError::LayerEnded { source })) if source == expected
     ));
     assert!(matches!(
@@ -835,9 +836,8 @@ fn the_drivers_panic_ends_every_wait_and_changes_no_stream() {
         Poll::Ready(Err(error)) if error == expected
     ));
     for writer in [&mut writer, &mut second] {
-        let options = *writer.send_options_mut();
         assert!(matches!(
-            writer.poll_write_with(&mut cx, &mut input, options.parameters(), options.destination()),
+            Pin::new(&mut *writer).poll_write(&mut cx, &mut input, &()),
             Poll::Ready(Err(WriteError::LayerEnded { source })) if source == expected
         ));
     }
@@ -974,15 +974,9 @@ fn a_reclaimed_stream_leaves_its_handles_with_their_last_results() {
     // what the handles hold is only the last result
     assert_eq!(now(reader.read_chunk_unpin(maximum)).expect("read"), None);
     let mut writer = writer.with_send_options(Urgency::default(), AnyActiveLinkPath);
-    let options = *writer.send_options_mut();
     let mut cx = Context::from_waker(Waker::noop());
     assert!(matches!(
-        writer.poll_write_with(
-            &mut cx,
-            &mut Bytes::from_static(b"more"),
-            options.parameters(),
-            options.destination()
-        ),
+        Pin::new(&mut writer).poll_write(&mut cx, &mut Bytes::from_static(b"more"), &()),
         Poll::Ready(Err(WriteError::Closed))
     ));
     assert!(matches!(now(writer.all_acknowledged()), Ok(())));
@@ -1188,20 +1182,23 @@ fn the_end_moves_after_the_data_a_close_waited_for() {
     let mut writer = IntoShared::<SyncShare>::into_shared(writer);
     let mut other = writer.clone();
     events.taken();
-    let options = *writer.send_options_mut();
-    let written = writer.poll_write_lent_with(
+    let written = Pin::new(&mut writer).poll_write_lent(
         &mut Context::from_waker(Waker::noop()),
         NonZeroUsize::new(10).expect("a few"),
-        options.parameters(),
-        options.destination(),
         |lent| {
             other.close().expect("open");
             assert_eq!(events.taken(), [], "the end is not known yet");
             lent.buffer().put_bytes(1, 4);
-            Ok::<_, ()>(())
+            Ok::<_, ()>(Filled {
+                value: (),
+                options: (),
+            })
         },
     );
-    assert!(matches!(written, Poll::Ready(Ok(LentOutcome::Kept(_)))));
+    assert!(matches!(
+        written,
+        Poll::Ready(Ok(Some(LentOutcome::Kept(_))))
+    ));
     let fin = Some(DataMovedAdditionalInfo::FinSet);
     assert_eq!(
         events.taken(),

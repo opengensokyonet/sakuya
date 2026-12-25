@@ -3,12 +3,12 @@
 
 use bytes::BufMut as _;
 use kasen_handshake::role;
-use nitori_io::{LentBuffer, LentOutcome, ReadHostExt as _};
+use nitori_io::{Filled, LentBuffer, LentOutcome, ReadHostExt as _};
 use nitori_sync::{IntoShared, LocalShare};
 
 use super::{ends::Layer, *};
 use crate::v1::application_handles::stream::{
-    StreamWrite as _, StreamWriter, lending::StreamWriteLent,
+    CloseStream as _, StreamWriter, lending::StreamWriteLent,
 };
 
 fn poll_lent<T, A, E>(
@@ -18,22 +18,26 @@ fn poll_lent<T, A, E>(
 ) -> Poll<LentOutcome<(), T, A>>
 where
     E: StreamWriteLent<
-            Parameters: Copy,
-            Destination: Copy,
+            Parameters: Unpin,
+            Destination: Unpin,
             WriteLimitReason: core::fmt::Debug,
             CloseCause: core::fmt::Debug,
-        >,
+        > + Unpin,
 {
-    let options = *writer.send_options_mut();
-    writer
-        .poll_write_lent_with(
+    let fill = |lent: &mut LentBuffer<E::Buffer<'_>>| {
+        fill(lent).map(|value| Filled { value, options: () })
+    };
+    Pin::new(writer)
+        .poll_write_lent(
             &mut Context::from_waker(waker),
             NonZeroUsize::new(64).unwrap(),
-            options.parameters(),
-            options.destination(),
             fill,
         )
-        .map(|result| result.expect("the write goes on"))
+        .map(|result| {
+            result
+                .expect("the write goes on")
+                .expect("something is lent")
+        })
 }
 
 fn count<T, A>(outcome: Poll<LentOutcome<(), T, A>>) -> Option<usize> {
@@ -98,18 +102,18 @@ fn a_stream_closed_while_it_is_filled_ends_after_the_write() {
         core::pin::pin!(writer.flush()).poll(&mut Context::from_waker(Waker::noop())),
         Poll::Ready(Ok(()))
     ));
-    let next = writer.poll_write_with(
+    let next = Pin::new(&mut writer).poll_write(
         &mut Context::from_waker(Waker::noop()),
         &mut Bytes::from_static(b"x"),
-        &Urgency::default(),
-        &AnyActiveLinkPath,
+        &(),
     );
     assert!(matches!(next, Poll::Ready(Err(WriteError::Closed))));
 }
 
-/// The layer ends while the storage is filled.
+/// The layer ends while the storage is filled: the write is taken, and what
+/// follows tells of the end.
 #[test]
-fn what_ends_while_it_is_filled_keeps_nothing() {
+fn a_layer_that_ends_while_storage_is_filled_is_told_afterwards() {
     let layer = Layer::new();
     let (mut writer, _reader) = layer.try_open_bi().expect("a stream");
     let outcome = poll_lent(&mut writer, Waker::noop(), |lent| {
@@ -117,6 +121,6 @@ fn what_ends_while_it_is_filled_keeps_nothing() {
         layer.end(LayerEnd::ZeroRttRejected);
         Ok::<_, ()>(())
     });
-    assert_eq!(outcome, Poll::Ready(LentOutcome::NotKept(())));
+    assert_eq!(count(outcome), Some(5));
     assert!(writer.close().is_err());
 }

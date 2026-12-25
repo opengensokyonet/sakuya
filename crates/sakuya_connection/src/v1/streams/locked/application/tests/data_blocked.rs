@@ -110,14 +110,9 @@ fn gives_the_end_that_comes_in_between(end: fn(&mut Set)) {
     let waker = raising_waker();
     assert!(poll_write(&mut writer, &mut input, &waker).is_pending());
     intake.published();
-    let options = *writer.send_options_mut();
     ENDS.set(Some(end));
-    let written = writer.poll_write_with(
-        &mut Context::from_waker(&waker),
-        &mut input,
-        options.parameters(),
-        options.destination(),
-    );
+    let written =
+        Pin::new(&mut writer).poll_write(&mut Context::from_waker(&waker), &mut input, &());
     assert!(
         ENDS.take().is_none(),
         "the layer ended while the write was held back"

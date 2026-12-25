@@ -89,15 +89,6 @@ impl LentBlocks {
         true
     }
 
-    /// The block to put `wanted` bytes into in one piece: the next one, if
-    /// this one does not have the room.
-    pub fn block_for(&mut self, wanted: usize) -> &mut BytesMut {
-        if self.block_room() < wanted {
-            self.move_on();
-        }
-        self.block_mut()
-    }
-
     /// Puts `bytes` behind what was put before, across the blocks.
     ///
     /// # Panics

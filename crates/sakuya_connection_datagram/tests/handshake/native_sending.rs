@@ -3,6 +3,7 @@
 use core::{
     cell::{Cell, RefCell},
     num::NonZeroUsize,
+    pin::Pin,
     slice,
     task::{Context, Waker},
     time::Duration,
@@ -24,6 +25,7 @@ use nitori_driver::{
     request::NodeRequest,
     structure::KeyAddress,
 };
+use nitori_io::PollWriteExt as _;
 use sakuya_connection::{
     connection_id::DestinationConnectionIdStrategy,
     feedback::FeedbackSummaryOf,
@@ -32,7 +34,6 @@ use sakuya_connection::{
         Connection, ConnectionPriority, ConnectionRequest, Established, LinkPath, LogicalPath,
         start_initial_path,
     },
-    prelude::*,
     send_strategy::{
         FrameSourceCursor, FrameSourceSet, PlannedItem, SendStrategyTypes, SupplyFeedback,
         ranked::PublisherChange,
@@ -393,12 +394,11 @@ fn datagram_and_stream_writers_take_turns_borrowing_the_publisher() {
         .expect("the peer grants a bidirectional stream");
     let mut input = &b"stream"[..];
     let mut cx = Context::from_waker(Waker::noop());
-    let Poll::Ready(Ok(report)) =
-        writer.poll_write_with(&mut cx, &mut input, &Default::default(), &AnyActiveLinkPath)
+    let Poll::Ready(Ok(Some(taken))) = Pin::new(&mut writer).poll_write(&mut cx, &mut input, &())
     else {
         panic!("the peer grants credit for the stream data");
     };
-    assert_eq!(report.new_bytes, VarInt::from_u32(6));
+    assert_eq!(taken.count.get(), 6);
     let stream_id = writer.stream_id();
     let stream = driver
         .borrow_mut()

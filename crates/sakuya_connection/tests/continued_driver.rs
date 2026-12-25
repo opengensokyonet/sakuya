@@ -6,6 +6,7 @@ use bytes::Bytes;
 use nitori_crypto_aws_lc::AwsLcBackend;
 use nitori_driver::call::Respond;
 use nitori_hetero::list;
+use nitori_io::PollWriteExt as _;
 use sakuya_connection::{
     clock::ConnectionChoices,
     connection_driver::ConnectionComposition,
@@ -108,7 +109,10 @@ fn one_native_client_accepts_both_stream_implementations() {
 #[path = "common/native_link.rs"]
 mod native_link;
 
-use std::task::{Context, Poll};
+use std::{
+    pin::Pin,
+    task::{Context, Poll},
+};
 
 use common::{Outer, advance_to, events, ms};
 use native_link::poll_and_deliver;
@@ -210,11 +214,11 @@ where
     let (mut first, rest) = data.split_at(7);
     let options = Default::default();
     let mut view = writer.write_view(&options);
-    let written = W::poll_write_view(&mut view, cx, &mut first);
+    let written = W::poll_write(&mut view, cx, &mut first);
     assert!(matches!(written, Poll::Ready(Ok(_))));
     assert!(first.is_empty());
     let wanted = std::num::NonZeroUsize::new(rest.len()).expect("there is a rest");
-    let lent = W::poll_write_lent_view(&mut view, cx, wanted, |lent| {
+    let lent = W::poll_write_lent(&mut view, cx, wanted, |lent| {
         bytes::BufMut::put_slice(lent.buffer(), rest);
         Ok::<_, std::convert::Infallible>(())
     });
@@ -320,12 +324,7 @@ fn a_direct_client_selects_owned_streams_and_answers_the_servers_first_stream() 
     const ANSWER: &[u8] = b"an answer in two writes";
     let mut input = DATA;
     assert!(matches!(
-        writer.poll_write_with(
-            &mut cx,
-            &mut input,
-            &Default::default(),
-            &sakuya_stream_v1::send_options::destination::AnyActiveLinkPath
-        ),
+        Pin::new(&mut writer).poll_write(&mut cx, &mut input, &()),
         Poll::Ready(Ok(_))
     ));
     assert!(input.is_empty());

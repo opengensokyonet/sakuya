@@ -4,12 +4,16 @@ use std::{
     cell::RefCell,
     future::Future,
     panic::{AssertUnwindSafe, catch_unwind},
+    pin::Pin,
     rc::Rc,
 };
 
 use sakuya_connection::{
     shared::SharedConnectionDriver,
-    v1::{close::LocalCloseCause, continuation::SelectionError},
+    v1::{
+        application_handles::stream::StreamWriter, close::LocalCloseCause,
+        continuation::SelectionError,
+    },
 };
 use sakuya_stream_v1::connection::{AbortCause, CloseReason, LayerEnd};
 
@@ -308,12 +312,7 @@ fn the_selected_locked_set_accepts_a_stream_and_wakes_on_application_close() {
     let sender = Outer::new();
     let mut cx = Context::from_waker(sender.waker());
     assert!(matches!(
-        writer.poll_write_with(
-            &mut cx,
-            &mut input,
-            &Default::default(),
-            &sakuya_stream_v1::send_options::destination::AnyActiveLinkPath
-        ),
+        Pin::new(&mut writer).poll_write(&mut cx, &mut input, &()),
         Poll::Ready(Ok(_))
     ));
     assert!(input.is_empty());
@@ -516,10 +515,7 @@ fn the_same_stream_id_on_a_new_connection_does_not_authorize_old_halves() {
 #[test]
 fn the_borrowed_halves_reset_stop_and_abandon_a_stream() {
     use sakuya_connection::v1::application_handles::stream::AllAcknowledgedError;
-    use sakuya_stream_v1::{
-        receive::read::ReadError, send::write::WriteError,
-        send_options::destination::AnyActiveLinkPath,
-    };
+    use sakuya_stream_v1::{receive::read::ReadError, send::write::WriteError};
     use sakuya_var_int::VarInt;
     use sakuya_wire_v1::application_error::ApplicationErrorCode;
     use std::pin::pin;
@@ -535,10 +531,10 @@ fn the_borrowed_halves_reset_stop_and_abandon_a_stream() {
             else {
                 panic!("a local bidirectional stream gives both halves");
             };
-            let mut write = access.writer(&writer).unwrap();
+            let mut write = StreamWriter::new(access.writer(&writer).unwrap());
             let mut data = &b"given up"[..];
             assert!(matches!(
-                write.poll_write_with(&mut cx, &mut data, &Default::default(), &AnyActiveLinkPath,),
+                Pin::new(&mut write).poll_write(&mut cx, &mut data, &()),
                 Poll::Ready(Ok(_))
             ));
             assert!(matches!(
@@ -552,12 +548,7 @@ fn the_borrowed_halves_reset_stop_and_abandon_a_stream() {
                 Poll::Ready(Err(AllAcknowledgedError::Reset { .. }))
             ));
             assert!(matches!(
-                write.poll_write_with(
-                    &mut cx,
-                    &mut &b"late"[..],
-                    &Default::default(),
-                    &AnyActiveLinkPath,
-                ),
+                Pin::new(&mut write).poll_write(&mut cx, &mut &b"late"[..], &()),
                 Poll::Ready(Err(WriteError::Reset { .. }))
             ));
 
@@ -580,7 +571,6 @@ fn a_wait_over_several_borrows_is_polled_again_with_its_registration() {
     use sakuya_connection::v1::application_handles::stream::{
         AllAcknowledgedError, StreamIdAccess,
     };
-    use sakuya_stream_v1::send_options::destination::AnyActiveLinkPath;
     use sakuya_var_int::VarInt;
     use sakuya_wire_v1::application_error::ApplicationErrorCode;
 
@@ -597,11 +587,10 @@ fn a_wait_over_several_borrows_is_polled_again_with_its_registration() {
             };
             let mut data = &b"waited for"[..];
             assert!(matches!(
-                access.writer(&writer).unwrap().poll_write_with(
+                Pin::new(&mut StreamWriter::new(access.writer(&writer).unwrap())).poll_write(
                     &mut cx,
                     &mut data,
-                    &Default::default(),
-                    &AnyActiveLinkPath,
+                    &()
                 ),
                 Poll::Ready(Ok(_))
             ));

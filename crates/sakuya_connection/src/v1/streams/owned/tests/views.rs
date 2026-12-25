@@ -4,18 +4,19 @@
 
 use bytes::{Buf, BufMut as _, Bytes};
 use kasen_handshake::role;
-use nitori_io::{LentOutcome, ReadHostExt as _};
+use nitori_call::ReceiverFamily;
+use nitori_io::{Filled, LentOutcome, ReadHostExt as _, Write, WriteLent};
 use nitori_sync::{IntoShared, LocalShare};
 
 use super::{
     ends::{Layer, Writer},
     *,
 };
-use crate::v1::application_handles::stream::{StreamWrite, lending::StreamWriteLent as _};
+use crate::v1::application_handles::stream::CloseStream as _;
 
 type SharedWriter = <Writer as IntoShared<LocalShare>>::Shared;
-type View<'v> = <SharedWriter as StreamWrite>::WriteView<'v>;
-type Failed = WriteError<<SharedWriter as StreamWrite>::WriteLimitReason, ()>;
+type View<'v> = <SharedWriter as ReceiverFamily>::ReceiverView<'v>;
+type Failed = <SharedWriter as Write<()>>::Error;
 
 fn open_shared(layer: &Layer) -> SharedWriter {
     let (writer, _reader) = layer.try_open_bi().expect("a stream");
@@ -31,8 +32,13 @@ fn try_write(
     input: &mut impl Buf,
     waker: &Waker,
 ) -> Poll<Result<usize, Failed>> {
-    SharedWriter::poll_write_view(view, &mut Context::from_waker(waker), input)
-        .map_ok(|report| report.new_bytes.get() as usize)
+    <SharedWriter as Write<()>>::poll_write(
+        Pin::new(view),
+        &mut Context::from_waker(waker),
+        input,
+        &(),
+    )
+    .map_ok(|taken| taken.map_or(0, |taken| taken.count.get()))
 }
 
 /// Writes `count` bytes in one piece.
@@ -55,12 +61,19 @@ fn small_writes_of_a_view_reach_the_stream_as_one_piece() {
         for _ in 0..10 {
             write(&mut view, 2);
             let cx = &mut Context::from_waker(Waker::noop());
-            let lent =
-                SharedWriter::poll_write_lent_view(&mut view, cx, NonZeroUsize::MIN, |lent| {
+            let lent = <SharedWriter as WriteLent<()>>::poll_write_lent(
+                Pin::new(&mut view),
+                cx,
+                NonZeroUsize::MIN,
+                |lent| {
                     lent.buffer().put_u8(2);
-                    Ok::<_, ()>(())
-                });
-            assert!(matches!(lent, Poll::Ready(Ok(LentOutcome::Kept(_)))));
+                    Ok::<_, ()>(Filled {
+                        value: (),
+                        options: (),
+                    })
+                },
+            );
+            assert!(matches!(lent, Poll::Ready(Ok(Some(LentOutcome::Kept(_))))));
         }
         assert!(layer.seen().is_empty());
         assert_eq!(DATA_DUE_CALLS.get(), 0);
@@ -86,13 +99,21 @@ fn a_view_leaves_the_connection_to_others() {
         write(&mut view(&mut open_shared(&layer)), 4);
         let cx = &mut Context::from_waker(Waker::noop());
         let wanted = NonZeroUsize::new(20).unwrap();
-        let echoed = SharedWriter::poll_write_lent_view(&mut one, cx, wanted, |lent| {
-            let read = core::pin::pin!(reader.read_unpin(lent.buffer()))
-                .poll(&mut Context::from_waker(Waker::noop()));
-            assert!(matches!(read, Poll::Ready(Ok(Some(_)))));
-            Ok::<_, ()>(())
-        });
-        let Poll::Ready(Ok(LentOutcome::Kept(segment))) = echoed else {
+        let echoed = <SharedWriter as WriteLent<()>>::poll_write_lent(
+            Pin::new(&mut one),
+            cx,
+            wanted,
+            |lent| {
+                let read = core::pin::pin!(reader.read_unpin(lent.buffer()))
+                    .poll(&mut Context::from_waker(Waker::noop()));
+                assert!(matches!(read, Poll::Ready(Ok(Some(_)))));
+                Ok::<_, ()>(Filled {
+                    value: (),
+                    options: (),
+                })
+            },
+        );
+        let Poll::Ready(Ok(Some(LentOutcome::Kept(segment)))) = echoed else {
             panic!("the data is there");
         };
         assert_eq!(segment.count.get(), 4);

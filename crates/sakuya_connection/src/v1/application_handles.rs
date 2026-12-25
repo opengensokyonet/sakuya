@@ -24,10 +24,10 @@
 //! [`capabilities::HandshakeCompleted`], [`capabilities::TakeEstablishedLayers`],
 //! [`capabilities::EstablishedLayerEnded`], [`established_layer::OpenStreams`],
 //! [`established_layer::AcceptStreams`],
-//! [`established_layer::CloseLayerConnection`], [`stream::StreamWrite`],
-//! [`stream::StopStream`]), implemented on the handle; the [prelude](crate::prelude) brings them
-//! in. The bytes of a stream are read and written through nitori_io's
-//! `Read`, `ReadChunk` and `Write`.
+//! [`established_layer::CloseLayerConnection`], [`stream::CloseStream`],
+//! [`stream::StopStream`]), implemented on the handle; the
+//! [prelude](crate::prelude) brings them in. The bytes of a stream are read
+//! and written through nitori_io's `Read`, `ReadChunk` and `Write`.
 
 pub mod atomic_caps;
 pub mod capabilities;

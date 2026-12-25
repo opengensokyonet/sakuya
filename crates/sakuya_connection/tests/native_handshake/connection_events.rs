@@ -230,7 +230,7 @@ fn server_ticket_issue_failure_keeps_connection_open() {
             application_handles::{
                 connection::ConnectionHandle,
                 established_layer::{AcceptStreams, OpenStreams},
-                stream::StreamWrite,
+                stream::CloseStream,
             },
             close::CloseReasonRecord,
         },

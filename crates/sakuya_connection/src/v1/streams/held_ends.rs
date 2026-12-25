@@ -12,8 +12,7 @@ use core::{
     task::{Context, Poll, Waker},
 };
 
-use bytes::{Buf, BufMut, BytesMut};
-use nitori_io::{LentBuffer, LentOutcome};
+use bytes::{Buf, BufMut};
 use sakuya_stream_sets::resets::StreamResets;
 use sakuya_stream_v1::{
     connection::LayerEndedError,
@@ -123,14 +122,14 @@ pub trait HeldEnds<Lc, I: HostSendStrategyTypes, X: StreamResets>: StreamSet<Lc,
             StrategyPublisherForTicket<StreamIntent<Self::SendParameters>, Ij, Kp>;
 
     /// Writes from `input` into the sending part of `id`, with `options`, as
-    /// [`StreamWrite::poll_write_with`] does. `back`, a loan of
+    /// [`StreamWrite::poll_write`] does. `back`, a loan of
     /// [`poll_lend`](Self::poll_lend), is given back first.
     ///
     /// # Errors
     ///
-    /// As [`StreamWrite::poll_write_with`].
+    /// As [`StreamWrite::poll_write`].
     ///
-    /// [`StreamWrite::poll_write_with`]: crate::v1::application_handles::stream::StreamWrite::poll_write_with
+    /// [`StreamWrite::poll_write`]: crate::v1::application_handles::stream::StreamWrite::poll_write
     #[allow(clippy::too_many_arguments)] // the write's own, and the publisher
     #[allow(clippy::type_complexity)] // the write's result
     fn poll_write<Ij, Kp, B: Buf + ?Sized>(
@@ -154,9 +153,9 @@ pub trait HeldEnds<Lc, I: HostSendStrategyTypes, X: StreamResets>: StreamSet<Lc,
     ///
     /// # Errors
     ///
-    /// As [`StreamWrite::poll_write_with`].
+    /// As [`StreamWrite::poll_write`].
     ///
-    /// [`StreamWrite::poll_write_with`]: crate::v1::application_handles::stream::StreamWrite::poll_write_with
+    /// [`StreamWrite::poll_write`]: crate::v1::application_handles::stream::StreamWrite::poll_write
     #[allow(clippy::too_many_arguments)] // the write's own, and the publisher
     #[allow(clippy::type_complexity)] // the write's result
     fn poll_lend<Ij, Kp>(
@@ -184,37 +183,11 @@ pub trait HeldEnds<Lc, I: HostSendStrategyTypes, X: StreamResets>: StreamSet<Lc,
         StrategyPublisherOf<I>:
             StrategyPublisherForTicket<StreamIntent<Self::SendParameters>, Ij, Kp>;
 
-    /// Lends storage of the sending part of `id` for at most `wanted` bytes,
-    /// has `fill` put bytes there, and writes them, as
-    /// [`StreamWriteLent::poll_write_lent_with`] does. The set stays borrowed
-    /// while `fill` runs.
-    ///
-    /// # Errors
-    ///
-    /// As [`StreamWriteLent::poll_write_lent_with`].
-    ///
-    /// [`StreamWriteLent::poll_write_lent_with`]: crate::v1::application_handles::stream::lending::StreamWriteLent::poll_write_lent_with
-    #[allow(clippy::too_many_arguments)] // the write's own, and the publisher
-    #[allow(clippy::type_complexity)] // the write's result
-    fn poll_write_lent<Ij, Kp, T, A>(
-        &mut self,
-        publish: &mut StrategyPublisherOf<I>,
-        id: StreamId,
-        cx: &mut Context<'_>,
-        wanted: NonZeroUsize,
-        parameters: &Self::SendParameters,
-        destination: &AnyActiveLinkPath,
-        fill: impl for<'l> FnOnce(&mut LentBuffer<&'l mut BytesMut>) -> Result<T, A>,
-    ) -> Poll<Result<LentOutcome<(), T, A>, WriteError<Self::WriteLimitReason, Lc>>>
-    where
-        StrategyPublisherOf<I>:
-            StrategyPublisherForTicket<StreamIntent<Self::SendParameters>, Ij, Kp>;
-
     /// Closes the sending part of `id`.
     ///
     /// # Errors
     ///
-    /// As [`StreamWrite::close`](crate::v1::application_handles::stream::StreamWrite::close).
+    /// As [`CloseStream::close`](crate::v1::application_handles::stream::CloseStream::close).
     fn close<Ij, Kp>(
         &mut self,
         publish: &mut StrategyPublisherOf<I>,
@@ -240,12 +213,12 @@ pub trait HeldEnds<Lc, I: HostSendStrategyTypes, X: StreamResets>: StreamSet<Lc,
             StrategyPublisherForTicket<StreamIntent<Self::SendParameters>, Ij, Kp>;
 
     /// What was written into the sending part of `id` is handed to the
-    /// transport: writes go into the send buffer at once, so nothing is held
-    /// back. It changes no intent.
+    /// transport: a view hands its writes over as it is dropped, so nothing is
+    /// held back. It changes no intent.
     ///
     /// # Errors
     ///
-    /// As [`StreamWrite::flush`](crate::v1::application_handles::stream::StreamWrite::flush).
+    /// As [`CloseStream::flush`](crate::v1::application_handles::stream::CloseStream::flush).
     fn flush(&mut self, id: StreamId) -> Result<(), FlushError<Lc>>;
 
     /// Whether every byte and the FIN of the sending part of `id` were
@@ -255,7 +228,7 @@ pub trait HeldEnds<Lc, I: HostSendStrategyTypes, X: StreamResets>: StreamSet<Lc,
     ///
     /// # Errors
     ///
-    /// As [`StreamWrite::all_acknowledged`](crate::v1::application_handles::stream::StreamWrite::all_acknowledged).
+    /// As [`CloseStream::all_acknowledged`](crate::v1::application_handles::stream::CloseStream::all_acknowledged).
     fn poll_all_acknowledged(
         &mut self,
         id: StreamId,

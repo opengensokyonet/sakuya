@@ -1,12 +1,14 @@
 //! A prefix that the automatic resets of a stream keep, between two
 //! connections and through the writer of each kind of stream set.
 use super::*;
+use nitori_io::PollWriteExt as _;
 use nitori_sync::{IntoShared, LocalShare};
 use sakuya_connection::v1::streams::send::SendingEndedError;
 use sakuya_connection_reset_stream_at::required_prefix::{
     PrefixRequirementError, RequirePrefix as _,
 };
 use sakuya_wire_v1::transport_parameters::integer::InitialMaxData;
+use std::pin::Pin;
 
 fn v(value: u32) -> VarInt {
     VarInt::from_u32(value)
@@ -101,11 +103,10 @@ macro_rules! run {
 macro_rules! write_now {
     ($writer:expr, $data:expr) => {
         while !$data.is_empty() {
-            match $writer.share.poll_write_with(
+            match Pin::new(&mut *$writer).poll_write(
                 &mut std::task::Context::from_waker(std::task::Waker::noop()),
                 &mut $data,
-                &Default::default(),
-                &sakuya_stream_v1::send_options::destination::AnyActiveLinkPath,
+                &(),
             ) {
                 Poll::Ready(result) => {
                     result.expect("the stream is open");
@@ -330,11 +331,9 @@ macro_rules! closed_while_storage_is_filled {
                     let waker = std::task::Waker::from(std::sync::Arc::clone(&wakes));
                     let mut wait = None;
                     let (closes, waits) = (&mut other, &mut wait);
-                    let outcome = writer.poll_write_lent_with(
+                    let outcome = Pin::new(&mut *writer).poll_write_lent(
                         &mut std::task::Context::from_waker(std::task::Waker::noop()),
                         NonZeroUsize::new(2).expect("not zero"),
-                        &Default::default(),
-                        &sakuya_stream_v1::send_options::destination::AnyActiveLinkPath,
                         |lent| {
                             closes.close().expect("open");
                             let mut wait = Box::pin(closes.all_acknowledged());
@@ -345,7 +344,10 @@ macro_rules! closed_while_storage_is_filled {
                             *waits = Some(wait);
                             if filled {
                                 bytes::BufMut::put_slice(lent.buffer(), b"bc");
-                                Ok(())
+                                Ok(nitori_io::Filled {
+                                    value: (),
+                                    options: (),
+                                })
                             } else {
                                 Err(())
                             }

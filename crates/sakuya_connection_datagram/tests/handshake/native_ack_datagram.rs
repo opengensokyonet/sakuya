@@ -1,7 +1,8 @@
 //! Dispatch CRYPTO and ACK from one protected Initial through the native receiver.
 
+use nitori_io::PollWriteExt as _;
 use sakuya_connection_datagram::send::{DatagramSettlement, DatagramState};
-use std::time::Duration;
+use std::{pin::Pin, time::Duration};
 
 use bytes::BytesMut;
 use common::events::SharedRecorded;
@@ -281,11 +282,10 @@ fn write_finished_stream<const FRAMES: usize>(
                 let data = b"data".repeat(FRAMES);
                 let mut data = &data[..];
                 assert!(matches!(
-                    writer.poll_write_with(
+                    Pin::new(&mut writer).poll_write(
                         &mut Context::from_waker(Waker::noop()),
                         &mut data,
-                        &Default::default(),
-                        &AnyActiveLinkPath,
+                        &()
                     ),
                     Poll::Ready(Ok(_))
                 ));

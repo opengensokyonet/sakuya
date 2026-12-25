@@ -10,8 +10,7 @@ use sakuya_connection::v1::{
     },
     send_planning::PublisherOf,
 };
-use sakuya_stream_v1::send_options::destination::AnyActiveLinkPath;
-use std::{future::poll_fn, num::NonZeroUsize};
+use std::{future::poll_fn, num::NonZeroUsize, pin::Pin};
 
 type Storage = Rc<RefCell<ApplicationSlot<Live>>>;
 type Driver = ApplicationDriver<Storage, Live>;
@@ -193,11 +192,10 @@ fn clones_exchange_stream_halves_and_driver_drop_ends_all_access() {
     let mut cx = Context::from_waker(task.waker());
     handle
         .with_stream_access(|access| {
-            let mut writer = access.writer(&writer).unwrap();
+            let mut writer = StreamWriter::new(access.writer(&writer).unwrap());
             let mut data = &b"shared"[..];
             assert!(matches!(
-                writer
-                    .poll_write_with(&mut cx, &mut data, &Default::default(), &AnyActiveLinkPath,),
+                Pin::new(&mut writer).poll_write(&mut cx, &mut data, &()),
                 Poll::Ready(Ok(_))
             ));
             assert!(data.is_empty());
@@ -208,12 +206,7 @@ fn clones_exchange_stream_halves_and_driver_drop_ends_all_access() {
 
     let mut bytes = &b"peer"[..];
     assert!(matches!(
-        peer_writer.poll_write_with(
-            &mut cx,
-            &mut bytes,
-            &Default::default(),
-            &sakuya_stream_v1::send_options::destination::AnyActiveLinkPath
-        ),
+        Pin::new(&mut peer_writer).poll_write(&mut cx, &mut bytes, &()),
         Poll::Ready(Ok(_))
     ));
     assert!(bytes.is_empty());

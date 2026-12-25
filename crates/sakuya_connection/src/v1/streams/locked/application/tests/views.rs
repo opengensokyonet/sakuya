@@ -2,7 +2,8 @@
 //! nothing is locked between them, and what they wrote is in the stream once
 //! the view is dropped, whatever happened meanwhile.
 
-use nitori_io::{LentBuffer, LentOutcome};
+use nitori_call::ReceiverFamily;
+use nitori_io::{Filled, LentBuffer, LentOutcome, Write, WriteLent};
 use sakuya_stream_v1::send::{EndSource, StreamResetError};
 use sakuya_wire_v1::frame::stop_sending::StopSendingFrame;
 
@@ -14,8 +15,8 @@ use crate::v1::streams::set_state::DATA_DUE_CALLS;
 
 /// The first writer of a stream, its parts shared.
 type SharedWriter = <Writer as IntoShared<SyncShare>>::Shared;
-type View<'v> = <SharedWriter as StreamWrite>::WriteView<'v>;
-type Failed = WriteError<<SharedWriter as StreamWrite>::WriteLimitReason, ()>;
+type View<'v> = <SharedWriter as ReceiverFamily>::ReceiverView<'v>;
+type Failed = <SharedWriter as Write<()>>::Error;
 
 /// The first block of a stream's send buffer.
 const BLOCK: usize = 1024;
@@ -33,8 +34,13 @@ fn try_write(
     input: &mut impl Buf,
     waker: &Waker,
 ) -> Poll<Result<usize, Failed>> {
-    SharedWriter::poll_write_view(view, &mut Context::from_waker(waker), input)
-        .map_ok(|report| report.new_bytes.get() as usize)
+    <SharedWriter as Write<()>>::poll_write(
+        Pin::new(view),
+        &mut Context::from_waker(waker),
+        input,
+        &(),
+    )
+    .map_ok(|taken| taken.map_or(0, |taken| taken.count.get()))
 }
 
 /// Writes `count` bytes `byte` in one piece.
@@ -51,8 +57,11 @@ fn try_fill<T, A>(
 ) -> LentOutcome<(), T, A> {
     let wanted = NonZeroUsize::new(wanted).expect("wanted");
     let cx = &mut Context::from_waker(Waker::noop());
-    match SharedWriter::poll_write_lent_view(view, cx, wanted, fill) {
-        Poll::Ready(Ok(outcome)) => outcome,
+    let fill = |lent: &mut LentBuffer<&mut BytesMut>| {
+        fill(lent).map(|value| Filled { value, options: () })
+    };
+    match <SharedWriter as WriteLent<()>>::poll_write_lent(Pin::new(view), cx, wanted, fill) {
+        Poll::Ready(Ok(Some(outcome))) => outcome,
         _ => panic!("the write goes on"),
     }
 }
@@ -147,18 +156,26 @@ fn small_writes_of_a_view_reach_the_stream_as_one_piece() {
         let mut view = nitori_call::Receiver::view(Pin::new(&mut writer));
         for at in 0..50_u8 {
             let mut input: &[u8] = &[at, at];
-            let written = TestWriter::<Recording>::poll_write_view(&mut view, cx, &mut input);
+            let written = <TestWriter<Recording> as Write<()>>::poll_write(
+                Pin::new(&mut view),
+                cx,
+                &mut input,
+                &(),
+            );
             assert!(written.is_ready() && input.is_empty());
-            let lent = TestWriter::<Recording>::poll_write_lent_view(
-                &mut view,
+            let lent = <TestWriter<Recording> as WriteLent<()>>::poll_write_lent(
+                Pin::new(&mut view),
                 cx,
                 NonZeroUsize::MIN,
                 |lent| {
                     lent.buffer().put_u8(at);
-                    Ok::<_, ()>(())
+                    Ok::<_, ()>(Filled {
+                        value: (),
+                        options: (),
+                    })
                 },
             );
-            assert!(matches!(lent, Poll::Ready(Ok(LentOutcome::Kept(_)))));
+            assert!(matches!(lent, Poll::Ready(Ok(Some(LentOutcome::Kept(_))))));
             assert!(every_lock_is_free(&layer.shared));
             // a whole block and no more counts as used
             assert_eq!(layer.shared.connection_send.reserved(), v(BLOCK as u32));
@@ -354,11 +371,11 @@ fn a_view_without_room_waits_and_holds_nothing() {
             );
             assert_eq!(layer.shared.connection_send.reserved(), v(10));
             let cx = &mut Context::from_waker(&waker);
-            let filled = SharedWriter::poll_write_lent_view(
-                &mut view,
+            let filled = <SharedWriter as WriteLent<()>>::poll_write_lent(
+                Pin::new(&mut view),
                 cx,
                 NonZeroUsize::MIN,
-                |_| -> Result<(), ()> { panic!("nothing is lent") },
+                |_| -> Result<Filled<(), ()>, ()> { panic!("nothing is lent") },
             );
             assert!(filled.is_pending());
         }
@@ -738,20 +755,6 @@ fn assert_failed(written: Poll<Result<usize, Failed>>, expected: &Failed) {
     assert_eq!(format!("{error:?}"), format!("{expected:?}"));
 }
 
-/// Writes from `input` through a view of a borrow of a writer.
-#[allow(clippy::type_complexity)] // the write's result
-fn write_through_a_view<E>(
-    writer: &mut StreamWriter<&mut E>,
-    input: &mut &[u8],
-) -> Poll<Result<WriteReport, WriteError<E::WriteLimitReason, E::CloseCause>>>
-where
-    E: StreamWrite<Parameters: Unpin, Destination: Unpin>,
-{
-    let mut view = nitori_call::Receiver::view(Pin::new(writer));
-    let cx = &mut Context::from_waker(Waker::noop());
-    StreamWriter::<&mut E>::poll_write_view(&mut view, cx, input)
-}
-
 /// The view writes with the options it was made with, also through a borrow
 /// of the writer that has its own.
 #[test]
@@ -763,7 +766,9 @@ fn a_view_writes_with_its_options() {
     {
         let mut borrowed = writer.borrow_with_send_options(urgent, AnyActiveLinkPath);
         let mut input: &[u8] = &[2; 2];
-        assert!(write_through_a_view(&mut borrowed, &mut input).is_ready() && input.is_empty());
+        let cx = &mut Context::from_waker(Waker::noop());
+        let written = Pin::new(&mut borrowed).poll_write(cx, &mut input, &());
+        assert!(written.is_ready() && input.is_empty());
     }
     // other options, so another piece
     assert_eq!(pieces(&writer), [[1; 2], [2; 2]]);

@@ -1,9 +1,11 @@
 use crate::v1::streams::set_state::DATA_DUE_CALLS;
 use alloc::{collections::BTreeMap, sync::Arc};
 use core::{
+    pin::Pin,
     sync::atomic::{AtomicUsize, Ordering},
     task::{Context, Poll, Waker},
 };
+use nitori_io::PollWriteExt as _;
 use sakuya_stream_sets::resets::Rfc9000StreamResets;
 
 use alloc::task::Wake;

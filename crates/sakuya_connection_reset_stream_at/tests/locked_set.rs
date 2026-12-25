@@ -14,12 +14,14 @@ use core::{
     task::{Context, Poll, Waker},
 };
 use std::{
+    pin::Pin,
     rc::Rc,
     sync::{Arc, Mutex},
 };
 
 use bytes::{Bytes, BytesMut};
 use kasen_handshake::role;
+use nitori_io::PollWriteExt as _;
 use sakuya_connection::{
     prelude::*,
     send_strategy::{
@@ -580,12 +582,8 @@ fn written_peer_stream(set: &mut ReliableSet, len: usize) -> (Writer, Reader) {
         panic!("the peer opened stream 1");
     };
     assert_eq!(writer.stream_id(), id(1));
-    let wrote = writer.poll_write_with(
-        &mut context(),
-        &mut Bytes::from(vec![9; len]),
-        &Urgency::default(),
-        &AnyActiveLinkPath,
-    );
+    let wrote =
+        Pin::new(&mut writer).poll_write(&mut context(), &mut Bytes::from(vec![9; len]), &());
     assert!(matches!(wrote, Poll::Ready(Ok(_))));
     (writer, reader)
 }

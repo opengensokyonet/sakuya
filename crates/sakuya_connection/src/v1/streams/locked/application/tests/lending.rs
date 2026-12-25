@@ -2,7 +2,9 @@
 //! and what is not kept is given back.
 
 use nitori_call::{Constructed, drive};
-use nitori_io::{LentBuffer, LentOutcome, LentSegment, ReadHostExt as _, calls::CopyIntoLent};
+use nitori_io::{
+    Filled, LentBuffer, LentOutcome, LentSegment, ReadHostExt as _, calls::CopyIntoLent,
+};
 
 use sakuya_stream_v1::send::SendEndState;
 
@@ -23,30 +25,29 @@ fn poll_lent<T, A>(
     waker: &Waker,
     fill: impl for<'l> FnOnce(&mut LentBuffer<&'l mut BytesMut>) -> Result<T, A>,
 ) -> Poll<LentOutcome<(), T, A>> {
-    let options = *writer.send_options_mut();
-    writer
-        .poll_write_lent_with(
-            &mut Context::from_waker(waker),
-            NonZeroUsize::new(wanted).expect("wanted"),
-            options.parameters(),
-            options.destination(),
-            fill,
-        )
-        .map(|result| result.expect("the write goes on"))
+    let wanted = NonZeroUsize::new(wanted).expect("wanted");
+    let fill = |lent: &mut LentBuffer<&mut BytesMut>| {
+        fill(lent).map(|value| Filled { value, options: () })
+    };
+    Pin::new(writer)
+        .poll_write_lent(&mut Context::from_waker(waker), wanted, fill)
+        .map(|result| {
+            result
+                .expect("the write goes on")
+                .expect("something is lent")
+        })
 }
 
 /// Writes `count` bytes through `writer`.
 fn poll_write(writer: &mut SharedWriter, count: usize, waker: &Waker) -> Poll<usize> {
-    let options = *writer.send_options_mut();
     let mut input = Bytes::from(vec![2; count]);
-    writer
-        .poll_write_with(
-            &mut Context::from_waker(waker),
-            &mut input,
-            options.parameters(),
-            options.destination(),
-        )
-        .map(|result| result.expect("the write goes on").new_bytes.get() as usize)
+    Pin::new(writer)
+        .poll_write(&mut Context::from_waker(waker), &mut input, &())
+        .map(|result| {
+            result
+                .expect("the write goes on")
+                .map_or(0, |taken| taken.count.get())
+        })
 }
 
 /// Puts `count` bytes and is content.
@@ -191,13 +192,13 @@ fn what_a_loan_leaves_wakes_who_waits_for_it() {
     }
 }
 
-/// A fill gets one block, though the loan has the rest of another with it, and
+/// A fill gets the rest of one block, though the loan has another with it, and
 /// one that puts more than it was offered keeps nothing.
 #[test]
 fn a_fill_past_the_block_it_was_offered_keeps_nothing() {
     for (count, expected, reserved) in [
-        (2048, kept(2048, ()), 924 + 2048),
-        (2100, Poll::Ready(LentOutcome::NotKept(())), 924),
+        (100, kept(100, ()), 1024),
+        (150, Poll::Ready(LentOutcome::NotKept(())), 924),
     ] {
         let (_set, layer, _intake, _publish) = client(5000, 5000);
         let mut writer = open_shared(&layer);
@@ -205,7 +206,7 @@ fn a_fill_past_the_block_it_was_offered_keeps_nothing() {
         let first = poll_lent(&mut writer, 5000, Waker::noop(), put(924));
         assert_eq!(first, kept(924, ()));
         let outcome = poll_lent(&mut writer, 2148, Waker::noop(), |lent| {
-            assert_eq!(lent.granted().get(), 2048);
+            assert_eq!(lent.granted().get(), 100);
             lent.buffer().set_limit(usize::MAX);
             put(count)(lent)
         });
@@ -214,10 +215,10 @@ fn a_fill_past_the_block_it_was_offered_keeps_nothing() {
     }
 }
 
-/// Whatever ends the stream while the storage is filled comes first: nothing
-/// is kept, and the next write tells why.
+/// What ends the stream while the storage is filled is told by the next write:
+/// what was put there is taken as written, and dropped with the rest.
 #[test]
-fn a_stream_that_ends_while_it_is_filled_keeps_nothing() {
+fn a_stream_that_ends_while_it_is_filled_drops_what_was_put() {
     let ends: [fn(&mut Set, &mut SharedWriter); 2] = [
         |_, writer| {
             let code = ApplicationErrorCode::new(v(1));
@@ -235,15 +236,12 @@ fn a_stream_that_ends_while_it_is_filled_keeps_nothing() {
             end(&mut set, &mut other);
             Ok::<_, ()>("value")
         });
-        assert_eq!(outcome, Poll::Ready(LentOutcome::NotKept("value")));
+        assert_eq!(outcome, kept(10, "value"));
         assert_eq!(writer.share.part.lock().sender.written_end(), v(3));
-        let options = *writer.send_options_mut();
-        let next = writer.poll_write_lent_with(
+        let next = Pin::new(&mut writer).poll_write_lent(
             &mut Context::from_waker(Waker::noop()),
             NonZeroUsize::MIN,
-            options.parameters(),
-            options.destination(),
-            |_| -> Result<(), ()> { panic!("nothing is lent") },
+            |_| -> Result<Filled<(), ()>, ()> { panic!("nothing is lent") },
         );
         assert!(matches!(next, Poll::Ready(Err(_))));
     }
@@ -273,12 +271,8 @@ fn a_stream_closed_while_it_is_filled_ends_after_the_write() {
     assert_eq!(end.final_size(), Some(v(4)));
     assert!(!intake.published().is_empty(), "the data and FIN are due");
     let mut input = Bytes::from_static(b"x");
-    let next = writer.poll_write_with(
-        &mut Context::from_waker(Waker::noop()),
-        &mut input,
-        &Urgency::default(),
-        &AnyActiveLinkPath,
-    );
+    let next =
+        Pin::new(&mut writer).poll_write(&mut Context::from_waker(Waker::noop()), &mut input, &());
     assert!(matches!(next, Poll::Ready(Err(WriteError::Closed))));
 }
 
@@ -298,12 +292,9 @@ fn small_loans_count_as_one_piece() {
     let used = 500 + SharedSendBufferBudget::PIECE_OVERHEAD;
     assert_eq!(budget.used(), used);
     let gave_up = poll_lent(&mut writer, 64, Waker::noop(), |_| {
-        let overhead = SharedSendBufferBudget::PIECE_OVERHEAD;
-        assert_eq!(
-            budget.used(),
-            used + 64 + overhead,
-            "the loan holds its own"
-        );
+        // the rest of the first block, however little was asked for
+        let loan = 1024 - 500 + SharedSendBufferBudget::PIECE_OVERHEAD;
+        assert_eq!(budget.used(), used + loan, "the loan holds its own");
         Err::<(), _>(())
     });
     assert_eq!(gave_up, Poll::Ready(LentOutcome::GaveUp(())));

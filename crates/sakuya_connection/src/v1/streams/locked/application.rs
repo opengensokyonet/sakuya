@@ -60,7 +60,7 @@ use core::{
     marker::PhantomData,
     num::NonZeroUsize,
     pin::Pin,
-    task::{Context, Poll, Waker, ready},
+    task::{Context, Poll, Waker},
 };
 use sakuya_stream_sets::resets::StreamResets;
 use sakuya_stream_v1::waker_registration::WakerRegistration;
@@ -75,7 +75,7 @@ use sakuya_stream_v1::{
         finish::{CloseError, ResetError},
         write::{FlushError, WriteError, WriteOutcome, WriteReport, WriteWait},
     },
-    send_options::{SendOptions, destination::AnyActiveLinkPath, urgency::SendUrgency},
+    send_options::{destination::AnyActiveLinkPath, urgency::SendUrgency},
 };
 use sakuya_var_int::VarInt;
 use sakuya_wire_v1::{
@@ -86,7 +86,7 @@ use sakuya_wire_v1::{
 use super::{
     LockedStreamEnd, MutexGuard, ReceivingPart, SendingPart, SetStateOf, StreamSetShare, lock,
 };
-use crate::v1::streams::lending::{LentStorageView, LoanEnd, LoanOf, StorageLender, fill_loan};
+use crate::v1::streams::lending::{LentStorageView, LoanOf, StorageLender};
 use crate::v1::streams::send::SendingEndedError;
 use crate::v1::streams::set_state::{
     ChunkOf, ConnectionReceive, MarkerOf, ReadErrorOf, ReaderWakes, ReceivingEnd, SendingEnd,
@@ -98,8 +98,8 @@ use crate::{
         application_handles::{
             capabilities::ConnectionCloseCause,
             stream::{
-                AbortReading, AllAcknowledgedError, IsReadingEnded, ResetReceived, ResetStream,
-                StopStream, StreamWrite, StreamWriter,
+                AbortReading, AllAcknowledgedError, CloseStream, IsReadingEnded, ResetReceived,
+                ResetStream, StopStream, StreamWrite, StreamWriter,
                 holder::{Exclusive, StreamHolder},
                 lending::StreamWriteLent,
             },
@@ -301,9 +301,9 @@ where
         waits
     }
 
-    /// See [`StreamWrite::poll_write_with`] and the
-    /// [module documentation](self). `back` is given back first, as
-    /// [`poll_lend`](Self::poll_lend) does.
+    /// Writes from `input` into the part, waiting as
+    /// [`StreamWrite::poll_write`] and the [module documentation](self) say.
+    /// `back` is given back first, as [`poll_lend`](Self::poll_lend) does.
     #[allow(clippy::type_complexity)] // the write's result
     pub(super) fn poll_write_after<B: Buf + ?Sized>(
         &mut self,
@@ -315,7 +315,7 @@ where
         let events = &self.shared.events;
         self.poll_admitted(cx, |end, waker, wakes| {
             if let Some(loan) = back.take() {
-                end.give_loan_back(events, loan, LoanEnd::Append, marker, wakes);
+                end.give_loan_back(events, loan, marker, wakes);
             }
             Ok(match end.write_from(events, input, marker, waker, wakes)? {
                 WriteOutcome::Written(report) => Ok(report),
@@ -344,37 +344,9 @@ where
     /// Gives `loan` back to the part ([`SendingEnd::give_loan_back`]). Once
     /// the driver panicked, or the layer ended with the part done, the part
     /// is not changed any more, and nothing is appended.
-    pub(super) fn give_loan_back(
-        &mut self,
-        loan: LoanOf,
-        end: LoanEnd,
-        marker: &MarkerOf<P>,
-    ) -> Option<WriteReport> {
+    pub(super) fn give_loan_back(&mut self, loan: LoanOf, marker: &MarkerOf<P>) {
         let events = &self.shared.events;
-        self.with_part(|part, wakes| part.give_loan_back(events, loan, end, marker, wakes))
-            .ok()
-            .flatten()
-    }
-
-    /// See [`StreamWriteLent::poll_write_lent_with`]: no lock is held while
-    /// `fill` runs.
-    #[allow(clippy::type_complexity)] // the write's result
-    pub(super) fn poll_write_lent_with<T, A>(
-        &mut self,
-        cx: &mut Context<'_>,
-        wanted: NonZeroUsize,
-        parameters: &P,
-        destination: &AnyActiveLinkPath,
-        fill: impl for<'l> FnOnce(&mut LentBuffer<&'l mut BytesMut>) -> Result<T, A>,
-    ) -> Poll<Result<LentOutcome<(), T, A>, WriteError<WriteLimitReasonOf<Rs, P>, Lc>>> {
-        let marker = SendOptions::new(parameters.clone(), *destination);
-        let mut loan = None;
-        ready!(self.poll_lend(cx, &mut loan, &marker, wanted))?;
-        // invariant: what was lent is in `loan`.
-        let loan = loan.expect("storage was lent");
-        Poll::Ready(Ok(fill_loan(loan, fill, |loan, end| {
-            self.give_loan_back(loan, end, &marker)
-        })))
+        let _ = self.with_part(|part, wakes| part.give_loan_back(events, loan, marker, wakes));
     }
 
     /// Has `attempt` make a write under the part's lock, with the waker to
@@ -450,7 +422,7 @@ where
         }
     }
 
-    /// See [`StreamWrite::close`]: the end moves to the transport when the
+    /// See [`CloseStream::close`]: the end moves to the transport when the
     /// close ends a stream that was open; closing again moves nothing.
     pub(super) fn close(&mut self) -> Result<(), CloseError<Lc>> {
         let shared = self.shared;
@@ -488,8 +460,8 @@ where
         self.with_part(|end, _| end.adapt_termination(|policy| adapt(policy, support)))?
     }
 
-    /// See [`StreamWrite::flush`]: writes go into the send buffer at once,
-    /// so nothing is held back.
+    /// See [`CloseStream::flush`]: a view hands its writes over as it is
+    /// dropped, so nothing is held back.
     pub(super) fn flush(&mut self) -> Result<(), FlushError<Lc>> {
         self.end_once_done()?;
         let end = self.part.lock();
@@ -499,7 +471,7 @@ where
         }
     }
 
-    /// One poll of [`StreamWrite::all_acknowledged`], with `registration`
+    /// One poll of [`CloseStream::all_acknowledged`], with `registration`
     /// empty.
     pub(super) fn poll_all_acknowledged(
         &mut self,
@@ -984,7 +956,7 @@ where
 
 /// The sending part's operations, under its lock; see the
 /// [module documentation](self).
-impl<Lc, K, Rs: StreamResets, P, H, E, C> StreamWrite
+impl<Lc, K, Rs: StreamResets, P, H, E, C> CloseStream
     for LockedStreamSendShare<Lc, K, Rs, P, H, E, C>
 where
     P: Clone + PartialEq + Default + SendUrgency,
@@ -992,9 +964,6 @@ where
     E: SharedEvents,
     C: StreamHolder,
 {
-    type Parameters = P;
-    type Destination = AnyActiveLinkPath;
-    type WriteLimitReason = WriteLimitReasonOf<Rs, P>;
     type Flush<'a>
         = impl Future<Output = Result<(), FlushError<Lc>>> + 'a
     where
@@ -1004,45 +973,14 @@ where
     where
         Self: 'a;
 
-    fn poll_write_with<B: Buf + ?Sized>(
-        &mut self,
-        cx: &mut Context<'_>,
-        input: &mut B,
-        parameters: &P,
-        destination: &AnyActiveLinkPath,
-    ) -> Poll<Result<WriteReport, WriteError<WriteLimitReasonOf<Rs, P>, Lc>>> {
-        let options = SendOptions::new(parameters.clone(), *destination);
-        self.poll_write_after(cx, None, &options, input)
-    }
-
-    type WriteView<'v>
-        = LentStorageView<'v, Self>
-    where
-        Self: 'v;
-
-    fn write_view<'v>(&'v mut self, options: &'v MarkerOf<P>) -> LentStorageView<'v, Self> {
-        LentStorageView::new(self, options)
-    }
-
-    fn poll_write_view<'v, B: Buf + ?Sized>(
-        view: &mut LentStorageView<'v, Self>,
-        cx: &mut Context<'_>,
-        input: &mut B,
-    ) -> Poll<Result<WriteReport, WriteError<WriteLimitReasonOf<Rs, P>, Lc>>>
-    where
-        Self: 'v,
-    {
-        view.poll_write(cx, input)
-    }
-
     /// The end moves to the transport when the close ends a stream that
     /// was open; closing again moves nothing.
     fn close(&mut self) -> Result<(), CloseError<Lc>> {
         self.access().close()
     }
 
-    /// Writes go into the send buffer at once: nothing is held back, and it
-    /// is done at once.
+    /// A view hands its writes over as it is dropped: nothing is held back,
+    /// and it is done at once.
     fn flush(&mut self) -> Self::Flush<'_> {
         future::ready(self.access().flush())
     }
@@ -1056,6 +994,38 @@ where
             drop(earlier);
             polled
         })
+    }
+}
+
+impl<Lc, K, Rs: StreamResets, P, H, E, C> StreamWrite
+    for LockedStreamSendShare<Lc, K, Rs, P, H, E, C>
+where
+    P: Clone + PartialEq + Default + SendUrgency,
+    H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K> + HoldWakes + Clone,
+    E: SharedEvents,
+    C: StreamHolder,
+{
+    type Parameters = P;
+    type Destination = AnyActiveLinkPath;
+    type WriteLimitReason = WriteLimitReasonOf<Rs, P>;
+    type WriteView<'v>
+        = LentStorageView<'v, Self>
+    where
+        Self: 'v;
+
+    fn write_view<'v>(&'v mut self, options: &'v MarkerOf<P>) -> LentStorageView<'v, Self> {
+        LentStorageView::new(self, options)
+    }
+
+    fn poll_write<'v, B: Buf + ?Sized>(
+        view: &mut LentStorageView<'v, Self>,
+        cx: &mut Context<'_>,
+        input: &mut B,
+    ) -> Poll<Result<WriteReport, WriteError<WriteLimitReasonOf<Rs, P>, Lc>>>
+    where
+        Self: 'v,
+    {
+        view.poll_write(cx, input)
     }
 }
 
@@ -1089,7 +1059,7 @@ where
     }
 
     fn give_back(&mut self, loan: LoanOf, options: &MarkerOf<P>) {
-        self.access().give_loan_back(loan, LoanEnd::Append, options);
+        self.access().give_loan_back(loan, options);
     }
 }
 
@@ -1105,22 +1075,7 @@ where
 {
     type Buffer<'l> = &'l mut BytesMut;
 
-    fn poll_write_lent_with<T, A, Fill>(
-        &mut self,
-        cx: &mut Context<'_>,
-        wanted: NonZeroUsize,
-        parameters: &P,
-        destination: &AnyActiveLinkPath,
-        fill: Fill,
-    ) -> Poll<Result<LentOutcome<(), T, A>, WriteError<WriteLimitReasonOf<Rs, P>, Lc>>>
-    where
-        Fill: for<'l> FnOnce(&mut LentBuffer<&'l mut BytesMut>) -> Result<T, A>,
-    {
-        self.access()
-            .poll_write_lent_with(cx, wanted, parameters, destination, fill)
-    }
-
-    fn poll_write_lent_view<'v, T, A, Fill>(
+    fn poll_write_lent<'v, T, A, Fill>(
         view: &mut LentStorageView<'v, Self>,
         cx: &mut Context<'_>,
         wanted: NonZeroUsize,

@@ -30,8 +30,8 @@ use crate::{
         application_handles::{
             capabilities::ConnectionCloseCause,
             stream::{
-                AbortReading, AllAcknowledgedError, ResetStream, StopStream, StreamIdAccess,
-                StreamWrite, lending::StreamWriteLent,
+                AbortReading, AllAcknowledgedError, CloseStream, ResetStream, StopStream,
+                StreamIdAccess, StreamWrite, lending::StreamWriteLent,
             },
         },
         send::SendTypes,
@@ -178,7 +178,7 @@ where
             SendParameters = SendParametersOf<T>,
         >,
 {
-    /// One poll of [`all_acknowledged`](StreamWrite::all_acknowledged), for a
+    /// One poll of [`all_acknowledged`](CloseStream::all_acknowledged), for a
     /// wait that outlasts this borrow: while it is `Pending`, `registration`
     /// holds the wait, until it is dropped; once it is `Ready`, it is empty.
     ///
@@ -188,7 +188,7 @@ where
     ///
     /// # Errors
     ///
-    /// As [`all_acknowledged`](StreamWrite::all_acknowledged).
+    /// As [`all_acknowledged`](CloseStream::all_acknowledged).
     pub fn poll_all_acknowledged(
         &mut self,
         registration: &mut Option<WakerRegistration>,
@@ -204,10 +204,52 @@ where
     }
 }
 
-/// The future of [`all_acknowledged`](StreamWrite::all_acknowledged) waits no
+/// The future of [`all_acknowledged`](CloseStream::all_acknowledged) waits no
 /// longer than the borrow: once it is dropped, nothing wakes its task. A wait
 /// over several borrows is
 /// [`poll_all_acknowledged`](SelectedWriter::poll_all_acknowledged).
+impl<T, P, F> CloseStream for SelectedWriter<'_, T, P, F>
+where
+    T: Choices,
+    P: ConnectionErrorsOf + StreamSetPositions,
+    SendTypes<T, P>: HostSendStrategyTypes,
+    F: StreamSetFamily<SendParameters = SendParametersOf<T>>
+        + ComponentPublishing<SendTypes<T, P>, StreamIntent<SendParametersOf<T>>>,
+    PublisherOf<T, P>: StrategyPublisherFor<StreamIntent<SendParametersOf<T>>, P::Intent> + 'static,
+    SelectedSetOf<T, P, F>: HeldEnds<
+            CloseCauseOf<T, P>,
+            SendTypes<T, P>,
+            StreamResetsOfParts<P>,
+            SendParameters = SendParametersOf<T>,
+        >,
+{
+    type Flush<'a>
+        = impl Future<Output = Result<(), FlushError<CloseCauseOf<T, P>>>> + 'a
+    where
+        Self: 'a;
+    type AllAcknowledged<'a>
+        = impl Future<Output = Result<(), AllAcknowledgedError<CloseCauseOf<T, P>>>> + 'a
+    where
+        Self: 'a;
+
+    fn close(&mut self) -> Result<(), CloseError<CloseCauseOf<T, P>>> {
+        self.streams.close::<P::Intent, _>(self.publisher, self.id)
+    }
+
+    fn flush(&mut self) -> Self::Flush<'_> {
+        poll_fn(move |_| Poll::Ready(self.streams.flush(self.id)))
+    }
+
+    fn all_acknowledged(&mut self) -> Self::AllAcknowledged<'_> {
+        let mut registration = None;
+        poll_fn(move |cx| {
+            drop(registration.take());
+            self.streams
+                .poll_all_acknowledged(self.id, &mut registration, cx)
+        })
+    }
+}
+
 impl<T, P, F> StreamWrite for SelectedWriter<'_, T, P, F>
 where
     T: Choices,
@@ -226,27 +268,6 @@ where
     type Parameters = SendParametersOf<T>;
     type Destination = AnyActiveLinkPath;
     type WriteLimitReason = WriteLimitReasonOf<T, P, F>;
-    type Flush<'a>
-        = impl Future<Output = Result<(), FlushError<CloseCauseOf<T, P>>>> + 'a
-    where
-        Self: 'a;
-    type AllAcknowledged<'a>
-        = impl Future<Output = Result<(), AllAcknowledgedError<CloseCauseOf<T, P>>>> + 'a
-    where
-        Self: 'a;
-
-    fn poll_write_with<B: Buf + ?Sized>(
-        &mut self,
-        cx: &mut Context<'_>,
-        input: &mut B,
-        parameters: &SendParametersOf<T>,
-        destination: &AnyActiveLinkPath,
-    ) -> Poll<Result<WriteReport, WriteError<WriteLimitReasonOf<T, P, F>, CloseCauseOf<T, P>>>>
-    {
-        let options = SendOptions::new(parameters.clone(), *destination);
-        self.poll_write_after(cx, None, &options, input)
-    }
-
     type WriteView<'v>
         = LentStorageView<'v, Self>
     where
@@ -259,7 +280,7 @@ where
         LentStorageView::new(self, options)
     }
 
-    fn poll_write_view<'v, B: Buf + ?Sized>(
+    fn poll_write<'v, B: Buf + ?Sized>(
         view: &mut LentStorageView<'v, Self>,
         cx: &mut Context<'_>,
         input: &mut B,
@@ -268,23 +289,6 @@ where
         Self: 'v,
     {
         view.poll_write(cx, input)
-    }
-
-    fn close(&mut self) -> Result<(), CloseError<CloseCauseOf<T, P>>> {
-        self.streams.close::<P::Intent, _>(self.publisher, self.id)
-    }
-
-    fn flush(&mut self) -> Self::Flush<'_> {
-        poll_fn(move |_| Poll::Ready(self.streams.flush(self.id)))
-    }
-
-    fn all_acknowledged(&mut self) -> Self::AllAcknowledged<'_> {
-        let mut registration = None;
-        poll_fn(move |cx| {
-            drop(registration.take());
-            self.streams
-                .poll_all_acknowledged(self.id, &mut registration, cx)
-        })
     }
 }
 
@@ -362,31 +366,7 @@ where
 {
     type Buffer<'l> = &'l mut BytesMut;
 
-    fn poll_write_lent_with<R, A, Fill>(
-        &mut self,
-        cx: &mut Context<'_>,
-        wanted: NonZeroUsize,
-        parameters: &SendParametersOf<T>,
-        destination: &AnyActiveLinkPath,
-        fill: Fill,
-    ) -> Poll<
-        Result<LentOutcome<(), R, A>, WriteError<WriteLimitReasonOf<T, P, F>, CloseCauseOf<T, P>>>,
-    >
-    where
-        Fill: for<'l> FnOnce(&mut LentBuffer<&'l mut BytesMut>) -> Result<R, A>,
-    {
-        self.streams.poll_write_lent::<P::Intent, _, _, _>(
-            self.publisher,
-            self.id,
-            cx,
-            wanted,
-            parameters,
-            destination,
-            fill,
-        )
-    }
-
-    fn poll_write_lent_view<'v, R, A, Fill>(
+    fn poll_write_lent<'v, R, A, Fill>(
         view: &mut LentStorageView<'v, Self>,
         cx: &mut Context<'_>,
         wanted: NonZeroUsize,

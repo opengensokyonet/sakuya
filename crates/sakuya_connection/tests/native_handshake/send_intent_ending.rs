@@ -1,10 +1,12 @@
 //! A native link path returns the intents its planner ends to the stream set.
 
 use super::{common, fixtures, native_link};
+use nitori_io::PollWriteExt as _;
 
 use std::{
     cell::RefCell,
     num::NonZeroUsize,
+    pin::Pin,
     rc::Rc,
     task::{Context, Poll, Waker},
 };
@@ -30,7 +32,6 @@ use sakuya_connection::{
         application_handles::{
             connection::{ConnectionHandle, ExporterOf},
             established_layer::OpenStreams,
-            stream::StreamWrite,
         },
         close::CloseReasonRecord,
         confirmation::HandshakeConfirmation,
@@ -220,12 +221,7 @@ fn a_stream_intent_ended_by_a_role_change_is_published_again() {
     common::ending::end_at_next_role_change(STREAM_INTENT);
     let mut input: &[u8] = b"publish again";
     assert!(matches!(
-        writer.poll_write_with(
-            &mut Context::from_waker(Waker::noop()),
-            &mut input,
-            &Default::default(),
-            &sakuya_stream_v1::send_options::destination::AnyActiveLinkPath
-        ),
+        Pin::new(&mut writer).poll_write(&mut Context::from_waker(Waker::noop()), &mut input, &()),
         Poll::Ready(Ok(_))
     ));
     assert!(input.is_empty());

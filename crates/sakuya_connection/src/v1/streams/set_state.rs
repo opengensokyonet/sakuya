@@ -95,7 +95,7 @@ use crate::{
     write::{OpenPacket, PacketPosition, PacketWriting, SummaryOf, Supplied},
 };
 
-use super::lending::{LoanEnd, LoanOf};
+use super::lending::LoanOf;
 
 mod part_waiters;
 use part_waiters::{PartWaiters, SharedWait, keep_part_waiter};
@@ -1624,7 +1624,7 @@ where
         let back = loan.take();
         let only_lends = back.is_none();
         if let Some(back) = back {
-            self.give_loan_back(events, back, LoanEnd::Append, marker, wakes);
+            self.give_loan_back(events, back, marker, wakes);
         }
         Ok(match self.lend_from(wanted, waker, wakes)? {
             LendOutcome::Lent(lent) => {
@@ -1636,10 +1636,9 @@ where
         })
     }
 
-    /// Give `loan` back as `end` says; what was appended of it, with
-    /// `marker`, moves from the application to the transport, given through
-    /// `events`, and so does the stream's end if a close waited for this
-    /// loan. The writers that wait are woken, through `wakes`: some of what
+    /// Give `loan` back; what was put into it, appended with `marker`, moves
+    /// from the application to the transport, given through `events`, and so
+    /// does the stream's end if a close waited for this loan. The writers that wait are woken, through `wakes`: some of what
     /// it held may be free again, and if not, the peer's limit is what holds
     /// them back from now on. So are those that wait for the acknowledgments,
     /// if giving it back ended the stream: the policy may have reset it.
@@ -1647,31 +1646,20 @@ where
         &mut self,
         events: &E,
         loan: LoanOf,
-        end: LoanEnd,
         marker: &MarkerOf<P>,
         wakes: &mut WriterWakes,
-    ) -> Option<WriteReport> {
+    ) {
         let held = loan_budget(&loan);
         self.lent_budget = self.lent_budget.saturating_sub(held);
         let flow_control = &mut self.sender.composition_mut().flow_control;
         flow_control.resume_admission(held);
         let before = self.sender.end_state();
-        let report = self.closing(events, |part| {
-            part.appending(events, |sender| {
-                let report = match end {
-                    LoanEnd::Append => sender.append_loan(loan, marker),
-                    LoanEnd::TakeBack => {
-                        sender.take_back_loan(loan);
-                        None
-                    }
-                };
-                (report, report)
-            })
+        self.closing(events, |part| {
+            part.appending(events, |sender| ((), sender.append_loan(loan, marker)));
         });
         if !self.writer.is_empty() || self.sender.end_state() != before {
             self.wake_writers(wakes);
         }
-        report
     }
 
     /// The write that keeps `waker` waits for `wait`, which the streams of

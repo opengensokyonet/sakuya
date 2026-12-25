@@ -14,7 +14,7 @@
 //! published.
 //!
 //! The sets may differ in one thing: once the layer ended,
-//! [`all_acknowledged`](crate::v1::application_handles::stream::StreamWrite::all_acknowledged)
+//! [`all_acknowledged`](crate::v1::application_handles::stream::CloseStream::all_acknowledged)
 //! may tell of a stream that was acknowledged or reset before, or of the
 //! layer's end.
 
@@ -57,7 +57,7 @@ use crate::{
         application_handles::{
             layer_call::LayerLender,
             stream::{
-                AbortReading, IsReadingEnded, ResetReceived, ResetStream, StopStream,
+                AbortReading, CloseStream, IsReadingEnded, ResetReceived, ResetStream, StopStream,
                 StreamIdAccess, StreamWrite, lending::StreamWriteLent,
             },
             stream_layer::ApplicationStreams,

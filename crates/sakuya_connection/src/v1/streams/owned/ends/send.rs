@@ -6,7 +6,7 @@ use core::{
     future::{Future, poll_fn},
     marker::PhantomData,
     num::NonZeroUsize,
-    task::{Context, Poll, Waker, ready},
+    task::{Context, Poll, Waker},
 };
 
 use bytes::{Buf, BytesMut};
@@ -19,7 +19,7 @@ use sakuya_stream_v1::{
         finish::{CloseError, ResetError},
         write::{FlushError, WriteError, WriteReport},
     },
-    send_options::{SendOptions, destination::AnyActiveLinkPath, urgency::SendUrgency},
+    send_options::{destination::AnyActiveLinkPath, urgency::SendUrgency},
     waker_registration::WakerRegistration,
 };
 use sakuya_var_int::VarInt;
@@ -33,12 +33,12 @@ use crate::v1::application_handles::{
     capabilities::ConnectionCloseCause,
     layer_call::LayerLender,
     stream::{
-        AllAcknowledgedError, ResetStream, StreamIdAccess, StreamWrite,
+        AllAcknowledgedError, CloseStream, ResetStream, StreamIdAccess, StreamWrite,
         holder::{ArcCounted, Exclusive, RcCounted, StreamHolder},
         lending::StreamWriteLent,
     },
 };
-use crate::v1::streams::lending::{LentStorageView, LoanEnd, LoanOf, StorageLender, fill_loan};
+use crate::v1::streams::lending::{LentStorageView, LoanOf, StorageLender};
 use crate::v1::streams::send::SendingEndedError;
 
 /// What the holder of a sending part has the set do, besides writing.
@@ -106,8 +106,8 @@ where
         })?
     }
 
-    /// Writes go into the send buffer at once: nothing is held back, and it
-    /// is done at once.
+    /// A view hands its writes over as it is dropped: nothing is held back,
+    /// and it is done at once.
     pub(in crate::v1::streams::owned) fn flush_held(
         &mut self,
         id: StreamId,
@@ -383,7 +383,7 @@ impl<A: LayerLender, Ij, H: StreamHolder> ConnectionCloseCause for LentStreamSen
     type CloseCause = A::CloseCause;
 }
 
-impl<A, Lc, K, Rs, P, E, Ij, H: StreamHolder> StreamWrite for LentStreamSend<A, Ij, H>
+impl<A, Lc, K, Rs, P, E, Ij, H: StreamHolder> CloseStream for LentStreamSend<A, Ij, H>
 where
     A: LayerLender<Set = OwnedStreamSet<Lc, K, Rs, P, E>, CloseCause = Lc>,
     A::Publisher: StrategyPublisherForTicket<StreamIntent<P>, Ij, K>,
@@ -391,9 +391,6 @@ where
     P: Clone + PartialEq + Default + SendUrgency + 'static,
     E: SharedEvents,
 {
-    type Parameters = P;
-    type Destination = AnyActiveLinkPath;
-    type WriteLimitReason = WriteLimitReasonOf<Rs, P>;
     type Flush<'a>
         = impl Future<Output = Result<(), FlushError<Lc>>> + 'a
     where
@@ -402,37 +399,6 @@ where
         = impl Future<Output = Result<(), AllAcknowledgedError<Lc>>> + 'a
     where
         Self: 'a;
-
-    fn poll_write_with<B: Buf + ?Sized>(
-        &mut self,
-        cx: &mut Context<'_>,
-        input: &mut B,
-        parameters: &P,
-        destination: &AnyActiveLinkPath,
-    ) -> Poll<Result<WriteReport, WriteError<WriteLimitReasonOf<Rs, P>, Lc>>> {
-        let options = SendOptions::new(parameters.clone(), *destination);
-        self.poll_write_after(cx, None, &options, input)
-    }
-
-    type WriteView<'v>
-        = LentStorageView<'v, Self>
-    where
-        Self: 'v;
-
-    fn write_view<'v>(&'v mut self, options: &'v MarkerOf<P>) -> LentStorageView<'v, Self> {
-        LentStorageView::new(self, options)
-    }
-
-    fn poll_write_view<'v, B: Buf + ?Sized>(
-        view: &mut LentStorageView<'v, Self>,
-        cx: &mut Context<'_>,
-        input: &mut B,
-    ) -> Poll<Result<WriteReport, WriteError<WriteLimitReasonOf<Rs, P>, Lc>>>
-    where
-        Self: 'v,
-    {
-        view.poll_write(cx, input)
-    }
 
     fn close(&mut self) -> Result<(), CloseError<Lc>> {
         let id = self.stream_id;
@@ -465,6 +431,38 @@ where
             drop(earlier);
             polled
         })
+    }
+}
+
+impl<A, Lc, K, Rs, P, E, Ij, H: StreamHolder> StreamWrite for LentStreamSend<A, Ij, H>
+where
+    A: LayerLender<Set = OwnedStreamSet<Lc, K, Rs, P, E>, CloseCause = Lc>,
+    A::Publisher: StrategyPublisherForTicket<StreamIntent<P>, Ij, K>,
+    Rs: StreamResets,
+    P: Clone + PartialEq + Default + SendUrgency + 'static,
+    E: SharedEvents,
+{
+    type Parameters = P;
+    type Destination = AnyActiveLinkPath;
+    type WriteLimitReason = WriteLimitReasonOf<Rs, P>;
+    type WriteView<'v>
+        = LentStorageView<'v, Self>
+    where
+        Self: 'v;
+
+    fn write_view<'v>(&'v mut self, options: &'v MarkerOf<P>) -> LentStorageView<'v, Self> {
+        LentStorageView::new(self, options)
+    }
+
+    fn poll_write<'v, B: Buf + ?Sized>(
+        view: &mut LentStorageView<'v, Self>,
+        cx: &mut Context<'_>,
+        input: &mut B,
+    ) -> Poll<Result<WriteReport, WriteError<WriteLimitReasonOf<Rs, P>, Lc>>>
+    where
+        Self: 'v,
+    {
+        view.poll_write(cx, input)
     }
 }
 
@@ -514,7 +512,7 @@ where
         // once the layer ended, nothing takes it back
         let _ = self.lender.with(|set, publish| {
             let publish = &mut placed::<_, P, Ij>(publish);
-            set.give_loan_back_through(publish, id, loan, LoanEnd::Append, options)
+            set.give_loan_back_through(publish, id, loan, options)
         });
     }
 }
@@ -531,36 +529,7 @@ where
 {
     type Buffer<'l> = &'l mut BytesMut;
 
-    fn poll_write_lent_with<T, A, Fill>(
-        &mut self,
-        cx: &mut Context<'_>,
-        wanted: NonZeroUsize,
-        parameters: &P,
-        destination: &AnyActiveLinkPath,
-        fill: Fill,
-    ) -> Poll<Result<LentOutcome<(), T, A>, WriteError<WriteLimitReasonOf<Rs, P>, Lc>>>
-    where
-        Fill: for<'l> FnOnce(&mut LentBuffer<&'l mut BytesMut>) -> Result<T, A>,
-    {
-        let id = self.stream_id;
-        let marker = SendOptions::new(parameters.clone(), *destination);
-        let mut loan = None;
-        ready!(self.poll_lend(cx, &mut loan, &marker, wanted))?;
-        // invariant: what was lent is in `loan`.
-        let loan = loan.expect("storage was lent");
-        Poll::Ready(Ok(fill_loan(loan, fill, |loan, end| {
-            // once the layer ended, nothing takes it back
-            self.lender
-                .with(|set, publish| {
-                    let publish = &mut placed::<_, P, Ij>(publish);
-                    set.give_loan_back_through(publish, id, loan, end, &marker)
-                })
-                .ok()
-                .flatten()
-        })))
-    }
-
-    fn poll_write_lent_view<'v, T, A, Fill>(
+    fn poll_write_lent<'v, T, A, Fill>(
         view: &mut LentStorageView<'v, Self>,
         cx: &mut Context<'_>,
         wanted: NonZeroUsize,

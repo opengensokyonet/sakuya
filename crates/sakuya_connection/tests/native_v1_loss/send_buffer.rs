@@ -6,6 +6,7 @@
 use std::{
     cell::{Cell, RefCell},
     fmt::Debug,
+    pin::Pin,
     rc::Rc,
     task::{Context, Poll, Waker},
     time::Duration,
@@ -14,6 +15,7 @@ use std::{
 use bytes::{Buf, Bytes};
 use nitori_crypto_aws_lc::AwsLcBackend;
 use nitori_hetero::list;
+use nitori_io::PollWriteExt as _;
 use sakuya_connection::{
     clock::ConnectionChoices,
     connection_driver::{ConnectionComposition, ConnectionDriver},
@@ -23,7 +25,9 @@ use sakuya_connection::{
         self, MakerChoices,
         amplification::AddressValidation,
         application_handles::{
-            connection::ConnectionHandle, established_layer::OpenStreams, stream::StreamWrite,
+            connection::ConnectionHandle,
+            established_layer::OpenStreams,
+            stream::{StreamWrite, StreamWriter},
         },
         common_choices::{CommonHostChoices, V1Choices},
         first_flight::FirstFlight,
@@ -47,9 +51,7 @@ use sakuya_recovery_v1::{
     pacing::{Pacer, PacingInput},
     pto::{PtoAction, PtoExpiry, PtoPolicy},
 };
-use sakuya_stream_v1::{
-    send::flow_control::SharedSendBufferBudget, send_options::destination::AnyActiveLinkPath,
-};
+use sakuya_stream_v1::send::flow_control::SharedSendBufferBudget;
 use sakuya_test_support::connection_driver::{ClientChoices, ClientDriver};
 
 use crate::{
@@ -416,7 +418,7 @@ impl Pair {
     /// The server's bidirectional streams, as many as the client allows.
     fn open_streams(
         &self,
-    ) -> Vec<impl StreamWrite<Parameters: Default, Destination: From<AnyActiveLinkPath>> + use<>>
+    ) -> Vec<StreamWriter<impl StreamWrite<Parameters: Unpin, Destination: Unpin> + Unpin + use<>>>
     {
         let Poll::Ready(Ok(layer)) = poll_now(self.server_handle.established()) else {
             panic!("the server's handshake completed");
@@ -441,17 +443,12 @@ fn sent() -> Vec<Bytes> {
 
 /// Offers `len` bytes to `writer` once; the bytes it took, `None` if it
 /// waits.
-fn offer<W>(writer: &mut W, len: usize) -> Option<usize>
+fn offer<E>(writer: &mut StreamWriter<E>, len: usize) -> Option<usize>
 where
-    W: StreamWrite<Parameters: Default, Destination: From<AnyActiveLinkPath>>,
+    E: StreamWrite<Parameters: Unpin, Destination: Unpin> + Unpin,
 {
     let mut input = Bytes::from(vec![0; len]);
-    match writer.poll_write_with(
-        &mut Context::from_waker(Waker::noop()),
-        &mut input,
-        &Default::default(),
-        &AnyActiveLinkPath.into(),
-    ) {
+    match Pin::new(writer).poll_write(&mut Context::from_waker(Waker::noop()), &mut input, &()) {
         Poll::Ready(Ok(_)) => Some(len - input.remaining()),
         Poll::Pending => None,
         Poll::Ready(Err(_)) => panic!("the stream is writable"),

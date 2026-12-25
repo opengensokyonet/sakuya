@@ -12,11 +12,12 @@ use core::{
     marker::PhantomData,
     num::NonZeroUsize,
     ops::Range,
+    pin::Pin,
     task::{Context, Poll, Waker},
 };
 
 use nitori_driver::nitori_hetero::sum::Sum4;
-use nitori_io::ReadChunkHostExt as _;
+use nitori_io::{PollWriteExt as _, ReadChunkHostExt as _};
 use sakuya_connection::{prelude::*, v1};
 use sakuya_connection_multipath as multipath;
 use sakuya_connection_reset_stream_at::{
@@ -174,12 +175,8 @@ fn a_reset_at_a_reliable_size_resends_the_lost_part_of_it_on_the_other_path_and_
     let (mut writer, _reader) = client.try_open_bi().expect("the server grants streams");
     let data: Vec<u8> = (0..LEN).map(byte_at).collect();
     let mut input = &data[..];
-    let written = writer.poll_write_with(
-        &mut Context::from_waker(Waker::noop()),
-        &mut input,
-        &Default::default(),
-        &sakuya_stream_v1::send_options::destination::AnyActiveLinkPath,
-    );
+    let written =
+        Pin::new(&mut writer).poll_write(&mut Context::from_waker(Waker::noop()), &mut input, &());
     assert!(matches!(written, Poll::Ready(Ok(_))), "{written:?}");
     assert!(input.is_empty(), "the stream takes all {LEN} bytes");
 

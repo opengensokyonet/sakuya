@@ -11,7 +11,7 @@ use sakuya_connection::v1::application_handles::{
     capabilities::{CloseConnection as _, EstablishedLayerEnded as _, TakeEstablishedLayers as _},
     connection::ConnectionHandle,
     established_layer::{AcceptStreams, OpenStreams},
-    stream::StreamWrite,
+    stream::CloseStream,
 };
 
 use kasen_handshake::{

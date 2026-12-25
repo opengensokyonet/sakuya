@@ -72,7 +72,8 @@ pub trait StorageLender: StreamWrite {
         wanted: NonZeroUsize,
     ) -> Poll<Result<(), ErrorOf<Self>>>;
 
-    /// Writes from `input` as [`StreamWrite::poll_write_with`] does.
+    /// Writes from `input`, waiting as [`StreamWrite::poll_write`] does; what
+    /// is taken goes into the send buffer at once, as it is.
     fn poll_write_after<B: Buf + ?Sized>(
         &mut self,
         cx: &mut Context<'_>,
@@ -110,7 +111,7 @@ impl<'v, L: StorageLender> LentStorageView<'v, L> {
         }
     }
 
-    /// See [`StreamWrite::poll_write_view`].
+    /// See [`StreamWrite::poll_write`].
     pub(in crate::v1::streams) fn poll_write<B: Buf + ?Sized>(
         &mut self,
         cx: &mut Context<'_>,
@@ -144,9 +145,9 @@ impl<'v, L: StorageLender> LentStorageView<'v, L> {
         Poll::Ready(Ok(self.loan.as_mut().expect("storage was lent")))
     }
 
-    /// See [`StreamWriteLent::poll_write_lent_view`].
+    /// See [`StreamWriteLent::poll_write_lent`].
     ///
-    /// [`StreamWriteLent::poll_write_lent_view`]: crate::v1::application_handles::stream::lending::StreamWriteLent::poll_write_lent_view
+    /// [`StreamWriteLent::poll_write_lent`]: crate::v1::application_handles::stream::lending::StreamWriteLent::poll_write_lent
     #[allow(clippy::type_complexity)] // the write's result
     pub(in crate::v1::streams) fn poll_write_lent<T, A>(
         &mut self,

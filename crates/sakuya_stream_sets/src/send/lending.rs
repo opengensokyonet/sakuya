@@ -35,8 +35,8 @@ use sakuya_stream_v1::send_buffer::covered_bytes::CoveredBytes;
 use sakuya_stream_v1::send_buffer::lending::{LendingSendBuffer, LentStorage as _};
 use sakuya_var_int::VarInt;
 
-/// Storage a stream sender lent for one write, with the credit for what may
-/// be put there.
+/// Storage a stream sender lent for the writes of one view, or for one write,
+/// with the credit for what may be put there.
 ///
 /// It is given back to the stream sender it came from, with
 /// [`append_loan`](StreamSender::append_loan) or

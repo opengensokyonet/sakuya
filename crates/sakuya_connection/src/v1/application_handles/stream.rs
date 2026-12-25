@@ -1,10 +1,10 @@
 //! What a stream's parts can be asked besides reading and writing bytes, one
-//! trait for each kind of request ([`StreamWrite`], [`ResetStream`],
+//! trait for each kind of request ([`CloseStream`], [`ResetStream`],
 //! [`StopStream`], [`AbortReading`], [`IsReadingEnded`], [`ResetReceived`]), and
 //! the stream writer ([`StreamWriter`]), which holds what its writes send
 //! their data with. A handle of either part knows the stream's ID
-//! ([`StreamIdAccess`]). A sending part may lend storage to write into
-//! ([`lending`]).
+//! ([`StreamIdAccess`]). The share a writer holds takes the bytes
+//! ([`StreamWrite`]) and may lend storage to write into ([`lending`]).
 //!
 //! The bytes go through nitori_io only: a writer is a `Write` host, the
 //! reader of a stream set a `Read` and `ReadChunk` host, and operations such
@@ -53,20 +53,11 @@ use snafu::Snafu;
 use super::capabilities::ConnectionCloseCause;
 
 /// What a stream's sending part can be asked besides taking bytes
-/// (`StreamWrite`): the write primitive with the parameters and destination
-/// of the data, close, flush and waiting for every byte and the end
-/// to be acknowledged.
+/// (`CloseStream`): close, flush and waiting for every byte and the end to be
+/// acknowledged.
 ///
-/// The semantics are those of the sending part (`sakuya_stream_v1::send`):
-/// a write takes a prefix of the input, or waits; it hands the data and its
-/// reliable delivery to the transport, which does not mean it was sent.
-pub trait StreamWrite: ConnectionCloseCause {
-    /// The parameters application data is sent with.
-    type Parameters;
-    /// Where application data is sent.
-    type Destination;
-    /// The reason the termination policy gives for a write limit.
-    type WriteLimitReason;
+/// The semantics are those of the sending part (`sakuya_stream_v1::send`).
+pub trait CloseStream: ConnectionCloseCause {
     /// The future of [`flush`](Self::flush).
     type Flush<'a>: Future<Output = Result<(), FlushError<Self::CloseCause>>> + 'a
     where
@@ -77,86 +68,10 @@ pub trait StreamWrite: ConnectionCloseCause {
     where
         Self: 'a;
 
-    /// Takes as much of `input` as the stream's and the connection's limits
-    /// allow now, copying `parameters` and `destination` onto it, and
-    /// advances `input` past it; `Pending` while nothing can be taken, with
-    /// the waker of `cx` woken when that may change. An empty `input` is
-    /// taken at once, with zero bytes.
-    ///
-    /// # Errors
-    ///
-    /// The sending part's [`WriteError`]; nothing is taken then.
-    #[allow(clippy::type_complexity)]
-    fn poll_write_with<B: Buf + ?Sized>(
-        &mut self,
-        cx: &mut Context<'_>,
-        input: &mut B,
-        parameters: &Self::Parameters,
-        destination: &Self::Destination,
-    ) -> Poll<Result<WriteReport, WriteError<Self::WriteLimitReason, Self::CloseCause>>>;
-
-    /// The writes of one poll, which can share what each write takes
-    /// otherwise.
-    ///
-    /// Making a view takes nothing, waits for nothing and does not fail.
-    /// Dropping it hands over what was reported as written and is not in the
-    /// stream yet, in the order it was written, and does not fail either;
-    /// a close beside it waits for that. In between neither the stream nor
-    /// its connection is locked or borrowed, unless this handle is itself a
-    /// borrow of them. Whether the writes share anything is up to the
-    /// implementation: one that writes each into the stream at once, as
-    /// [`poll_write_with`](Self::poll_write_with) does, meets all of this.
-    ///
-    /// The handles of this crate do share. The first write of at most 1024
-    /// bytes takes room in the stream's storage and the credit for it, and
-    /// those after it only put their bytes there. One that does not fit hands
-    /// over what was written and takes room again. Bytes that do not fit that
-    /// either are handed over as they are, not copied, and so are more than
-    /// 1024 bytes that do not fit what the view has, without taking room. If
-    /// such a view is leaked (`core::mem::forget`), what it had not handed
-    /// over is lost, a close goes on waiting until the stream is reset or its
-    /// layer ends, and the credit it took is never given back to the
-    /// connection.
-    type WriteView<'v>: Unpin
-    where
-        Self: 'v;
-
-    /// A view whose writes carry a copy of `options`
-    /// ([`WriteView`](Self::WriteView)).
-    fn write_view<'v>(
-        &'v mut self,
-        options: &'v SendOptions<Self::Parameters, Self::Destination>,
-    ) -> Self::WriteView<'v>;
-
-    /// Writes from `input` through `view`, as
-    /// [`poll_write_with`](Self::poll_write_with) does, after what was
-    /// written through it before.
-    ///
-    /// What is reported as written is in the stream once the view is dropped.
-    /// It comes after what other handles wrote or gave back until then, and
-    /// the bytes of several writes stay together only as long as the view
-    /// does not take room again. A close through another handle waits for it.
-    /// When the stream is reset or its layer ends while the view is there,
-    /// what was not handed over yet is dropped; the view learns the reason
-    /// when it next has to take room, not before.
-    ///
-    /// # Errors
-    ///
-    /// As [`poll_write_with`](Self::poll_write_with).
-    #[allow(clippy::type_complexity)]
-    fn poll_write_view<'v, B: Buf + ?Sized>(
-        view: &mut Self::WriteView<'v>,
-        cx: &mut Context<'_>,
-        input: &mut B,
-    ) -> Poll<Result<WriteReport, WriteError<Self::WriteLimitReason, Self::CloseCause>>>
-    where
-        Self: 'v;
-
     /// Ends the stream normally after what was written.
     ///
-    /// Writes into lent storage that are under way through other handles
-    /// ([`StreamWriteLent`](lending::StreamWriteLent),
-    /// [`WriteView`](Self::WriteView)) still count: the stream ends after the
+    /// Writes that are under way through a view of another handle
+    /// ([`StreamWrite::WriteView`]) still count: the stream ends after the
     /// last of them, and nothing else is written.
     ///
     /// # Errors
@@ -191,7 +106,85 @@ pub trait StreamWrite: ConnectionCloseCause {
     fn all_acknowledged(&mut self) -> Self::AllAcknowledged<'_>;
 }
 
-/// [`StreamWrite::all_acknowledged`] cannot be done; `C` is this
+/// A stream's sending part that takes bytes (`StreamWrite`), with the
+/// parameters and destination its caller gives: what a stream set implements
+/// for the share a [`StreamWriter`] holds.
+///
+/// An application writes through the writer, which gives its own parameters
+/// and destination; the writer does not have this trait.
+///
+/// The semantics are those of the sending part (`sakuya_stream_v1::send`):
+/// a write takes a prefix of the input, or waits; it hands the data and its
+/// reliable delivery to the transport, which does not mean it was sent.
+pub trait StreamWrite: CloseStream {
+    /// The parameters application data is sent with.
+    type Parameters;
+    /// Where application data is sent.
+    type Destination;
+    /// The reason the termination policy gives for a write limit.
+    type WriteLimitReason;
+
+    /// The writes of one poll, which can share what each write takes
+    /// otherwise.
+    ///
+    /// Making a view takes nothing, waits for nothing and does not fail.
+    /// Dropping it hands over what was reported as written and is not in the
+    /// stream yet, in the order it was written, and does not fail either;
+    /// a close beside it waits for that. In between neither the stream nor
+    /// its connection is locked or borrowed, unless this handle is itself a
+    /// borrow of them. Whether the writes share anything is up to the
+    /// implementation: one that writes each into the stream at once meets all
+    /// of this.
+    ///
+    /// The handles of this crate do share. The first write of at most 1024
+    /// bytes takes room in the stream's storage and the credit for it, and
+    /// those after it only put their bytes there. One that does not fit hands
+    /// over what was written and takes room again. Bytes that do not fit that
+    /// either are handed over as they are, not copied, and so are more than
+    /// 1024 bytes that do not fit what the view has, without taking room. If
+    /// such a view is leaked (`core::mem::forget`), what it had not handed
+    /// over is lost, a close goes on waiting until the stream is reset or its
+    /// layer ends, and the credit it took is never given back to the
+    /// connection.
+    type WriteView<'v>: Unpin
+    where
+        Self: 'v;
+
+    /// A view whose writes copy `options` onto their data
+    /// ([`WriteView`](Self::WriteView)).
+    fn write_view<'v>(
+        &'v mut self,
+        options: &'v SendOptions<Self::Parameters, Self::Destination>,
+    ) -> Self::WriteView<'v>;
+
+    /// Takes as much of `input` as the stream's and the connection's limits
+    /// allow now, after what was written through `view` before, and advances
+    /// `input` past it; `Pending` while nothing can be taken, with the waker
+    /// of `cx` woken when that may change. An empty `input` is taken at once,
+    /// with zero bytes.
+    ///
+    /// What is reported as written is in the stream once the view is dropped.
+    /// It comes after what other handles wrote or gave back until then, and
+    /// the bytes of several writes stay together only as long as the view
+    /// does not take room again. A close through another handle waits for it.
+    /// When the stream is reset or its layer ends while the view is there,
+    /// what was not handed over yet is dropped; the view learns the reason
+    /// when it next has to take room, not before.
+    ///
+    /// # Errors
+    ///
+    /// The sending part's [`WriteError`]; nothing is taken then.
+    #[allow(clippy::type_complexity)]
+    fn poll_write<'v, B: Buf + ?Sized>(
+        view: &mut Self::WriteView<'v>,
+        cx: &mut Context<'_>,
+        input: &mut B,
+    ) -> Poll<Result<WriteReport, WriteError<Self::WriteLimitReason, Self::CloseCause>>>
+    where
+        Self: 'v;
+}
+
+/// [`CloseStream::all_acknowledged`] cannot be done; `C` is this
 /// endpoint's reason for closing.
 #[derive(Debug, Clone, PartialEq, Eq, Snafu)]
 pub enum AllAcknowledgedError<C> {
@@ -317,11 +310,8 @@ impl<E: StreamIdAccess + ?Sized> StreamIdAccess for &mut E {
     }
 }
 
-/// A borrowed share writes as the share does.
-impl<E: StreamWrite + ?Sized> StreamWrite for &mut E {
-    type Parameters = E::Parameters;
-    type Destination = E::Destination;
-    type WriteLimitReason = E::WriteLimitReason;
+/// A borrowed share is closed as the share is.
+impl<E: CloseStream + ?Sized> CloseStream for &mut E {
     type Flush<'a>
         = E::Flush<'a>
     where
@@ -331,16 +321,24 @@ impl<E: StreamWrite + ?Sized> StreamWrite for &mut E {
     where
         Self: 'a;
 
-    fn poll_write_with<B: Buf + ?Sized>(
-        &mut self,
-        cx: &mut Context<'_>,
-        input: &mut B,
-        parameters: &E::Parameters,
-        destination: &E::Destination,
-    ) -> Poll<Result<WriteReport, WriteError<E::WriteLimitReason, E::CloseCause>>> {
-        (**self).poll_write_with(cx, input, parameters, destination)
+    fn close(&mut self) -> Result<(), CloseError<E::CloseCause>> {
+        (**self).close()
     }
 
+    fn flush(&mut self) -> Self::Flush<'_> {
+        (**self).flush()
+    }
+
+    fn all_acknowledged(&mut self) -> Self::AllAcknowledged<'_> {
+        (**self).all_acknowledged()
+    }
+}
+
+/// A borrowed share writes as the share does.
+impl<E: StreamWrite + ?Sized> StreamWrite for &mut E {
+    type Parameters = E::Parameters;
+    type Destination = E::Destination;
+    type WriteLimitReason = E::WriteLimitReason;
     type WriteView<'v>
         = E::WriteView<'v>
     where
@@ -353,7 +351,7 @@ impl<E: StreamWrite + ?Sized> StreamWrite for &mut E {
         (**self).write_view(options)
     }
 
-    fn poll_write_view<'v, B: Buf + ?Sized>(
+    fn poll_write<'v, B: Buf + ?Sized>(
         view: &mut E::WriteView<'v>,
         cx: &mut Context<'_>,
         input: &mut B,
@@ -361,19 +359,7 @@ impl<E: StreamWrite + ?Sized> StreamWrite for &mut E {
     where
         Self: 'v,
     {
-        E::poll_write_view(view, cx, input)
-    }
-
-    fn close(&mut self) -> Result<(), CloseError<E::CloseCause>> {
-        (**self).close()
-    }
-
-    fn flush(&mut self) -> Self::Flush<'_> {
-        (**self).flush()
-    }
-
-    fn all_acknowledged(&mut self) -> Self::AllAcknowledged<'_> {
-        (**self).all_acknowledged()
+        E::poll_write(view, cx, input)
     }
 }
 
@@ -544,16 +530,8 @@ impl<E: StreamWrite> ConnectionCloseCause for StreamWriter<E> {
     type CloseCause = E::CloseCause;
 }
 
-/// The writer writes through its share; [`poll_write_with`] and
-/// [`write_view`] are given the parameters and destination of each call, not
-/// the writer's own.
-///
-/// [`poll_write_with`]: StreamWrite::poll_write_with
-/// [`write_view`]: StreamWrite::write_view
-impl<E: StreamWrite> StreamWrite for StreamWriter<E> {
-    type Parameters = E::Parameters;
-    type Destination = E::Destination;
-    type WriteLimitReason = E::WriteLimitReason;
+/// The writer is closed through its share.
+impl<E: StreamWrite> CloseStream for StreamWriter<E> {
     type Flush<'a>
         = E::Flush<'a>
     where
@@ -562,40 +540,6 @@ impl<E: StreamWrite> StreamWrite for StreamWriter<E> {
         = E::AllAcknowledged<'a>
     where
         Self: 'a;
-
-    fn poll_write_with<B: Buf + ?Sized>(
-        &mut self,
-        cx: &mut Context<'_>,
-        input: &mut B,
-        parameters: &E::Parameters,
-        destination: &E::Destination,
-    ) -> Poll<Result<WriteReport, WriteError<E::WriteLimitReason, E::CloseCause>>> {
-        self.share
-            .poll_write_with(cx, input, parameters, destination)
-    }
-
-    type WriteView<'v>
-        = E::WriteView<'v>
-    where
-        Self: 'v;
-
-    fn write_view<'v>(
-        &'v mut self,
-        options: &'v SendOptions<E::Parameters, E::Destination>,
-    ) -> E::WriteView<'v> {
-        self.share.write_view(options)
-    }
-
-    fn poll_write_view<'v, B: Buf + ?Sized>(
-        view: &mut E::WriteView<'v>,
-        cx: &mut Context<'_>,
-        input: &mut B,
-    ) -> Poll<Result<WriteReport, WriteError<E::WriteLimitReason, E::CloseCause>>>
-    where
-        Self: 'v,
-    {
-        E::poll_write_view(view, cx, input)
-    }
 
     fn close(&mut self) -> Result<(), CloseError<E::CloseCause>> {
         self.share.close()
@@ -675,7 +619,7 @@ where
         Self: 'visit,
     {
         let before = input.remaining();
-        E::poll_write_view(host.get_mut(), cx, input).map_ok(|report| {
+        E::poll_write(host.get_mut(), cx, input).map_ok(|report| {
             let taken = before - input.remaining();
             debug_assert_eq!(
                 u64::try_from(taken).ok(),
