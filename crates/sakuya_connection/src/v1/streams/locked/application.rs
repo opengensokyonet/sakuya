@@ -179,7 +179,7 @@ where
         // The lock goes first: a waker runs the code of its task.
         let let_go = |(end, wakes): Locked<'a, 'w, Lc, K, Rs, P>| {
             drop(end);
-            core::mem::take(wakes).settle(&shared.send_buffer_budget, &shared.connection_send);
+            wakes.settle(&shared.send_buffer_budget, &shared.connection_send);
         };
         // The publisher may panic too, and then nobody else is left to wake
         // who waits.
@@ -214,17 +214,16 @@ where
     /// With the part's lock let go, reclaim the stream `id` if it is done,
     /// unless the change only lent storage, and then wake whom the change
     /// left in `wakes`.
-    fn reclaim_then_settle(&mut self, id: StreamId, wakes: WriterWakes) {
+    fn reclaim_then_settle(&mut self, id: StreamId, wakes: &mut WriterWakes) {
         let shared = self.shared;
-        let mut unsettled = OnPanic::new(wakes, |wakes| {
-            wakes.settle(&shared.send_buffer_budget, &shared.connection_send);
-        });
-        if !unsettled.held().only_lent {
+        if !wakes.only_lent {
+            let unsettled = OnPanic::new(&mut *wakes, |wakes| {
+                wakes.settle(&shared.send_buffer_budget, &shared.connection_send);
+            });
             shared.reclaim_if_done(self.part, id, &mut self.publish);
+            unsettled.disarm();
         }
-        unsettled
-            .disarm()
-            .settle(&shared.send_buffer_budget, &shared.connection_send);
+        wakes.settle(&shared.send_buffer_budget, &shared.connection_send);
     }
 
     /// Change the part with `change` under its lock, and bring its intents
@@ -241,7 +240,7 @@ where
         let _hold = self.publish.hold_wakes();
         let mut wakes = WriterWakes::default();
         let (result, id) = self.change_part(&mut wakes, change)?;
-        self.reclaim_then_settle(id, wakes);
+        self.reclaim_then_settle(id, &mut wakes);
         Ok(result)
     }
 
@@ -256,7 +255,7 @@ where
             return;
         };
         self.part.let_go();
-        self.reclaim_then_settle(id, wakes);
+        self.reclaim_then_settle(id, &mut wakes);
     }
 
     /// The write that keeps `waker` waits for `wait`, under the part's lock

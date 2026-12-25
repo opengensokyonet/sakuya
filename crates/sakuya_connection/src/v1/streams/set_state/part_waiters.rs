@@ -194,17 +194,20 @@ impl WriterWakes {
 
     /// Wake and drop what was taken out, and wake who waits for `budget` or
     /// for the credit of `connection` if some of it was given back. Called
-    /// under no lock of the set.
+    /// under no lock of the set. Nothing is left in it then.
+    ///
+    /// Every write comes here, and the wakes are large to copy: they are not
+    /// moved unless something was taken out.
     #[inline]
     pub(in crate::v1::streams) fn settle(
-        self,
+        &mut self,
         budget: &SharedSendBufferBudget,
         connection: &AtomicConnectionSendFlowController,
     ) {
-        let budget_released = self.budget_released;
+        let budget_released = core::mem::take(&mut self.budget_released);
         // most changes leave nobody to wake and nothing to drop
         if !self.is_empty() {
-            self.settle_waiters();
+            core::mem::take(self).settle_waiters();
         }
         if budget_released {
             budget.wake_all();

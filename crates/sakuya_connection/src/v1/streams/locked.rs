@@ -759,7 +759,7 @@ where
         let mut wakes = WriterWakes::default();
         // before the part's lock, which is let go before this runs
         let mut unsettled = OnPanic::new(&mut wakes, |wakes| {
-            core::mem::take(wakes).settle(&self.send_buffer_budget, &self.connection_send);
+            wakes.settle(&self.send_buffer_budget, &self.connection_send);
         });
         let result = {
             let mut end = part.lock();

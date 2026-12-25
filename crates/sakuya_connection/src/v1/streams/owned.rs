@@ -360,7 +360,7 @@ where
         let before = state_before(events, end);
         let mut wakes = WriterWakes::default();
         let mut unsettled = OnPanic::new(&mut wakes, |wakes| {
-            core::mem::take(wakes).settle(send_buffer_budget, connection_send);
+            wakes.settle(send_buffer_budget, connection_send);
         });
         let mut data_sync = DataIntentSync::Refresh;
         let result = change(end, events, publish, &mut data_sync, unsettled.held());
@@ -879,7 +879,7 @@ where
             ..
         } = self;
         connection_receive.layer_ended(publish);
-        let mut wakes = OnPanic::new(WriterWakes::default(), |wakes: WriterWakes| {
+        let mut wakes = OnPanic::new(WriterWakes::default(), |mut wakes: WriterWakes| {
             wakes.settle(send_buffer_budget, connection_send);
         });
         for part in set.senders.values_mut() {
