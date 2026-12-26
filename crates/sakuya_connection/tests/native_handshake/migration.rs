@@ -241,7 +241,7 @@ pub(super) fn with_migration_handshake_with_idle_timeouts<const N: usize>(
 }
 
 #[test]
-fn the_second_validation_sees_the_first_migrations_recovery_layer() {
+fn a_second_migration_settles_the_link_path_the_first_moved_to() {
     with_migration_handshake(|server, routing, original, outer, candidates: [_; 2]| {
         common::set_migration(common::TestAdmission::Accept, SwitchTiming::AfterValidation);
 
@@ -249,45 +249,37 @@ fn the_second_validation_sees_the_first_migrations_recovery_layer() {
         write_ping_frame(&mut payload, PingFrame);
         payload.resize(MIN_DATAGRAM_SIZE, 0);
 
-        for (number, candidate) in [100, 101].into_iter().zip(&candidates) {
+        for (number, candidate) in [100, 102].into_iter().zip(&candidates) {
             routing.deliver(seal(server, number, &payload), candidate);
             assert!(outer.poll(server).is_pending());
             assert_eq!(
                 path_state(server, candidate),
                 (ObservedLinkPathRole::Candidate, true)
             );
-        }
 
-        let sent = common::take_sent();
-        let markings = common::take_sent_markings();
-        assert_eq!(sent.len(), markings.len());
-        let mut responses = Vec::new();
-        for candidate in &candidates {
+            let sent = common::take_sent();
+            let markings = common::take_sent_markings();
+            assert_eq!(sent.len(), markings.len());
             let challenge = sent
                 .iter()
                 .zip(&markings)
                 .filter(|(_, (link, _))| link == candidate)
                 .find_map(|((_, datagram), _)| read_challenge(server, datagram))
                 .expect("the candidate sent a PATH_CHALLENGE");
-            write_path_response_frame(&mut responses, PathResponseFrame::new(challenge));
+            let mut response = Vec::new();
+            write_path_response_frame(&mut response, PathResponseFrame::new(challenge));
+            routing.deliver(seal(server, number + 1, &response), original);
+            assert!(outer.poll(server).is_pending());
+            assert_eq!(
+                path_state(server, candidate),
+                (ObservedLinkPathRole::Active, false)
+            );
         }
 
-        routing.deliver(seal(server, 102, &responses), original);
-        assert!(outer.poll(server).is_pending());
-
-        let [first, second] = candidates.map(|link| path_state(server, &link));
+        let first = path_state(server, &candidates[0]);
         assert!(
-            matches!(
-                (first, second),
-                (
-                    (ObservedLinkPathRole::Settling(_), false),
-                    (ObservedLinkPathRole::Active, false)
-                ) | (
-                    (ObservedLinkPathRole::Active, false),
-                    (ObservedLinkPathRole::Settling(_), false)
-                )
-            ),
-            "the first validated path has a recovery layer when the second switch settles it: {first:?}, {second:?}"
+            matches!(first, (ObservedLinkPathRole::Settling(_), false)),
+            "the link path left by the second migration keeps its recovery layer: {first:?}"
         );
     });
 }

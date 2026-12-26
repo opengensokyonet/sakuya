@@ -25,7 +25,7 @@ use crate::{
     },
 };
 
-use super::super::super::FormerValidation;
+use super::super::super::{AwaitingKind, FormerValidation};
 use super::super::{MigrationStep, Switch, SwitchEffects, SwitchLayer, hold_fallback};
 use super::{
     Choices, ConnectionId, ConnectionMigrationOf, Gathered, InstantOf, LinkIdOf,
@@ -145,6 +145,24 @@ where
         return false;
     };
     let mut ended_validation = false;
+    // A return to a previously validated active address cancels the
+    // waiting switches even if its challenge already failed. Keep waiting
+    // if this address was never validated.
+    if moves
+        && on_active
+        && phases.with_migration(|migration, _| migration.failed_active().is_some()) == Some(true)
+        && phases.with_member(link, |path| path.migration.revalidates()) == Some(true)
+        && phases
+            .with_recovery_paths(gather::<T, P>)
+            .0
+            .iter()
+            .any(|path| path.link == *link && path.state().validated())
+    {
+        let _ = phases.with_migration(|migration, _| {
+            migration.set_failed_active(None);
+            migration.set_active_validated(true);
+        });
+    }
     if moves
         && on_active
         && phases.with_migration(|migration, _| {
@@ -169,25 +187,6 @@ where
                 ended_validation = true;
             }
         }
-    }
-    // The peer is back where its unanswered challenge had the connection
-    // wait for another address. This link path was validated before: the
-    // other failing too does not close the connection any more. A switch to
-    // the other still waits, until the peer sends here again.
-    if moves
-        && on_active
-        && phases.with_migration(|migration, _| migration.failed_active().is_some()) == Some(true)
-        && phases.with_member(link, |path| path.migration.revalidates()) == Some(true)
-        && phases
-            .with_recovery_paths(gather::<T, P>)
-            .0
-            .iter()
-            .any(|path| path.link == *link && path.state().validated())
-    {
-        let _ = phases.with_migration(|migration, _| {
-            migration.set_failed_active(None);
-            migration.set_active_validated(true);
-        });
     }
     if quick {
         return ended_validation;
@@ -236,7 +235,8 @@ where
         address_validated: active.validated(),
         validated: active.validated() && !validates_itself(phases, active.link),
     });
-    let Some((step, mut effects)) = phases.with_migration(|migration, clock| {
+    let Some((step, mut effects, follows_arrival)) = phases.with_migration(|migration, clock| {
+        let follows_arrival = moves && !on_active && migration.holds_back.as_ref() != Some(link);
         let before = migration.fallbacks_before();
         let step = migration.on_processed(
             &here,
@@ -267,11 +267,25 @@ where
             fallbacks: migration.fallbacks().cloned().collect(),
             granularity,
         };
-        (step, effects)
+        (step, effects, follows_arrival)
     }) else {
         // `arrival` found the send side in this same loan.
         return ended_validation;
     };
+    // A packet on a waiting candidate can make it current again even
+    // when on_processed returns Stay. Await visits every member below.
+    if follows_arrival && !matches!(step, MigrationStep::Await(_)) {
+        for (index, path) in paths.iter().enumerate() {
+            let superseded = index != arrival;
+            if let AwaitingKind::PeerPacket { superseded: prior } = path.awaits
+                && prior != superseded
+            {
+                phases.with_member(&path.link, |member| {
+                    member.migration.set_peer_superseded(superseded);
+                });
+            }
+        }
+    }
     let switch = match step {
         MigrationStep::Stay => return ended_validation,
         MigrationStep::Await(recovery) => {
@@ -284,6 +298,8 @@ where
                             && let Some(recovery) = recovery.take()
                         {
                             path.migration.await_validation(recovery);
+                        } else {
+                            path.migration.set_peer_superseded(true);
                         }
                         let challenge = effects.challenge
                             && (&over == link || effects.active.as_ref() == Some(&over));

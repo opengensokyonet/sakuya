@@ -11,6 +11,7 @@ use sakuya_wire_v1::frame::Frame;
 use super::{
     admission::{credit, path_challenge, ping},
     connection::{ObservedLinkPathRole, Parts, Peer, Sent},
+    fallback::expanded,
     minimum::{challenge, respond},
 };
 use crate::{
@@ -348,7 +349,7 @@ fn an_active_link_path_that_fails_while_a_switch_waits_gives_way_to_the_candidat
 }
 
 #[test]
-fn a_switch_that_waits_past_the_active_link_paths_failure_waits_on_when_the_peer_comes_back() {
+fn a_peer_returning_to_the_failed_but_validated_address_cancels_the_waiting_switch() {
     let (mut peer, candidate, data) = awaiting_while_the_active_fails();
     let original = peer.original.clone();
     peer.receive(&original, &ping());
@@ -357,8 +358,218 @@ fn a_switch_that_waits_past_the_active_link_paths_failure_waits_on_when_the_peer
 
     advance_to(common::now() + ms(1));
     respond(&mut peer, &candidate, data);
+    assert_eq!(peer.role(&original), Some(ObservedLinkPathRole::Active));
+    assert_eq!(peer.role(&candidate), Some(ObservedLinkPathRole::Candidate));
+    assert_eq!(
+        credit(&mut peer, &candidate),
+        Some((AddressValidation::Validated, None))
+    );
+    assert!(!peer.recovery(&candidate));
+
+    peer.receive(&candidate, &ping());
     assert_eq!(peer.role(&candidate), Some(ObservedLinkPathRole::Active));
     assert!(peer.recovery(&candidate));
+}
+
+fn waiting_on(peer: &mut Peer, candidate: &TestLinkId) -> [u8; 8] {
+    common::set_migration(TestAdmission::Accept, SwitchTiming::AfterValidation);
+    peer.receive(candidate, &expanded(ping()));
+    assert_eq!(peer.role(candidate), Some(ObservedLinkPathRole::Candidate));
+    let (size, data) = challenge(&peer.sent(), candidate);
+    assert!(size >= MIN_DATAGRAM_SIZE);
+    data
+}
+
+#[test]
+fn the_latest_candidate_stays_active_when_an_earlier_one_validates_last() {
+    let mut peer = Peer::connected();
+    let first = link();
+    let latest = link();
+    let earlier = waiting_on(&mut peer, &first);
+    let later = waiting_on(&mut peer, &latest);
+    respond(&mut peer, &latest, later);
+    assert_eq!(peer.role(&latest), Some(ObservedLinkPathRole::Active));
+    respond(&mut peer, &first, earlier);
+    assert_eq!(peer.role(&latest), Some(ObservedLinkPathRole::Active));
+    assert_eq!(peer.role(&first), Some(ObservedLinkPathRole::Candidate));
+    assert_eq!(
+        credit(&mut peer, &first),
+        Some((AddressValidation::Validated, None))
+    );
+}
+
+#[test]
+fn the_first_candidate_validating_before_the_latest_does_not_move_the_peer() {
+    let mut peer = Peer::connected();
+    let original = peer.original.clone();
+    let first = link();
+    let latest = link();
+    let earlier = waiting_on(&mut peer, &first);
+    let later = waiting_on(&mut peer, &latest);
+    respond(&mut peer, &first, earlier);
+    assert_eq!(peer.role(&original), Some(ObservedLinkPathRole::Active));
+    respond(&mut peer, &latest, later);
+    assert_eq!(peer.role(&latest), Some(ObservedLinkPathRole::Active));
+}
+
+#[test]
+fn the_latest_candidate_failing_leaves_the_peer_on_the_validated_active_link_path() {
+    let mut peer = Peer::connected();
+    let original = peer.original.clone();
+    let first = link();
+    let latest = link();
+    common::set_migration(TestAdmission::Accept, SwitchTiming::AfterValidation);
+    peer.receive(&first, &expanded(ping()));
+    let sent = peer.sent();
+    let (_, active) = challenge(&sent, &original);
+    let (_, earlier) = challenge(&sent, &first);
+    waiting_on(&mut peer, &latest);
+    respond(&mut peer, &original, active);
+    respond(&mut peer, &first, earlier);
+    assert_eq!(peer.role(&original), Some(ObservedLinkPathRole::Active));
+    advance_to(peer.abandon_at(&latest));
+    peer.pending();
+    assert_eq!(peer.role(&latest), None);
+    assert_eq!(peer.role(&original), Some(ObservedLinkPathRole::Active));
+}
+
+#[test]
+fn an_immediate_switch_supersedes_a_switch_waiting_for_validation() {
+    let mut peer = Peer::connected();
+    let first = link();
+    let next = link();
+    let earlier = waiting_on(&mut peer, &first);
+    common::set_migration(TestAdmission::Accept, SwitchTiming::Now);
+    peer.receive(&next, &expanded(ping()));
+    assert_eq!(peer.role(&next), Some(ObservedLinkPathRole::Active));
+    respond(&mut peer, &first, earlier);
+    assert_eq!(peer.role(&next), Some(ObservedLinkPathRole::Active));
+}
+
+#[test]
+fn the_peer_can_return_to_a_candidate_still_waiting_for_validation() {
+    let mut peer = Peer::connected();
+    let original = peer.original.clone();
+    let first = link();
+    let second = link();
+    let earlier = waiting_on(&mut peer, &first);
+    let later = waiting_on(&mut peer, &second);
+    peer.receive(&first, &ping());
+    respond(&mut peer, &second, later);
+    assert_eq!(peer.role(&original), Some(ObservedLinkPathRole::Active));
+    respond(&mut peer, &first, earlier);
+    assert_eq!(peer.role(&first), Some(ObservedLinkPathRole::Active));
+}
+
+#[test]
+fn a_superseded_candidate_can_take_over_a_failed_path_until_the_latest_validates() {
+    let mut peer = Peer::connected();
+    common::set_new_path_abandon(Some(ms(6_000)));
+    let original = peer.original.clone();
+    let first = link();
+    let latest = link();
+    let earlier = waiting_on(&mut peer, &first);
+    let later = waiting_on(&mut peer, &latest);
+    let abandon = peer.abandon_at(&original);
+    assert!(abandon < peer.abandon_at(&first));
+    advance_to(abandon);
+    peer.pending();
+    respond(&mut peer, &first, earlier);
+    assert_eq!(peer.role(&first), Some(ObservedLinkPathRole::Active));
+    respond(&mut peer, &latest, later);
+    assert_eq!(peer.role(&latest), Some(ObservedLinkPathRole::Active));
+}
+
+fn superseded_candidate_validated_before_the_active_fails()
+-> (Peer, TestLinkId, TestLinkId, [u8; 8]) {
+    let mut peer = Peer::connected();
+    common::set_new_path_abandon(Some(ms(6_000)));
+    let original = peer.original.clone();
+    let first = link();
+    let latest = link();
+    let earlier = waiting_on(&mut peer, &first);
+    let later = waiting_on(&mut peer, &latest);
+    respond(&mut peer, &first, earlier);
+    assert_eq!(peer.role(&original), Some(ObservedLinkPathRole::Active));
+    let abandon = peer.abandon_at(&original);
+    assert!(abandon < peer.abandon_at(&latest));
+    advance_to(abandon);
+    peer.pending();
+    assert_eq!(peer.role(&first), Some(ObservedLinkPathRole::Active));
+    assert_eq!(peer.role(&original), None);
+    (peer, first, latest, later)
+}
+
+// RFC 9000 §9.3.2: the address validated last is reverted to.
+#[test]
+fn a_superseded_candidate_validated_takes_over_when_the_active_link_path_fails() {
+    let (mut peer, _, latest, later) = superseded_candidate_validated_before_the_active_fails();
+    respond(&mut peer, &latest, later);
+    assert_eq!(peer.role(&latest), Some(ObservedLinkPathRole::Active));
+}
+
+#[test]
+fn a_superseded_candidate_that_took_over_stays_when_the_latest_fails() {
+    let (mut peer, first, latest, _) = superseded_candidate_validated_before_the_active_fails();
+    advance_to(peer.abandon_at(&latest));
+    peer.pending();
+    assert_eq!(peer.role(&latest), None);
+    assert_eq!(peer.role(&first), Some(ObservedLinkPathRole::Active));
+}
+
+#[test]
+fn a_superseded_candidate_no_longer_stands_by_once_a_later_address_is_validated() {
+    let mut peer = Peer::connected();
+    common::set_new_path_abandon(Some(ms(6_000)));
+    let first = link();
+    let second = link();
+    let earlier = waiting_on(&mut peer, &first);
+    let later = waiting_on(&mut peer, &second);
+    respond(&mut peer, &first, earlier);
+    respond(&mut peer, &second, later);
+    assert_eq!(peer.role(&second), Some(ObservedLinkPathRole::Active));
+
+    common::set_new_path_abandon(Some(ms(12_000)));
+    let latest = link();
+    let data = waiting_on(&mut peer, &latest);
+    let abandon = peer.abandon_at(&second);
+    assert!(abandon < peer.abandon_at(&latest));
+    advance_to(abandon);
+    peer.pending();
+    assert_eq!(peer.role(&second), Some(ObservedLinkPathRole::Active));
+    assert_ne!(peer.role(&first), Some(ObservedLinkPathRole::Active));
+    respond(&mut peer, &latest, data);
+    assert_eq!(peer.role(&latest), Some(ObservedLinkPathRole::Active));
+}
+
+// The first switch asks for a recovery layer; it is there when the second
+// switch, concluded by the same packet, leaves that link path.
+#[test]
+fn one_packet_validating_two_addresses_settles_the_first_switch_before_the_second() {
+    use sakuya_wire_v1::frame::path_response::{
+        PathResponseFrame, codec::write_path_response_frame,
+    };
+
+    let mut peer = Peer::connected();
+    common::set_new_path_abandon(Some(ms(6_000)));
+    let original = peer.original.clone();
+    let first = link();
+    let latest = link();
+    let earlier = waiting_on(&mut peer, &first);
+    let later = waiting_on(&mut peer, &latest);
+    advance_to(peer.abandon_at(&original));
+    peer.pending();
+    let mut responses = Vec::new();
+    for data in [earlier, later] {
+        write_path_response_frame(&mut responses, PathResponseFrame::new(data));
+    }
+    peer.receive(&latest, &responses);
+    assert_eq!(peer.role(&latest), Some(ObservedLinkPathRole::Active));
+    assert!(matches!(
+        peer.role(&first),
+        Some(ObservedLinkPathRole::Settling(_))
+    ));
+    assert!(peer.recovery(&first));
 }
 
 #[test]

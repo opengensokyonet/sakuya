@@ -18,7 +18,7 @@ use crate::{
     },
 };
 
-use super::super::super::{AwaitingValidation, FormerValidation, SwitchRecovery};
+use super::super::super::{AwaitingKind, AwaitingValidation, FormerValidation, SwitchRecovery};
 use super::super::{
     FailedValidation, Gathered, MigrationStep, PathValidationClose, Switch, SwitchEffects,
 };
@@ -181,10 +181,20 @@ where
                     }
                     migration.drop_failed_fallback();
                 });
+                set_standby::<T, P>(phases, None);
                 if !supports_minimum {
                     return Ok(false);
                 }
             }
+            let superseded = matches!(
+                awaiting,
+                Some(
+                    AwaitingValidation::PeerPacket {
+                        superseded: true,
+                        ..
+                    } | AwaitingValidation::Standby
+                )
+            );
             let active = active
                 .filter(|path| &path.link != over)
                 .map(Gathered::state);
@@ -197,11 +207,15 @@ where
             // An abandoned path has no migration state, and switches no more.
             let Some(Some((switch, effects))) = phases.with_migration(|migration, clock| {
                 let awaiting = match awaiting {
-                    Some(AwaitingValidation::PeerPacket(recovery)) => Some(recovery),
+                    Some(AwaitingValidation::PeerPacket {
+                        recovery,
+                        superseded,
+                    }) => (!superseded || active.is_none() || migration.failed_active().is_some())
+                        .then_some(recovery),
                     Some(AwaitingValidation::AutoActivate { epoch }) => epoch
                         .is_some_and(|epoch| migration.allows_auto_activate(epoch))
                         .then_some(SwitchRecovery::New),
-                    None => None,
+                    Some(AwaitingValidation::Standby) | None => None,
                 };
                 let before = migration.fallbacks_before();
                 if !was_active {
@@ -237,6 +251,9 @@ where
                 if !was_active && revert_from_failed::<T, P>(phases, now) {
                     return Ok(true);
                 }
+                if superseded {
+                    set_standby::<T, P>(phases, Some(over));
+                }
                 // An auto-activating candidate that can no longer switch (for
                 // instance because a newer migration superseded it, or the
                 // logical path was abandoned) has no remaining role; end it so
@@ -248,6 +265,7 @@ where
                 }
                 return Ok(false);
             };
+            set_standby::<T, P>(phases, None);
             Ok(switch_path::<T, P>(phases, switch, effects, now))
         }
         PathValidationConclusion::MinimumSupported => {
@@ -420,8 +438,27 @@ where
     true
 }
 
+/// The address of `link`, if any, is the last one validated, though the peer
+/// moved on from it before that: it alone stands by.
+fn set_standby<T, P>(phases: &mut impl ApplyProcessedPacket<T, P>, link: Option<&LinkIdOf<T>>)
+where
+    T: Choices,
+    P: LogicalPathKeys + PartStarts<T, P> + 'static,
+{
+    for over in phases.link_keys() {
+        phases.with_member(&over, |path| {
+            if Some(&over) == link {
+                path.migration.stand_by();
+            } else {
+                path.migration.clear_standby();
+            }
+        });
+    }
+}
+
 /// The fallback to revert to from the active link path over `failed`: the
-/// first that can send, or the first when neither can.
+/// first that can send, or the first when neither can. With no fallback it is
+/// the link path standing by, if there is one.
 ///
 /// RFC 9000 §9.3.2 reverts to the address validated last. A link path left
 /// without a connection ID, the peer having retired its own while others took
@@ -441,8 +478,17 @@ where
     T: Choices,
     P: LogicalPathKeys + PartStarts<T, P> + 'static,
 {
-    let fallbacks: Vec<_> =
+    let mut fallbacks: Vec<_> =
         phases.with_migration(|migration, _| migration.fallbacks().cloned().collect())?;
+    if fallbacks.is_empty() {
+        let (paths, _) = phases.with_recovery_paths(gather::<T, P>);
+        fallbacks.extend(
+            paths
+                .into_iter()
+                .filter(|path| path.link != *failed && path.awaits == AwaitingKind::Standby)
+                .map(|path| path.link),
+        );
+    }
     let sending = fallbacks
         .iter()
         .position(|link| {

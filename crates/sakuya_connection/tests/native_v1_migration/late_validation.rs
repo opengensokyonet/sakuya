@@ -137,6 +137,17 @@ impl Waits {
     }
 }
 
+#[test]
+fn a_packet_on_a_failed_address_never_validated_keeps_the_waiting_switch() {
+    let mut waits = failed_active_on_new_networks();
+    waits.peer.receive(&waits.failed, &ping());
+    respond(&mut waits.peer, &waits.next, waits.data);
+    assert_eq!(
+        waits.peer.role(&waits.next),
+        Some(ObservedLinkPathRole::Active)
+    );
+}
+
 // RFC 9000 §9.3.2: the address validated last is reverted to, also when the
 // active one failed before it was.
 #[test]

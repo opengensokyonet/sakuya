@@ -13,6 +13,17 @@
 //! RTT. The receiving call applies each conclusion and closes the connection
 //! when required ([`PathValidationClose`]).
 //!
+//! Validation records reachability even when a later non-probing packet
+//! superseded the peer's move (§9.3). Only the latest move takes effect,
+//! unless the active address failed with no fallback or an additional path
+//! has no active link path yet. Then the first waiting address validated
+//! takes over and a newer move can still follow.
+//! One validated before that failure stands by: should the active address
+//! fail with no fallback, the connection goes to it, as to the address
+//! validated last (§9.3.2).
+//! A return to the previously validated active address cancels these
+//! switches without cancelling an explicit request to activate a candidate.
+//!
 //! There are at most two fallbacks until the active link path is known to
 //! carry 1200 bytes. The first is the link path left last whose address is
 //! validated but whose ability to carry them is not: the connection reverts
@@ -526,8 +537,8 @@ impl<T: StateChoices> Gathered<T> {
 
     pub(crate) fn is_awaiting<M, Lo, P>(&self, migration: &ConnectionMigration<M, Lo, P>) -> bool {
         match self.awaits {
-            AwaitingKind::None => false,
-            AwaitingKind::PeerPacket => true,
+            AwaitingKind::None | AwaitingKind::Standby => false,
+            AwaitingKind::PeerPacket { .. } => true,
             AwaitingKind::AutoActivate(epoch) => {
                 epoch.is_some_and(|e| migration.allows_auto_activate(e))
             }

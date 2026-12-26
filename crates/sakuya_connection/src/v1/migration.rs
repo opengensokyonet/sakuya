@@ -46,7 +46,12 @@
 //! - Only the non-probing packet of the highest number moves the active link
 //!   path (RFC 9000 §9.3). One that arrives on a validated link path, a
 //!   `Settling` one or a fallback among the candidates, switches back to
-//!   it without asking the policy (§9.3, §9.3.2).
+//!   it without asking the policy (§9.3, §9.3.2). A switch waiting for
+//!   validation follows the latest such packet too. An older candidate can
+//!   take over only while there is no active link path yet or its address has
+//!   failed with no fallback.
+//!   The peer returning to a previously validated active address cancels
+//!   the waiting switches, even after its challenge failed.
 //! - The recovery layer moves only with a [`SameNetworkAddressChange`] of
 //!   exactly the two link paths of the switch; any other answer gets the new
 //!   active link path a new recovery layer (RFC 9000 §9.4: resetting is
@@ -75,9 +80,9 @@
 //!   challenges its address as soon as it is built (§9.6.3). What path
 //!   validation concludes comes back to these rules
 //!   ([`path_validation`](super::path_validation)).
-//! - A client never follows the server's packets: clients initiate every
-//!   migration (RFC 9000 §9), so no packet it receives switches its active
-//!   link path. It migrates to a preferred address it chose only once the
+//! - A client follows the peer only on a logical path opened to allow
+//!   that, and validates a new address before switching. On the initial
+//!   path it migrates to a preferred address it chose only once the
 //!   path validation of that address succeeds (§9.6.1, §9.6.2), with a new
 //!   recovery layer, the peer's address having changed; a failed one leaves
 //!   it on the server's original address (MUST). Until then the candidate
@@ -973,14 +978,24 @@ impl<M, Lo, P> fmt::Debug for ConnectionMigration<M, Lo, P> {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum AwaitingValidation<Lo, P> {
-    PeerPacket(SwitchRecovery<Lo, P>),
-    AutoActivate { epoch: Option<u64> },
+    PeerPacket {
+        recovery: SwitchRecovery<Lo, P>,
+        superseded: bool,
+    },
+    AutoActivate {
+        epoch: Option<u64>,
+    },
+    /// The link path was validated after a later packet superseded the
+    /// switch to it: nothing waits, but its address is the last one
+    /// validated, to go to if that of the active link path fails.
+    Standby,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum AwaitingKind {
     None,
-    PeerPacket,
+    Standby,
+    PeerPacket { superseded: bool },
     AutoActivate(Option<u64>),
 }
 
@@ -1040,7 +1055,7 @@ impl<Lo, P, I: Copy> LinkPathMigration<Lo, P, I> {
 
     /// Whether a switch to the link path waits for its validation.
     pub fn awaits_validation(&self) -> bool {
-        self.awaiting.is_some()
+        !matches!(self.awaiting, None | Some(AwaitingValidation::Standby))
     }
 
     /// Returns what kind of validation wait is currently active on this link
@@ -1048,7 +1063,10 @@ impl<Lo, P, I: Copy> LinkPathMigration<Lo, P, I> {
     pub(crate) fn awaiting_kind(&self) -> AwaitingKind {
         match &self.awaiting {
             None => AwaitingKind::None,
-            Some(AwaitingValidation::PeerPacket(_)) => AwaitingKind::PeerPacket,
+            Some(AwaitingValidation::Standby) => AwaitingKind::Standby,
+            Some(AwaitingValidation::PeerPacket { superseded, .. }) => AwaitingKind::PeerPacket {
+                superseded: *superseded,
+            },
             Some(AwaitingValidation::AutoActivate { epoch }) => AwaitingKind::AutoActivate(*epoch),
         }
     }
@@ -1084,7 +1102,20 @@ impl<Lo, P, I: Copy> LinkPathMigration<Lo, P, I> {
 
     /// A switch to the link path waits for its validation, with `recovery`.
     pub(crate) fn await_validation(&mut self, recovery: SwitchRecovery<Lo, P>) {
-        self.awaiting = Some(AwaitingValidation::PeerPacket(recovery));
+        self.awaiting = Some(AwaitingValidation::PeerPacket {
+            recovery,
+            superseded: false,
+        });
+    }
+
+    /// Even a superseded switch can rescue a failed active address.
+    pub(crate) fn set_peer_superseded(&mut self, superseded: bool) {
+        if let Some(AwaitingValidation::PeerPacket {
+            superseded: prior, ..
+        }) = &mut self.awaiting
+        {
+            *prior = superseded;
+        }
     }
 
     /// Returns whether this link path is awaiting validation for automatic
@@ -1106,12 +1137,27 @@ impl<Lo, P, I: Copy> LinkPathMigration<Lo, P, I> {
         self.awaiting.take()
     }
 
-    /// Clears only a peer-packet-triggered wait, preserving any explicit or
-    /// candidate `AutoActivate` intent.
+    /// Clears only what a peer's packet left waiting or standing by,
+    /// preserving any explicit or candidate `AutoActivate` intent.
     pub(crate) fn clear_peer_awaiting(&mut self) {
-        if matches!(self.awaiting, Some(AwaitingValidation::PeerPacket(_))) {
+        if matches!(
+            self.awaiting,
+            Some(AwaitingValidation::PeerPacket { .. } | AwaitingValidation::Standby)
+        ) {
             self.awaiting = None;
         }
+    }
+
+    /// The link path was validated although the switch to it had been
+    /// superseded, the last of the path's to be.
+    pub(crate) fn stand_by(&mut self) {
+        self.awaiting = Some(AwaitingValidation::Standby);
+    }
+
+    /// Another address was validated since.
+    pub(crate) fn clear_standby(&mut self) {
+        self.awaiting
+            .take_if(|awaiting| matches!(awaiting, AwaitingValidation::Standby));
     }
 
     /// The largest number of the packets that opened on the link path, and
