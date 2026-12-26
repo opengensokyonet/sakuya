@@ -116,6 +116,20 @@ impl Acknowledging {
     }
 }
 
+fn add_replacement(peer: &mut Peer, original: &TestLinkId) {
+    let at = link_at(original);
+    peer.server
+        .operate(&at, |view| {
+            view.requests.push(NodeRequest::new(
+                at.clone(),
+                LinkPathRequest::AddRecovery(RecoveryStart { initial_rtt: None }),
+            ));
+        })
+        .unwrap()
+        .unwrap();
+    assert_eq!(flight(peer, original).0, 0);
+}
+
 /// Moves the recovery layer of the first link path to another one while the
 /// link holds a datagram sealed on the first. `replaced` gives the first a
 /// new recovery layer before the link takes the datagram.
@@ -138,17 +152,7 @@ fn moved_while_the_link_holds_a_datagram(replaced: bool) {
 
     move_recovery(&mut peer, &original, &candidate);
     if replaced {
-        let at = link_at(&original);
-        peer.server
-            .operate(&at, |view| {
-                view.requests.push(NodeRequest::new(
-                    at.clone(),
-                    LinkPathRequest::AddRecovery(RecoveryStart { initial_rtt: None }),
-                ));
-            })
-            .unwrap()
-            .unwrap();
-        assert_eq!(flight(&mut peer, &original).0, 0);
+        add_replacement(&mut peer, &original);
     }
     assert_eq!(flight(&mut peer, &candidate).0, held);
     let before = peer.rtt(&candidate);
@@ -212,6 +216,46 @@ fn a_datagram_the_link_holds_while_its_recovery_layer_moves_leaves_the_bytes_in_
 #[test]
 fn a_datagram_is_not_settled_at_the_recovery_layer_that_replaced_its_own() {
     moved_while_the_link_holds_a_datagram(true);
+}
+
+#[test]
+fn acknowledging_a_moved_probe_leaves_the_replacement_waiting_for_its_own_probe() {
+    let mut peer = Peer::connected_over(1452);
+    let original = peer.original.clone();
+    let candidate = link();
+    let mut client = Acknowledging::default();
+    peer.receive(&candidate, &path_challenge());
+    let probe = client.await_probe_held(&mut peer, &original, usize::MAX);
+    assert!(probe > MIN_DATAGRAM_SIZE);
+    move_recovery(&mut peer, &original, &candidate);
+    assert_eq!(flight(&mut peer, &candidate).1, Some(probe));
+
+    // Leave room above the old probe even if it was near the old ceiling.
+    common::set_link_ceiling(&original, 1500);
+    add_replacement(&mut peer, &original);
+    common::report_link_ceiling_changed(&original);
+    common::release_held_send();
+    peer.pending();
+    let mut sent = peer.sent();
+    let number = sent
+        .iter()
+        .find(|packet| packet.link == original && packet.size == probe)
+        .expect("the link accepted the held probe")
+        .number;
+    peer.receive(&original, &path_challenge());
+    sent.extend(peer.sent());
+    assert!(
+        sent.iter()
+            .any(|packet| packet.link == original && packet.size == 1350)
+    );
+    assert_eq!(flight(&mut peer, &original).1, Some(1350));
+
+    // The replacement still probes halfway from 1200 to 1500. Crediting
+    // the old probe to it would make it send a larger one.
+    advance_to(common::now() + ms(1));
+    acknowledge(&mut peer, &original, number, 0, 0);
+    assert_eq!(flight(&mut peer, &candidate).1, None);
+    assert_eq!(flight(&mut peer, &original).1, Some(1350));
 }
 
 /// The recovery layer sends over its new link path before the link of the old

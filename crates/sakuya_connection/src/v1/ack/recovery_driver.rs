@@ -15,6 +15,7 @@ use sakuya_recovery_v1::{
     packet_number_space::PacketNumberSpaceKind,
     pmtu::PmtuPolicy,
     rtt::{RttEstimator, RttSample},
+    send_journals::SentPacketState,
 };
 use sakuya_wire_v1::packet_number::PacketNumber;
 
@@ -246,18 +247,16 @@ where
         },
     );
     let newly_acked = settled.newly_acked();
-    // The recovery may have moved to its link path since it sent some of the
-    // packets: those are its own by their numbers.
-    let own_numbers: BTreeSet<_> = if facts
+    // A replacement can share the recorded link path with a recovery that
+    // moved. Skip the set when this recovery took every newly ACKed packet.
+    let sent_numbers = facts
         .packets
         .acknowledged
         .iter()
-        .any(|r| r.link_path != identifier)
-    {
-        settled.acked_numbers().collect()
-    } else {
-        BTreeSet::new()
-    };
+        .filter(|r| matches!(r.state, SentPacketState::Sent(_)))
+        .map(|r| r.number);
+    let own_numbers = (!settled.acked_numbers().eq(sent_numbers))
+        .then(|| settled.acked_numbers().collect::<BTreeSet<_>>());
     let (batch, window, mut pmtu_changed) = needs.with_settle(
         |AckRecoverySettle {
              mut congestion,
@@ -350,11 +349,16 @@ where
                     bytes_in_flight: state.bytes_in_flight(),
                 }
             });
-            let on_link = facts
-                .packets
-                .acknowledged
-                .iter()
-                .filter(|r| r.link_path == identifier || own_numbers.contains(&r.number));
+            let on_link = facts.packets.acknowledged.iter().filter(|r| match r.state {
+                SentPacketState::Sent(_) => own_numbers
+                    .as_ref()
+                    .is_none_or(|numbers| numbers.contains(&r.number)),
+                // Only the journal covers all late ACKs. The ECN lookup
+                // requires a late marked packet, and loss detection never
+                // keeps PMTU probes for congestion control.
+                SentPacketState::Lost { .. } => r.link_path == identifier,
+                SentPacketState::Sealed => false,
+            });
             for probe in on_link.clone().filter(|r| r.pmtu_probe) {
                 state.pmtu_probe_settled(probe.bytes);
                 pmtu_changed |= pmtu.policy.on_probe_acked(probe.bytes, at);
