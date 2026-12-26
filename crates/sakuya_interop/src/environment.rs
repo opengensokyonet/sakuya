@@ -88,10 +88,10 @@ pub enum ClientTestCase {
     /// session ticket before it closes, and the others on a second
     /// connection, which resumes with that ticket.
     Resumption,
-    /// `zerortt`: as `resumption`, offering 0-RTT on the second connection
-    /// and sending its requests there in 0-RTT when the ticket allows it;
-    /// only this test case offers 0-RTT. If the server rejects it, the
-    /// client repeats the requests on the established layer.
+    /// `zerortt` follows `resumption`, but only this test case sends
+    /// requests on the early layer of the second connection when the
+    /// ticket allows it. If the server rejects 0-RTT, the client repeats
+    /// the requests on the established layer.
     ZeroRtt,
     /// `datagram`, not a test case of the runner: announce
     /// `max_datagram_frame_size`, send datagrams to the server of the

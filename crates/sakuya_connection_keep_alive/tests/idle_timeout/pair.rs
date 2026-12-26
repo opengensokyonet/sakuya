@@ -17,8 +17,8 @@ use sakuya_wire::parts::list;
 use sakuya_wire_v1::{connection_id::ConnectionId, role::Role};
 
 use crate::{
-    ClientHost, ExtensionArgs, ServerHost,
-    common::{self, Outer, TestClock, TestLink, TestLinkId, advance_to, ms},
+    ClientHost, ExtensionArgs, ServerHost, TestClock,
+    common::{self, Outer, TestLink, TestLinkId, advance_to, ms},
     fixtures::{
         CLIENT_CID, CLIENT_DCID, Routing, SERVER_CID, args, arrived, cid, client_capacities,
         client_configuration, first_local, link_to, server_capacities, server_configuration,

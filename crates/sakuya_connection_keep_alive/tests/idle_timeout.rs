@@ -10,13 +10,13 @@ mod fixtures;
 mod pair;
 include!("../../sakuya_connection/tests/common/choices.rs");
 
-use std::{pin::pin, task::Poll};
+use std::{cell::Cell, pin::pin, task::Poll, time::Duration};
 
-use common::{Outer, TestClock, TestLink, TestReceiver, ms};
+use common::{Outer, TestLink, TestReceiver, ms};
 use fixtures::{ClientConfiguration, ServerConfiguration, poll_now};
 use nitori_crypto_aws_lc::AwsLcBackend;
 use sakuya_connection::{
-    clock::ConnectionChoices,
+    clock::{ConnectionChoices, MonotonicClock},
     prelude::*,
     v1::{self, close::LocalCloseCause, retry::ContinueOnRetry},
 };
@@ -25,6 +25,37 @@ use sakuya_stream_v1::connection::CloseReason;
 use sakuya_wire_v1::role::Role;
 
 use pair::Pair;
+
+// Count timers when they are created, even if a ready close prevents
+// the next timer from ever being polled.
+thread_local! {
+    static TIMERS: Cell<usize> = const { Cell::new(0) };
+}
+
+#[derive(Clone, Debug)]
+pub struct TestClock;
+
+impl MonotonicClock for TestClock {
+    type Instant = Duration;
+    type Sleep = common::TestSleep;
+
+    fn now(&self) -> Duration {
+        common::TestClock.now()
+    }
+
+    fn checked_add(&self, at: Duration, by: Duration) -> Option<Duration> {
+        common::TestClock.checked_add(at, by)
+    }
+
+    fn sleep_until(&self, at: Duration) -> Self::Sleep {
+        TIMERS.set(TIMERS.get() + 1);
+        common::TestClock.sleep_until(at)
+    }
+
+    fn timer_granularity(&self) -> Duration {
+        common::TestClock.timer_granularity()
+    }
+}
 
 choices!(
     pub ClientChoices,
@@ -162,14 +193,20 @@ fn close_wins_when_the_interval_is_also_due() {
     let outer = Outer::new();
     let interval = KeepAliveInterval::default();
     let mut task = pin!(keep_alive(pair.client.clone(), interval));
+    let timers = TIMERS.get();
     assert!(outer.poll(&mut task).is_pending());
+    assert_eq!(TIMERS.get(), timers + 1, "armed the first interval");
     let before = outer.wakes();
     common::advance_to(common::now() + interval.get());
     assert!(outer.wakes() > before, "the interval is due");
     pair.client.close(common::AppClose(9));
+    // Only poll keep_alive. The driver cannot create timers here, and
+    // taking the PING branch would arm another interval before returning.
+    let timers = TIMERS.get();
     let Poll::Ready(CloseReason::Local(cause)) = outer.poll(&mut task) else {
         panic!("keep_alive did not return the close at the deadline");
     };
+    assert_eq!(TIMERS.get(), timers, "rearmed keep-alive after close");
     assert!(matches!(
         &*cause,
         LocalCloseCause::Application(common::AppClose(9))

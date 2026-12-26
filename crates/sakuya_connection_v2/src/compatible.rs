@@ -64,8 +64,8 @@ pub struct CompatibleV1V2ClientArgs {
 }
 
 /// Starts with QUIC v1, the version most servers can read, and prefers to
-/// negotiate v2: with a server that speaks both, the connection moves to v2
-/// without another round trip.
+/// negotiate v2. If the server supports both versions and also prefers
+/// v2, the connection moves to v2 without another round trip.
 ///
 /// A server that speaks only v2 ends the attempt with Version Negotiation,
 /// which the application has to react to. If the previous connection
@@ -220,8 +220,10 @@ impl CompatibleV1V2ServerArgs {
     }
 }
 
-/// Client Version Negotiation selection algorithm ([RFC 9368 §2.2], §4):
-/// selects the first version in `client_preference` present in `offered`.
+/// Selects the first version in `client_preference` present in `offered`
+/// after a Version Negotiation packet ([RFC 9368 §2.1], §4).
+///
+/// [RFC 9368 §2.1]: https://www.rfc-editor.org/rfc/rfc9368.html#section-2.1
 pub fn select_vn_version(client_preference: &[V1OrV2], offered: &[Version]) -> Option<V1OrV2> {
     client_preference
         .iter()
