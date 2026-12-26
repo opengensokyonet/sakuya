@@ -51,7 +51,7 @@ impl<I: Ord + Copy> AckDue<I> {
 /// [`record`](Self::record) right after the receive journals record the
 /// same packet, [`ack_written`](Self::ack_written) when an ACK frame of this
 /// space goes into a packet, [`ack_lost`](Self::ack_lost) when that packet
-/// is declared lost or its send result is unknown, and
+/// is ack-eliciting and declared lost, or its send result is unknown, and
 /// [`on_deadline`](Self::on_deadline) when the instant of
 /// [`due`](Self::due) came.
 pub trait AckObligation<I> {
@@ -88,9 +88,14 @@ pub trait AckObligation<I> {
     /// be kept with the packet for [`ack_lost`](Self::ack_lost).
     fn ack_written(&mut self, largest: PacketNumber) -> AckDue<I>;
 
-    /// The packet that carried an ACK frame was declared lost, or its send
-    /// result is unknown; `before` is what [`ack_written`](Self::ack_written)
-    /// returned for it. What is due becomes the tighter of the two.
+    /// The ack-eliciting packet that carried an ACK frame was declared lost,
+    /// or the send result of any packet that carried one is unknown; `before`
+    /// is what [`ack_written`](Self::ack_written) returned for it. What is due
+    /// becomes the tighter of the two.
+    ///
+    /// Not called when a packet with only ACK frames was sent and declared
+    /// lost: at most one such packet may answer an ack-eliciting packet (RFC
+    /// 9000 §13.2.1).
     fn ack_lost(&mut self, before: AckDue<I>);
 
     /// The instant of [`due`](Self::due) came at `now`: an ACK frame is due

@@ -52,6 +52,21 @@ use crate::{
 
 use super::timeout_driver::RecoveryPeerLimits;
 
+/// Whether the frames of `record`, whose packet is lost, go back to their
+/// sources: not twice, and not those of a packet the link sent that is not
+/// ack-eliciting. All it carried that could be owed again is ACK frames, and
+/// a second packet with only those would answer the same ack-eliciting packets
+/// (RFC 9000 §13.2.1, MUST NOT). Their ranges go into the next ACK frame. A
+/// packet the link may never have sent is no first answer.
+pub(in crate::v1) fn hands_back_content<I, S, Path>(record: &SentPacketRecord<I, S, Path>) -> bool {
+    let sent = match record.state {
+        SentPacketState::Sealed => false,
+        SentPacketState::Sent(_) => true,
+        SentPacketState::Lost { ref sent_at, .. } => sent_at.is_some(),
+    };
+    !record.content_handed_back && (record.ack_eliciting || !sent)
+}
+
 /// The summaries of a lost packet, kept in its send journal for a late ACK.
 pub struct LostPacketContents<'a, I, S> {
     /// When the loss was declared.
@@ -139,8 +154,8 @@ pub(in crate::v1) fn lost_record_retention(
 
 /// Declare sent packets lost because the recovery layer that watched them is
 /// gone: no other one would. Each comes with until when its record is kept for
-/// a late acknowledgment. Their content goes back to its frame sources unless
-/// it did already; a packet settled before is passed over.
+/// a late acknowledgment. Their content goes back to its frame sources as
+/// [`hands_back_content`] says; a packet settled before is passed over.
 pub(in crate::v1) fn return_unwatched_records<I: Copy, S, Path, J: SendJournals<S, I, Path>>(
     spaces: &mut PacketNumberSpaces<J>,
     packets: impl IntoIterator<Item = (PacketNumberSpaceKind, PacketNumber, I)>,
@@ -151,7 +166,7 @@ pub(in crate::v1) fn return_unwatched_records<I: Copy, S, Path, J: SendJournals<
         let record = spaces
             .get_mut(space)
             .and_then(|journal| journal.declare_lost(number, retain_until));
-        if let Some(record) = record.filter(|record| !record.content_handed_back) {
+        if let Some(record) = record.filter(|record| hands_back_content(record)) {
             report(LostPacketContents {
                 at,
                 space,
@@ -172,7 +187,7 @@ fn return_ending_records<I: Copy, S, Path, E>(
         if record.ecn != EcnMarking::NotEct && matches!(record.state, SentPacketState::Sent(_)) {
             marked.push(record.number);
         }
-        if !record.content_handed_back {
+        if hands_back_content(&record) {
             report(LostPacketContents {
                 at,
                 space,
@@ -233,6 +248,28 @@ where
 mod tests {
     use super::*;
     use sakuya_recovery_v1::send_journals::{DequeSendJournals, PacketSendAttempt};
+
+    /// What goes back of ACK-only packets of a link path that ends: the first
+    /// was sent, the second waits with the link.
+    #[test]
+    fn a_sent_packet_with_only_ack_frames_hands_nothing_back() {
+        let mut journals = DequeSendJournals::<u64, u8, u8>::new();
+        for summary in [0, 1] {
+            let mut attempt = journals.start_attempt(1);
+            attempt.record_frame(summary, false, false);
+            let packet = attempt.seal(40, false, EcnMarking::NotEct).unwrap();
+            if summary == 0 {
+                journals.sent(packet, 1);
+            }
+        }
+        let mut returned = Vec::new();
+        let records = journals.take_link_path(&1).collect();
+        let Ok(_) = return_ending_records(records, 5, PacketNumberSpaceKind::Initial, |lost| {
+            returned.extend_from_slice(lost.summaries);
+            Ok::<(), !>(())
+        });
+        assert_eq!(returned, [1]);
+    }
 
     #[test]
     fn the_maximum_initial_rtt_still_allows_a_future_retention_deadline() {

@@ -705,7 +705,8 @@ pub trait AckFrameState<I> {
     fn ack_delivered(&mut self, space: PacketNumberSpaceKind, largest: PacketNumber);
 
     /// An ACK frame of `space`, written when the obligation owed `before`,
-    /// was lost: the obligation owes it again (RFC 9000 §13.2.1), and the
+    /// was lost with other frames or may never have been sent: the
+    /// obligation owes it again (RFC 9000 §13.2.1), and the
     /// space's ACK intent is gathered again while an ACK frame is due. A
     /// space that is gone takes nothing.
     fn ack_lost(&mut self, space: PacketNumberSpaceKind, before: AckDue<I>);

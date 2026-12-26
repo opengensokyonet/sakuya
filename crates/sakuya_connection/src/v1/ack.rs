@@ -39,7 +39,9 @@
 //! 3. Last, every summary of the acknowledged packets goes back to its
 //!    frame source as delivered, the data of STREAM frames that continue one
 //!    another as one range, and then every summary of the packets
-//!    declared lost as lost; those packets go back to the send journals,
+//!    declared lost as lost, except of those that were not ack-eliciting:
+//!    a packet with only ACK frames is not answered for by another (RFC 9000
+//!    §13.2.1); those packets go back to the send journals,
 //!    which keep their records for three probe timeouts of the space for a
 //!    late acknowledgment.
 //!

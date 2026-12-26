@@ -336,8 +336,9 @@ fn nodes_of(links: &TwoLinks, path: PathId) -> (bool, bool, bool) {
 
 // The peer abandons path one. Its late packets are acknowledged on path
 // zero, from path one's own journal and obligation, until its retention
-// ends; a lost PATH_ACK is sent again, and no connection ID frame for path
-// one follows the abandonment.
+// ends; a PATH_ACK lost in a packet with nothing else is not repeated before
+// more of them arrive, and no connection ID frame for path one follows the
+// abandonment.
 #[test]
 fn an_abandoned_paths_acknowledgments_go_on_path_zero_until_its_retention_ends() {
     let mut links = TwoLinks::prepared();
@@ -392,15 +393,27 @@ fn an_abandoned_paths_acknowledgments_go_on_path_zero_until_its_retention_ends()
     let from = sent_count();
     let payload = ack_path_zero_except(&mut links.client.borrow_mut(), &[carrier]);
     links.deliver(1006, &payload);
-    let (_, again) = run_until(
+    let repeated = run_until(
         || links.poll(),
         from,
-        1000,
+        50,
         |packet| packet.names(ADDITIONAL_PATH),
-    )
-    .expect("the lost PATH_ACK was sent again");
-    assert_eq!(again.acks, [(ADDITIONAL_PATH, 3)]);
-    assert!(!again.on_path_one);
+    );
+    assert!(repeated.is_none(), "{repeated:?}");
+    let from = sent_count();
+    {
+        let mut client = links.client.borrow_mut();
+        arrive(&mut client, ADDITIONAL_PATH, 4..=5);
+        wake_senders(&mut client, &links.path_zero);
+    }
+    links.poll();
+    let sent = carried_from(Role::Client, from);
+    let next = sent
+        .iter()
+        .find(|packet| packet.names(ADDITIONAL_PATH))
+        .unwrap_or_else(|| panic!("{sent:?}"));
+    assert_eq!(next.acks, [(ADDITIONAL_PATH, 5)]);
+    assert!(!next.on_path_one);
 
     // The retention ends the logical path; nothing names path one after.
     let start = common::now();

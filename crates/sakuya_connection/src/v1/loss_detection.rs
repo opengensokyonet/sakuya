@@ -13,8 +13,8 @@
 //! acknowledgment; the others leave without a signal. Every packet of the
 //! batch, including one with only ACK frames, then goes back to the send
 //! journals of the logical path, which keep its record as declared lost
-//! for as long, and each summary of its frames goes back to its frame
-//! source as lost.
+//! for as long. Each summary of its frames goes back to its frame source as
+//! lost, except from a packet that was not ack-eliciting.
 pub(super) mod driver;
 #[cfg(feature = "test-util")]
 #[doc(hidden)]

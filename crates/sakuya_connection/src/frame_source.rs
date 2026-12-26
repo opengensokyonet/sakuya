@@ -61,8 +61,9 @@ pub trait FrameSource {
 
     /// The packet of `space` that a frame of `summary` was written into was
     /// declared lost, or its send result is unknown, or its link path ended
-    /// before it was settled. `summary` stays in the packet's record while
-    /// it is kept, for a late acknowledgment.
+    /// before it was settled. A packet that the link accepted and that was
+    /// not ack-eliciting is not reported. `summary` stays in the packet's
+    /// record while it is kept, for a late acknowledgment.
     fn lost(&mut self, space: PacketNumberSpaceKind, summary: &Self::Summary);
 }
 

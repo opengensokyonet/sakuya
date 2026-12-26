@@ -78,7 +78,7 @@ use crate::{
 use super::{
     LostPacketContents, PacketLossReport, ProbePingsChanged,
     early_return::{ActiveLinkPaths, ReturnPathContents, gives_way, hand_back_all_unacknowledged},
-    lost_record_retention, return_ending_records, return_unwatched_records,
+    hands_back_content, lost_record_retention, return_ending_records, return_unwatched_records,
 };
 use crate::v1::recovery::{
     CongestionPartOf, OthersOf, PmtuOf, RecoveryFactoryOf, RttOf,
@@ -394,7 +394,7 @@ macro_rules! recovery_feedback {
                             if !record.pmtu_probe {
                                 lost_sizes.push(record.bytes);
                             }
-                            if !record.content_handed_back {
+                            if hands_back_content(record) {
                                 report.report(LostPacketContents {
                                     at,
                                     space: *space,

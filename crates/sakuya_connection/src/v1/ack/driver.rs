@@ -41,7 +41,9 @@ use crate::{
         parameters::PeerTransportParameters,
         recovery::{
             CongestionPartOf, OthersOf, RecoveryFactoryOf,
-            feedback_driver::{LostPacketContents, PacketLossLoans, PacketLossReport},
+            feedback_driver::{
+                LostPacketContents, PacketLossLoans, PacketLossReport, hands_back_content,
+            },
             timeout_driver::RecoveryPeerLimits,
         },
         spaces::{
@@ -375,7 +377,7 @@ where
                 if !record.pmtu_probe {
                     lost_sizes.push(record.bytes);
                 }
-                if !record.content_handed_back {
+                if hands_back_content(record) {
                     report.report(LostPacketContents {
                         at,
                         space,
