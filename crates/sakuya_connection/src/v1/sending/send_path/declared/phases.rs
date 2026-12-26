@@ -34,7 +34,7 @@ use crate::{
     },
     kind::{self, ConnectionPriority},
     part::BasePartIndex,
-    role::derive_link_path_role,
+    role::{derive_link_path_role, has_usable_active_link},
     send_strategy::{
         DatagramFillPlan, FrameSourceSet, LinkPathRoleKind, Observe, PacketOverheads,
         PlannedDatagram, SendIntentsOf, SendStrategyTypes,
@@ -362,7 +362,7 @@ with_send_path_pos! {
             let mut extension = Extra::extract_extra(extension);
             let ended = Cell::new(false);
             let link = over.clone();
-            split_paths(&mut logical, &mut sides, path, &link, |carrier, mut others| {
+            split_paths(&mut logical, &mut sides, path, &link, None, |carrier, mut others| {
                 let entry = entries
                     .get_mut(&over)
                     .map(|list_pat![_, facts, credit]| (*facts, &mut **credit));
@@ -1267,7 +1267,7 @@ batch_impl! {
             // The sender checked for its send side at the start of this poll,
             // and the tree does not change within it; without one, it fills
             // nothing.
-            split_paths(&mut logical, &mut sides, path, &over, |carrier, mut others| {
+            split_paths(&mut logical, &mut sides, path, &over, Some(&room.limits), |carrier, mut others| {
             let OwnPath {
                 planner,
                 role,
@@ -1342,7 +1342,7 @@ batch_impl! {
                                 local_ids: &*writer.local_ids,
                                 journals: &**journals,
                                 obligations: &**acks,
-                                active: writer.active_link.link().is_some(),
+                                active: has_usable_active_link(writer.active_link),
                             }),
                             ids: Some(&*writer.ids),
                         },

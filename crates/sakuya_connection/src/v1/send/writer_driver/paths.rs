@@ -204,7 +204,7 @@ pub struct LogicalPathReading<'a, T: Choices> {
     pub local_ids: &'a PathLocalConnectionIdsOf<T>,
     pub journals: &'a PathReceiveJournals<InstantOf<T>>,
     pub obligations: &'a PathAckObligationsOf<T>,
-    /// Whether one of its link paths is active.
+    /// Whether its active link path can carry ordinary packets.
     pub active: bool,
 }
 
@@ -228,7 +228,7 @@ pub struct PathReading<'a, T: Choices> {
 }
 
 impl<T: Choices> PathReading<'_, T> {
-    /// Whether one of its link paths is active.
+    /// Whether its active link path can carry ordinary packets.
     pub fn has_active_link_path(&self) -> bool {
         self.logical.as_ref().is_some_and(|logical| logical.active)
     }
@@ -342,7 +342,7 @@ pub trait OtherSendSides<T: Choices, P> {
     where
         P: LogicalPathKeys;
 
-    /// Whether `path`'s send side currently records an active link path.
+    /// Whether `path` has an active link path that can carry ordinary packets.
     fn has_active(&self, path: &PathKey<P>) -> bool
     where
         P: LogicalPathKeys;

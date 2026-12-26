@@ -96,7 +96,7 @@ impl<P, J> DriverLinkPathPlanner<P, J> {
         planner.keep_waker(waker);
     }
 
-    pub(super) fn wake(&mut self) {
+    pub(in crate::v1) fn wake(&mut self) {
         if let Some(planner) = &mut self.0 {
             planner.wake();
         }

@@ -38,7 +38,27 @@ use sakuya_wire_v1::{
 
 type Handle = ConnectionHandle<Rc<RefCell<ConnectionDriver<client::ClientDriver>>>>;
 
-fn deliver_on_c_prime(
+pub(super) fn route_path_one(links: &TwoLinks, path1_cid: ConnectionId) -> Routing {
+    let (path1_routing, path1_receiver) = Routing::new(&[path1_cid]);
+    links
+        .client
+        .borrow_mut()
+        .operate(&Path::at(ADDITIONAL_PATH), |view| {
+            type Input = PathInput<ClientChoices, Parts>;
+            let input = ViewField::<Input>::into_field(view);
+            let replacement = Input::new(Some(path1_receiver), input.limits());
+            let mut old = std::mem::replace(input, replacement);
+            <WakeValidation<ClientChoices, Parts> as Reaction<PathValidationConcluded>>::run::<
+                EmptyPos,
+            >(&mut old, ());
+        })
+        .unwrap()
+        .unwrap();
+    links.poll();
+    path1_routing
+}
+
+pub(super) fn deliver_on_c_prime(
     links: &mut TwoLinks,
     routing: &Routing,
     c_prime: &TestLinkId,
@@ -130,22 +150,7 @@ fn take_c_prime_probe(
 fn symmetric_nat_candidate_protects_path_until_timeout_and_activates_on_validation() {
     let mut links = TwoLinks::prepared();
     let path1_cid = cid(&[0x71; 8]);
-    let (path1_routing, path1_receiver) = Routing::new(&[path1_cid]);
-    links
-        .client
-        .borrow_mut()
-        .operate(&Path::at(ADDITIONAL_PATH), |view| {
-            type Input = PathInput<ClientChoices, Parts>;
-            let input = ViewField::<Input>::into_field(view);
-            let replacement = Input::new(Some(path1_receiver), input.limits());
-            let mut old = std::mem::replace(input, replacement);
-            <WakeValidation<ClientChoices, Parts> as Reaction<PathValidationConcluded>>::run::<
-                EmptyPos,
-            >(&mut old, ());
-        })
-        .unwrap()
-        .unwrap();
-    links.poll();
+    let path1_routing = route_path_one(&links, path1_cid);
     common::take_sent();
     common::take_sent_markings();
 
@@ -312,22 +317,7 @@ fn symmetric_nat_candidate_protects_path_until_timeout_and_activates_on_validati
 fn symmetric_nat_loser_late_response_does_not_hijack_active_link() {
     let mut links = TwoLinks::prepared();
     let path1_cid = cid(&[0x72; 8]);
-    let (path1_routing, path1_receiver) = Routing::new(&[path1_cid]);
-    links
-        .client
-        .borrow_mut()
-        .operate(&Path::at(ADDITIONAL_PATH), |view| {
-            type Input = PathInput<ClientChoices, Parts>;
-            let input = ViewField::<Input>::into_field(view);
-            let replacement = Input::new(Some(path1_receiver), input.limits());
-            let mut old = std::mem::replace(input, replacement);
-            <WakeValidation<ClientChoices, Parts> as Reaction<PathValidationConcluded>>::run::<
-                EmptyPos,
-            >(&mut old, ());
-        })
-        .unwrap()
-        .unwrap();
-    links.poll();
+    let path1_routing = route_path_one(&links, path1_cid);
     common::take_sent();
     common::take_sent_markings();
 
@@ -446,22 +436,7 @@ fn symmetric_nat_loser_late_response_does_not_hijack_active_link() {
 fn peer_address_may_change_false_does_not_activate_on_symmetric_nat_probe() {
     let mut links = TwoLinks::prepared();
     let path1_cid = cid(&[0x73; 8]);
-    let (path1_routing, path1_receiver) = Routing::new(&[path1_cid]);
-    links
-        .client
-        .borrow_mut()
-        .operate(&Path::at(ADDITIONAL_PATH), |view| {
-            type Input = PathInput<ClientChoices, Parts>;
-            let input = ViewField::<Input>::into_field(view);
-            let replacement = Input::new(Some(path1_receiver), input.limits());
-            let mut old = std::mem::replace(input, replacement);
-            <WakeValidation<ClientChoices, Parts> as Reaction<PathValidationConcluded>>::run::<
-                EmptyPos,
-            >(&mut old, ());
-        })
-        .unwrap()
-        .unwrap();
-    links.poll();
+    let path1_routing = route_path_one(&links, path1_cid);
     common::take_sent();
     common::take_sent_markings();
 

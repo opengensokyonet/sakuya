@@ -60,7 +60,20 @@ impl LinkPathInitialRole {
 
 /// The unique active link path of a logical path's send side, if any.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ActiveLinkPath<Id>(Option<Id>);
+pub struct ActiveLinkPath<Id>(Option<ActiveLink<Id>>);
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ActiveLink<Id> {
+    id: Id,
+    // The active planner's last observation, shared with other senders.
+    supports_minimum: bool,
+}
+
+/// Whether the send side has an active link that can carry ordinary packets.
+#[doc(hidden)]
+pub fn has_usable_active_link<Id>(active: &ActiveLinkPath<Id>) -> bool {
+    active.0.as_ref().is_some_and(|link| link.supports_minimum)
+}
 
 impl<Id> Default for ActiveLinkPath<Id> {
     fn default() -> Self {
@@ -69,9 +82,21 @@ impl<Id> Default for ActiveLinkPath<Id> {
 }
 
 impl<Id> ActiveLinkPath<Id> {
+    /// Return true only when ordinary packets must stop on this link.
+    pub(crate) fn note_minimum(&mut self, supported: bool) -> bool {
+        let Some(link) = &mut self.0 else {
+            return false;
+        };
+        if link.supports_minimum == supported {
+            return false;
+        }
+        link.supports_minimum = supported;
+        !supported
+    }
+
     /// The active link path's link identifier, if there is one.
     pub fn link(&self) -> Option<&Id> {
-        self.0.as_ref()
+        self.0.as_ref().map(|link| &link.id)
     }
 
     /// Whether `id` is the current active link path.
@@ -79,13 +104,14 @@ impl<Id> ActiveLinkPath<Id> {
     where
         Id: PartialEq,
     {
-        self.0.as_ref() == Some(id)
+        self.link() == Some(id)
     }
 
     test_util_pub! {
         /// Set the active link path.
         pub fn set(&mut self, link: Option<Id>) {
-            self.0 = link;
+            // The new link does not inherit the previous one's limits.
+            self.0 = link.map(|id| ActiveLink { id, supports_minimum: true });
         }
     }
 
@@ -95,7 +121,7 @@ impl<Id> ActiveLinkPath<Id> {
         where
             Id: PartialEq,
         {
-            if self.0.as_ref() == Some(id) {
+            if self.link() == Some(id) {
                 self.0 = None;
                 true
             } else {

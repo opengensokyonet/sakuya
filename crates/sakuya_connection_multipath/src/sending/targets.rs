@@ -6,14 +6,14 @@
 //! PATH_RETIRE_CONNECTION_ID frames in place of version 1's, which name
 //! path zero (RFC 10069 §2.3, §3.2), path zero included.
 //!
-//! A path writes its own frames while it has an active link path and a
-//! send side. Otherwise another path carries them
-//! (RFC 10069 §§4.1, 4.4–4.5): the ACK frames of a path without either,
-//! such as an abandoned path that still receives late packets
-//! (§3.4.3), and the connection ID frames of a path with a send side but
-//! no active link path, such as a prepared path that the peer cannot use
-//! before it learns its IDs. Each frame is planned from, written into and
-//! settled at the state of the path it names, never the carrier's.
+//! A path writes its own frames while its send side has an active link
+//! path that supports the minimum datagram size (RFC 9000 §14.2).
+//! Otherwise another path carries its ACKs, including for late packets
+//! on an abandoned path (RFC 10069 §§3.4.3, 4.1). It also carries the
+//! connection ID frames of a path that still has a send side (§§4.4–4.5),
+//! including a prepared path the peer cannot use before it learns its IDs.
+//! Planning, writing and settling use the state of the path the frame
+//! names, never the carrier's.
 //!
 //! No frame names a path ID above the peer's limit: the peer would close
 //! the connection (§4), and the frame waits for a MAX_PATH_ID covering
@@ -27,7 +27,7 @@
 //! defers no `SharedSendInputsChanged` and fires no
 //! `LocalConnectionIdsChanged`. Both only wake planners, those of the
 //! logical path's other link paths and, for the latter, the carriers of
-//! a path without an active link path (`WakeCarriers`). Writing a frame
+//! a path unable to send its own frames (`WakeCarriers`). Writing a frame
 //! only takes it from what is pending, and every planner gathers again
 //! before it waits, so none of them needs the wake to send: at most a
 //! spurious wake is saved. No timing depends on the events either: the
@@ -54,7 +54,7 @@ use sakuya_connection::{
     frame_source::FrameSource,
     kind::PathEntryKey,
     part::BasePartIndex,
-    role::ActiveLinkPath,
+    role::{ActiveLinkPath, has_usable_active_link},
     send_strategy::{DriverContent, LinkPathPreference},
     share::LogicalPathKeys,
     v1::{
@@ -99,7 +99,9 @@ pub(super) fn gather_targets<T, P, J, Idx>(
     DestinationConnectionIdStrategyOf<T>: PendingRetireConnectionIds,
 {
     paths.each_other(|&path, other| {
-        let active = other.has_active_link_path();
+        if other.ids.is_some() && other.has_active_link_path() {
+            return;
+        }
         // An abandoned path writes no more connection ID frames: its local
         // strategy stops issuing, and its destination strategy is gone.
         // Its send side ends only after the loan, while the table knows
@@ -108,8 +110,8 @@ pub(super) fn gather_targets<T, P, J, Idx>(
             table,
             path,
             &other,
-            other.ids.is_none() || !active,
-            other.ids.is_some() && !active && !table.ignores_ids(path),
+            true,
+            other.ids.is_some() && !table.ignores_ids(path),
             out,
         );
     });
@@ -454,7 +456,7 @@ impl<D: PendingRetireConnectionIds> FrameSource for WriteRetireId<'_, D> {
 
 /// Wake the senders when a path whose own packets cannot carry its ACK or
 /// connection ID frames has one to send: another path's sender carries it.
-/// A path with an active link path and a send side wakes its own senders.
+/// An active link path below the minimum still needs another sender.
 #[doc(hidden)]
 pub struct WakeCarriers<T, P, A>(PhantomData<CarrierWakeTypes<T, P, A>>);
 
@@ -480,11 +482,11 @@ where
     ];
 
     fn run<I: Pos>(list_pat![sides, pending]: View<'_, Self::Needs, I>, (): ()) {
-        let active = sides
+        let can_send = sides
             .iter()
             .next()
-            .is_some_and(|(_, list_pat![_, active])| active.link().is_some());
-        if !active {
+            .is_some_and(|(_, list_pat![_, active])| has_usable_active_link(active));
+        if !can_send {
             pending.defer();
         }
     }

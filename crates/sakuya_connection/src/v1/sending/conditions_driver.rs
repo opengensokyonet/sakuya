@@ -292,10 +292,10 @@ pub fn supports_minimum<T: Choices, M: PmtuPolicy<T::Link>>(
     link: &T::Link,
     recovery: Option<&crate::v1::recovery::pmtu_driver::RecoveryPmtu<M, InstantOf<T>>>,
 ) -> bool {
-    link.max_datagram_size()
-        .ok()
-        .is_none_or(|n| n >= DatagramLimits::MINIMUM)
-        && recovery.is_none_or(|pmtu| pmtu.policy.conclusion() >= DatagramLimits::MINIMUM)
+    DatagramLimits::supports_minimum_with(
+        link.max_datagram_size().ok(),
+        recovery.map_or(DatagramLimits::MINIMUM, |pmtu| pmtu.policy.conclusion()),
+    )
 }
 
 use crate::{

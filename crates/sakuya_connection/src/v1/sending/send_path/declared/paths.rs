@@ -18,8 +18,8 @@ use smallvec::SmallVec;
 
 use crate::{
     clock::{InstantOf, LinkIdOf},
-    role::{ActiveLinkPath, derive_link_path_role, driver::LinkPathExpiry},
-    send_strategy::LinkPathRoleKind,
+    role::{ActiveLinkPath, derive_link_path_role, driver::LinkPathExpiry, has_usable_active_link},
+    send_strategy::{DatagramLimits, LinkPathRoleKind},
     share::{LogicalPathKeys, PathKey},
     v1::{
         Choices,
@@ -73,7 +73,7 @@ pub(super) type FillSendSides<'a, T, P> = KeyedView<
     PathKey<P>,
     List![
         &'a mut PathDestinationConnectionIdsOf<T>,
-        &'a ActiveLinkPath<LinkIdOf<T>>,
+        &'a mut ActiveLinkPath<LinkIdOf<T>>,
     ],
 >;
 
@@ -185,6 +185,7 @@ pub(super) fn split_paths<'s, 't, T, P, R>(
     sides: &'s mut FillSendSides<'t, T, P>,
     path: &PathKey<P>,
     link: &LinkIdOf<T>,
+    limits: Option<&DatagramLimits>,
     run: impl for<'o, 'c> FnOnce(OwnPath<'o, T, P>, OtherPaths<'c, T, P>) -> R,
 ) -> Option<R>
 where
@@ -197,7 +198,7 @@ where
     for (key, value) in sides.iter_mut() {
         if key == path {
             let list_pat![ids, active] = value;
-            found = Some(list![&mut **ids, *active]);
+            found = Some(list![&mut **ids, &mut **active]);
         } else {
             others_sides.sides.push((key, value));
         }
@@ -241,6 +242,19 @@ where
         true,
         true,
     );
+    // A drop below the minimum ends the inner batch loop before the
+    // next plan. Only the first plan of a loan can lose the minimum.
+    if role == LinkPathRoleKind::Active
+        && let Some(limits) = limits
+        && active_link.note_minimum(limits.supports_minimum())
+    {
+        // An ACK may already be due, with no further timer to wake a carrier.
+        for (_, list_pat![_, _, _, _, _, links]) in others.iter_mut() {
+            for (_, list_pat![planner, _, _, _, _, _, _, _]) in links.iter_mut() {
+                planner.wake();
+            }
+        }
+    }
     Some(run(
         OwnPath {
             planner,
@@ -267,7 +281,7 @@ where
 
 type SendSideItem<'t, T> = List![
     &'t mut PathDestinationConnectionIdsOf<T>,
-    &'t ActiveLinkPath<LinkIdOf<T>>,
+    &'t mut ActiveLinkPath<LinkIdOf<T>>,
 ];
 
 /// How many other send sides [`BorrowedSides`] keeps inline.
@@ -343,7 +357,7 @@ impl<T: Choices, P: LogicalPathKeys> OtherSendSides<T, P> for BorrowedSides<'_, 
         self.sides
             .iter()
             .find(|(key, _)| *key == path)
-            .is_some_and(|(_, side)| side.1.link().is_some())
+            .is_some_and(|(_, side)| has_usable_active_link(&*side.1))
     }
 }
 

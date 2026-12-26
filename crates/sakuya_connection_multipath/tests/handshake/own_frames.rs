@@ -96,6 +96,14 @@ fn forms_from(from: usize) -> Vec<Forms> {
         .collect()
 }
 
+pub(super) fn ack_carriers(from: usize, path: PathId, largest: u64) -> Vec<bool> {
+    forms_from(from)
+        .into_iter()
+        .filter(|packet| packet.path_acks.contains(&(path, largest)))
+        .map(|packet| packet.on_path_one)
+        .collect()
+}
+
 // The next sequence number path zero's local strategy issues.
 fn next_local_sequence(links: &TwoLinks) -> VarInt {
     use sakuya_connection::v1::connection_ids::PathLocalConnectionIdsOf;

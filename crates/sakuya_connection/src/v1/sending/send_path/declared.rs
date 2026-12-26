@@ -478,7 +478,7 @@ crate::v1::input::driver::__v1_branch_tree! {
             // beside the root anchors whose routes pass through the entry.
             Under<DatagramAcceptance, List![
                 Mut<PathDestinationConnectionIdsOf<T>>,
-                Ref<ActiveLinkPath<LinkIdOf<T>>>,
+                Mut<ActiveLinkPath<LinkIdOf<T>>>,
             ]>,
             // Every logical path with its link paths and their recoveries,
             // the filled one's among them, so that a frame for another path

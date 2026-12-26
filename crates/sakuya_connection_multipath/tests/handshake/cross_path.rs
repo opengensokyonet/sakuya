@@ -1,11 +1,9 @@
 //! Frames of a path that another path's packets carry (RFC 10069 §§4.1,
-//! 4.4–4.5): the ACK frames of a path without an active link path or
-//! without its send side, and the connection ID frames of a path with a
-//! send side but no active link path.
+//! 4.4–4.5): ACKs and connection ID frames when no active link path can
+//! carry the minimum, and ACKs after a send side ends.
 //!
-//! The test links cannot deliver packets on an additional path, so
-//! `arrive` records them in the path's receive journal and ACK obligation
-//! as the receive path would, without its notification.
+//! A dedicated receiver routes PING packets to path one. To isolate wakes,
+//! `arrive` records packets directly without the receive notification.
 
 use super::*;
 use core::{marker::PhantomData, ops::RangeInclusive};
@@ -728,4 +726,95 @@ fn path_zero_carries_the_frames_of_more_other_paths_than_a_loan_keeps_inline() {
     let acked = others.iter().map(|&path| (path, 1)).collect();
     assert_eq!(targets(&again).0, acked, "{again:?}");
     assert_open(&mut pair.client);
+}
+
+fn set_path_one_ceiling(links: &TwoLinks, ceiling: usize) {
+    use sakuya_connection::role::ActiveLinkPath;
+
+    common::set_link_ceiling(&links.extra, ceiling);
+    common::report_link_ceiling_changed(&links.extra);
+    links.poll();
+    links
+        .client
+        .borrow_mut()
+        .operate(&Side::at(ADDITIONAL_PATH), |view| {
+            assert!(ViewField::<ActiveLinkPath<TestLinkId>>::field(&view).is_active(&links.extra));
+        })
+        .unwrap()
+        .expect("path one still has a send side");
+}
+
+fn ping_path_one(links: &mut TwoLinks, routing: &Routing, id: ConnectionId, number: u32) {
+    let over = links.extra.clone();
+    symmetric_nat::deliver_on_c_prime(links, routing, &over, id, number, &PING);
+    let received = received(&mut links.client.borrow_mut(), ADDITIONAL_PATH);
+    assert!(
+        received
+            .iter()
+            .any(|range| range.contains(&u64::from(number)))
+    );
+}
+
+#[test]
+fn path_zero_acknowledges_a_ping_on_an_active_path_below_the_minimum() {
+    let mut links = TwoLinks::new();
+    let id = cid(&[0x71; 8]);
+    let routing = symmetric_nat::route_path_one(&links, id);
+    set_path_one_ceiling(&links, 1172);
+    let from = sent_count();
+    ping_path_one(&mut links, &routing, id, 0);
+    advance_to(common::now() + ms(25));
+    links.poll();
+    assert_eq!(own_frames::ack_carriers(from, ADDITIONAL_PATH, 0), [false]);
+    assert!(sent_from(from).iter().all(|packet| !packet.on_path_one));
+}
+
+#[test]
+fn losing_the_minimum_wakes_path_zero_for_an_already_due_ack() {
+    let links = TwoLinks::new();
+    // Leave an immediate ACK pending without notifying either sender.
+    arrive(&mut links.client.borrow_mut(), ADDITIONAL_PATH, 0..=1);
+    let from = sent_count();
+    set_path_one_ceiling(&links, 1172);
+    assert_eq!(own_frames::ack_carriers(from, ADDITIONAL_PATH, 1), [false]);
+}
+
+#[test]
+fn an_active_path_resumes_its_own_acks_at_the_minimum() {
+    let mut links = TwoLinks::new();
+    let id = cid(&[0x71; 8]);
+    let routing = symmetric_nat::route_path_one(&links, id);
+    set_path_one_ceiling(&links, 1172);
+    let from = sent_count();
+    ping_path_one(&mut links, &routing, id, 0);
+    advance_to(common::now() + ms(25));
+    links.poll();
+    assert_eq!(own_frames::ack_carriers(from, ADDITIONAL_PATH, 0), [false]);
+
+    set_path_one_ceiling(&links, 1200);
+    let from = sent_count();
+    ping_path_one(&mut links, &routing, id, 1);
+    // Give path zero a packet to fill while path one's ACK can ride along.
+    let arrived = common::now();
+    prompt_ack(&mut links, 1002);
+    assert!(sent_from(from).iter().any(|packet| !packet.on_path_one));
+    advance_to(arrived + ms(25));
+    links.poll();
+    assert_eq!(own_frames::ack_carriers(from, ADDITIONAL_PATH, 1), [true]);
+}
+
+#[test]
+fn path_zero_carries_retirements_of_an_active_path_below_the_minimum() {
+    let mut links = TwoLinks::new();
+    set_path_one_ceiling(&links, 1172);
+    let from = sent_count();
+    let mut payload = Vec::new();
+    disclose_retiring_before(&mut payload, 2, 0x53, 1);
+    links.deliver(1002, &payload);
+    let sent = carried_from(Role::Client, from);
+    assert!(
+        sent.iter()
+            .any(|packet| !packet.on_path_one && packet.retired.contains(&(ADDITIONAL_PATH, 0))),
+        "{sent:?}"
+    );
 }

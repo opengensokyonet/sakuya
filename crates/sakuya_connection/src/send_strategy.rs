@@ -608,9 +608,11 @@ impl DatagramLimits {
     /// below it (counted as carrying when the ceiling is unknown) and the
     /// conclusion is not below it.
     pub fn supports_minimum(&self) -> bool {
-        self.link_ceiling
-            .is_none_or(|ceiling| ceiling >= Self::MINIMUM)
-            && self.pmtu_conclusion >= Self::MINIMUM
+        Self::supports_minimum_with(self.link_ceiling, self.pmtu_conclusion)
+    }
+
+    pub(crate) fn supports_minimum_with(ceiling: Option<usize>, conclusion: usize) -> bool {
+        ceiling.is_none_or(|size| size >= Self::MINIMUM) && conclusion >= Self::MINIMUM
     }
 
     /// The bytes content of `class` may take now in a new datagram; 0 when
