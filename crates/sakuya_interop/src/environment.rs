@@ -90,8 +90,8 @@ pub enum ClientTestCase {
     Resumption,
     /// `zerortt`: as `resumption`, offering 0-RTT on the second connection
     /// and sending its requests there in 0-RTT when the ticket allows it;
-    /// only this test case offers 0-RTT. A server that rejects the 0-RTT
-    /// fails it: this version closes the connection then.
+    /// only this test case offers 0-RTT. If the server rejects it, the
+    /// client repeats the requests on the established layer.
     ZeroRtt,
     /// `datagram`, not a test case of the runner: announce
     /// `max_datagram_frame_size`, send datagrams to the server of the

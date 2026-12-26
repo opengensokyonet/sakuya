@@ -50,6 +50,7 @@ use sakuya_wire_v1::{
 use crate::environment::RESET_AT_CODE;
 use crate::{
     HANDSHAKE,
+    binding::{Port, drive},
     composition::{
         Extensions, OptionalKeyLog, Server, ServerStarts, Udp, bind, cipher_suites,
         endpoint_config, server_config,
@@ -151,6 +152,7 @@ async fn serve(
                 return ExitCode::FAILURE;
             }
         };
+    // A stopped service returns its binding's reason, if it runs a binding.
     let mut services = JoinSet::new();
     let address = SocketAddr::from((Ipv6Addr::UNSPECIFIED, PORT));
     let socket = match bind(address) {
@@ -175,9 +177,7 @@ async fn serve(
             }
         };
     crate::assert_send(&driver);
-    services.spawn_local(async move {
-        let _ = driver.await;
-    });
+    services.spawn_local(async move { Some(drive(Port::Main, driver).await) });
     eprintln!("sakuya server: listening on {address}");
     if test_case == ServerTestCase::ConnectionMigration {
         // the preferred address needs a binding of its own; what arrives
@@ -205,9 +205,7 @@ async fn serve(
                 }
             };
         crate::assert_send(&driver);
-        services.spawn_local(async move {
-            let _ = driver.await;
-        });
+        services.spawn_local(async move { Some(drive(Port::Preferred, driver).await) });
         eprintln!("sakuya server: preferred address on {preferred}");
     }
     let www: Rc<Path> = Path::new(WWW).into();
@@ -221,6 +219,7 @@ async fn serve(
     services.spawn_local(async move {
         let report = version_task.await;
         eprintln!("sakuya server: version replies ended: {report:?}");
+        None
     });
     let (ready, mut incoming) = mpsc::channel(quotas.incoming_queue_capacity.get());
     let receive = admission::receive(
@@ -231,7 +230,10 @@ async fn serve(
         ready,
     );
     crate::assert_send(&receive);
-    services.spawn_local(receive);
+    services.spawn_local(async move {
+        receive.await;
+        None
+    });
 
     let mut count = 0_u64;
     let mut sessions = JoinSet::new();

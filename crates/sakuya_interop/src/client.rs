@@ -23,7 +23,7 @@ use std::{
 
 use bytes::Bytes;
 use futures_util::future::join_all;
-use kasen_handshake::client::ServerTarget;
+use kasen_handshake::client::{ServerTarget, handshake::ServerIdentity};
 use nitori_io::{
     ReadChunkHostExt as _, ReceiveItemHostExt as _,
     calls::{SendHostExt as _, WriteAllHostExt as _},
@@ -35,15 +35,16 @@ use sakuya_connection::{
 use sakuya_connection_datagram::application::Datagrams as _;
 use sakuya_connection_handshake::connection_io::{HandshakeIo, SharedHandshakeIo};
 use sakuya_endpoint_v1::{
+    binding::BindingStopReason,
     config::BindingDeclarations,
     endpoint::Endpoint,
     unmatched::{RoutingConfig, queue::queued},
 };
-use sakuya_stream_v1::connection::LayerEnd;
 use sakuya_stream_v1::receive::read::ReadError;
 
 use crate::{
     HANDSHAKE,
+    binding::{Port, drive},
     composition::{
         Client, ClientStarts, Extensions, HqClose, OptionalKeyLog, Udp, bind, cipher_suites,
         client_config, endpoint_config,
@@ -246,9 +247,7 @@ async fn fetch_all(
             }
         };
     crate::assert_send(&driver);
-    let driver = tokio::task::spawn_local(async move {
-        let _ = driver.await;
-    });
+    let driver = tokio::task::spawn_local(drive(Port::Client, driver));
     let mut outcome = ExitCode::SUCCESS;
     // Register every task before any early exit. Closing periods run while
     // the next connection is made, and are waited for at the end.
@@ -284,6 +283,7 @@ async fn fetch_all(
                 break;
             }
         };
+        let deadline = tokio::time::Instant::now() + HANDSHAKE;
         let started = match outgoing.start() {
             Ok(started) => started,
             Err(error) => {
@@ -344,51 +344,6 @@ async fn fetch_all(
             false
         });
         eprintln!("sakuya client: connection {number} to {server} started");
-        // under zerortt the requests go in 0-RTT on the layer before the
-        // handshake completes, when the connection has one: taking it asks
-        // for 0-RTT (RFC 9001 §5.6)
-        let early = if test_case == ClientTestCase::ZeroRtt {
-            match tokio::time::timeout(HANDSHAKE, handle.early()).await {
-                Ok(Ok(early)) => early,
-                // the wait for the established layer reports it
-                Ok(Err(_)) | Err(_) => None,
-            }
-        } else {
-            None
-        };
-        let sends_early = early.is_some();
-        if sends_early {
-            eprintln!("sakuya client: connection {number} sends 0-RTT");
-        }
-        let established = async {
-            match early {
-                Some(early) => Ok(early),
-                None => handle.established().await,
-            }
-        };
-        let mut layer = match tokio::time::timeout(HANDSHAKE, established).await {
-            Ok(Ok(layer)) => layer,
-            Ok(Err(error)) => {
-                eprintln!(
-                    "sakuya client: connection {number} is not established: {}",
-                    crate::report(&error)
-                );
-                if let Ok(reason) = tokio::time::timeout(STEP, handle.closed()).await {
-                    eprintln!("sakuya client: connection {number} closed: {reason:?}");
-                }
-                outcome = ExitCode::FAILURE;
-                break;
-            }
-            Err(_) => {
-                eprintln!(
-                    "sakuya client: connection {number} is not established within {HANDSHAKE:?}"
-                );
-                handle.close(HqClose(0));
-                outcome = ExitCode::FAILURE;
-                break;
-            }
-        };
-        eprintln!("sakuya client: connection {number} is established");
         // the fetches of every URL on the layer `$layer`
         macro_rules! fetches {
             ($layer:ident) => {
@@ -472,40 +427,63 @@ async fn fetch_all(
         })
             };
         }
-        let all_fetched = if test_case == ClientTestCase::Datagram {
-            exchange_datagrams!(layer, number)
-        } else {
-            let fetched = tokio::time::timeout(TRANSFER, join_all(fetches!(layer))).await;
-            match fetched {
-                Ok(results) => results.iter().all(Result::is_ok),
-                Err(_) => {
-                    eprintln!(
-                        "sakuya client: connection {number}: requests not done within {TRANSFER:?}"
-                    );
-                    false
-                }
+        let early = async {
+            if test_case == ClientTestCase::ZeroRtt {
+                handle.early().await
+            } else {
+                Ok(None)
             }
         };
-        // a rejected 0-RTT ended the early layer with its requests: they go
-        // again on the layer built after the handshake (RFC 9001 §4.6.2)
-        let rejected = sends_early
-            && !all_fetched
-            && matches!(
-                tokio::time::timeout(STEP, layer.ended()).await,
-                Ok(LayerEnd::ZeroRttRejected)
+        // The handshake task continues receiving tickets after completion.
+        let completed = async {
+            let facts = handle.handshake_completed().await?;
+            let resumed = matches!(facts.identity, ServerIdentity::Resumed(_));
+            eprintln!(
+                "sakuya client: connection {number} is established, resumed={resumed}, 0-RTT={:?}",
+                facts.early_data
             );
-        let all_fetched = if rejected {
-            eprintln!("sakuya client: connection {number}: 0-RTT rejected, requests again");
-            match tokio::time::timeout(HANDSHAKE, handle.established()).await {
-                Ok(Ok(again)) => {
-                    layer = again;
-                    let fetched = tokio::time::timeout(TRANSFER, join_all(fetches!(layer))).await;
-                    matches!(fetched, Ok(results) if results.iter().all(Result::is_ok))
+            Ok(facts.early_data)
+        };
+        let fetched = crate::requests::fetch(
+            deadline,
+            early,
+            completed,
+            handle.established(),
+            async |layer| {
+                if test_case == ClientTestCase::Datagram {
+                    return exchange_datagrams!(layer, number);
                 }
-                Ok(Err(_)) | Err(_) => false,
+                match tokio::time::timeout(TRANSFER, join_all(fetches!(layer))).await {
+                    Ok(results) => results.iter().all(Result::is_ok),
+                    Err(_) => {
+                        eprintln!(
+                            "sakuya client: connection {number}: requests not done within {TRANSFER:?}"
+                        );
+                        false
+                    }
+                }
+            },
+        )
+        .await;
+        let all_fetched = match fetched {
+            Ok(done) => done,
+            Err(error) => {
+                eprintln!(
+                    "sakuya client: connection {number}: {}",
+                    crate::report(&error)
+                );
+                match error {
+                    crate::requests::EstablishError::Closed { source } => {
+                        eprintln!(
+                            "sakuya client: connection {number} closed: {:?}",
+                            source.reason()
+                        );
+                    }
+                    crate::requests::EstablishError::TimedOut => handle.close(HqClose(0)),
+                }
+                outcome = ExitCode::FAILURE;
+                break;
             }
-        } else {
-            all_fetched
         };
         // the connection to resume from closes once a ticket is kept, which
         // the server sends after its handshake, before any answer
@@ -515,8 +493,7 @@ async fn fetch_all(
         ) && number < batches.len()
             && all_fetched
         {
-            let kept = tokio::time::timeout(STEP, tickets_stored.wait_for(|stored| *stored > 0));
-            if !matches!(kept.await, Ok(Ok(_))) {
+            if !crate::requests::wait_for_ticket(&mut tickets_stored, STEP).await {
                 eprintln!("sakuya client: connection {number} keeps no ticket within {STEP:?}");
                 handle.close(HqClose(0));
                 outcome = ExitCode::FAILURE;
@@ -537,7 +514,8 @@ async fn fetch_all(
     client.close();
     let mut driver = driver;
     match tokio::time::timeout(STEP, &mut driver).await {
-        Ok(Ok(())) => {}
+        Ok(Ok(BindingStopReason::EndpointStopped)) => {}
+        Ok(Ok(BindingStopReason::BindingEnded(_))) => outcome = ExitCode::FAILURE,
         Ok(Err(error)) => {
             eprintln!("sakuya client: the binding driver failed: {error}");
             outcome = ExitCode::FAILURE;
@@ -545,7 +523,11 @@ async fn fetch_all(
         Err(_) => {
             eprintln!("sakuya client: the binding driver does not end within {STEP:?}");
             driver.abort();
-            let _ = driver.await;
+            if let Err(error) = driver.await
+                && !error.is_cancelled()
+            {
+                eprintln!("sakuya client: the binding driver failed: {error}");
+            }
             outcome = ExitCode::FAILURE;
         }
     }

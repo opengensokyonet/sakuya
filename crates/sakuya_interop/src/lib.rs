@@ -33,6 +33,7 @@
 #![deny(unsafe_code)]
 #![warn(missing_docs)]
 
+mod binding;
 #[cfg(not(test))]
 pub mod client;
 #[cfg(not(test))]
@@ -40,6 +41,7 @@ mod composition;
 pub mod environment;
 pub mod hq;
 pub mod key_log;
+mod requests;
 #[cfg(not(test))]
 pub mod server;
 mod verify;
@@ -75,7 +77,6 @@ pub(crate) type TlsSynchronization = sakuya_sync_std::endpoint::LockingEndpointS
 pub(crate) const HANDSHAKE: Duration = Duration::from_secs(60);
 
 /// `error` with the chain of its sources, for standard error.
-#[cfg(not(test))]
 fn report(error: &dyn std::error::Error) -> String {
     let mut out = error.to_string();
     let mut source = error.source();
