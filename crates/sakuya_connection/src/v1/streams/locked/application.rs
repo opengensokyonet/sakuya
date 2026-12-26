@@ -206,12 +206,56 @@ where
         ))
     }
 
+    /// Settle a dropped view or writer. An outstanding STREAM ticket
+    /// brings the driver back to refresh the intents, even if abandonment
+    /// replaced the data with a reset. Without one, a newly due frame
+    /// may still need its first publication.
+    fn drop_from_part(
+        &mut self,
+        gives_up: bool,
+        change: impl FnOnce(&mut SendingEnd<Lc, K, Rs, P>, &mut WriterWakes),
+    ) {
+        if std::thread::panicking() {
+            if self.shared.panic_end().is_some() || self.end_once_done().is_err() {
+                return;
+            }
+            let mut end = self.part.lock();
+            if self.shared.panic_end().is_some() {
+                return;
+            }
+            if end.data.is_some() || !end.sends() {
+                if gives_up {
+                    self.part.let_go();
+                }
+                let mut wakes = WriterWakes::default();
+                change(&mut end, &mut wakes);
+                end.after_change(&mut wakes);
+                drop(end);
+                wakes.settle(
+                    &self.shared.send_buffer_budget,
+                    &self.shared.connection_send,
+                );
+                return;
+            }
+        }
+        if self.change_part(gives_up, change).is_err()
+            && gives_up
+            && E::ENABLED
+            && self.shared.panic_end().is_none()
+            && !std::thread::panicking()
+        {
+            // A reclaimed part no longer hears of normal layer end.
+            // Its last independent writer still holds its event queue.
+            self.give_after_write(None);
+        }
+    }
+
     /// The writer gives the stream up: the sending part hears that its
     /// writer was abandoned, the part is no longer held, and the stream is
     /// reclaimed if it is done. Once the driver panicked, or the layer ended
     /// with the part done, nothing changes.
     pub(super) fn give_up(&mut self) {
-        let _ = self.change_part(true, SendingEnd::give_up);
+        self.drop_from_part(true, SendingEnd::give_up);
     }
 
     /// The writer of `slot`, which is dropped, waits no more. Nothing else of
@@ -300,7 +344,9 @@ where
     /// is not changed any more, and nothing is appended.
     pub(super) fn give_loan_back(&mut self, loan: LoanOf, marker: &MarkerOf<P>) {
         let events = &self.shared.events;
-        let _ = self.with_part(|part, wakes| part.give_loan_back(events, loan, marker, wakes));
+        self.drop_from_part(false, |part, wakes| {
+            part.give_loan_back(events, loan, marker, wakes)
+        });
     }
 
     /// Has `attempt` make a write under the part's lock, with the slot of its

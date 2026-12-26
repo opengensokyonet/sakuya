@@ -382,6 +382,18 @@ where
         end.after_change(wakes);
         state_after(events, before, *end, trigger);
         let only_lent = wakes.only_lent;
+        if std::thread::panicking() {
+            // A dropped view or writer cannot acknowledge a frame. Keep
+            // the queue here and let the outstanding STREAM ticket bring
+            // the driver back, even when abandonment now requires a reset.
+            // With no such ticket a new frame still needs publishing.
+            if !only_lent && end.data.is_none() && end.sends() {
+                end.sync_intents_after(*publish, data_sync);
+            }
+            let (_, _, wakes) = changed.disarm();
+            settle(wakes);
+            return Some(result);
+        }
         if !only_lent {
             end.sync_intents_after(*publish, data_sync);
         }
@@ -1146,8 +1158,10 @@ where
             let mut wakes = WriterWakes::default();
             part.end.give_up(&mut wakes);
             part.end.after_change(&mut wakes);
-            drop(part);
             wakes.settle(&self.send_buffer_budget, &self.connection_send);
+            if !std::thread::panicking() {
+                self.events.give(id, part.end.events_due());
+            }
             return;
         }
         // its part may be reclaimed by giving up, and is then not kept

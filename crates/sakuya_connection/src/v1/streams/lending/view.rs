@@ -26,7 +26,6 @@ use sakuya_stream_v1::{
 };
 use sakuya_var_int::VarInt;
 
-use super::super::set_state::OnPanic;
 use super::{Deferred, LoanExchange, LoanOf};
 use crate::v1::application_handles::{capabilities::ConnectionCloseCause, stream::StreamWrite};
 
@@ -159,15 +158,9 @@ impl<'v, L: StorageLender> LentStorageView<'v, L> {
             .poll_lend(cx, &mut exchange, self.options, LARGEST_LOAN);
         let deferred = exchange.deferred;
         let result = match lent {
-            Poll::Ready(Ok(())) if deferred.is_some() => {
-                // If the fill unwinds, return the replacement while the
-                // previous move is still deferred. Drop might otherwise
-                // give it to the receiver during the same panic.
-                let mut view = OnPanic::new(&mut *self, |view| view.give_back());
-                let result = write(view.held(), cx);
-                view.disarm();
-                result
-            }
+            // On unwind the marker releases the old move, but the view
+            // still owns its replacement. A surviving view can return it
+            // normally, including publishing a close that waited for it.
             Poll::Ready(Ok(())) => write(self, cx),
             Poll::Ready(Err(error)) => Poll::Ready(Err(error)),
             Poll::Pending => Poll::Pending,
@@ -176,12 +169,6 @@ impl<'v, L: StorageLender> LentStorageView<'v, L> {
             self.lender.finish_exchange(deferred);
         }
         result
-    }
-
-    fn give_back(&mut self) {
-        if let Some(loan) = self.loan.take() {
-            self.lender.give_back(loan, self.options);
-        }
     }
 
     fn lent(&mut self) -> &mut LoanOf {
@@ -222,7 +209,9 @@ impl<'v, L: StorageLender> LentStorageView<'v, L> {
 /// Hands over what was written, and gives the rest back.
 impl<L: StorageLender> Drop for LentStorageView<'_, L> {
     fn drop(&mut self) {
-        self.give_back();
+        if let Some(loan) = self.loan.take() {
+            self.lender.give_back(loan, self.options);
+        }
     }
 }
 

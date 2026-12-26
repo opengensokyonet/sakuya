@@ -866,6 +866,9 @@ where
         };
         let before = state_before(&self.events, &*end);
         let mut wakes = WriterWakes::default();
+        // Declared before the cleanup so a panicking withdrawal cannot
+        // release the terminal change until after reclaim and settlement.
+        let mut deferred = None;
         let mut changed = OnPanic::new((end, publish, &mut wakes), |(mut end, publish, wakes)| {
             end.after_change(wakes);
             if wakes.gave_loan_back {
@@ -875,6 +878,10 @@ where
             part.note_done(&end);
             // the lock goes first: a waker runs the code of its task
             drop(end);
+            #[cfg(test)]
+            if let Some(before) = super::frame_release_tests::BEFORE_RECLAIM.take() {
+                before();
+            }
             self.reclaim_unpublished(part, id, false);
             settle(wakes);
         });
@@ -886,20 +893,15 @@ where
         wakes.gave_loan_back = false;
         end.after_change(wakes);
         state_after(&self.events, before, end, trigger);
-        let only_lent = wakes.only_lent;
-        if !only_lent {
+        let done = !wakes.only_lent && end.is_done();
+        if E::ENABLED && done {
+            deferred = end.events_due().defer_since(start);
+        }
+        if !wakes.only_lent {
             end.sync_intents_after(*publish, data_sync);
             part.note_done(end);
         }
-        let done = !only_lent && part.is_done();
-        // A writer finishing an earlier exchange can take the part's
-        // lock while we reclaim the stream under the set's lock.
-        let deferred = if E::ENABLED && done {
-            end.events_due().defer_since(start)
-        } else {
-            None
-        };
-        if !done && !wakes.goes_on {
+        if !done && !wakes.goes_on && !std::thread::panicking() {
             self.events.give(id, end.events_due());
         }
         let (end, publish, wakes) = changed.disarm();
@@ -1140,7 +1142,14 @@ where
         let forgotten = gives_up.then(|| set.held_receivers.remove(&id));
         let reclaimed = set.reclaim_if_done(id);
         drop(set);
-        drop((forgotten, reclaimed));
+        drop(forgotten);
+        // A writer can outlive the panic. Queue the last change behind
+        // the terminal state, without calling the receiver here.
+        if E::ENABLED
+            && let Some((Some(sender), _)) = reclaimed
+        {
+            part_reclaimed(&self.events, &mut *sender.lock());
+        }
     }
 
     // ---- the events of the streams ----

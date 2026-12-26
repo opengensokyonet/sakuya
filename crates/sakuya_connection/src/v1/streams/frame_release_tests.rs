@@ -231,10 +231,20 @@ thread_local! {
     /// the locked set, and in the strategy types the owned set's publisher
     /// is made over.
     static PUBLISHING_PANICS: Cell<bool> = const { Cell::new(false) };
+    pub(super) static PUBLISHER_CALLED_WHILE_UNWINDING: Cell<bool> = const { Cell::new(false) };
+    pub(super) static WITHDRAW_PANICS: Cell<bool> = const { Cell::new(false) };
+    pub(super) static BEFORE_RECLAIM: Cell<Option<Box<dyn FnOnce()>>> = const { Cell::new(None) };
+}
+
+fn note_publisher_call() {
+    if std::thread::panicking() {
+        PUBLISHER_CALLED_WHILE_UNWINDING.set(true);
+    }
 }
 
 /// Panic if publishing is to panic.
 pub(super) fn publishing() {
+    note_publisher_call();
     assert!(!PUBLISHING_PANICS.get(), "publishing panics");
 }
 
@@ -308,6 +318,7 @@ impl HoldWakes for Intake {
     type Hold = Hold;
 
     fn hold_wakes(&self) -> Hold {
+        note_publisher_call();
         let nested = HELD.replace(true);
         if nested && let Some(call) = ON_NESTED_HOLD.take() {
             call();
@@ -329,10 +340,13 @@ impl IntentPublisher<StreamIntent<Urgency>, AnyActiveLinkPath> for Intake {
     }
 
     fn resize(&mut self, ticket: &mut Ticket, min: MinimumLengths) {
+        note_publisher_call();
         ticket.resize(min);
     }
 
     fn withdraw(&mut self, ticket: Ticket) {
+        note_publisher_call();
+        assert!(!WITHDRAW_PANICS.take(), "withdrawing panics");
         ticket.withdraw();
     }
 

@@ -63,6 +63,8 @@ use crate::{
     },
 };
 
+mod unwind;
+
 type Owned = OwnedStreamSet<(), KeyIntentTicket, ExtensionTestResets, Urgency, PanickingEvents>;
 type Locked = LockedStreamSet<(), Ticket, Intake, ExtensionTestResets, Urgency, PanickingEvents>;
 
@@ -123,6 +125,7 @@ impl SharedEvents for PanickingEvents {
     const ENABLED: bool = true;
 
     fn enabled(&self) -> bool {
+        unwind::note_receiver_call();
         if let Some(PanicsAt::Asked(before)) = PANICS_AT.get() {
             let left = before.checked_sub(1);
             PANICS_AT.set(Some(PanicsAt::Asked(
@@ -133,6 +136,7 @@ impl SharedEvents for PanickingEvents {
     }
 
     fn stream_state(&self, _: StreamId, change: StreamStateChange, _: EventInitiator) {
+        unwind::note_receiver_call();
         let (had, has) = match change {
             StreamStateChange::Sending { old, new } => (old.is_some(), new.is_some()),
             StreamStateChange::Receiving { old, new } => (old.is_some(), new.is_some()),
@@ -147,6 +151,7 @@ impl SharedEvents for PanickingEvents {
     }
 
     fn stream_data_moved(&self, moved: &StreamDataMoved) {
+        unwind::note_receiver_call();
         if matches!(moved.to, DataLocation::Transport) {
             APPENDED.with_borrow_mut(|offsets| offsets.push(moved.offset));
             assert!(
@@ -963,9 +968,9 @@ fn ending_during_a_fill_reports_the_previous_loan() {
 
 /// Pause the write just after its direct handover, with no loan or lock
 /// left, and return the last step of the view's exchange.
-fn short_write<S: ComparedSet>(mut writer: Writer<S>) -> impl FnOnce()
+fn short_write<W>(mut writer: W) -> impl FnOnce()
 where
-    Writer<S>: StorageLender,
+    W: StorageLender<Parameters = Urgency, Destination = AnyActiveLinkPath>,
 {
     let options = SendOptions::new(Urgency::default(), AnyActiveLinkPath);
     let cx = &mut Context::from_waker(Waker::noop());
@@ -1000,7 +1005,7 @@ fn ending_after_reclaim_reports_the_previous_loan_and_the_last_changes() {
     let (mut writer, stream) = harness.writer();
     APPENDED.take();
     CHANGES.take();
-    let finish = short_write::<Owned>(writer.clone());
+    let finish = short_write(writer.clone());
     writer.close().expect("the stream is open");
     harness.send_and_acknowledge(stream);
     assert!(APPENDED.take().is_empty());
@@ -1026,7 +1031,7 @@ fn a_write_cannot_report_the_last_ack_before_reclaim() {
     let (mut writer, stream) = harness.writer();
     APPENDED.take();
     CHANGES.take();
-    let finish = short_write::<Locked>(writer.clone());
+    let finish = short_write(writer.clone());
     writer.close().expect("the stream is open");
 
     // After supplying the frame the driver holds wakes for the ACK,
@@ -1095,6 +1100,7 @@ fn a_fill_that_panics_leaves_the_previous_move_for_the_next_change<S: ComparedSe
     let (mut writer, stream) = harness.writer();
     let options = SendOptions::new(Urgency::default(), AnyActiveLinkPath);
     APPENDED.take();
+    let mut entered = false;
     let unwound = catch_unwind(AssertUnwindSafe(|| {
         let mut view = writer.write_view(&options);
         assert!(write_with::<S>(&mut view, Waker::noop(), 1024));
@@ -1102,10 +1108,13 @@ fn a_fill_that_panics_leaves_the_previous_move_for_the_next_change<S: ComparedSe
             &mut view,
             &mut Context::from_waker(Waker::noop()),
             NonZeroUsize::MIN,
-            |_| -> Result<(), ()> { panic!("the fill panics") },
+            |_| -> Result<(), ()> {
+                entered = true;
+                panic!("the fill panics")
+            },
         );
     }));
-    assert!(unwound.is_err());
+    assert!(entered && unwound.is_err());
     assert!(APPENDED.take().is_empty());
     harness.send(stream);
     assert_eq!(APPENDED.take(), [0]);
