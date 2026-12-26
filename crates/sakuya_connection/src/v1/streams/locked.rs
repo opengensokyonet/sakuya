@@ -284,7 +284,7 @@ impl<Lc, K, H, Rs: StreamResets, P, E> StreamSetShare<Lc, K, H, Rs, P, E> {
     /// The driver panicked: mark the end in what the set shares with its
     /// handles and wake who waits to open, accept, write or read; the
     /// wakers are taken out of the set's lock and each part's lock, one lock
-    /// at a time, and nothing else changes under them.
+    /// at a time. Outstanding FIN delivery records are released too.
     fn driver_panicked(&self, end: LayerEnd<Lc>) {
         let shared = self;
         if shared.panic_end.set(end).is_err() {
@@ -305,7 +305,7 @@ impl<Lc, K, H, Rs: StreamResets, P, E> StreamSetShare<Lc, K, H, Rs, P, E> {
         wake_all(&mut waiting);
         for sender in senders {
             let mut wakes = WriterWakes::default();
-            sender.lock().wake_every_waiter(&mut wakes);
+            sender.lock().driver_panicked(&mut wakes);
             wakes.settle(&shared.send_buffer_budget, &shared.connection_send);
         }
         for receiver in receivers {
@@ -1136,8 +1136,9 @@ where
                 publish,
                 EventInitiator::Remote,
                 |end, _, _, wakes| {
-                    end.sender
-                        .on_stop_sending(frame.application_error_code().get());
+                    end.with_possible_reset(|sender| {
+                        sender.on_stop_sending(frame.application_error_code().get());
+                    });
                     end.wake_writers(wakes);
                 },
             );

@@ -464,7 +464,11 @@ enum Read {
 /// What the peer reads of the packet of `room` bytes, not the last of its
 /// datagram, that the item `key` of `set` is written into; the summaries of the frames are those of what
 /// was read.
-fn written(set: &mut ReliableSet, key: StreamIntentKey, room: usize) -> Vec<Read> {
+fn written(
+    set: &mut impl StreamSet<(), TestTypes, ReliableStreamResets, SendParameters = Urgency>,
+    key: StreamIntentKey,
+    room: usize,
+) -> Vec<Read> {
     let out = Rc::default();
     {
         let packet = OpenPacket::<_, InFlightClass, NotLast>::new(
@@ -477,10 +481,10 @@ fn written(set: &mut ReliableSet, key: StreamIntentKey, room: usize) -> Vec<Read
         );
         let supplied = match key {
             StreamIntentKey::Stream(stream) => {
-                lent(set).supply_stream(&mut publisher(), stream, Urgency::default(), packet)
+                set.supply_stream(&mut publisher(), stream, Urgency::default(), packet)
             }
             StreamIntentKey::ResetStream(stream) => {
-                lent(set).supply_reset_stream(&mut publisher(), stream, packet)
+                set.supply_reset_stream(&mut publisher(), stream, packet)
             }
             other => panic!("the tests write no {other:?}"),
         };

@@ -97,6 +97,7 @@ use crate::{
 
 use super::lending::LoanOf;
 
+mod fin_data;
 mod final_size;
 use final_size::KeptEndWaits;
 mod part_waiters;
@@ -333,6 +334,12 @@ impl<Lc, K, Rs: StreamResets, P> SendingEnd<Lc, K, Rs, P> {
         wakes.wake_registered(self.acknowledgment_waits.take());
     }
 
+    /// No more feedback will be delivered once the driver panicked.
+    pub(super) fn driver_panicked(&mut self, wakes: &mut WriterWakes) {
+        self.fin_data = None;
+        self.wake_every_waiter(wakes);
+    }
+
     /// End the sending as the application asks, with `end`, and have the
     /// writers that wait woken, through `wakes`, if that changed how the
     /// sending ends: no write that waits can go on, and an operation that
@@ -342,9 +349,12 @@ impl<Lc, K, Rs: StreamResets, P> SendingEnd<Lc, K, Rs, P> {
         &mut self,
         wakes: &mut WriterWakes,
         end: impl FnOnce(&mut SenderOf<Lc, Rs, P>) -> Result<(), E>,
-    ) -> Result<(), E> {
+    ) -> Result<(), E>
+    where
+        P: Clone + PartialEq + Default + SendUrgency,
+    {
         let before = self.sender.end_state();
-        end(&mut self.sender)?;
+        self.with_possible_reset(end)?;
         if self.sender.end_state() != before {
             self.wake_writers(wakes);
         }
@@ -431,6 +441,7 @@ pub(super) struct SendingEnd<Lc, K, Rs: StreamResets, P> {
     pub(super) reset: Option<Ticketed<K, P>>,
     pub(super) blocked: Option<Ticketed<K, P>>,
     pub(super) fin: EndFrameDelivery,
+    fin_data: Option<fin_data::FinData>,
     pub(super) reset_written: Option<Rs::Local>,
     pub(super) reset_frame: EndFrameDelivery,
     pub(super) writers: WaitSlots<WaitingWriter>,
@@ -471,6 +482,7 @@ where
             reset: None,
             blocked: None,
             fin: EndFrameDelivery::NotSent,
+            fin_data: None,
             reset_written: None,
             reset_frame: EndFrameDelivery::NotSent,
             writers: WaitSlots::new(),
@@ -494,6 +506,7 @@ where
         let retained = buffer
             .retained_bytes()
             .saturating_add(overhead)
+            .saturating_add(self.fin_data.as_ref().map_or(0, fin_data::FinData::charge))
             .saturating_add(self.lent_budget);
         let flow_control = &mut self.sender.composition_mut().flow_control;
         let released = flow_control.sync_retained_bytes_without_wake(retained) > 0;
@@ -823,35 +836,29 @@ where
         Supplied::Open(packet)
     }
 
-    /// The data and FIN of `summary` were acknowledged: once all data and
-    /// the FIN of a stream that was closed, and not reset, are, the part is
-    /// done (RFC 9000 §3.1). A stream that was reset waits for its reset to
-    /// be acknowledged instead (RFC 9000 §13.3), and one reset at a reliable
-    /// size also for the data below it
-    /// ([`reset_settled`](Self::reset_settled)).
+    /// Full delivery of an exposed FIN and all its data also settles
+    /// a later RESET_STREAM (RFC 9000 §13.3). A reliable reset still
+    /// needs its own frame acknowledged.
     pub(super) fn stream_delivered(&mut self, summary: StreamSummary) -> DataIntentSync {
         let mut data_sync = DataIntentSync::Refresh;
         if let Some(range) = data_range(summary.offset, summary.len) {
             // A late ACK can remove data already waiting for retransmission.
             // Otherwise freeing retained bytes leaves the waiting order,
             // parameters and ready length intact.
+            if let Some(data) = &mut self.fin_data {
+                data.acknowledge(&range);
+            }
             let changed = self.sender.on_data_acknowledged(range);
             if changed.is_empty() && !summary.fin {
                 data_sync = DataIntentSync::WaitingDataUnchanged;
             }
         }
-        self.sync_budget();
-        if summary.fin {
+        if summary.fin && self.fin != EndFrameDelivery::NotSent {
             self.fin = EndFrameDelivery::Acknowledged;
         }
-        let closed = matches!(self.sender.end_state(), SendEndState::Closed { .. });
-        let all_acknowledged = self.sender.composition().buffer.retained().next().is_none();
-        if closed && self.fin == EndFrameDelivery::Acknowledged && all_acknowledged {
-            let _ = self
-                .sender
-                .enter_terminal_state(SendTerminalState::DataRecvd);
-        }
+        self.settle_fin();
         self.reset_settled();
+        self.sync_budget();
         data_sync
     }
 
@@ -897,6 +904,7 @@ where
             .all(|(offset, _)| offset >= reliable_size);
         if state == SendTerminalState::ResetRecvd || prefix_acknowledged {
             let _ = self.sender.enter_terminal_state(state);
+            self.fin_data = None;
         }
     }
 
@@ -1813,6 +1821,9 @@ where
         events: &E,
         wakes: &mut WriterWakes,
     ) -> Result<(), CloseError<Lc>> {
+        if matches!(self.sender.end_state(), SendEndState::Closed { .. }) {
+            return self.sender.close();
+        }
         self.closing(events, |part| {
             part.end_locally(wakes, SenderOf::<Lc, Rs, P>::close)
         })
@@ -2233,6 +2244,7 @@ where
     ) where
         H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K>,
     {
+        self.fin_data = None;
         self.sender.on_layer_ended(end);
         self.sync_budget();
         forget_ticket(&mut self.data, publish);

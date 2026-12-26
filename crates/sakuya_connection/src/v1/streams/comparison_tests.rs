@@ -24,6 +24,7 @@
 //!   never small, and so has both sets ask for the same.
 
 mod events_panics;
+mod fin_after_reset;
 mod final_size;
 mod handle_waits;
 mod peer;

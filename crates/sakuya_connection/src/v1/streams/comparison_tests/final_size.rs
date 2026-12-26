@@ -134,11 +134,21 @@ impl<S: ComparedSet> Harness<S> {
 
     /// With `credit` bytes for all the streams together, on both sides.
     pub(super) fn with_limits(credit: u32, limit: SendBufferLimit) -> Self {
+        Self::made(credit, 100, limit)
+    }
+
+    /// With `connection` bytes for all the streams together and `stream`
+    /// for each unidirectional one, on both sides.
+    pub(super) fn with_credit(connection: u32, stream: u32) -> Self {
+        Self::made(connection, stream, SendBufferLimit::default())
+    }
+
+    fn made(connection: u32, stream: u32, limit: SendBufferLimit) -> Self {
         let flow = FlowControlParameters {
-            initial_max_data: InitialMaxData::new(v(credit)),
+            initial_max_data: InitialMaxData::new(v(connection)),
             initial_max_stream_data_bidi_local: InitialMaxStreamDataBidiLocal::new(v(100)),
             initial_max_stream_data_bidi_remote: InitialMaxStreamDataBidiRemote::new(v(100)),
-            initial_max_stream_data_uni: InitialMaxStreamDataUni::new(v(100)),
+            initial_max_stream_data_uni: InitialMaxStreamDataUni::new(v(stream)),
             initial_max_streams_bidi: InitialMaxStreamsBidi::new(
                 StreamCount::new(4).expect("a small count"),
             ),
@@ -162,6 +172,10 @@ impl<S: ComparedSet> Harness<S> {
             lender: Lender(Rc::new(RefCell::new(lent))),
             intake,
         }
+    }
+
+    pub(super) fn published(&self) -> Vec<StreamIntentKey> {
+        self.drive(|_, publish| S::published(publish, &self.intake))
     }
 
     pub(super) fn drive<R>(&self, op: impl FnOnce(&mut S, &mut TestPublisher) -> R) -> R {
@@ -393,7 +407,7 @@ where
     }
 }
 
-fn write<W: ComparedWriter>(writer: &mut W, len: usize) {
+pub(super) fn write<W: ComparedWriter>(writer: &mut W, len: usize) {
     let options = SendOptions::new(Urgency::default(), AnyActiveLinkPath);
     let mut input = Bytes::from(vec![1; len]);
     let written = W::poll_write(

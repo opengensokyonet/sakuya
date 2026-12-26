@@ -210,3 +210,123 @@ fn dropping_the_wait_withdraws_it() {
     drop(registration);
     assert_eq!(Arc::strong_count(&wakes), 1, "nothing keeps the waker");
 }
+
+mod fin_after_reset {
+    use core::future::Future as _;
+
+    use sakuya_connection::{
+        send_strategy::ranked::KeyIntentTicket,
+        v1::{
+            application_handles::{layer_call::LayerCall, stream_layer::ApplicationStreams},
+            streams::owned::{OwnedStreamSet, OwnedStreamSetConfig},
+        },
+    };
+
+    use super::{super::await_reset::Layer, *};
+
+    macro_rules! follow_fin {
+        ($layer:expr, $Set:ty, $Ij:ty, $sending:expr, $ack_first:expr) => {{
+            let layer: Layer<$Set> = $layer;
+            layer.data();
+            let call = LayerCall::new(
+                layer.clone(),
+                <$Set as ApplicationStreams<Layer<$Set>, $Ij, role::Client>>::accept_bi(),
+            );
+            let Poll::Ready(Ok((mut writer, _reader))) = pin!(call).poll(&mut context()) else {
+                panic!("the peer opened a stream");
+            };
+            let write = Pin::new(&mut writer).poll_write(
+                &mut context(),
+                &mut Bytes::from_static(&[7; 10]),
+                &(),
+            );
+            assert!(matches!(write, Poll::Ready(Ok(_))));
+            writer.close().unwrap();
+            let send = |key| written(&mut *layer.0.borrow_mut(), key, 100);
+            assert!(matches!(
+                send(DATA).as_slice(),
+                [Read::Stream {
+                    len: 10,
+                    fin: true,
+                    ..
+                }]
+            ));
+            writer.reset_at(code(), v(4)).unwrap();
+            assert!(matches!(
+                send(RESET).as_slice(),
+                [Read::ResetStreamAt { .. }]
+            ));
+            let ack = || {
+                <$Set as StreamSet<(), TestTypes, ReliableStreamResets>>::on_frame_delivered(
+                    &mut *layer.0.borrow_mut(),
+                    &mut publisher(),
+                    StreamSetFrameSummary::Stream(StreamSummary {
+                        stream_id: id(1),
+                        offset: v(0),
+                        len: 10,
+                        fin: true,
+                    }),
+                );
+            };
+            if $ack_first {
+                ack();
+            }
+            let mut waiting = Waiting::default();
+            let waker = Waker::from(Arc::clone(&waiting.wakes));
+            assert!(
+                writer
+                    .poll_reliable_acknowledged(
+                        &mut waiting.registration,
+                        &mut Context::from_waker(&waker)
+                    )
+                    .is_pending()
+            );
+            assert_eq!($sending.get(), Some(SendStreamState::DataSent));
+            writer.reset(code()).unwrap();
+            assert!(waiting.woken());
+            if !$ack_first {
+                assert!(matches!(send(RESET).as_slice(), [Read::ResetStream { .. }]));
+                assert_eq!($sending.get(), Some(SendStreamState::ResetSent));
+                assert!(
+                    writer
+                        .poll_reliable_acknowledged(
+                            &mut waiting.registration,
+                            &mut Context::from_waker(&waker)
+                        )
+                        .is_pending()
+                );
+                ack();
+                assert!(waiting.woken());
+            }
+            assert_eq!($sending.get(), Some(SendStreamState::DataRecvd));
+            assert_eq!(
+                pin!(writer.reliable_acknowledged()).poll(&mut context()),
+                Poll::Ready(Ok(v(0)))
+            );
+            assert!(send(RESET).is_empty());
+        }};
+    }
+
+    #[test]
+    fn a_plain_reset_can_use_full_delivery_after_a_reliable_reset_locked() {
+        for ack_first in [true, false] {
+            let sending = SendingState::default();
+            let layer = Layer::new(
+                LockedStreamSetConfig::default(),
+                sending.clone(),
+                TestPublish,
+            );
+            follow_fin!(layer, ReliableSet, (), sending, ack_first);
+        }
+    }
+
+    #[test]
+    fn a_plain_reset_can_use_full_delivery_after_a_reliable_reset_owned() {
+        type Set = OwnedStreamSet<(), KeyIntentTicket, ReliableStreamResets, Urgency, SendingState>;
+        for ack_first in [true, false] {
+            let sending = SendingState::default();
+            let layer = Layer::new(OwnedStreamSetConfig::default(), sending.clone(), ());
+            follow_fin!(layer, Set, _, sending, ack_first);
+        }
+    }
+}
