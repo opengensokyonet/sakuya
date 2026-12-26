@@ -88,8 +88,7 @@ use crate::{
     v1::{
         application_handles::stream::AllAcknowledgedError,
         events::{
-            DataLocation, DataMovedAdditionalInfo, EventInitiator, SharedEvents, StreamDataMoved,
-            StreamStateChange,
+            DataLocation, DataMovedAdditionalInfo, SharedEvents, StreamDataMoved, StreamStateChange,
         },
     },
     write::{OpenPacket, PacketPosition, PacketWriting, SummaryOf, Supplied},
@@ -100,6 +99,10 @@ use super::lending::LoanOf;
 mod fin_data;
 mod final_size;
 use final_size::KeptEndWaits;
+mod part_events;
+pub(super) use part_events::{
+    EventsDue, StreamEvents, part_made, part_reclaimed, state_after, state_before,
+};
 mod part_waiters;
 pub(super) use part_waiters::{OnPanic, ReaderWakes, WriterWakes, wake_waiting};
 use part_waiters::{PartWaiters, WaitingWriter};
@@ -180,6 +183,9 @@ pub(super) trait PartState {
 
     /// The change of a part of this kind from `old` to `new`.
     fn change(old: Option<Self::State>, new: Option<Self::State>) -> StreamStateChange;
+
+    /// The events of the part that are not given yet.
+    fn events_due(&mut self) -> &mut EventsDue;
 }
 
 // ---- the intents a component keeps ----
@@ -460,6 +466,16 @@ pub(super) struct SendingEnd<Lc, K, Rs: StreamResets, P> {
     /// What the storage lent holds of the send buffer budget, as
     /// [`loan_budget`] counts it.
     lent_budget: usize,
+    events_due: EventsDue,
+}
+
+/// Whether a write that came out as `attempt` goes on to wait for what the
+/// streams share, which the part's lock does not cover.
+pub(super) fn waits_for_shared<R, X>(attempt: &Result<Result<R, WriteWait>, X>) -> bool {
+    matches!(
+        attempt,
+        Ok(Err(WriteWait::ConnectionCredit | WriteWait::Admission))
+    )
 }
 
 /// What `loan` holds of the send buffer budget until it is given back: the
@@ -492,6 +508,7 @@ where
             end_told: false,
             budget_wake_pending: false,
             lent_budget: 0,
+            events_due: EventsDue::new(),
         }
     }
 
@@ -596,17 +613,8 @@ where
         })
     }
 
-    /// Bring the intents of this part to what is due now; see the
-    /// [module documentation](self).
-    pub(super) fn sync_intents<
-        H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K>,
-    >(
-        &mut self,
-        publish: &mut H,
-    ) {
-        self.sync_intents_after(publish, DataIntentSync::Refresh);
-    }
-
+    /// Bring the intents of this part to what is due now, but for one of data
+    /// that `data_sync` keeps; see the [module documentation](self).
     pub(super) fn sync_intents_after<
         H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K>,
     >(
@@ -953,6 +961,10 @@ where
     fn change(old: Option<SendStreamState>, new: Option<SendStreamState>) -> StreamStateChange {
         StreamStateChange::Sending { old, new }
     }
+
+    fn events_due(&mut self) -> &mut EventsDue {
+        &mut self.events_due
+    }
 }
 
 /// The STREAM_DATA_BLOCKED frame of `stream_id` at `limit`.
@@ -1045,6 +1057,7 @@ pub(super) struct ReceivingEnd<Lc, K, Rs: StreamResets, P> {
     reported_end: VarInt,
     /// Who waits for where the stream ends; made with the first of them.
     end_waits: KeptEndWaits,
+    events_due: EventsDue,
 }
 
 /// Reads of fewer bytes are small, as long as fewer were read since the
@@ -1065,6 +1078,7 @@ where
             reset_waits: None,
             reported_end: VarInt::ZERO,
             end_waits: None,
+            events_due: EventsDue::new(),
         }
     }
 
@@ -1209,6 +1223,10 @@ impl<Lc, K, Rs: StreamResets, P> PartState for ReceivingEnd<Lc, K, Rs, P> {
         new: Option<ReceiveStreamState>,
     ) -> StreamStateChange {
         StreamStateChange::Receiving { old, new }
+    }
+
+    fn events_due(&mut self) -> &mut EventsDue {
+        &mut self.events_due
     }
 }
 
@@ -1584,7 +1602,7 @@ where
     P: Clone + PartialEq + Default + SendUrgency,
 {
     /// One try of a write of `input` with `marker`: the data it took moves
-    /// from the application to the transport, given through `events`.
+    /// from the application to the transport, an event for `events`.
     /// Held back by the stream's limit or its policy, it keeps `waker` in
     /// `slot`, its handle's, for the MAX_STREAM_DATA, the STOP_SENDING, the
     /// end of the stream through another share or the layer's end that wakes
@@ -1596,7 +1614,7 @@ where
     #[allow(clippy::type_complexity)] // the write's result
     pub(super) fn write_from<B: Buf + ?Sized, E: SharedEvents>(
         &mut self,
-        events: &E,
+        events: &StreamEvents<E>,
         input: &mut B,
         marker: &MarkerOf<P>,
         slot: &mut Option<WaitSlot>,
@@ -1621,12 +1639,11 @@ where
     }
 
     /// Append to the stream with `append`, which gives its result and what it
-    /// appended: the data moves from the application to the transport, given
-    /// through `events`, whose receiver may panic and is asked for nothing
-    /// before `append` ran.
+    /// appended: the data moves from the application to the transport, an
+    /// event for `events`.
     fn appending<R, E: SharedEvents>(
         &mut self,
-        events: &E,
+        events: &StreamEvents<E>,
         append: impl FnOnce(&mut Self) -> (R, Option<WriteReport>),
     ) -> R {
         let offset = E::ENABLED.then(|| self.sender.written_end());
@@ -1635,17 +1652,15 @@ where
             && let Some(report) = report
             && report.new_bytes > VarInt::ZERO
         {
-            data_moved(
-                events,
-                &StreamDataMoved {
-                    stream_id: self.sender.stream_id(),
-                    offset: offset.get(),
-                    length: report.new_bytes.get(),
-                    from: DataLocation::Application,
-                    to: DataLocation::Transport,
-                    additional_info: None,
-                },
-            );
+            let moved = StreamDataMoved {
+                stream_id: self.sender.stream_id(),
+                offset: offset.get(),
+                length: report.new_bytes.get(),
+                from: DataLocation::Application,
+                to: DataLocation::Transport,
+                additional_info: None,
+            };
+            self.events_due.data_moved(events, moved);
         }
         result
     }
@@ -1723,7 +1738,7 @@ where
     #[allow(clippy::type_complexity)] // the write's result
     pub(super) fn lend_into<E: SharedEvents>(
         &mut self,
-        events: &E,
+        events: &StreamEvents<E>,
         loan: &mut Option<LoanOf>,
         marker: &MarkerOf<P>,
         wanted: NonZeroUsize,
@@ -1747,14 +1762,15 @@ where
     }
 
     /// Give `loan` back; what was put into it, appended with `marker`, moves
-    /// from the application to the transport, given through `events`, and so
-    /// does the stream's end if a close waited for this loan. The writers that wait are woken, through `wakes`: some of what
-    /// it held may be free again, and if not, the peer's limit is what holds
-    /// them back from now on. So are those that wait for the acknowledgments,
-    /// if giving it back ended the stream: the policy may have reset it.
+    /// from the application to the transport, an event for `events`, and so
+    /// does the stream's end if a close waited for this loan. The writers that
+    /// wait are woken, through `wakes`: some of what it held may be free again,
+    /// and if not, the peer's limit is what holds them back from now on. So are
+    /// those that wait for the acknowledgments, if giving it back ended the
+    /// stream: the policy may have reset it.
     pub(super) fn give_loan_back<E: SharedEvents>(
         &mut self,
-        events: &E,
+        events: &StreamEvents<E>,
         loan: LoanOf,
         marker: &MarkerOf<P>,
         wakes: &mut WriterWakes,
@@ -1767,14 +1783,13 @@ where
         self.closing(events, |part| {
             part.appending(events, |part| {
                 let report = part.sender.append_loan(loan, marker);
-                // taken out before the events' receiver, which may panic,
-                // hears of what was appended
                 if !part.writers.is_empty() || part.sender.end_state() != before {
                     part.wake_writers(wakes);
                 }
                 ((), report)
             });
         });
+        wakes.gave_loan_back = true;
     }
 
     /// The writer of `slot` waits for `wait`, which the streams of the
@@ -1822,7 +1837,7 @@ where
             || !matches!(self.sender.end_state(), SendEndState::Open)
     }
 
-    /// Close the stream: its end moves to the transport, given through
+    /// Close the stream: its end moves to the transport, an event for
     /// `events`, when the close ends a stream that was open; closing again
     /// moves nothing. While loans are out, the end moves once the last is
     /// given back ([`give_loan_back`](Self::give_loan_back)). The writers
@@ -1830,7 +1845,7 @@ where
     /// [`after_change`](Self::after_change) say.
     pub(super) fn close_from<E: SharedEvents>(
         &mut self,
-        events: &E,
+        events: &StreamEvents<E>,
         wakes: &mut WriterWakes,
     ) -> Result<(), CloseError<Lc>> {
         if matches!(self.sender.end_state(), SendEndState::Closed { .. }) {
@@ -1842,11 +1857,11 @@ where
     }
 
     /// Change the part with `change`, which may commit a close: then the
-    /// stream's end moves from the application to the transport, given
-    /// through `events`, which are asked for nothing before `change` ran.
+    /// stream's end moves from the application to the transport, an event for
+    /// `events`.
     fn closing<R, E: SharedEvents>(
         &mut self,
-        events: &E,
+        events: &StreamEvents<E>,
         change: impl FnOnce(&mut Self) -> R,
     ) -> R {
         let was_open = E::ENABLED.then(|| matches!(self.sender.end_state(), SendEndState::Open));
@@ -1854,17 +1869,15 @@ where
         if was_open == Some(true)
             && let SendEndState::Closed { final_size, .. } = self.sender.end_state()
         {
-            data_moved(
-                events,
-                &StreamDataMoved {
-                    stream_id: self.sender.stream_id(),
-                    offset: final_size.get(),
-                    length: 0,
-                    from: DataLocation::Application,
-                    to: DataLocation::Transport,
-                    additional_info: Some(DataMovedAdditionalInfo::FinSet),
-                },
-            );
+            let moved = StreamDataMoved {
+                stream_id: self.sender.stream_id(),
+                offset: final_size.get(),
+                length: 0,
+                from: DataLocation::Application,
+                to: DataLocation::Transport,
+                additional_info: Some(DataMovedAdditionalInfo::FinSet),
+            };
+            self.events_due.data_moved(events, moved);
         }
         result
     }
@@ -1971,26 +1984,25 @@ where
     /// the STREAM or RESET_STREAM frame, or the layer's end, that wakes it. A
     /// read that has a result empties the slot, but for one into no room.
     ///
-    /// The data read moves from the transport to the application, given
-    /// through `events`; so does the peer's reset the first time a read
+    /// The data read moves from the transport to the application, an event for
+    /// `events`; so does the peer's reset the first time a read
     /// gives it, as it leaves the part in a state that keeps it.
     ///
     /// Whom a read that did not have to wait has to wake
     /// ([`readers_woken_by_read`](Self::readers_woken_by_read)), and the waker
     /// that was in the slot, are put into `readers`, which comes empty, for
     /// the caller to wake and drop once it let the part's lock go. Whom to wake
-    /// is there also when `read` panics, and before the events' receiver, which
-    /// is the host's and may panic, is called.
+    /// is there also when `read` panics.
     pub(super) fn poll_read_with<E: SharedEvents, R>(
         &mut self,
         stream_id: StreamId,
-        events: &E,
+        events: &StreamEvents<E>,
         slot: &mut Option<WaitSlot>,
         waker: &Waker,
         readers: &mut ReaderWakes,
         read: impl FnOnce(&mut Self) -> Result<ReadOutcome<R>, ReadErrorOf<Lc, Rs>>,
     ) -> Poll<Result<ReadOutcome<R>, ReadErrorOf<Lc, Rs>>> {
-        let before = recorded(events).map(|_| {
+        let before = E::ENABLED.then(|| {
             (
                 self.receiver.parts().delivered_end(),
                 self.receiver.receive_state(),
@@ -2019,17 +2031,15 @@ where
                 Ok(_) | Err(_) => None,
             };
             if let Some((length, additional_info)) = moved {
-                data_moved(
-                    events,
-                    &StreamDataMoved {
-                        stream_id,
-                        offset: offset.get(),
-                        length,
-                        from: DataLocation::Transport,
-                        to: DataLocation::Application,
-                        additional_info,
-                    },
-                );
+                let moved = StreamDataMoved {
+                    stream_id,
+                    offset: offset.get(),
+                    length,
+                    from: DataLocation::Transport,
+                    to: DataLocation::Application,
+                    additional_info,
+                };
+                self.events_due.data_moved(events, moved);
             }
         }
         match result {
@@ -2116,76 +2126,6 @@ pub(super) fn read_block<X, Er>(
         // invariant: a block read takes no target that can be full
         ReadOutcome::NoProgress | ReadOutcome::End | ReadOutcome::Wait => None,
     })
-}
-
-// ---- the events of the streams ----
-
-/// `events`, when the events are recorded.
-#[inline(always)]
-pub(super) fn recorded<E: SharedEvents>(events: &E) -> Option<&E> {
-    (E::ENABLED && events.enabled()).then_some(events)
-}
-
-/// The part `end` of `id` was just made, on the action of `trigger`: it
-/// leaves idle for the state it starts in.
-pub(super) fn part_made<E: SharedEvents, X: PartState>(
-    events: &E,
-    id: StreamId,
-    end: &X,
-    trigger: EventInitiator,
-) {
-    if let Some(events) = recorded(events) {
-        events.stream_state(id, X::change(None, Some(end.state())), trigger);
-    }
-}
-
-/// The state of `end` before a change, read only when events of type `E` can
-/// be recorded. Their receiver is not asked whether they are: it may panic,
-/// and the change may be to give back what nobody else holds.
-#[inline(always)]
-pub(super) fn state_before<E: SharedEvents, X: PartState>(_: &E, end: &X) -> Option<X::State> {
-    E::ENABLED.then(|| end.state())
-}
-
-/// After a change of the part `end` of `id`, on the action of `trigger`:
-/// its state change, if its state differs from `before`, what
-/// [`state_before`] read. Otherwise, and with no `before`, `events` are asked
-/// for nothing: their receiver may panic, and storage just lent is given back
-/// as that unwinds, which would ask it again.
-#[inline(always)]
-pub(super) fn state_after<E: SharedEvents, X: PartState>(
-    events: &E,
-    id: StreamId,
-    before: Option<X::State>,
-    end: &X,
-    trigger: EventInitiator,
-) {
-    if let Some(old) = before {
-        let new = end.state();
-        if new != old
-            && let Some(events) = recorded(events)
-        {
-            events.stream_state(id, X::change(Some(old), Some(new)), trigger);
-        }
-    }
-}
-
-/// Data of a stream moved as `moved` says.
-pub(super) fn data_moved<E: SharedEvents>(events: &E, moved: &StreamDataMoved) {
-    if let Some(events) = recorded(events) {
-        events.stream_data_moved(moved);
-    }
-}
-
-/// The part `end` of `id` was reclaimed, in the state it is in: its last.
-pub(super) fn part_reclaimed<E: SharedEvents, X: PartState>(events: &E, id: StreamId, end: &X) {
-    if let Some(events) = recorded(events) {
-        events.stream_state(
-            id,
-            X::change(Some(end.state()), None),
-            EventInitiator::Local,
-        );
-    }
 }
 
 // ---- making the parts, and the frames of the connection ----

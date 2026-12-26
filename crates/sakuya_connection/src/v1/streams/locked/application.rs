@@ -91,14 +91,15 @@ use sakuya_wire_v1::{
 };
 
 use super::{
-    LockedStreamEnd, MutexGuard, ReceivingPart, SendingPart, SetStateOf, StreamSetShare, lock,
+    LockedStreamEnd, MutexGuard, ReceivingChange, ReceivingPart, SendingPart, SetStateOf,
+    StreamParts, StreamSetShare, lock,
 };
 use crate::v1::streams::lending::{LentStorageView, LoanOf, StorageLender};
 use crate::v1::streams::send::SendingEndedError;
 use crate::v1::streams::set_state::{
-    ChunkOf, ConnectionReceive, MarkerOf, OnPanic, ReadErrorOf, ReaderWakes, ReceivingEnd,
-    SendingEnd, WaitSlot, WriteLimitReasonOf, WriterWakes, new_receiving_end, new_sending_end,
-    read_block, read_count, recorded,
+    ChunkOf, MarkerOf, PartState as _, ReadErrorOf, ReaderWakes, ReceivingEnd, SendingEnd,
+    WaitSlot, WriteLimitReasonOf, WriterWakes, new_receiving_end, new_sending_end, part_made,
+    read_block, read_count, waits_for_shared,
 };
 use crate::{
     send_strategy::{HoldWakes, IntentPublisher},
@@ -158,83 +159,9 @@ where
         Ok(())
     }
 
-    /// What [`with_part`](Self::with_part) does under the part's lock: the
-    /// change, the intents and the mark of whether the part is done; the
-    /// stream's ID with what `change` came to. What is to be woken once the
-    /// stream is reclaimed is left in `wakes`, which come empty.
-    fn change_part<'w, R>(
-        &mut self,
-        wakes: &'w mut WriterWakes,
-        change: impl FnOnce(&mut SendingEnd<Lc, K, Rs, P>, &mut WriterWakes) -> R,
-    ) -> Result<(R, StreamId), LayerEndedError<Lc>> {
-        self.end_once_done()?;
-        let (part, shared) = (self.part, self.shared);
-        let end = part.lock();
-        if let Some(marked) = shared.panic_end() {
-            // nothing changed, and what the driver left is not settled
-            return Err(LayerEndedError::new(marked.clone()));
-        }
-        let before = shared.state_before(&*end);
-        let publish = &mut self.publish;
-        type Locked<'a, 'w, Lc, K, Rs, P> = (
-            MutexGuard<'a, SendingEnd<Lc, K, Rs, P>>,
-            &'w mut WriterWakes,
-        );
-        // The lock goes first: a waker runs the code of its task.
-        let let_go = |(end, wakes): Locked<'a, 'w, Lc, K, Rs, P>| {
-            drop(end);
-            wakes.settle(&shared.send_buffer_budget, &shared.connection_send);
-        };
-        // The publisher and the events' receiver may panic too, and then
-        // nobody else is left to wake who waits.
-        let mut finish = |changed: Locked<'a, 'w, Lc, K, Rs, P>, before| {
-            let mut changed = OnPanic::new(changed, let_go);
-            let (end, wakes) = changed.held();
-            end.after_change(wakes);
-            if !wakes.only_lent {
-                end.sync_intents(publish);
-                part.note_done(end);
-            }
-            let id = end.sender.stream_id();
-            shared.state_after(id, before, &**end, EventInitiator::Local);
-            (id, changed.disarm())
-        };
-        // The input of a write is the application's code, which may panic, and
-        // so may the events' receiver, which is left alone then. What the
-        // change did before stays: an earlier write of the same view is in
-        // the stream then, and is to be sent. What the write had reserved is
-        // given back, for those who wait.
-        let mut changed = OnPanic::new((end, wakes), |changed| {
-            let (_, changed) = finish(changed, None);
-            let_go(changed);
-        });
-        let (end, wakes) = changed.held();
-        let result = change(end, wakes);
-        let changed = changed.disarm();
-        let (id, (end, _)) = finish(changed, before);
-        drop(end);
-        Ok((result, id))
-    }
-
-    /// With the part's lock let go, reclaim the stream `id` if it is done,
-    /// unless the change only lent storage, and then wake whom the change
-    /// left in `wakes`.
-    fn reclaim_then_settle(&mut self, id: StreamId, wakes: &mut WriterWakes) {
-        let shared = self.shared;
-        if !wakes.only_lent {
-            let unsettled = OnPanic::new(&mut *wakes, |wakes| {
-                wakes.settle(&shared.send_buffer_budget, &shared.connection_send);
-            });
-            shared.reclaim_if_done(self.part, id, &mut self.publish);
-            unsettled.disarm();
-        }
-        wakes.settle(&shared.send_buffer_budget, &shared.connection_send);
-    }
-
-    /// Change the part with `change` under its lock, and bring its intents
-    /// to what is due then; with the lock let go, reclaim the stream if it
-    /// is done (`StreamSetShare::reclaim_if_done`), and then wake whom
-    /// `change` had woken through what it is given last, and the driver if
+    /// Change the part with `change`, which has the writers that wait woken
+    /// through what it is given last, as this side's action
+    /// (`StreamSetShare::change_sending_end`); the driver is woken last if
     /// the intents published are what it waits for. Once the driver
     /// panicked, the end it marked, and nothing changes; the same for a part
     /// that is done once the layer ended.
@@ -242,11 +169,38 @@ where
         &mut self,
         change: impl FnOnce(&mut SendingEnd<Lc, K, Rs, P>, &mut WriterWakes) -> R,
     ) -> Result<R, LayerEndedError<Lc>> {
+        self.change_part(false, change)
+    }
+
+    /// As [`with_part`](Self::with_part); the last writer `gives_up` the part
+    /// with the change, which is no longer held then.
+    fn change_part<R>(
+        &mut self,
+        gives_up: bool,
+        change: impl FnOnce(&mut SendingEnd<Lc, K, Rs, P>, &mut WriterWakes) -> R,
+    ) -> Result<R, LayerEndedError<Lc>> {
         let _hold = self.publish.hold_wakes();
-        let mut wakes = WriterWakes::default();
-        let (result, id) = self.change_part(&mut wakes, change)?;
-        self.reclaim_then_settle(id, &mut wakes);
-        Ok(result)
+        self.end_once_done()?;
+        let (part, shared) = (self.part, self.shared);
+        let end = part.lock();
+        if let Some(marked) = shared.panic_end() {
+            // nothing changed, and what the driver left is not settled
+            return Err(LayerEndedError::new(marked.clone()));
+        }
+        if gives_up {
+            // before the part may be found done, so that whoever reclaims the
+            // stream does not keep it
+            part.let_go();
+        }
+        let id = end.sender.stream_id();
+        Ok(shared.change_sending_end(
+            part,
+            end,
+            id,
+            &mut self.publish,
+            EventInitiator::Local,
+            |end, _, _, wakes| change(end, wakes),
+        ))
     }
 
     /// The writer gives the stream up: the sending part hears that its
@@ -254,13 +208,7 @@ where
     /// reclaimed if it is done. Once the driver panicked, or the layer ended
     /// with the part done, nothing changes.
     pub(super) fn give_up(&mut self) {
-        let _hold = self.publish.hold_wakes();
-        let mut wakes = WriterWakes::default();
-        let Ok(((), id)) = self.change_part(&mut wakes, SendingEnd::give_up) else {
-            return;
-        };
-        self.part.let_go();
-        self.reclaim_then_settle(id, &mut wakes);
+        let _ = self.change_part(true, SendingEnd::give_up);
     }
 
     /// The writer of `slot`, which is dropped, waits no more. Nothing else of
@@ -301,7 +249,8 @@ where
 
     /// Writes from `input` into the part, waiting in `slot` as
     /// [`StreamWrite::poll_write`] and the [module documentation](self) say.
-    /// `back` is given back first, as [`poll_lend`](Self::poll_lend) does.
+    /// `back` is given back first, under the same lock: what was put there is
+    /// sent also when `input`, which is the application's, panics.
     #[allow(clippy::type_complexity)] // the write's result
     pub(super) fn poll_write_after<B: Buf + ?Sized>(
         &mut self,
@@ -353,7 +302,9 @@ where
 
     /// Has `attempt` make a write under the part's lock, with the slot of its
     /// writer and the waker to keep there if it waits, until it is admitted,
-    /// fails, or has to wait for what is not there.
+    /// fails, or has to wait for what is not there. An attempt that finds
+    /// nothing left of what the streams share may have given a loan back
+    /// before: the event of that is given once the write waits.
     #[allow(clippy::type_complexity)] // the write's result
     fn poll_admitted<R>(
         &mut self,
@@ -370,60 +321,86 @@ where
         >,
     ) -> Poll<Result<R, WriteError<WriteLimitReasonOf<Rs, P>, Lc>>> {
         loop {
-            let outcome = self.with_part(|end, wakes| attempt(end, slot, cx.waker(), wakes));
-            let outcome = match outcome {
-                Ok(outcome) => outcome,
-                Err(ended) => return Poll::Ready(Err(ended.into())),
+            let outcome = self.with_part(|end, wakes| {
+                let outcome = attempt(end, slot, cx.waker(), wakes);
+                wakes.goes_on = waits_for_shared(&outcome);
+                outcome
+            });
+            let waits = match outcome {
+                Ok(Ok(Ok(admitted))) => return Poll::Ready(Ok(admitted)),
+                Ok(Err(error)) => return Poll::Ready(Err(error)),
+                Ok(Ok(Err(WriteWait::ConnectionCredit))) => self.wait_for_credit(slot, cx.waker()),
+                Ok(Ok(Err(WriteWait::Admission))) => self.wait_for_room(slot, cx.waker()),
+                Ok(Ok(Err(_))) => return Poll::Pending,
+                Err(ended) => Err(ended),
             };
-            match outcome {
-                Ok(Ok(admitted)) => return Poll::Ready(Ok(admitted)),
-                Err(error) => return Poll::Ready(Err(error)),
-                Ok(Err(WriteWait::ConnectionCredit)) => {}
-                Ok(Err(WriteWait::Admission)) => {
-                    let budget = &self.shared.send_buffer_budget;
-                    // registered before looking again, so that room made in
-                    // between wakes it
-                    if !self.wait_for_shared(WriteWait::Admission, slot, cx.waker()) {
-                        continue;
-                    }
-                    if let Some(marked) = self.shared.panic_end() {
-                        return Poll::Ready(Err(LayerEndedError::new(marked.clone()).into()));
-                    }
-                    if let Some(ended) = lock(&self.shared.set).end.as_ref() {
-                        return Poll::Ready(Err(LayerEndedError::new(ended.clone()).into()));
-                    }
-                    if !budget.has_room() {
-                        return Poll::Pending;
-                    }
-                    continue;
-                }
-                Ok(Err(_)) => return Poll::Pending,
+            let polled = match waits {
+                Ok(true) => Poll::Pending,
+                Ok(false) => continue,
+                Err(ended) => Poll::Ready(Err(ended.into())),
+            };
+            if E::ENABLED {
+                let mut end = self.part.lock();
+                let id = end.sender.stream_id();
+                self.shared.events.give(id, end.events_due());
             }
-            // registered before looking again, so that credit given back
-            // in between wakes it; the part's lock is let go before the
-            // set's is taken
-            let connection = &self.shared.connection_send;
-            if !self.wait_for_shared(WriteWait::ConnectionCredit, slot, cx.waker()) {
-                continue;
-            }
-            // the limit and the credit are looked at under the set's lock,
-            // under which the driver clears the signal of a lower limit once
-            // it raised the limit: a raise before this leaves credit and
-            // nothing is registered, one after it clears what is. A panic of
-            // the driver marked after this wakes the writer's waker; once
-            // one is marked, the set is not changed any more
-            let _hold = self.publish.hold_wakes();
-            let mut set = lock(&self.shared.set);
-            if let Some(ended) = self.shared.panic_end().or(set.end.as_ref()) {
-                return Poll::Ready(Err(LayerEndedError::new(ended.clone()).into()));
-            }
-            let limit = connection.limit();
-            if connection.available() == VarInt::ZERO {
-                set.connection.data_blocked_signal.on_write_blocked(limit);
-                set.sync_intents(&mut self.publish);
-                return Poll::Pending;
-            }
+            return polled;
         }
+    }
+
+    /// Has the write wait for room in the send buffer budget, with `waker` in
+    /// its `slot`; `false` if there is some again.
+    fn wait_for_room(
+        &self,
+        slot: &mut Option<WaitSlot>,
+        waker: &Waker,
+    ) -> Result<bool, LayerEndedError<Lc>> {
+        // registered before looking again, so that room made in between wakes
+        // it
+        if !self.wait_for_shared(WriteWait::Admission, slot, waker) {
+            return Ok(false);
+        }
+        if let Some(marked) = self.shared.panic_end() {
+            return Err(LayerEndedError::new(marked.clone()));
+        }
+        if let Some(ended) = lock(&self.shared.set).end.as_ref() {
+            return Err(LayerEndedError::new(ended.clone()));
+        }
+        Ok(!self.shared.send_buffer_budget.has_room())
+    }
+
+    /// Has the write wait for the connection's credit, as
+    /// [`wait_for_room`](Self::wait_for_room) for room, and the peer told of
+    /// the limit that holds it back.
+    fn wait_for_credit(
+        &mut self,
+        slot: &mut Option<WaitSlot>,
+        waker: &Waker,
+    ) -> Result<bool, LayerEndedError<Lc>> {
+        // registered before looking again, so that credit given back in between
+        // wakes it; the part's lock is let go before the set's is taken
+        if !self.wait_for_shared(WriteWait::ConnectionCredit, slot, waker) {
+            return Ok(false);
+        }
+        // the limit and the credit are looked at under the set's lock,
+        // under which the driver clears the signal of a lower limit once
+        // it raised the limit: a raise before this leaves credit and
+        // nothing is registered, one after it clears what is. A panic of
+        // the driver marked after this wakes the writer's waker; once
+        // one is marked, the set is not changed any more
+        let _hold = self.publish.hold_wakes();
+        let mut set = lock(&self.shared.set);
+        if let Some(ended) = self.shared.panic_end().or(set.end.as_ref()) {
+            return Err(LayerEndedError::new(ended.clone()));
+        }
+        let connection = &self.shared.connection_send;
+        let limit = connection.limit();
+        if connection.available() > VarInt::ZERO {
+            return Ok(false);
+        }
+        set.connection.data_blocked_signal.on_write_blocked(limit);
+        set.sync_intents(&mut self.publish);
+        Ok(true)
     }
 
     /// See [`CloseStream::close`]: the end moves to the transport when the
@@ -551,72 +528,46 @@ where
     H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K> + HoldWakes + Clone,
     E: SharedEvents,
 {
-    /// Change the part with `change` under its lock; then, with the receive
-    /// flow controller's lock taken under it, report what the stream
-    /// released, and bring the intents of the connection's receiving and of
-    /// the part to what is due. With both locks let go, reclaim the stream
-    /// if it is done (`StreamSetShare::reclaim_if_done`). Once the driver
-    /// panicked, the end it marked, and nothing changes.
+    /// Change the part with `change`, which puts the readers it has woken into
+    /// what it is given last, as this side's action
+    /// (`StreamSetShare::change_receiving_end`): what the stream released is
+    /// reported. Once the driver panicked, the end it marked, and nothing
+    /// changes.
     fn with_part<R>(
         &mut self,
-        change: impl FnOnce(&mut ReceivingEnd<Lc, K, Rs, P>) -> R,
+        change: impl FnOnce(&mut ReceivingEnd<Lc, K, Rs, P>, &mut ReaderWakes) -> R,
     ) -> Result<R, LayerEndedError<Lc>> {
-        self.with_locked_part(self.part.lock(), change)
+        self.with_locked_part(self.part.lock(), ReceivingChange::Reader, change)
     }
 
     /// As [`with_part`](Self::with_part), with the part's lock held by `end`,
-    /// which is let go before the wakes.
+    /// for a change `of` the reader.
     fn with_locked_part<R>(
         &mut self,
         end: MutexGuard<'_, ReceivingEnd<Lc, K, Rs, P>>,
-        change: impl FnOnce(&mut ReceivingEnd<Lc, K, Rs, P>) -> R,
+        of: ReceivingChange,
+        change: impl FnOnce(&mut ReceivingEnd<Lc, K, Rs, P>, &mut ReaderWakes) -> R,
     ) -> Result<R, LayerEndedError<Lc>> {
         let _hold = self.publish.hold_wakes();
-        let result = self.change_locked(end, change)?;
-        self.shared
-            .reclaim_if_done(self.part, self.stream_id, &mut self.publish);
-        Ok(result)
-    }
-
-    /// What [`with_part`](Self::with_part) does under the part's lock, taken
-    /// here.
-    fn change_part<R>(
-        &mut self,
-        change: impl FnOnce(&mut ReceivingEnd<Lc, K, Rs, P>) -> R,
-    ) -> Result<R, LayerEndedError<Lc>> {
-        self.change_locked(self.part.lock(), change)
-    }
-
-    /// Change the part, whose lock `end` holds and lets go: the change, the
-    /// report of what was released, the intents, and the mark of whether the
-    /// part is done.
-    fn change_locked<R>(
-        &mut self,
-        mut end: MutexGuard<'_, ReceivingEnd<Lc, K, Rs, P>>,
-        change: impl FnOnce(&mut ReceivingEnd<Lc, K, Rs, P>) -> R,
-    ) -> Result<R, LayerEndedError<Lc>> {
         if let Some(marked) = self.shared.panic_end() {
+            // before the wakes that are held
+            drop(end);
             return Err(LayerEndedError::new(marked.clone()));
         }
-        let before = self.shared.state_before(&*end);
-        let result = change(&mut end);
-        {
-            let mut connection = lock(&self.shared.connection_receive);
-            let ConnectionReceive { flow, .. } = &mut *connection;
-            let released = end.receiver.report_release(flow);
-            // invariant: every stream of the set accounts its data with the
-            // set's one controller
-            debug_assert!(
-                released.is_ok(),
-                "a stream releases what it accounted: {released:?}"
-            );
-            connection.sync_intents(&mut self.publish);
+        if matches!(of, ReceivingChange::GivesUp) {
+            // before the part may be found done, so that whoever reclaims the
+            // stream does not keep it
+            self.part.let_go();
         }
-        end.note_reported();
-        end.sync_intents(self.stream_id, &mut self.publish);
-        self.part.note_done(&end);
-        self.shared
-            .state_after(self.stream_id, before, &*end, EventInitiator::Local);
+        let Ok(result) = self.shared.change_receiving_end(
+            self.part,
+            end,
+            self.stream_id,
+            &mut self.publish,
+            EventInitiator::Local,
+            of,
+            |end, _, readers| Ok::<_, !>(change(end, readers)),
+        );
         Ok(result)
     }
 
@@ -625,14 +576,11 @@ where
     /// is forgotten, and the stream is reclaimed if it is done. Once the
     /// driver panicked, nothing changes.
     pub(super) fn give_up(&mut self) {
-        let _hold = self.publish.hold_wakes();
         // outside the part's lock also when what follows panics
         let mut readers = ReaderWakes::default();
-        let Ok(()) = self.change_part(|end| readers = end.give_up()) else {
-            return;
-        };
-        self.shared
-            .release_receiver(self.part, self.stream_id, &mut self.publish);
+        let _ = self.with_locked_part(self.part.lock(), ReceivingChange::GivesUp, |end, _| {
+            readers = end.give_up();
+        });
         // dropped under no lock, as a waker may use the stream
         readers.drop_without_waking();
     }
@@ -666,7 +614,7 @@ where
         let mut end = part.lock();
         if end.takes_small_read(maximum)
             && !shared.peer_blocked.load(Ordering::Relaxed)
-            && recorded(&shared.events).is_none()
+            && !shared.events.recorded()
             && shared.panic_end().is_none()
             // What gives no data gives the same again below. What does finds
             // the slot empty: whoever waited was taken out as the data came.
@@ -674,13 +622,10 @@ where
         {
             return Poll::Ready(Ok(data));
         }
-        // `end` is moved on, so that its lock is let go before this runs
-        let mut readers = OnPanic::new(ReaderWakes::default(), ReaderWakes::wake);
-        let result = self.with_locked_part(end, |end| {
+        let result = self.with_locked_part(end, ReceivingChange::Reader, |end, readers| {
             let events = &shared.events;
-            end.poll_read_with(stream_id, events, slot, cx.waker(), readers.held(), read)
+            end.poll_read_with(stream_id, events, slot, cx.waker(), readers, read)
         });
-        readers.disarm().wake();
         result.unwrap_or_else(|ended| Poll::Ready(Err(ended.into())))
     }
 
@@ -797,18 +742,16 @@ where
 
     /// See [`StopStream::stop`].
     pub(super) fn stop(&mut self, code: ApplicationErrorCode) -> Result<(), StopError<Lc>> {
-        self.with_part(|end| end.receiver.stop(code))?
+        self.with_part(|end, _| end.receiver.stop(code))?
     }
 
     /// See [`AbortReading::abort_reading`].
     pub(super) fn abort_reading(&mut self, code: ApplicationErrorCode) {
-        let mut readers = OnPanic::new(ReaderWakes::default(), ReaderWakes::wake);
         // once the driver panicked nothing changes, and nobody is taken out
-        let _ = self.with_part(|end| {
+        let _ = self.with_part(|end, readers| {
             end.receiver.abort_reading(code);
-            *readers.held() = end.take_readers();
+            *readers = end.take_readers();
         });
-        readers.disarm().wake();
     }
 
     /// See [`IsReadingEnded::is_reading_ended`]; once the driver panicked, no
@@ -1600,16 +1543,8 @@ where
 
 // ---- opening and accepting ----
 
-/// The parts of a stream as opening or accepting finds them: the sending
-/// part, unless the peer opened it unidirectional; the receiving part,
-/// unless this side opened it unidirectional.
-type FoundParts<Lc, K, Rs, P> = (
-    Option<SendingPart<Lc, K, Rs, P>>,
-    Option<ReceivingPart<Lc, K, Rs, P>>,
-);
-
 /// A stream opening or accepting finds, with its parts.
-type FoundStream<Lc, K, Rs, P> = (StreamId, FoundParts<Lc, K, Rs, P>);
+type FoundStream<Lc, K, Rs, P> = (StreamId, StreamParts<Lc, K, Rs, P>);
 
 /// Why a stream could not be opened now.
 pub(super) enum OpenRefused<Lc> {
@@ -1628,14 +1563,15 @@ where
     /// Make the parts of `id`, a stream this side opens: a bidirectional
     /// one gets both, a unidirectional one its sending part; each is held
     /// through the shared connection if `held` says so. Each part made is
-    /// an event of this side's.
+    /// an event of this side's, for the caller to give once it let the set's
+    /// lock go.
     fn create_local_stream(
         &self,
         set: &mut SetStateOf<Lc, K, Rs, P>,
         id: StreamId,
         held: bool,
-    ) -> FoundParts<Lc, K, Rs, P> {
-        let sending = new_sending_end(
+    ) -> StreamParts<Lc, K, Rs, P> {
+        let mut sending = new_sending_end(
             &self.facts,
             &set.granted_by_peer,
             id,
@@ -1644,15 +1580,16 @@ where
             &self.connection_send,
             &self.send_buffer_budget,
         );
-        self.part_made(id, &sending, EventInitiator::Local);
+        part_made(&self.events, &mut sending, EventInitiator::Local);
         let sending = Arc::new(LockedStreamEnd::new(sending));
         if held {
             sending.hold();
         }
         set.senders.insert(id, Arc::clone(&sending));
         let receiving = (id.directionality() == Directionality::Bidirectional).then(|| {
-            let receiving = new_receiving_end(&self.facts, id, self.config.receive_abandon_code);
-            self.part_made(id, &receiving, EventInitiator::Local);
+            let mut receiving =
+                new_receiving_end(&self.facts, id, self.config.receive_abandon_code);
+            part_made(&self.events, &mut receiving, EventInitiator::Local);
             let receiving = Arc::new(LockedStreamEnd::new(receiving));
             receiving.hold();
             set.receivers.insert(id, Arc::clone(&receiving));
@@ -1706,6 +1643,9 @@ where
         set.sync_intents(publish);
         drop(set);
         drop(let_go);
+        if let Some((id, made)) = &opened {
+            self.give_events_of_made(*id, EventInitiator::Local, made);
+        }
         opened
     }
 
@@ -1742,14 +1682,13 @@ where
         let mut set = set;
         let accepted;
         (accepted, let_go) = set.accept_peer(directionality, waiter);
+        let mut made = false;
         let accepted = accepted.map(|id| {
             if !set.receivers.contains_key(&id) {
                 self.create_peer_stream(&mut set, id);
+                made = true;
             }
-            let parts = (
-                set.senders.get(&id).cloned(),
-                set.receivers.get(&id).cloned(),
-            );
+            let parts = set.parts_of(id);
             // under the set's lock, before anyone reclaims it: its
             // receiving part is not done before it is read
             if held && let Some(part) = &parts.0 {
@@ -1762,6 +1701,9 @@ where
         });
         drop(set);
         drop(let_go);
+        if made && let Some((id, parts)) = &accepted {
+            self.give_events_of_made(*id, EventInitiator::Remote, parts);
+        }
         accepted.map_or(Poll::Pending, Poll::Ready)
     }
 }
@@ -1784,7 +1726,7 @@ impl<Lc, K, H, Rs: StreamResets, P, E> StreamSetShare<Lc, K, H, Rs, P, E> {
 fn handles<Lc, K, Rs: StreamResets, P, H, Ro, E>(
     shared: &Arc<StreamSetShare<Lc, K, H, Rs, P, E>>,
     id: StreamId,
-    parts: FoundParts<Lc, K, Rs, P>,
+    parts: StreamParts<Lc, K, Rs, P>,
 ) -> (
     Option<StreamWriter<LockedStreamSendShare<Lc, K, Rs, P, H, E>>>,
     Option<LockedStreamReceiveShare<Lc, K, Rs, P, H, Ro, E>>,

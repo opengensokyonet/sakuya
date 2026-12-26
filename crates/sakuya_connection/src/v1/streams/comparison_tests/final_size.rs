@@ -13,7 +13,6 @@ use std::task::Wake;
 
 use bytes::{BufMut as _, Bytes};
 use nitori_sync::{IntoShared as _, LocalShare};
-use sakuya_stream_sets::resets::Rfc9000StreamResets;
 use sakuya_stream_v1::{
     connection::{CloseReason, LayerEnd},
     send_options::{SendOptions, destination::AnyActiveLinkPath, urgency::Urgency},
@@ -42,6 +41,7 @@ use super::{
         held_ends::HeldEnds,
         locked::tests::{Read, TestPublisher, TestTypes, publisher, written_through},
         send::{StreamIntentKey, StreamSetFrameSummary, StreamSummary},
+        test_resets::ExtensionTestResets,
     },
     ComparedSet, ComparedWriter, Lender, Lent, Locked, Owned, Place, Rc, RefCell, role,
 };
@@ -160,7 +160,7 @@ impl<S: ComparedSet> Harness<S> {
             role: Role::Client,
             granted_to_peer: flow,
             granted_by_peer: flow,
-            peer_reset_support: (),
+            peer_reset_support: false,
         };
         let intake = Intake::default();
         let lent = Lent {
@@ -185,13 +185,18 @@ impl<S: ComparedSet> Harness<S> {
 
     /// A STREAM frame of the peer with `len` bytes of `stream` at `offset`.
     pub(super) fn data(&self, stream: u32, offset: u32, len: usize, fin: bool) {
+        assert!(self.takes_data(stream, offset, len, fin), "a frame refused");
+    }
+
+    /// As [`data`](Self::data); whether the set takes the frame.
+    pub(super) fn takes_data(&self, stream: u32, offset: u32, len: usize, fin: bool) -> bool {
         let at = (offset > 0).then(|| VarIntField::shortest(v(offset)));
         let frame = StreamFrame::new(field(stream), at, &SEVENS[..len], fin)
             .expect("a short frame")
             .into_without_length()
             .into();
         self.drive(|set, publish| set.on_stream_frame(publish, EncryptionLevel::OneRtt, frame))
-            .expect("within the limits");
+            .is_ok()
     }
 
     pub(super) fn reset(&self, stream: u32, final_size: u32) {
@@ -766,7 +771,7 @@ fn a_reset_with_storage_lent_out_fixes_the_final_size_of_a_close_at_once<S: Comp
 /// the holder gives the half back.
 fn the_borrowed_halves_keep_their_waits_in_the_stream<S>()
 where
-    S: ComparedSet + HeldEnds<(), TestTypes, Rfc9000StreamResets, SendParameters = Urgency>,
+    S: ComparedSet + HeldEnds<(), TestTypes, ExtensionTestResets, SendParameters = Urgency>,
 {
     let harness = Harness::<S>::new();
     harness.data(PEER_UNI, 0, 10, false);
@@ -837,7 +842,7 @@ where
 /// answer and waits no more.
 fn an_answer_to_a_borrowed_half_ends_its_wait<S>()
 where
-    S: ComparedSet + HeldEnds<(), TestTypes, Rfc9000StreamResets, SendParameters = Urgency>,
+    S: ComparedSet + HeldEnds<(), TestTypes, ExtensionTestResets, SendParameters = Urgency>,
 {
     let harness = Harness::<S>::new();
     harness.data(PEER_UNI, 0, 10, false);
@@ -876,7 +881,7 @@ where
 /// The end of the layer wakes the waits the streams keep for borrowed halves.
 fn the_layers_end_ends_the_waits_of_borrowed_halves<S>()
 where
-    S: ComparedSet + HeldEnds<(), TestTypes, Rfc9000StreamResets, SendParameters = Urgency>,
+    S: ComparedSet + HeldEnds<(), TestTypes, ExtensionTestResets, SendParameters = Urgency>,
 {
     for panicked in [false, true] {
         let harness = Harness::<S>::new();
@@ -932,7 +937,7 @@ where
 /// is ended by the layer's end.
 fn the_borrowed_halves_of_a_reclaimed_stream_still_answer_and_wait<S>()
 where
-    S: ComparedSet + HeldEnds<(), TestTypes, Rfc9000StreamResets, SendParameters = Urgency>,
+    S: ComparedSet + HeldEnds<(), TestTypes, ExtensionTestResets, SendParameters = Urgency>,
 {
     for panicked in [false, true] {
         let harness = Harness::<S>::new();

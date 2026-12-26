@@ -56,6 +56,19 @@
 //! application's operations all go through it. A stream's data and FIN have
 //! one intent for its one destination; the other frames, one each.
 //!
+//! The publisher, the receiver of the events and the input of a write are
+//! the host's or the application's, and may panic. So a change does what it
+//! has to in this order: the change itself, the intents, the reclaim if the
+//! stream is done, and last its events, which it had recorded in the part
+//! (`EventsDue`). An operation that goes on after the change, or that made the
+//! stream before it, gives them once it did the rest. As such a panic
+//! unwinds, what needs neither the publisher nor the receiver is still done:
+//! whether the part is done is recorded, the stream is reclaimed, and who
+//! waits is woken. The publisher is called only for what was written before a
+//! write whose input panics, which would not be sent otherwise. What else is
+//! due then is published the next time the intents under the same lock are
+//! brought to what is due.
+//!
 //! When the driver panicked, the layer's end is only marked in what the
 //! set shares with its handles ([`StreamSet::driver_panicked`]): the wakers
 //! kept under the set's lock and each part's lock are woken, and every
@@ -101,11 +114,12 @@
 //! parts, where such a capability finds it until then.
 //!
 //! The events of the streams keep the same order. A part's state is read
-//! under its own lock before and after each change, and its change given
-//! there; a part made is given under the set's lock, before anyone else
-//! has it. A reclaim takes the parts out of the tables under the set's lock
-//! and drops them once that lock is let go; one that records events gives
-//! each one's last state before, under the part's lock.
+//! under its own lock before and after each change, and its change recorded
+//! there; that a part was made is recorded before anyone else has it. They are
+//! given under the part's lock alone. A reclaim takes the parts out of the
+//! tables under the set's lock and drops them once that lock is let go; one
+//! that records events gives each one's last state before, under the part's
+//! lock.
 
 use sakuya_stream_sets::resets::StreamResets;
 use sakuya_wire_v1::frame::write::InFlightClass;
@@ -148,9 +162,9 @@ use snafu::ResultExt;
 
 use super::feedback::{self, StreamFeedbackHost};
 use super::set_state::{
-    self, ConnectionIntents, ConnectionReceive, DataIntentSync, MarkerOf, OnPanic, PartDone,
-    PartState, ReaderWakes, ReceivingEnd, SendingEnd, SetState, WriterWakes, new_receiving_end,
-    new_sending_end, recorded, wake_waiting,
+    ConnectionIntents, ConnectionReceive, DataIntentSync, MarkerOf, OnPanic, PartDone, PartState,
+    ReaderWakes, ReceivingEnd, SendingEnd, SetState, StreamEvents, WriterWakes, new_receiving_end,
+    new_sending_end, part_made, part_reclaimed, state_after, state_before, wake_waiting,
 };
 use super::{
     FlowControlParameters, ReceivingPartFrameSnafu, ResetStreamSnafu, SendBufferLimit,
@@ -214,8 +228,9 @@ fn lock<X>(mutex: &Mutex<X>) -> MutexGuard<'_, X> {
 /// default [`NoEvents`]: a part's state when it is made, each change of
 /// its state, and its last state when it is reclaimed, and the data the
 /// application writes and reads (see [`SharedEvents`]). Each is given under
-/// the lock of the part it is of, or, for a reclaim, under the part's lock
-/// once the set's lock is let go.
+/// the lock of the part it is of alone, once nothing else of the operation is
+/// left to do under a lock: those of a part just made, or of a stream just
+/// reclaimed, once the set's lock is let go.
 pub struct LockedStreamSet<Lc, K, H, Rs: StreamResets, P = Urgency, E = NoEvents> {
     shared: Arc<StreamSetShare<Lc, K, H, Rs, P, E>>,
     /// A clone of the handle in `shared`, for the driver's side to publish
@@ -465,7 +480,7 @@ struct StreamSetShare<Lc, K, H, Rs: StreamResets, P, E> {
     facts: StreamSetFacts<Rs::PeerSupport>,
     config: LockedStreamSetConfig,
     /// The handle the events of the streams are given through.
-    events: E,
+    events: StreamEvents<E>,
     /// The handle of the strategy's intake the set's intents are published
     /// through, from the driver's side and the application's alike; cloned
     /// by whoever publishes.
@@ -483,6 +498,14 @@ type SetStateOf<Lc, K, Rs, P> = SetState<
 >;
 
 impl<Lc, K, Rs: StreamResets, P> SetStateOf<Lc, K, Rs, P> {
+    /// The parts of the stream `id` that are in the tables.
+    fn parts_of(&self, id: StreamId) -> StreamParts<Lc, K, Rs, P> {
+        (
+            self.senders.get(&id).cloned(),
+            self.receivers.get(&id).cloned(),
+        )
+    }
+
     /// Reclaim the stream `id` if each part it has is done: its parts
     /// leave the tables and the ledger records the reclaim, which lets the
     /// peer open one more stream of the type when the stream is the peer's;
@@ -491,7 +514,7 @@ impl<Lc, K, Rs: StreamResets, P> SetStateOf<Lc, K, Rs, P> {
     /// ([`LockedStreamEnd::is_done`]), without taking the lock. Nothing is
     /// reclaimed once the layer ended, nor a stream reclaimed already.
     /// The parts taken out of the tables, if it was reclaimed now.
-    fn reclaim_if_done(&mut self, id: StreamId) -> Option<ReclaimedParts<Lc, K, Rs, P>> {
+    fn reclaim_if_done(&mut self, id: StreamId) -> Option<StreamParts<Lc, K, Rs, P>> {
         if self.end.is_some() {
             return None;
         }
@@ -531,13 +554,61 @@ impl<Lc, K, Rs: StreamResets, P> SetStateOf<Lc, K, Rs, P> {
     }
 }
 
-/// The parts of a stream as reclaiming takes them out of the tables: the
-/// sending part, unless the peer opened it unidirectional; the receiving
-/// part, unless this side opened it unidirectional.
-type ReclaimedParts<Lc, K, Rs, P> = (
+/// Whose change of a receiving part it is, which says what follows it
+/// (`StreamSetShare::change_receiving_end`).
+#[derive(Debug, Clone, Copy)]
+enum ReceivingChange {
+    /// The driver's side: a frame reports what it released itself, and nothing
+    /// else releases anything.
+    Driver,
+    /// As [`Driver`](Self::Driver), by the frame that created the stream: the
+    /// events stay in the part, for whoever gives those of the parts made
+    /// ([`give_events_of_creating_frame`](StreamSetShare::give_events_of_creating_frame)).
+    Creating,
+    /// An operation of the reader: what it released is reported.
+    Reader,
+    /// The last reader gives the part up, which releases what it held.
+    GivesUp,
+}
+
+/// Report to `connection` what the stream of `end` released.
+fn report_release<Lc, K, Rs: StreamResets, P: Clone + PartialEq>(
+    end: &mut ReceivingEnd<Lc, K, Rs, P>,
+    connection: &mut ConnectionReceive<K, P>,
+) {
+    let released = end.receiver.report_release(&mut connection.flow);
+    // invariant: every stream of the set accounts its data with the set's
+    // one controller
+    debug_assert!(
+        released.is_ok(),
+        "a stream releases what it accounted: {released:?}"
+    );
+    end.note_reported();
+}
+
+/// The parts of a stream: the sending part, unless the peer opened it
+/// unidirectional; the receiving part, unless this side opened it
+/// unidirectional.
+type StreamParts<Lc, K, Rs, P> = (
     Option<SendingPart<Lc, K, Rs, P>>,
     Option<ReceivingPart<Lc, K, Rs, P>>,
 );
+
+/// The part a frame of the peer is for.
+struct FramePart<Part, Made> {
+    part: Part,
+    /// The parts of the stream if the frame created it, whose events are given
+    /// once the frame is taken.
+    made: Option<Made>,
+}
+
+/// The sending part a frame of the peer is for.
+type FrameSendingPart<Lc, K, Rs, P> =
+    FramePart<SendingPart<Lc, K, Rs, P>, StreamParts<Lc, K, Rs, P>>;
+
+/// The receiving part a frame of the peer is for.
+type FrameReceivingPart<Lc, K, Rs, P> =
+    FramePart<ReceivingPart<Lc, K, Rs, P>, StreamParts<Lc, K, Rs, P>>;
 
 impl<Lc, K, H, Rs: StreamResets, P, E> StreamSetShare<Lc, K, H, Rs, P, E>
 where
@@ -548,14 +619,16 @@ where
     /// Make the parts of `id`, a stream the peer opened, as a frame just
     /// created it or as it is accepted before any frame named it. A
     /// bidirectional stream gets both parts, a unidirectional one its
-    /// receiving part. Each part made is an event of the peer's.
+    /// receiving part. Each part made is an event of the peer's, for the
+    /// caller to give once it let the set's lock go
+    /// ([`give_events_of_made`](Self::give_events_of_made)).
     fn create_peer_stream(&self, set: &mut SetStateOf<Lc, K, Rs, P>, id: StreamId) {
-        let receiving = new_receiving_end(&self.facts, id, self.config.receive_abandon_code);
-        self.part_made(id, &receiving, EventInitiator::Remote);
+        let mut receiving = new_receiving_end(&self.facts, id, self.config.receive_abandon_code);
+        part_made(&self.events, &mut receiving, EventInitiator::Remote);
         set.receivers
             .insert(id, Arc::new(LockedStreamEnd::new(receiving)));
         if id.directionality() == Directionality::Bidirectional {
-            let sending = new_sending_end(
+            let mut sending = new_sending_end(
                 &self.facts,
                 &set.granted_by_peer,
                 id,
@@ -564,7 +637,7 @@ where
                 &self.connection_send,
                 &self.send_buffer_budget,
             );
-            self.part_made(id, &sending, EventInitiator::Remote);
+            part_made(&self.events, &mut sending, EventInitiator::Remote);
             set.senders
                 .insert(id, Arc::new(LockedStreamEnd::new(sending)));
         }
@@ -579,7 +652,7 @@ where
         &self,
         id: StreamId,
         frame_type: ReceivingPartFrameType,
-    ) -> Result<Option<ReceivingPart<Lc, K, Rs, P>>, StreamSetFrameErrorOf<Rs>> {
+    ) -> Result<Option<FrameReceivingPart<Lc, K, Rs, P>>, StreamSetFrameErrorOf<Rs>> {
         // before the lock, which a panic then lets go before they are woken
         let mut accepting = OnPanic::new(Vec::new(), wake_waiting);
         let mut set = lock(&self.set);
@@ -590,18 +663,20 @@ where
             .identify(id, |ledger| ledger.on_receiving_part_frame(id, frame_type))
             .context(ReceivingPartFrameSnafu)?;
         *accepting.held() = waiting;
+        let created = matches!(stream, IdentifiedStream::Created);
         match stream {
             IdentifiedStream::Created => self.create_peer_stream(&mut set, id),
             IdentifiedStream::Existing => {}
             IdentifiedStream::Reclaimed => return Ok(None),
         }
         let part = set.receivers.get(&id).cloned();
+        let made = (E::ENABLED && created).then(|| set.parts_of(id));
         drop(set);
         wake_waiting(accepting.disarm());
         // invariant: a stream gets its parts when it is created or accepted,
         // and leaves the tables only when it is reclaimed
         debug_assert!(part.is_some(), "stream {id} has no receiving part");
-        Ok(part)
+        Ok(part.map(|part| FramePart { part, made }))
     }
 
     /// The sending part of `id` for a frame of `frame_type`, as
@@ -611,7 +686,7 @@ where
         &self,
         id: StreamId,
         frame_type: SendingPartFrameType,
-    ) -> Result<Option<SendingPart<Lc, K, Rs, P>>, StreamSetFrameErrorOf<Rs>> {
+    ) -> Result<Option<FrameSendingPart<Lc, K, Rs, P>>, StreamSetFrameErrorOf<Rs>> {
         // before the lock, which a panic then lets go before they are woken
         let mut accepting = OnPanic::new(Vec::new(), wake_waiting);
         let mut set = lock(&self.set);
@@ -622,6 +697,7 @@ where
             .identify(id, |ledger| ledger.on_sending_part_frame(id, frame_type))
             .context(SendingPartFrameSnafu)?;
         *accepting.held() = waiting;
+        let created = matches!(stream, IdentifiedStream::Created);
         match stream {
             // a bidirectional stream of the peer, opened by a frame for its
             // sending part (RFC 9000 §3.2, §19.5, §19.10)
@@ -630,11 +706,12 @@ where
             IdentifiedStream::Reclaimed => return Ok(None),
         }
         let part = set.senders.get(&id).cloned();
+        let made = (E::ENABLED && created).then(|| set.parts_of(id));
         drop(set);
         wake_waiting(accepting.disarm());
         // invariant: as for the receiving part
         debug_assert!(part.is_some(), "stream {id} has no sending part");
-        Ok(part)
+        Ok(part.map(|part| FramePart { part, made }))
     }
 
     /// The sending part of `id` that a frame source writes or takes back
@@ -734,14 +811,8 @@ where
         }
     }
 
-    /// Change `part`, the sending part of `id`, with `change`, under its own
-    /// lock, bring its intents to what is due then, and give the change of
-    /// its state, on the action of `trigger`; with the lock let go, reclaim
-    /// the stream if it is done ([`reclaim_if_done`](Self::reclaim_if_done)),
-    /// and then wake who the change has woken.
-    /// `change` also gets the publisher to release a written frame's ticket,
-    /// the data refresh decision (by default, refresh), and what it has the
-    /// writers that wait woken through.
+    /// Change `part`, the sending part of `id`, with `change`, for the driver's
+    /// side ([`change_sending_end`](Self::change_sending_end)).
     fn change_sender<R>(
         &self,
         part: &SendingPart<Lc, K, Rs, P>,
@@ -756,30 +827,88 @@ where
         ) -> R,
     ) -> R {
         let _hold = publish.hold_wakes();
-        let mut wakes = WriterWakes::default();
-        // before the part's lock, which is let go before this runs
-        let mut unsettled = OnPanic::new(&mut wakes, |wakes| {
+        self.change_sending_end(part, part.lock(), id, publish, trigger, change)
+    }
+
+    /// Change the sending part of `id` with `change`, under the lock of `part`,
+    /// which `end` holds, and bring its intents to what is due then; with the
+    /// lock let go, reclaim the stream if it is done
+    /// ([`reclaim_if_done`](Self::reclaim_if_done)), and wake who the change
+    /// has woken. The change of its state is an event on the action of
+    /// `trigger`. A change that only lent storage leaves what is due, and
+    /// whether the part is done, as it was.
+    ///
+    /// `change` also gets the publisher to release a written frame's ticket,
+    /// the data refresh decision (by default, refresh), and what it has the
+    /// writers that wait woken through.
+    ///
+    /// The events come last, as the [module documentation](self) says, or stay
+    /// in the part if `change` notes that the operation goes on. If
+    /// `change` or the publisher panics, the rest is done but for the
+    /// publishing and the events; only what a loan held that `change` gave
+    /// back before it panicked is published.
+    fn change_sending_end<R>(
+        &self,
+        part: &SendingPart<Lc, K, Rs, P>,
+        end: MutexGuard<'_, SendingEnd<Lc, K, Rs, P>>,
+        id: StreamId,
+        publish: &mut H,
+        trigger: EventInitiator,
+        change: impl FnOnce(
+            &mut SendingEnd<Lc, K, Rs, P>,
+            &mut H,
+            &mut DataIntentSync,
+            &mut WriterWakes,
+        ) -> R,
+    ) -> R {
+        let settle = |wakes: &mut WriterWakes| {
             wakes.settle(&self.send_buffer_budget, &self.connection_send);
-        });
-        let result = {
-            let mut end = part.lock();
-            let before = self.state_before(&*end);
-            let mut data_sync = DataIntentSync::Refresh;
-            let result = change(&mut end, publish, &mut data_sync, unsettled.held());
-            end.after_change(unsettled.held());
-            end.sync_intents_after(publish, data_sync);
-            part.note_done(&end);
-            self.state_after(id, before, &*end, trigger);
-            result
         };
-        self.reclaim_if_done(part, id, publish);
-        unsettled.disarm();
-        wakes.settle(&self.send_buffer_budget, &self.connection_send);
+        let before = state_before(&self.events, &*end);
+        let mut wakes = WriterWakes::default();
+        let mut changed = OnPanic::new((end, publish, &mut wakes), |(mut end, publish, wakes)| {
+            end.after_change(wakes);
+            if wakes.gave_loan_back {
+                // the application's input panicked, not the publisher
+                end.sync_intents_after(publish, DataIntentSync::Refresh);
+            }
+            part.note_done(&end);
+            // the lock goes first: a waker runs the code of its task
+            drop(end);
+            self.reclaim_unpublished(part, id, false);
+            settle(wakes);
+        });
+        let (end, publish, wakes) = changed.held();
+        let end = &mut **end;
+        let mut data_sync = DataIntentSync::Refresh;
+        let result = change(end, publish, &mut data_sync, wakes);
+        wakes.gave_loan_back = false;
+        end.after_change(wakes);
+        state_after(&self.events, before, end, trigger);
+        let only_lent = wakes.only_lent;
+        if !only_lent {
+            end.sync_intents_after(*publish, data_sync);
+            part.note_done(end);
+        }
+        let done = !only_lent && part.is_done();
+        if !done && !wakes.goes_on {
+            self.events.give(id, end.events_due());
+        }
+        let (end, publish, wakes) = changed.disarm();
+        drop(end);
+        if done {
+            let unsettled = OnPanic::new(wakes, settle);
+            let reclaimed = self.reclaim_if_done(id, false, publish);
+            settle(unsettled.disarm());
+            self.give_last_events(part, id, reclaimed);
+        } else {
+            settle(wakes);
+        }
         result
     }
 
-    /// Change `part`, the receiving part of `id`, as
-    /// [`change_sender`](Self::change_sender) the sending part.
+    /// Change `part`, the receiving part of `id`, with `change`, for the
+    /// driver's side ([`change_receiving_end`](Self::change_receiving_end)).
     fn change_receiver<R>(
         &self,
         part: &ReceivingPart<Lc, K, Rs, P>,
@@ -789,29 +918,29 @@ where
         change: impl FnOnce(&mut ReceivingEnd<Lc, K, Rs, P>, &mut H) -> R,
     ) -> R {
         let _hold = publish.hold_wakes();
-        let result = {
-            let mut end = part.lock();
-            let before = self.state_before(&*end);
-            let result = change(&mut end, publish);
-            end.sync_intents(id, publish);
-            part.note_done(&end);
-            self.state_after(id, before, &*end, trigger);
-            result
-        };
-        self.reclaim_if_done(part, id, publish);
+        let Ok(result) = self.change_receiving_end(
+            part,
+            part.lock(),
+            id,
+            publish,
+            trigger,
+            ReceivingChange::Driver,
+            |end, publish, _| Ok::<_, !>(change(end, publish)),
+        );
         result
     }
 
-    /// Take a frame of the peer for `part`, the receiving part of `id`, with
+    /// Take a frame of the peer for `found`, the receiving part of `id`, with
     /// `take`, given the part and, under its lock, the receive flow
     /// controller: bring the MAX_DATA intent, as what the part released with
     /// the frame may make one due, and the part's intents to what is due,
-    /// and give the change of its state as the peer's. With the locks let
-    /// go, reclaim the stream if it is done, and then wake its readers. A
-    /// frame the part refuses changes nothing more.
+    /// have the readers woken, and take the change of its state for the
+    /// peer's ([`change_receiving_end`](Self::change_receiving_end)). A frame
+    /// the part refuses changes nothing more. The events of the parts the frame
+    /// made come then, whether or not it was refused.
     fn take_receiving_frame<Er>(
         &self,
-        part: &ReceivingPart<Lc, K, Rs, P>,
+        found: &FrameReceivingPart<Lc, K, Rs, P>,
         id: StreamId,
         publish: &mut H,
         take: impl FnOnce(
@@ -820,34 +949,136 @@ where
         ) -> Result<(), Er>,
     ) -> Result<(), Er> {
         let _hold = publish.hold_wakes();
-        let readers = {
-            let mut end = part.lock();
-            let before = self.state_before(&*end);
-            {
-                let mut connection = lock(&self.connection_receive);
-                take(&mut end, &mut connection.flow)?;
-                connection.sync_intents(publish);
-            }
-            end.note_reported();
-            end.sync_intents(id, publish);
-            part.note_done(&end);
-            self.state_after(id, before, &*end, EventInitiator::Remote);
-            end.take_frame_readers()
+        let FramePart { part, made } = found;
+        let of = match made {
+            Some(_) => ReceivingChange::Creating,
+            None => ReceivingChange::Driver,
         };
-        let readers = OnPanic::new(readers, ReaderWakes::wake);
-        self.reclaim_if_done(part, id, publish);
-        readers.disarm().wake();
-        Ok(())
+        let taken = self.change_receiving_end(
+            part,
+            part.lock(),
+            id,
+            publish,
+            EventInitiator::Remote,
+            of,
+            |end, publish, readers| {
+                let mut connection = lock(&self.connection_receive);
+                take(end, &mut connection.flow)?;
+                end.note_reported();
+                *readers = end.take_frame_readers();
+                connection.sync_intents(publish);
+                Ok(())
+            },
+        );
+        self.give_events_of_creating_frame(id, made.as_ref());
+        taken
     }
 
-    /// Reclaim the stream `id` if each part it has is done, `changed` being
-    /// the part of it just changed; under the set's lock, taken here, and
-    /// with the MAX_STREAMS it makes due published.
+    /// Take a frame of the peer for `found`, the sending part of `id`, with
+    /// `take` ([`change_sender`](Self::change_sender)). The events of the parts
+    /// the frame made come last.
+    fn take_sending_frame(
+        &self,
+        found: &FrameSendingPart<Lc, K, Rs, P>,
+        id: StreamId,
+        publish: &mut H,
+        take: impl FnOnce(&mut SendingEnd<Lc, K, Rs, P>, &mut WriterWakes),
+    ) {
+        let FramePart { part, made } = found;
+        self.change_sender(
+            part,
+            id,
+            publish,
+            EventInitiator::Remote,
+            |end, _, _, wakes| {
+                wakes.goes_on = made.is_some();
+                take(end, wakes);
+            },
+        );
+        self.give_events_of_creating_frame(id, made.as_ref());
+    }
+
+    /// Change the receiving part of `id` with `change`, under the lock of
+    /// `part`, which `end` holds, as
+    /// [`change_sending_end`](Self::change_sending_end) a sending part. After
+    /// a change of the application (`of`), what the part released is reported
+    /// to the receive flow controller, whose lock is taken under the part's,
+    /// and the MAX_DATA intent is brought to what is due before the part's
+    /// own.
+    ///
+    /// `change` also gets the publisher, and what the readers it has woken go
+    /// into, which comes empty.
+    ///
+    /// # Errors
+    ///
+    /// Those of `change`, which changed nothing then: nothing else is done.
+    #[allow(clippy::too_many_arguments)] // the change, and where it goes
+    fn change_receiving_end<R, Er>(
+        &self,
+        part: &ReceivingPart<Lc, K, Rs, P>,
+        end: MutexGuard<'_, ReceivingEnd<Lc, K, Rs, P>>,
+        id: StreamId,
+        publish: &mut H,
+        trigger: EventInitiator,
+        of: ReceivingChange,
+        change: impl FnOnce(&mut ReceivingEnd<Lc, K, Rs, P>, &mut H, &mut ReaderWakes) -> Result<R, Er>,
+    ) -> Result<R, Er> {
+        let gives_up = matches!(of, ReceivingChange::GivesUp);
+        let releases = matches!(of, ReceivingChange::Reader | ReceivingChange::GivesUp);
+        let before = state_before(&self.events, &*end);
+        // before the lock, which is let go first
+        let mut woken = ReaderWakes::default();
+        let mut readers = OnPanic::new(&mut woken, |woken| core::mem::take(woken).wake());
+        let mut changed = OnPanic::new(end, |mut end| {
+            if releases {
+                report_release(&mut end, &mut lock(&self.connection_receive));
+            }
+            part.note_done(&end);
+            drop(end);
+            self.reclaim_unpublished(part, id, gives_up);
+        });
+        let end = &mut **changed.held();
+        let result = match change(end, publish, readers.held()) {
+            Ok(result) => result,
+            Err(error) => {
+                drop(changed.disarm());
+                return Err(error);
+            }
+        };
+        state_after(&self.events, before, end, trigger);
+        if releases {
+            let mut connection = lock(&self.connection_receive);
+            report_release(end, &mut connection);
+            connection.sync_intents(publish);
+        }
+        end.sync_intents(id, publish);
+        part.note_done(end);
+        let done = part.is_done();
+        if !done && !matches!(of, ReceivingChange::Creating) {
+            self.events.give(id, end.events_due());
+        }
+        drop(changed.disarm());
+        let reclaimed = done
+            .then(|| self.reclaim_if_done(id, gives_up, publish))
+            .flatten();
+        readers.disarm();
+        woken.wake();
+        if done {
+            self.give_last_events(part, id, reclaimed);
+        }
+        Ok(result)
+    }
+
+    /// Reclaim the stream `id`, a part of which is done, if each part it has
+    /// is; under the set's lock, taken here, and with the MAX_STREAMS it makes
+    /// due published. The parts taken out of the tables, if it was reclaimed
+    /// now. When the last reader `gives_up` its part, the table of the held
+    /// parts keeps it no longer either.
     ///
     /// Called by whoever changed a part of the stream, the driver's side or
-    /// the application's, once it let the part's lock go and recorded
-    /// whether the part is done ([`LockedStreamEnd::note_done`]): the set's
-    /// lock is not taken while `changed` is not done, as the stream cannot
+    /// the application's, once it let the part's lock go and recorded that
+    /// the part is done ([`LockedStreamEnd::note_done`]): the set's lock is
+    /// not taken while the changed part is not done, as the stream cannot
     /// be reclaimed then. When both parts of a stream become done, by two
     /// changes that may run at once, whichever of the two takes the set's
     /// lock later finds both done: each part's mark is set before its
@@ -856,111 +1087,133 @@ where
     /// looked at under the set's lock too, as the panic may be marked before
     /// it is taken.
     ///
-    /// The parts taken out of the tables come back here: once the set's lock
-    /// is let go, each gives its last state under its own lock, when the
-    /// events are recorded, and is let go.
-    fn reclaim_if_done<X>(&self, changed: &LockedStreamEnd<X>, id: StreamId, publish: &mut H) {
+    /// The parts come back here, to give their last events once the set's lock
+    /// is let go ([`give_last_events`](Self::give_last_events)).
+    fn reclaim_if_done(
+        &self,
+        id: StreamId,
+        gives_up: bool,
+        publish: &mut H,
+    ) -> Option<StreamParts<Lc, K, Rs, P>> {
+        if self.panic_end().is_some() {
+            return None;
+        }
+        let _hold = publish.hold_wakes();
+        // before the lock, which is let go before they are dropped
+        let forgotten;
+        let reclaimed;
+        let mut set = lock(&self.set);
+        if self.panic_end().is_some() {
+            return None;
+        }
+        forgotten = gives_up.then(|| set.held_receivers.remove(&id));
+        reclaimed = set.reclaim_if_done(id);
+        set.sync_intents(publish);
+        drop(set);
+        drop(forgotten);
+        reclaimed
+    }
+
+    /// Reclaim the stream `id` if it is done, `changed` being the part of it
+    /// just changed, as a panic of the publisher or of the application's code
+    /// unwinds: as [`reclaim_if_done`](Self::reclaim_if_done), but the
+    /// publisher, which might panic again, is not called. A MAX_STREAMS made
+    /// due here is published the next time the set's intents are brought to
+    /// what is due.
+    fn reclaim_unpublished<X>(&self, changed: &LockedStreamEnd<X>, id: StreamId, gives_up: bool) {
         if !changed.is_done() || self.panic_end().is_some() {
             return;
         }
-        let reclaimed = {
-            let _hold = publish.hold_wakes();
-            let mut set = lock(&self.set);
-            if self.panic_end().is_some() {
-                return;
-            }
-            let reclaimed = set.reclaim_if_done(id);
-            set.sync_intents(publish);
-            reclaimed
-        };
-        if let Some((sending, receiving)) = reclaimed {
-            if let Some(part) = sending {
-                self.part_reclaimed(id, &part);
-            }
-            if let Some(part) = receiving {
-                self.part_reclaimed(id, &part);
-            }
-        }
-    }
-
-    /// The last reader of `id` gave it up: forget any reclaimed entry in
-    /// `held_receivers` and reclaim the stream if it is still in the tables
-    /// and done. Any removed part is dropped after the set's lock is let go.
-    fn release_receiver(&self, part: &ReceivingPart<Lc, K, Rs, P>, id: StreamId, publish: &mut H) {
-        part.let_go();
+        let mut set = lock(&self.set);
         if self.panic_end().is_some() {
             return;
         }
-        let (forgotten, reclaimed) = {
-            let _hold = publish.hold_wakes();
-            let mut set = lock(&self.set);
-            // looked at again under the lock: the driver marks its panic
-            // without it, and then nothing of the set is published
-            if self.panic_end().is_some() {
-                return;
-            }
-            let forgotten = set.held_receivers.remove(&id);
-            let reclaimed = if part.is_done() {
-                set.reclaim_if_done(id)
-            } else {
-                None
-            };
-            set.sync_intents(publish);
-            (forgotten, reclaimed)
-        };
-        drop(forgotten);
-        if let Some((sending, receiving)) = reclaimed {
-            if let Some(part) = sending {
-                self.part_reclaimed(id, &part);
-            }
-            if let Some(part) = receiving {
-                self.part_reclaimed(id, &part);
-            }
-        }
+        let forgotten = gives_up.then(|| set.held_receivers.remove(&id));
+        let reclaimed = set.reclaim_if_done(id);
+        drop(set);
+        drop((forgotten, reclaimed));
     }
 
     // ---- the events of the streams ----
 
-    /// The handle for the events of the streams, when they are recorded.
-    #[inline(always)]
-    fn events(&self) -> Option<&E> {
-        recorded(&self.events)
-    }
-
-    /// The part `end` of `id` was just made, on the action of `trigger`:
-    /// it leaves idle for the state it starts in.
-    fn part_made<X: PartState>(&self, id: StreamId, end: &X, trigger: EventInitiator) {
-        set_state::part_made(&self.events, id, end, trigger);
-    }
-
-    /// The state of `end` before a change ([`set_state::state_before`]);
-    /// called under the part's lock.
-    #[inline(always)]
-    fn state_before<X: PartState>(&self, end: &X) -> Option<X::State> {
-        set_state::state_before(&self.events, end)
-    }
-
-    /// After a change of the part `end` of `id`, on the action of
-    /// `trigger`, still under its lock: its state change, if its state
-    /// differs from `before`, what [`state_before`](Self::state_before)
-    /// read.
-    #[inline(always)]
-    fn state_after<X: PartState>(
+    /// The frame that created the stream `id` of the peer, if it `made` its
+    /// parts, is taken: give their events, and then those of what it changed.
+    fn give_events_of_creating_frame(
         &self,
         id: StreamId,
-        before: Option<X::State>,
-        end: &X,
-        trigger: EventInitiator,
+        made: Option<&StreamParts<Lc, K, Rs, P>>,
     ) {
-        set_state::state_after(&self.events, id, before, end, trigger);
+        let Some(made) = made else {
+            return;
+        };
+        self.give_events_of_made(id, EventInitiator::Remote, made);
+        if let Some(part) = &made.1 {
+            self.events.give(id, part.lock().events_due());
+        }
+        if let Some(part) = &made.0 {
+            self.events.give(id, part.lock().events_due());
+        }
     }
 
-    /// The part `part` of `id` was reclaimed: its last state, read under its
-    /// lock, which is taken here, under no lock of the set.
-    fn part_reclaimed<X: PartState>(&self, id: StreamId, part: &LockedStreamEnd<X>) {
-        if self.events().is_some() {
-            set_state::part_reclaimed(&self.events, id, &*part.lock());
+    /// Give the events of the parts `made` of `id`, just created `by` a side,
+    /// under no lock of the set, in the order they were made. What changed a
+    /// part since stays in it, for whoever changed it to give.
+    fn give_events_of_made(
+        &self,
+        id: StreamId,
+        by: EventInitiator,
+        made: &StreamParts<Lc, K, Rs, P>,
+    ) {
+        if !E::ENABLED {
+            return;
         }
+        let give_sending = || {
+            if let Some(part) = &made.0 {
+                self.events.give_first(id, part.lock().events_due());
+            }
+        };
+        if matches!(by, EventInitiator::Local) {
+            give_sending();
+        }
+        if let Some(part) = &made.1 {
+            self.events.give_first(id, part.lock().events_due());
+        }
+        if matches!(by, EventInitiator::Remote) {
+            give_sending();
+        }
+    }
+
+    /// Give the events of a change that left `changed`, a part of `id`, done,
+    /// under no lock of the set but the part's: they waited for the stream to
+    /// be reclaimed. If that change did so, `reclaimed` are the parts, and
+    /// their last state is an event too.
+    fn give_last_events<X: PartState>(
+        &self,
+        changed: &LockedStreamEnd<X>,
+        id: StreamId,
+        reclaimed: Option<StreamParts<Lc, K, Rs, P>>,
+    ) {
+        if !E::ENABLED {
+            return;
+        }
+        self.events.give(id, changed.lock().events_due());
+        let Some((sending, receiving)) = reclaimed else {
+            return;
+        };
+        if let Some(part) = sending {
+            self.give_reclaimed(id, &part);
+        }
+        if let Some(part) = receiving {
+            self.give_reclaimed(id, &part);
+        }
+    }
+
+    /// The part `part` of `id` was reclaimed: give its last state, read under
+    /// its lock.
+    fn give_reclaimed<X: PartState>(&self, id: StreamId, part: &LockedStreamEnd<X>) {
+        let mut end = part.lock();
+        part_reclaimed(&self.events, &mut *end);
+        self.events.give(id, end.events_due());
     }
 
     /// Change what the set's lock holds with `change`, which is given
@@ -1045,7 +1298,7 @@ where
                 send_buffer_budget: config.send_buffer_limit.budget(),
                 facts,
                 config,
-                events,
+                events: StreamEvents::new(events),
                 intake: intake.clone(),
             }),
             intake,
@@ -1063,14 +1316,14 @@ where
     ) -> Result<(), StreamSetFrameErrorOf<Rs>> {
         let publish = &mut self.intake;
         let id = frame.stream_id().get();
-        let Some(part) = self
+        let Some(found) = self
             .shared
             .receiving_part(id, ReceivingPartFrameType::Stream)?
         else {
             return Ok(());
         };
         self.shared
-            .take_receiving_frame(&part, id, publish, |end, flow| {
+            .take_receiving_frame(&found, id, publish, |end, flow| {
                 end.receiver
                     .on_stream_frame(frame, flow)
                     .context(StreamSnafu)?;
@@ -1088,14 +1341,14 @@ where
     ) -> Result<(), StreamSetFrameErrorOf<Rs>> {
         let publish = &mut self.intake;
         let id = frame.stream_id().get();
-        let Some(part) = self
+        let Some(found) = self
             .shared
             .receiving_part(id, ReceivingPartFrameType::ResetStream)?
         else {
             return Ok(());
         };
         self.shared
-            .take_receiving_frame(&part, id, publish, |end, flow| {
+            .take_receiving_frame(&found, id, publish, |end, flow| {
                 Rs::on_reset_stream(&mut end.receiver, frame, flow).context(ResetStreamSnafu)
             })
     }
@@ -1107,14 +1360,14 @@ where
     ) -> Result<(), StreamSetFrameErrorOf<Rs>> {
         let publish = &mut self.intake;
         let id = Rs::reset_frame_stream_id(&frame);
-        let Some(part) = self
+        let Some(found) = self
             .shared
             .receiving_part(id, Rs::reset_frame_type(&frame))?
         else {
             return Ok(());
         };
         self.shared
-            .take_receiving_frame(&part, id, publish, |end, flow| {
+            .take_receiving_frame(&found, id, publish, |end, flow| {
                 Rs::on_reset_frame(&mut end.receiver, frame, flow).context(ResetStreamSnafu)
             })
     }
@@ -1126,22 +1379,17 @@ where
     ) -> Result<(), StreamSetFrameErrorOf<Rs>> {
         let publish = &mut self.intake;
         let id = frame.stream_id().get();
-        if let Some(part) = self
+        if let Some(found) = self
             .shared
             .sending_part(id, SendingPartFrameType::StopSending)?
         {
-            self.shared.change_sender(
-                &part,
-                id,
-                publish,
-                EventInitiator::Remote,
-                |end, _, _, wakes| {
+            self.shared
+                .take_sending_frame(&found, id, publish, |end, wakes| {
                     end.with_possible_reset(|sender| {
                         sender.on_stop_sending(frame.application_error_code().get());
                     });
                     end.wake_writers(wakes);
-                },
-            );
+                });
         }
         Ok(())
     }
@@ -1170,21 +1418,16 @@ where
     ) -> Result<(), StreamSetFrameErrorOf<Rs>> {
         let publish = &mut self.intake;
         let id = frame.stream_id().get();
-        if let Some(part) = self
+        if let Some(found) = self
             .shared
             .sending_part(id, SendingPartFrameType::MaxStreamData)?
         {
-            self.shared.change_sender(
-                &part,
-                id,
-                publish,
-                EventInitiator::Remote,
-                |end, _, _, wakes| {
+            self.shared
+                .take_sending_frame(&found, id, publish, |end, wakes| {
                     end.sender
                         .on_max_stream_data(frame.maximum_stream_data().get());
                     end.wake_writers(wakes);
-                },
-            );
+                });
         }
         Ok(())
     }
@@ -1229,15 +1472,18 @@ where
     ) -> Result<(), StreamSetFrameErrorOf<Rs>> {
         let publish = &mut self.intake;
         let id = frame.stream_id().get();
-        if let Some(part) = self
+        if let Some(FramePart { part, made }) = self
             .shared
             .receiving_part(id, ReceivingPartFrameType::StreamDataBlocked)?
         {
+            // it changes no state: the one event the part may have is that it
+            // was made
             self.shared
                 .change_receiver(&part, id, publish, EventInitiator::Remote, |end, _| {
                     end.receiver
                         .on_stream_data_blocked(frame.maximum_stream_data().get());
                 });
+            self.shared.give_events_of_creating_frame(id, made.as_ref());
         }
         Ok(())
     }

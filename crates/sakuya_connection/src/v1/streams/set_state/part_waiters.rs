@@ -165,6 +165,12 @@ pub(in crate::v1::streams) struct WriterWakes {
     registered: SmallVec<[WakerRegistry; 1]>,
     /// Whether bytes of the send buffer budget were given back.
     pub(super) budget_released: bool,
+    /// Whether the change gave a loan back and goes on: what was put there is
+    /// to be sent also if what follows, an input of the application, panics.
+    pub(in crate::v1::streams) gave_loan_back: bool,
+    /// Whether the operation goes on after the change, which leaves the part's
+    /// events to it: they are given once the rest of it is done.
+    pub(in crate::v1::streams) goes_on: bool,
     /// Whether the change only lent storage: what the stream has due, and
     /// whether it is done, are as before it.
     pub(in crate::v1::streams) only_lent: bool,

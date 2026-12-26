@@ -212,6 +212,11 @@ impl SealObserver for () {
 /// Its methods take `&self`: the handle is cloned into the stream set and
 /// the datagram queues, and called under their locks. It reads the time of
 /// each event itself.
+///
+/// A stream set gives the events of an operation once the rest of it is
+/// done, but that tasks may still be woken then, so that a panic of the handle
+/// skips none of it. It begins no call of a handle that panicked, on any
+/// thread: what follows in its streams is not recorded.
 pub trait SharedEvents {
     /// Whether the handle records anything at all; `false` makes every
     /// place that gives an event through it compile to nothing.

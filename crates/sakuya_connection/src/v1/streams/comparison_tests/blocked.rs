@@ -6,7 +6,6 @@ use core::{
 };
 
 use bytes::Bytes;
-use sakuya_stream_sets::resets::Rfc9000StreamResets;
 use sakuya_stream_v1::{
     send::SendStreamState,
     send_options::{SendOptions, destination::AnyActiveLinkPath, urgency::Urgency},
@@ -28,6 +27,7 @@ use super::{
         send::{
             DataBlockedSummary, StreamDataBlockedSummary, StreamIntentKey, StreamSetFrameSummary,
         },
+        test_resets::ExtensionTestResets,
     },
     ComparedSet, ComparedWriter,
     final_size::{Harness, Writer, on_both_sets, v, write},
@@ -38,8 +38,8 @@ use crate::{
     v1::events::{EventInitiator, NoPartEvents, SharedEvents, StreamDataMoved, StreamStateChange},
 };
 
-type Owned = OwnedStreamSet<(), KeyIntentTicket, Rfc9000StreamResets, Urgency, Events>;
-type Locked = LockedStreamSet<(), Ticket, Intake, Rfc9000StreamResets, Urgency, Events>;
+type Owned = OwnedStreamSet<(), KeyIntentTicket, ExtensionTestResets, Urgency, Events>;
+type Locked = LockedStreamSet<(), Ticket, Intake, ExtensionTestResets, Urgency, Events>;
 
 on_both_sets!(
     the_first_stream_data_blocked_opens_the_sending_part,

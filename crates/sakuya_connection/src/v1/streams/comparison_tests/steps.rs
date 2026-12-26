@@ -188,7 +188,7 @@ impl<S: ComparedSet> Run<S> {
                 initial_max_streams_bidi: InitialMaxStreamsBidi::new(count(2)),
                 initial_max_streams_uni: InitialMaxStreamsUni::new(count(1)),
             },
-            peer_reset_support: (),
+            peer_reset_support: false,
         };
         let intake = Intake::default();
         let lent = Lent {

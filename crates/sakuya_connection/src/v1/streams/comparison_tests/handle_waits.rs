@@ -15,7 +15,6 @@ use bytes::{BufMut as _, Bytes};
 use nitori_call::Receiver;
 use nitori_io::{Read, ReadHostExt as _};
 use nitori_sync::{IntoShared, LocalShare};
-use sakuya_stream_sets::resets::Rfc9000StreamResets;
 use sakuya_stream_v1::send_options::{
     SendOptions, destination::AnyActiveLinkPath, urgency::Urgency,
 };
@@ -23,7 +22,10 @@ use sakuya_test_support::measure::TwoTableTask;
 use sakuya_wire_v1::stream_id::{Directionality, StreamId};
 
 use super::{
-    super::{SendBufferLimit, StreamWaiter, held_ends::HeldEnds, locked::tests::TestTypes},
+    super::{
+        SendBufferLimit, StreamWaiter, held_ends::HeldEnds, locked::tests::TestTypes,
+        test_resets::ExtensionTestResets,
+    },
     ComparedSet, ComparedWriter, Locked, Owned, StreamWrite,
     final_size::{Harness, PEER_UNI, Receiving, Sending, Task, Writer, on_both_sets, read, v},
 };
@@ -336,8 +338,8 @@ fn a_shared_writer_takes_along_the_wait_of_the_exclusive_one<S: ComparedSet>() {
 /// one of them at most.
 fn a_borrowed_half_keeps_the_waker_it_was_polled_with_last<S>()
 where
-    S: ComparedSet + HeldEnds<(), TestTypes, Rfc9000StreamResets, SendParameters = Urgency>,
-    <S as HeldEnds<(), TestTypes, Rfc9000StreamResets>>::WriteLimitReason: Debug,
+    S: ComparedSet + HeldEnds<(), TestTypes, ExtensionTestResets, SendParameters = Urgency>,
+    <S as HeldEnds<(), TestTypes, ExtensionTestResets>>::WriteLimitReason: Debug,
 {
     for wanted in wanted::<S>() {
         let (what, harness) = (wanted.what, &wanted.harness);

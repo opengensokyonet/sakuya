@@ -94,10 +94,11 @@ use super::{
         StreamIntentKey, StreamSetFrameSummary, StreamSummary, StreamsBlockedSummary,
     },
     set_state::{
-        ChunkOf, ConnectionIntents, ConnectionReceive, DataIntentSync, MarkerOf, OnPanic, PartDone,
-        ReadErrorOf, ReaderWakes, ReceivingEnd, SendingEnd, SetState, WaitSlot, WriteLimitReasonOf,
-        WriterWakes, max_data_frame, new_receiving_end, new_sending_end, part_made, part_reclaimed,
-        read_block, read_count, state_after, state_before, wake_waiting,
+        ChunkOf, ConnectionIntents, ConnectionReceive, DataIntentSync, EventsDue, MarkerOf,
+        OnPanic, PartDone, PartState, ReadErrorOf, ReaderWakes, ReceivingEnd, SendingEnd, SetState,
+        StreamEvents, WaitSlot, WriteLimitReasonOf, WriterWakes, max_data_frame, new_receiving_end,
+        new_sending_end, part_made, part_reclaimed, read_block, read_count, state_after,
+        state_before, waits_for_shared, wake_waiting,
     },
 };
 use crate::{
@@ -136,7 +137,7 @@ pub struct OwnedStreamSet<Lc, K, Rs: StreamResets, P = Urgency, E = NoEvents> {
     facts: StreamSetFacts<Rs::PeerSupport>,
     config: OwnedStreamSetConfig,
     /// The handle the events of the streams are given through.
-    events: E,
+    events: StreamEvents<E>,
     /// How the layer ended, once the driver panicked: only marked, with
     /// the rest left as the panic left it.
     panic_end: Option<LayerEnd<Lc>>,
@@ -317,7 +318,7 @@ where
             send_buffer_budget: config.send_buffer_limit.budget(),
             facts,
             config,
-            events,
+            events: StreamEvents::new(events),
             panic_end: None,
         }
     }
@@ -327,10 +328,16 @@ where
     /// Change the sending part of `id`, found as `find` says, with
     /// `change`, which also gets the events, publisher, data refresh
     /// decision (by default, refresh), and what it has the writers that wait
-    /// woken through. Bring its intents to what is due, report the state
-    /// change on the action of `trigger`, reclaim the stream if it is done,
-    /// and then wake who the change has woken.
+    /// woken through. Bring its intents to what is due, reclaim the stream if
+    /// it is done, wake who the change has woken, and then give the events,
+    /// the state change on the action of `trigger` among them.
     /// `None` when the part is not found.
+    ///
+    /// The events come last, as their receiver may panic, or stay in the part if
+    /// `change` notes that the operation goes on. If `change` or the
+    /// publisher panics, the budget is settled and who waits is woken; the
+    /// receiver is not called, and the publisher only for what a loan held
+    /// that `change` gave back before it panicked.
     fn change_sending<H, R>(
         &mut self,
         id: StreamId,
@@ -339,7 +346,7 @@ where
         trigger: EventInitiator,
         change: impl FnOnce(
             &mut SendingEnd<Lc, K, Rs, P>,
-            &E,
+            &StreamEvents<E>,
             &mut H,
             &mut DataIntentSync,
             &mut WriterWakes,
@@ -358,23 +365,39 @@ where
         } = self;
         let end = found(&mut set.senders, &mut set.held_senders, id, find)?;
         let before = state_before(events, end);
+        let settle = |wakes: &mut WriterWakes| wakes.settle(send_buffer_budget, connection_send);
         let mut wakes = WriterWakes::default();
-        let mut unsettled = OnPanic::new(&mut wakes, |wakes| {
-            wakes.settle(send_buffer_budget, connection_send);
+        let mut changed = OnPanic::new((end, publish, &mut wakes), |(end, publish, wakes)| {
+            end.after_change(wakes);
+            if wakes.gave_loan_back {
+                // the application's input panicked, not the publisher
+                end.sync_intents_after(publish, DataIntentSync::Refresh);
+            }
+            settle(wakes);
         });
+        let (end, publish, wakes) = changed.held();
         let mut data_sync = DataIntentSync::Refresh;
-        let result = change(end, events, publish, &mut data_sync, unsettled.held());
-        end.after_change(unsettled.held());
-        let only_lent = unsettled.held().only_lent;
+        let result = change(end, events, publish, &mut data_sync, wakes);
+        wakes.gave_loan_back = false;
+        end.after_change(wakes);
+        state_after(events, before, *end, trigger);
+        let only_lent = wakes.only_lent;
         if !only_lent {
-            end.sync_intents_after(publish, data_sync);
+            end.sync_intents_after(*publish, data_sync);
         }
-        state_after(events, id, before, end, trigger);
+        // what the operation goes on to do comes before them
+        let mut due = if wakes.goes_on {
+            EventsDue::new()
+        } else {
+            core::mem::take(end.events_due())
+        };
+        let (_, publish, wakes) = changed.disarm();
+        let unsettled = OnPanic::new(wakes, settle);
         if !only_lent {
-            Self::reclaim_if_done(set, events, panic_end.is_some(), id, publish);
+            Self::reclaim_if_done(set, events, &mut due, panic_end.is_some(), id, publish);
         }
-        unsettled.disarm();
-        wakes.settle(send_buffer_budget, connection_send);
+        settle(unsettled.disarm());
+        events.give(id, &mut due);
         Some(result)
     }
 
@@ -383,7 +406,7 @@ where
     /// is also given what the receive flow controller is kept with. When
     /// `releases`, what the stream released is reported to the controller
     /// before the intents are brought to what is due, the MAX_DATA one
-    /// first.
+    /// first. The readers `change` has woken go into what it is given last.
     #[allow(clippy::too_many_arguments)] // the change, and where it goes
     fn change_receiving<H, R>(
         &mut self,
@@ -392,7 +415,12 @@ where
         releases: bool,
         publish: &mut H,
         trigger: EventInitiator,
-        change: impl FnOnce(&mut ReceivingEnd<Lc, K, Rs, P>, &E, &mut H) -> R,
+        change: impl FnOnce(
+            &mut ReceivingEnd<Lc, K, Rs, P>,
+            &StreamEvents<E>,
+            &mut H,
+            &mut ReaderWakes,
+        ) -> R,
     ) -> Option<R>
     where
         H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K>,
@@ -406,7 +434,9 @@ where
         } = self;
         let end = found(&mut set.receivers, &mut set.held_receivers, id, find)?;
         let before = state_before(events, end);
-        let result = change(end, events, publish);
+        let mut readers = OnPanic::new(ReaderWakes::default(), ReaderWakes::wake);
+        let result = change(end, events, publish, readers.held());
+        state_after(events, before, end, trigger);
         if releases {
             let released = end.receiver.report_release(&mut connection_receive.flow);
             // invariant: every stream of the set accounts its data with the
@@ -418,8 +448,10 @@ where
             connection_receive.sync_intents(publish);
         }
         end.sync_intents(id, publish);
-        state_after(events, id, before, end, trigger);
-        Self::reclaim_if_done(set, events, panic_end.is_some(), id, publish);
+        let mut due = core::mem::take(end.events_due());
+        Self::reclaim_if_done(set, events, &mut due, panic_end.is_some(), id, publish);
+        readers.disarm().wake();
+        events.give(id, &mut due);
         Some(result)
     }
 
@@ -440,7 +472,7 @@ where
         &mut self,
         id: StreamId,
         publish: &mut H,
-        change: impl FnOnce(&mut SendingEnd<Lc, K, Rs, P>, &E, &mut WriterWakes) -> R,
+        change: impl FnOnce(&mut SendingEnd<Lc, K, Rs, P>, &StreamEvents<E>, &mut WriterWakes) -> R,
     ) -> Result<R, LayerEndedError<Lc>>
     where
         H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K>,
@@ -451,20 +483,7 @@ where
             Find::Held,
             publish,
             EventInitiator::Local,
-            |end, events, publish, _, wakes| {
-                // The input of a write and the events' receiver may panic:
-                // what the change did before stays, and is to be sent.
-                let mut changed = OnPanic::new((end, publish, wakes), |(end, publish, wakes)| {
-                    end.after_change(wakes);
-                    if !wakes.only_lent {
-                        end.sync_intents(publish);
-                    }
-                });
-                let (end, _, wakes) = changed.held();
-                let result = change(end, events, wakes);
-                changed.disarm();
-                result
-            },
+            |end, events, _, _, wakes| change(end, events, wakes),
         )
         .ok_or_else(|| held_part_gone(id))
     }
@@ -476,26 +495,38 @@ where
         &mut self,
         id: StreamId,
         publish: &mut H,
-        change: impl FnOnce(&mut ReceivingEnd<Lc, K, Rs, P>, &E, &mut H) -> R,
+        change: impl FnOnce(&mut ReceivingEnd<Lc, K, Rs, P>, &StreamEvents<E>, &mut ReaderWakes) -> R,
     ) -> Result<R, LayerEndedError<Lc>>
     where
         H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K>,
     {
         self.panicked()?;
-        self.change_receiving(id, Find::Held, true, publish, EventInitiator::Local, change)
-            .ok_or_else(|| held_part_gone(id))
+        self.change_receiving(
+            id,
+            Find::Held,
+            true,
+            publish,
+            EventInitiator::Local,
+            |end, events, _, readers| change(end, events, readers),
+        )
+        .ok_or_else(|| held_part_gone(id))
     }
 
-    /// Reclaim the stream `id` if each part it has is done: each part gives
-    /// its last state, then they leave the tables and the ledger records the
+    /// Reclaim the stream `id` if each part it has is done: they leave the
+    /// tables, their last states going into `due`, and the ledger records the
     /// reclaim, which lets the peer open one more stream of the type when
     /// the stream is the peer's; a part that is held goes into the table of
     /// the held parts. Then the connection's intents are brought to what is
     /// due. Nothing is reclaimed once the layer ended or the driver
     /// panicked, nor a stream reclaimed already.
+    ///
+    /// A panic of the publisher before this leaves a stream that is done in the
+    /// tables until its next change: whoever lends this set for an operation
+    /// that panics gives the connection up.
     fn reclaim_if_done<H>(
         set: &mut OwnedSetStateOf<Lc, K, Rs, P>,
-        events: &E,
+        events: &StreamEvents<E>,
+        due: &mut EventsDue,
         panicked: bool,
         id: StreamId,
         publish: &mut H,
@@ -520,23 +551,19 @@ where
         {
             return;
         }
-        // Told while the parts are still in the tables, where the driver's
-        // panic finds who waits on them if the events' receiver panics.
-        if let Some(part) = sending {
-            part_reclaimed(events, id, &part.end);
+        if let Some(mut part) = set.senders.remove(&id) {
+            part_reclaimed(events, &mut part.end);
+            due.append(part.end.events_due());
+            if part.held {
+                set.held_senders.insert(id, part);
+            }
         }
-        if let Some(part) = receiving {
-            part_reclaimed(events, id, &part.end);
-        }
-        if let Some(part) = set.senders.remove(&id)
-            && part.held
-        {
-            set.held_senders.insert(id, part);
-        }
-        if let Some(part) = set.receivers.remove(&id)
-            && part.held
-        {
-            set.held_receivers.insert(id, part);
+        if let Some(mut part) = set.receivers.remove(&id) {
+            part_reclaimed(events, &mut part.end);
+            due.append(part.end.events_due());
+            if part.held {
+                set.held_receivers.insert(id, part);
+            }
         }
         let reclaimed = set.ledger.reclaim(id);
         // invariant: a stream in the tables was opened and created, and is
@@ -553,34 +580,75 @@ where
     /// Make the parts of `id`, a stream the peer opened, held from now on, as
     /// a frame just created it or as it is accepted before any frame named
     /// it. A bidirectional stream gets both parts, a unidirectional one its
-    /// receiving part. Each part made is an event of the peer's.
+    /// receiving part. Each part made is an event of the peer's, for the
+    /// caller to give last ([`give_events_of_made`](Self::give_events_of_made)).
     fn create_peer_stream(&mut self, id: StreamId) {
-        let receiving = new_receiving_end(&self.facts, id, self.config.receive_abandon_code);
-        part_made(&self.events, id, &receiving, EventInitiator::Remote);
+        let mut receiving = new_receiving_end(&self.facts, id, self.config.receive_abandon_code);
+        part_made(&self.events, &mut receiving, EventInitiator::Remote);
         self.set
             .receivers
             .insert(id, OwnedStreamEnd::held(receiving));
         if id.directionality() == Directionality::Bidirectional {
-            let sending = self.new_sending(id);
-            part_made(&self.events, id, &sending, EventInitiator::Remote);
+            let mut sending = self.new_sending(id);
+            part_made(&self.events, &mut sending, EventInitiator::Remote);
             self.set.senders.insert(id, OwnedStreamEnd::held(sending));
         }
     }
 
     /// Make the parts of `id`, a stream this side opens, held from now on:
     /// a bidirectional one gets both, a unidirectional one its sending
-    /// part. Each part made is an event of this side's.
+    /// part. Each part made is an event of this side's, for the caller to give
+    /// last.
     fn create_local_stream(&mut self, id: StreamId) {
-        let sending = self.new_sending(id);
-        part_made(&self.events, id, &sending, EventInitiator::Local);
+        let mut sending = self.new_sending(id);
+        part_made(&self.events, &mut sending, EventInitiator::Local);
         self.set.senders.insert(id, OwnedStreamEnd::held(sending));
         if id.directionality() == Directionality::Bidirectional {
-            let receiving = new_receiving_end(&self.facts, id, self.config.receive_abandon_code);
-            part_made(&self.events, id, &receiving, EventInitiator::Local);
+            let mut receiving =
+                new_receiving_end(&self.facts, id, self.config.receive_abandon_code);
+            part_made(&self.events, &mut receiving, EventInitiator::Local);
             self.set
                 .receivers
                 .insert(id, OwnedStreamEnd::held(receiving));
         }
+    }
+
+    /// Give the events of the parts of `id`, just made `by` a side, in the order
+    /// they were made.
+    fn give_events_of_made(&mut self, id: StreamId, by: EventInitiator) {
+        let mut due = self.events_of_made(id, by);
+        self.events.give(id, &mut due);
+    }
+
+    /// Take the events of the parts of `id`, just made `by` a side, in the order
+    /// they were made.
+    fn events_of_made(&mut self, id: StreamId, by: EventInitiator) -> EventsDue {
+        let mut due = EventsDue::new();
+        if !E::ENABLED {
+            return due;
+        }
+        let set = &mut self.set;
+        let sending = set.senders.get_mut(&id).map(|part| &mut part.end);
+        let receiving = set.receivers.get_mut(&id).map(|part| &mut part.end);
+        match by {
+            EventInitiator::Local => {
+                sending
+                    .into_iter()
+                    .for_each(|end| due.append(end.events_due()));
+                receiving
+                    .into_iter()
+                    .for_each(|end| due.append(end.events_due()));
+            }
+            EventInitiator::Remote => {
+                receiving
+                    .into_iter()
+                    .for_each(|end| due.append(end.events_due()));
+                sending
+                    .into_iter()
+                    .for_each(|end| due.append(end.events_due()));
+            }
+        }
+        due
     }
 
     /// The sending part of `id`, as it is made.
@@ -598,34 +666,43 @@ where
 
     /// Whether a frame of `frame_type` for the receiving part of `id`, which
     /// passed the checks of the streams' identity, reaches its part: made
-    /// if the frame creates the stream; `false` when the frame is to be
-    /// ignored, as the stream was reclaimed or the layer ended.
+    /// if the frame creates the stream; `None` when the frame is to be ignored,
+    /// as the stream was reclaimed or the layer ended. The events of the parts
+    /// made come back, to give once the frame is taken, before those of what
+    /// it changes.
     fn identify_receiving(
         &mut self,
         id: StreamId,
         frame_type: ReceivingPartFrameType,
-    ) -> Result<bool, StreamSetFrameErrorOf<Rs>> {
+    ) -> Result<Option<EventsDue>, StreamSetFrameErrorOf<Rs>> {
         if self.set.end.is_some() {
-            return Ok(false);
+            return Ok(None);
         }
         let (stream, accepting) = self
             .set
             .identify(id, |ledger| ledger.on_receiving_part_frame(id, frame_type))
             .context(ReceivingPartFrameSnafu)?;
+        // making the parts may panic
         let accepting = OnPanic::new(accepting, wake_waiting);
+        let created = matches!(stream, IdentifiedStream::Created);
         match stream {
             IdentifiedStream::Created => self.create_peer_stream(id),
             IdentifiedStream::Existing => {}
-            IdentifiedStream::Reclaimed => return Ok(false),
+            IdentifiedStream::Reclaimed => return Ok(None),
         }
         wake_waiting(accepting.disarm());
+        let made = if created {
+            self.events_of_made(id, EventInitiator::Remote)
+        } else {
+            EventsDue::new()
+        };
         // invariant: a stream gets its parts when it is created or accepted,
         // and leaves the tables only when it is reclaimed
         debug_assert!(
             self.set.receivers.contains_key(&id),
             "stream {id} has no receiving part"
         );
-        Ok(true)
+        Ok(Some(made))
     }
 
     /// Whether a frame of `frame_type` for the sending part of `id` reaches
@@ -635,42 +712,50 @@ where
         &mut self,
         id: StreamId,
         frame_type: SendingPartFrameType,
-    ) -> Result<bool, StreamSetFrameErrorOf<Rs>> {
+    ) -> Result<Option<EventsDue>, StreamSetFrameErrorOf<Rs>> {
         if self.set.end.is_some() {
-            return Ok(false);
+            return Ok(None);
         }
         let (stream, accepting) = self
             .set
             .identify(id, |ledger| ledger.on_sending_part_frame(id, frame_type))
             .context(SendingPartFrameSnafu)?;
+        // making the parts may panic
         let accepting = OnPanic::new(accepting, wake_waiting);
+        let created = matches!(stream, IdentifiedStream::Created);
         match stream {
             // a bidirectional stream of the peer, opened by a frame for its
             // sending part (RFC 9000 §3.2, §19.5, §19.10)
             IdentifiedStream::Created => self.create_peer_stream(id),
             IdentifiedStream::Existing => {}
-            IdentifiedStream::Reclaimed => return Ok(false),
+            IdentifiedStream::Reclaimed => return Ok(None),
         }
         wake_waiting(accepting.disarm());
+        let made = if created {
+            self.events_of_made(id, EventInitiator::Remote)
+        } else {
+            EventsDue::new()
+        };
         // invariant: as for the receiving part
         debug_assert!(
             self.set.senders.contains_key(&id),
             "stream {id} has no sending part"
         );
-        Ok(true)
+        Ok(Some(made))
     }
 
     /// Take a frame of the peer for the receiving part of `id`, which
     /// reached it ([`identify_receiving`](Self::identify_receiving)), with
     /// `take`, given the part and the receive flow controller; then bring
     /// the MAX_DATA intent, as what the part released with the frame may
-    /// make one due, and the part's intents to what is due, give the
-    /// change of its state as the peer's, reclaim the stream if it is done,
-    /// and then wake its readers. A frame the part refuses changes nothing
-    /// more.
+    /// make one due, and the part's intents to what is due, reclaim the
+    /// stream if it is done, wake its readers, and then give the events, those
+    /// of the parts the frame `made` first, the change of its state as the
+    /// peer's. A frame the part refuses changes nothing more.
     fn take_receiving_frame<H>(
         &mut self,
         id: StreamId,
+        mut made: EventsDue,
         publish: &mut H,
         take: impl FnOnce(
             &mut ReceivingEnd<Lc, K, Rs, P>,
@@ -692,14 +777,19 @@ where
         };
         let end = &mut part.end;
         let before = state_before(events, end);
-        take(end, &mut connection_receive.flow)?;
+        if let Err(refused) = take(end, &mut connection_receive.flow) {
+            events.give(id, &mut made);
+            return Err(refused);
+        }
+        state_after(events, before, end, EventInitiator::Remote);
+        let readers = OnPanic::new(end.take_frame_readers(), ReaderWakes::wake);
         // what the frame released may make a MAX_DATA due
         connection_receive.sync_intents(publish);
         end.sync_intents(id, publish);
-        state_after(events, id, before, end, EventInitiator::Remote);
-        let readers = OnPanic::new(end.take_frame_readers(), ReaderWakes::wake);
-        Self::reclaim_if_done(set, events, panic_end.is_some(), id, publish);
+        let mut due = made.followed_by(end.events_due());
+        Self::reclaim_if_done(set, events, &mut due, panic_end.is_some(), id, publish);
         readers.disarm().wake();
+        events.give(id, &mut due);
         Ok(())
     }
 
@@ -715,10 +805,10 @@ where
         H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K>,
     {
         let id = frame.stream_id().get();
-        if !self.identify_receiving(id, ReceivingPartFrameType::Stream)? {
+        let Some(made) = self.identify_receiving(id, ReceivingPartFrameType::Stream)? else {
             return Ok(());
-        }
-        self.take_receiving_frame(id, publish, |end, flow| {
+        };
+        self.take_receiving_frame(id, made, publish, |end, flow| {
             end.receiver
                 .on_stream_frame(frame, flow)
                 .context(StreamSnafu)?;
@@ -738,10 +828,10 @@ where
         H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K>,
     {
         let id = frame.stream_id().get();
-        if !self.identify_receiving(id, ReceivingPartFrameType::ResetStream)? {
+        let Some(made) = self.identify_receiving(id, ReceivingPartFrameType::ResetStream)? else {
             return Ok(());
-        }
-        self.take_receiving_frame(id, publish, |end, flow| {
+        };
+        self.take_receiving_frame(id, made, publish, |end, flow| {
             Rs::on_reset_stream(&mut end.receiver, frame, flow).context(ResetStreamSnafu)
         })
     }
@@ -755,7 +845,7 @@ where
         H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K>,
     {
         let id = frame.stream_id().get();
-        if self.identify_sending(id, SendingPartFrameType::StopSending)? {
+        if let Some(mut made) = self.identify_sending(id, SendingPartFrameType::StopSending)? {
             self.change_sending(
                 id,
                 Find::Table,
@@ -768,6 +858,8 @@ where
                     end.wake_writers(wakes);
                 },
             );
+            // the change has none: the part's state follows what is sent
+            self.events.give(id, &mut made);
         }
         Ok(())
     }
@@ -795,7 +887,7 @@ where
         H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K>,
     {
         let id = frame.stream_id().get();
-        if self.identify_sending(id, SendingPartFrameType::MaxStreamData)? {
+        if let Some(mut made) = self.identify_sending(id, SendingPartFrameType::MaxStreamData)? {
             self.change_sending(
                 id,
                 Find::Table,
@@ -807,6 +899,8 @@ where
                     end.wake_writers(wakes);
                 },
             );
+            // the change has none, as for STOP_SENDING
+            self.events.give(id, &mut made);
         }
         Ok(())
     }
@@ -829,18 +923,22 @@ where
         H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K>,
     {
         let id = frame.stream_id().get();
-        if self.identify_receiving(id, ReceivingPartFrameType::StreamDataBlocked)? {
+        if let Some(mut made) =
+            self.identify_receiving(id, ReceivingPartFrameType::StreamDataBlocked)?
+        {
             self.change_receiving(
                 id,
                 Find::Table,
                 false,
                 publish,
                 EventInitiator::Remote,
-                |end, _, _| {
+                |end, _, _, _| {
                     end.receiver
                         .on_stream_data_blocked(frame.maximum_stream_data().get());
                 },
             );
+            // the change has none: it leaves the part's state as it was
+            self.events.give(id, &mut made);
         }
         Ok(())
     }
@@ -979,6 +1077,9 @@ where
         }
         self.set.sync_intents(publish);
         drop(let_go);
+        if let Some(id) = opened {
+            self.give_events_of_made(id, EventInitiator::Local);
+        }
         opened
     }
 
@@ -1010,12 +1111,14 @@ where
         waiter: StreamWaiter<'_>,
     ) -> Poll<StreamId> {
         let (accepted, let_go) = self.set.accept_peer(directionality, waiter);
-        if let Some(id) = accepted
-            && !self.set.receivers.contains_key(&id)
-        {
+        let made = accepted.filter(|id| !self.set.receivers.contains_key(id));
+        if let Some(id) = made {
             self.create_peer_stream(id);
         }
         drop(let_go);
+        if let Some(id) = made {
+            self.give_events_of_made(id, EventInitiator::Remote);
+        }
         accepted.map_or(Poll::Pending, Poll::Ready)
     }
 
@@ -1076,7 +1179,7 @@ where
             true,
             publish,
             EventInitiator::Local,
-            |end, _, _| end.give_up(),
+            |end, _, _, _| end.give_up(),
         );
         // nobody reads any more: dropped, not woken
         if let Some(readers) = readers {
@@ -1127,7 +1230,8 @@ where
 
     /// Writes from `input` into the held part of `id`, waiting in `slot`;
     /// `back`, a loan of [`poll_lend_through`](Self::poll_lend_through), is
-    /// given back first.
+    /// given back first, in the same change: what was put there is sent also
+    /// when `input`, which is the application's, panics.
     #[allow(clippy::too_many_arguments)] // the write's own, and the publisher
     #[allow(clippy::type_complexity)] // the write's result
     fn poll_write_through<H, B: Buf + ?Sized>(
@@ -1198,7 +1302,9 @@ where
 
     /// Has `attempt` make a write into the held part of `id`, with the slot of
     /// its writer and the waker to keep there if it waits, until it is
-    /// admitted, fails, or has to wait for what is not there.
+    /// admitted, fails, or has to wait for what is not there. An attempt that
+    /// finds nothing left of what the streams share may have given a loan back
+    /// before: the event of that is given once the write waits.
     #[allow(clippy::type_complexity)] // the write's result
     fn poll_admitted<H, R>(
         &mut self,
@@ -1208,7 +1314,7 @@ where
         cx: &mut Context<'_>,
         mut attempt: impl FnMut(
             &mut SendingEnd<Lc, K, Rs, P>,
-            &E,
+            &StreamEvents<E>,
             &mut Option<WaitSlot>,
             &Waker,
             &mut WriterWakes,
@@ -1221,54 +1327,86 @@ where
         H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K>,
     {
         loop {
-            let outcome = match self.change_held_sending(id, publish, |end, events, wakes| {
-                attempt(end, events, slot, cx.waker(), wakes)
-            }) {
-                Ok(outcome) => outcome,
-                Err(ended) => return Poll::Ready(Err(ended.into())),
-            };
-            match outcome {
-                Ok(Ok(admitted)) => return Poll::Ready(Ok(admitted)),
-                Err(error) => return Poll::Ready(Err(error)),
-                Ok(Err(WriteWait::ConnectionCredit)) => {}
-                Ok(Err(WriteWait::Admission)) => {
-                    // registered before looking again, so that room made in
-                    // between wakes it
-                    match self.wait_for_shared(id, WriteWait::Admission, slot, cx.waker()) {
-                        Ok(true) => {}
-                        Ok(false) => continue,
-                        Err(ended) => return Poll::Ready(Err(ended.into())),
-                    }
-                    if let Some(marked) = self.panic_end.as_ref().or(self.set.end.as_ref()) {
-                        return Poll::Ready(Err(LayerEndedError::new(marked.clone()).into()));
-                    }
-                    if !self.send_buffer_budget.has_room() {
-                        return Poll::Pending;
-                    }
-                    continue;
+            let outcome = self.change_held_sending(id, publish, |end, events, wakes| {
+                let outcome = attempt(end, events, slot, cx.waker(), wakes);
+                wakes.goes_on = waits_for_shared(&outcome);
+                outcome
+            });
+            let waits = match outcome {
+                Ok(Ok(Ok(admitted))) => return Poll::Ready(Ok(admitted)),
+                Ok(Err(error)) => return Poll::Ready(Err(error)),
+                Ok(Ok(Err(WriteWait::ConnectionCredit))) => {
+                    self.wait_for_credit(publish, id, slot, cx.waker())
                 }
-                Ok(Err(_)) => return Poll::Pending,
-            }
-            // registered before looking again, so that credit given back
-            // in between wakes it
-            match self.wait_for_shared(id, WriteWait::ConnectionCredit, slot, cx.waker()) {
-                Ok(true) => {}
+                Ok(Ok(Err(WriteWait::Admission))) => self.wait_for_room(id, slot, cx.waker()),
+                Ok(Ok(Err(_))) => return Poll::Pending,
+                Err(ended) => Err(ended),
+            };
+            let polled = match waits {
+                Ok(true) => Poll::Pending,
                 Ok(false) => continue,
-                Err(ended) => return Poll::Ready(Err(ended.into())),
+                Err(ended) => Poll::Ready(Err(ended.into())),
+            };
+            let set = &mut self.set;
+            if E::ENABLED
+                && let Some(end) = found(&mut set.senders, &mut set.held_senders, id, Find::Held)
+            {
+                self.events.give(id, end.events_due());
             }
-            let connection = &self.connection_send;
-            // DATA_BLOCKED only for the limit that holds the write back, as
-            // the locked set does
-            if connection.available() == VarInt::ZERO {
-                let limit = connection.limit();
-                self.set
-                    .connection
-                    .data_blocked_signal
-                    .on_write_blocked(limit);
-                self.set.sync_intents(publish);
-                return Poll::Pending;
-            }
+            return polled;
         }
+    }
+
+    /// Has the held part of `id` wait for room in the send buffer budget, with
+    /// `waker` in the `slot` of its writer; `false` if there is some again.
+    fn wait_for_room(
+        &mut self,
+        id: StreamId,
+        slot: &mut Option<WaitSlot>,
+        waker: &Waker,
+    ) -> Result<bool, LayerEndedError<Lc>> {
+        // registered before looking again, so that room made in between wakes
+        // it
+        if !self.wait_for_shared(id, WriteWait::Admission, slot, waker)? {
+            return Ok(false);
+        }
+        if let Some(marked) = self.panic_end.as_ref().or(self.set.end.as_ref()) {
+            return Err(LayerEndedError::new(marked.clone()));
+        }
+        Ok(!self.send_buffer_budget.has_room())
+    }
+
+    /// Has the held part of `id` wait for the connection's credit, as
+    /// [`wait_for_room`](Self::wait_for_room) for room, and the peer told of
+    /// the limit that holds the write back.
+    fn wait_for_credit<H>(
+        &mut self,
+        publish: &mut H,
+        id: StreamId,
+        slot: &mut Option<WaitSlot>,
+        waker: &Waker,
+    ) -> Result<bool, LayerEndedError<Lc>>
+    where
+        H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K>,
+    {
+        // registered before looking again, so that credit given back in between
+        // wakes it
+        if !self.wait_for_shared(id, WriteWait::ConnectionCredit, slot, waker)? {
+            return Ok(false);
+        }
+        let connection = &self.connection_send;
+        // DATA_BLOCKED only for the limit that holds the write back, as the
+        // locked set does
+        if connection.available() > VarInt::ZERO {
+            return Ok(false);
+        }
+        let limit = connection.limit();
+        self.set
+            .connection
+            .data_blocked_signal
+            .on_write_blocked(limit);
+        self.set.sync_intents(publish);
+        Ok(true)
     }
 
     /// Read the held part of `id` with `read`, which gives what the receiving
@@ -1287,11 +1425,9 @@ where
     where
         H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K>,
     {
-        let mut readers = OnPanic::new(ReaderWakes::default(), ReaderWakes::wake);
-        let result = self.change_held_receiving(id, publish, |end, events, _| {
-            end.poll_read_with(id, events, slot, cx.waker(), readers.held(), read)
+        let result = self.change_held_receiving(id, publish, |end, events, readers| {
+            end.poll_read_with(id, events, slot, cx.waker(), readers, read)
         });
-        readers.disarm().wake();
         result.unwrap_or_else(|ended| Poll::Ready(Err(ended.into())))
     }
 
@@ -1467,7 +1603,7 @@ where
             false,
             self.publish,
             trigger,
-            |end, _, publish| {
+            |end, _, publish, _| {
                 change(end, publish);
             },
         );
@@ -1563,10 +1699,10 @@ where
         StrategyPublisherOf<I>: StrategyPublisherForTicket<StreamIntent<P>, Ij, Kp>,
     {
         let id = Rs::reset_frame_stream_id(&frame);
-        if !self.identify_receiving(id, Rs::reset_frame_type(&frame))? {
+        let Some(made) = self.identify_receiving(id, Rs::reset_frame_type(&frame))? else {
             return Ok(());
-        }
-        self.take_receiving_frame(id, &mut placed::<_, P, Ij>(publish), |end, flow| {
+        };
+        self.take_receiving_frame(id, made, &mut placed::<_, P, Ij>(publish), |end, flow| {
             Rs::on_reset_frame(&mut end.receiver, frame, flow).context(ResetStreamSnafu)
         })
     }
@@ -1757,7 +1893,7 @@ where
             false,
             &mut placed::<_, P, Ij>(publish),
             EventInitiator::Local,
-            |end, _, publish| {
+            |end, _, publish, _| {
                 packet
                     .take()
                     .map(|packet| end.write_stop_sending(publish, stream_id, packet))
@@ -1804,7 +1940,7 @@ where
             false,
             &mut placed::<_, P, Ij>(publish),
             EventInitiator::Local,
-            |end, _, publish| {
+            |end, _, publish, _| {
                 packet
                     .take()
                     .map(|packet| end.write_max_stream_data(publish, stream_id, packet))

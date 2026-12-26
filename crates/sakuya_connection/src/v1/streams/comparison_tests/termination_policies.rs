@@ -1,0 +1,52 @@
+//! The termination policy of a stream's sending part is open to an extension
+//! and may do what version 1's does not, on both sets: making it panics as a
+//! frame of the peer creates the stream, and who waits to accept one is woken
+//! all the same.
+
+use core::{future::Future as _, pin::pin, task::Poll};
+use std::panic::{AssertUnwindSafe, catch_unwind};
+
+use super::{
+    super::test_resets::MAKING_PANICS,
+    ComparedSet, Locked, Owned,
+    final_size::{Harness, on_both_sets},
+    publisher_panics::Task,
+};
+use crate::v1::application_handles::layer_call::LayerCall;
+
+on_both_sets!(
+    a_stream_frame_wakes_who_waits_to_accept,
+    a_stop_of_the_peer_wakes_who_waits_to_accept,
+);
+
+/// The first bidirectional stream of the peer.
+const PEER_BI: u32 = 1;
+
+/// A task waits to accept a bidirectional stream of the peer, then `frame`
+/// creates one, whose sending part cannot be made.
+fn the_wait_to_accept_is_woken<S: ComparedSet>(frame: impl FnOnce(&Harness<S>)) {
+    let harness = Harness::<S>::new();
+    let accepting = Task::new(&harness);
+    let mut accept = pin!(LayerCall::new(harness.lender.clone(), S::accept_bi()));
+    assert!(accept.as_mut().poll(&mut accepting.cx()).is_pending());
+
+    MAKING_PANICS.set(true);
+    let unwound = catch_unwind(AssertUnwindSafe(|| frame(&harness)));
+    MAKING_PANICS.set(false);
+    assert!(unwound.is_err(), "no policy was made");
+    harness.end(true);
+
+    accepting.assert_woken("to accept");
+    assert!(matches!(
+        accept.as_mut().poll(&mut accepting.cx()),
+        Poll::Ready(Err(_))
+    ));
+}
+
+fn a_stream_frame_wakes_who_waits_to_accept<S: ComparedSet>() {
+    the_wait_to_accept_is_woken::<S>(|harness| harness.data(PEER_BI, 0, 10, false));
+}
+
+fn a_stop_of_the_peer_wakes_who_waits_to_accept<S: ComparedSet>() {
+    the_wait_to_accept_is_woken::<S>(|harness| harness.stop_sending(PEER_BI));
+}

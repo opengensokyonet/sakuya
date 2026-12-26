@@ -366,7 +366,7 @@ fn the_peers_parameters_wake_who_waits_to_open<S: ComparedSet>() {
                 StreamCount::new(8).expect("a small count"),
             ),
         };
-        harness.drive(|set, publish| set.peer_transport_parameters_known(publish, granted, ()));
+        harness.drive(|set, publish| set.peer_transport_parameters_known(publish, granted, false));
     });
 }
 

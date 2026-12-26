@@ -1,4 +1,4 @@
-use crate::v1::streams::set_state::DATA_DUE_CALLS;
+use crate::v1::streams::set_state::{DATA_DUE_CALLS, DataIntentSync};
 use bytes::Bytes;
 use core::{
     num::NonZeroUsize,
@@ -1072,7 +1072,7 @@ fn write(set: &TestSet, stream: u32, len: usize) {
     end.sender
         .write(&mut Bytes::from(vec![9; len]), &options())
         .expect("within the limits");
-    end.sync_intents(&mut TestPublish);
+    end.sync_intents_after(&mut TestPublish, DataIntentSync::Refresh);
 }
 
 #[test]
@@ -1092,7 +1092,7 @@ fn one_supply_fills_the_packet_from_matching_segments() {
         {
             let mut end = part.lock();
             end.sender.close().unwrap();
-            end.sync_intents(&mut TestPublish);
+            end.sync_intents_after(&mut TestPublish, DataIntentSync::Refresh);
         }
         // The first frame is delimited. Only the last position can spend
         // its Length byte on another byte of the second frame's data.
@@ -1163,7 +1163,7 @@ fn a_supply_stops_at_a_different_urgency_even_with_room_left() {
         end.sender
             .write(&mut Bytes::from_static(b"later"), &low)
             .unwrap();
-        end.sync_intents(&mut TestPublish);
+        end.sync_intents_after(&mut TestPublish, DataIntentSync::Refresh);
     }
     assert_eq!(
         written(&mut set, key, 32, true),
@@ -1226,7 +1226,7 @@ fn write_with(
     end.sender
         .write(&mut Bytes::from(vec![9; len]), options)
         .expect("within the limits");
-    end.sync_intents(&mut TestPublish);
+    end.sync_intents_after(&mut TestPublish, DataIntentSync::Refresh);
 }
 
 /// The intent tells how much of the data one supply could write: all of
@@ -1301,7 +1301,7 @@ fn a_supply_lowers_the_count_without_a_new_ticket() {
     {
         let mut end = part.lock();
         end.sender.close().unwrap();
-        end.sync_intents(&mut TestPublish);
+        end.sync_intents_after(&mut TestPublish, DataIntentSync::Refresh);
     }
     let fin = events();
     assert!(
@@ -1619,7 +1619,7 @@ fn the_fin_goes_alone_and_its_acknowledgment_ends_the_sending_part() {
     {
         let mut end = part.lock();
         end.sender.close().expect("open");
-        end.sync_intents(&mut TestPublish);
+        end.sync_intents_after(&mut TestPublish, DataIntentSync::Refresh);
     }
     events();
     assert_eq!(
@@ -1676,7 +1676,7 @@ fn a_reset_is_sent_until_acknowledged() {
         end.sender
             .reset(ApplicationErrorCode::new(v(6)))
             .expect("not done");
-        end.sync_intents(&mut TestPublish);
+        end.sync_intents_after(&mut TestPublish, DataIntentSync::Refresh);
     }
     let key = StreamIntentKey::ResetStream(id(1));
     assert_eq!(
@@ -1900,8 +1900,10 @@ fn as_reader(
         end.sync_intents(id(stream), &mut TestPublish);
         part.note_done(&end);
     }
-    set.shared
-        .reclaim_if_done(&part, id(stream), &mut TestPublish);
+    if part.is_done() {
+        set.shared
+            .reclaim_if_done(id(stream), false, &mut TestPublish);
+    }
 }
 
 /// Change the sending part of `stream` as the application's writer does, as
@@ -1915,11 +1917,13 @@ fn as_writer(
     {
         let mut end = part.lock();
         change(&mut end);
-        end.sync_intents(&mut TestPublish);
+        end.sync_intents_after(&mut TestPublish, DataIntentSync::Refresh);
         part.note_done(&end);
     }
-    set.shared
-        .reclaim_if_done(&part, id(stream), &mut TestPublish);
+    if part.is_done() {
+        set.shared
+            .reclaim_if_done(id(stream), false, &mut TestPublish);
+    }
 }
 
 /// Read `stream` to its end, as the application's reader does.
@@ -1954,7 +1958,7 @@ fn answer(set: &TestSet, stream: u32, len: usize) -> Vec<StreamSummary> {
     let part = sender(set, stream).expect("built");
     let mut end = part.lock();
     let sent = end.send_all();
-    end.sync_intents(&mut TestPublish);
+    end.sync_intents_after(&mut TestPublish, DataIntentSync::Refresh);
     sent
 }
 

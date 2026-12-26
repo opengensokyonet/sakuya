@@ -14,7 +14,7 @@ use sakuya_stream_v1::send_options::{destination::AnyActiveLinkPath, urgency::Se
 use sakuya_wire_v1::stream_id::{Directionality, StreamId};
 
 use super::{
-    FoundParts, LockedStreamReceiveShare, LockedStreamSendShare, ReaderOf, StreamSetShare,
+    LockedStreamReceiveShare, LockedStreamSendShare, ReaderOf, StreamParts, StreamSetShare,
     WriterOf, expect_part, handles, lock,
 };
 use crate::{
@@ -101,7 +101,7 @@ fn open<Lc, K, H, Rs, P, E>(
     shared: &StreamSetShare<Lc, K, H, Rs, P, E>,
     directionality: Directionality,
     waiter: Option<StreamWaiter<'_>>,
-) -> Option<(StreamId, FoundParts<Lc, K, Rs, P>)>
+) -> Option<(StreamId, StreamParts<Lc, K, Rs, P>)>
 where
     H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K> + HoldWakes + Clone,
     Rs: StreamResets,
@@ -121,7 +121,7 @@ where
 fn writer<Lc, K, H, Rs, P, E>(
     shared: &Arc<StreamSetShare<Lc, K, H, Rs, P, E>>,
     id: StreamId,
-    parts: FoundParts<Lc, K, Rs, P>,
+    parts: StreamParts<Lc, K, Rs, P>,
 ) -> WriterOf<Lc, K, Rs, P, H, E>
 where
     H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K> + HoldWakes + Clone,
@@ -137,7 +137,7 @@ where
 fn reader<Lc, K, H, Rs, P, E, Ro>(
     shared: &Arc<StreamSetShare<Lc, K, H, Rs, P, E>>,
     id: StreamId,
-    parts: FoundParts<Lc, K, Rs, P>,
+    parts: StreamParts<Lc, K, Rs, P>,
 ) -> ReaderOf<Lc, K, Rs, P, H, Ro, E>
 where
     H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K> + HoldWakes + Clone,
@@ -153,7 +153,7 @@ where
 fn both_ends<Lc, K, H, Rs, P, E, Ro>(
     shared: &Arc<StreamSetShare<Lc, K, H, Rs, P, E>>,
     id: StreamId,
-    parts: FoundParts<Lc, K, Rs, P>,
+    parts: StreamParts<Lc, K, Rs, P>,
 ) -> BothEnds<Lc, K, H, Rs, P, E, Ro>
 where
     H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K> + HoldWakes + Clone,

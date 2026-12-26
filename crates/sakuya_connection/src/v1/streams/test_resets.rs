@@ -3,6 +3,8 @@
 //! request that the peer's parameters must allow, and a reset frame of its
 //! own.
 
+use core::cell::Cell;
+
 use sakuya_stream_sets::receive::StreamReceiver;
 use sakuya_stream_sets::send::StreamSender;
 use sakuya_stream_sets::send::termination::ResetOnAbandonTermination;
@@ -68,6 +70,11 @@ impl<Lc> From<LayerEndedError<Lc>> for TestResetError<Lc> {
     }
 }
 
+std::thread_local! {
+    /// Whether making a policy panics on this thread.
+    pub(crate) static MAKING_PANICS: Cell<bool> = const { Cell::new(false) };
+}
+
 impl StreamResets for ExtensionTestResets {
     type Local = LocalReset;
     type Remote = RemoteReset;
@@ -83,6 +90,7 @@ impl StreamResets for ExtensionTestResets {
         abandon_code: ApplicationErrorCode,
         destination_exhausted_code: ApplicationErrorCode,
     ) -> ResetOnAbandonTermination {
+        assert!(!MAKING_PANICS.get(), "making the policy panics");
         Rfc9000StreamResets::send_termination(abandon_code, destination_exhausted_code)
     }
 

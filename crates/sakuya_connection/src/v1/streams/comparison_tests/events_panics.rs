@@ -1,13 +1,17 @@
 //! The host's receiver of the stream events panics, on both sets: in a frame
 //! that creates a stream, those who wait to accept one are woken all the
-//! same, with no lock of the set held; in a reclaim, the parts stay where the
-//! driver's panic finds who waits on them; as a loan is given back, what was
-//! put there is sent, a close that waited for it ends the stream, and those
-//! who wait are woken; and in an accept, the waker it lets go is dropped
-//! under no lock.
+//! same, with no lock of the set held; in a reclaim, those who wait on its
+//! parts stay where the driver's panic finds them; at the last change of a
+//! stream, it is reclaimed; as a loan is given back, what was put there is
+//! sent, a close that waited for it ends the stream, and those who wait are
+//! woken; and in an accept, the waker it lets go is dropped under no lock.
+//! So is what was written before a write whose input panics.
+//! A receiver that panicked is not called again, by what its panic unwinds
+//! past either. A view or a handle dropped as the publisher panics still
+//! publishes: a publisher that panics at each call aborts the process.
 
 use core::{
-    cell::Cell,
+    cell::{Cell, RefCell},
     future::Future,
     num::NonZeroUsize,
     pin::pin,
@@ -15,22 +19,26 @@ use core::{
 };
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
-use bytes::{BufMut as _, Bytes};
-use sakuya_stream_sets::resets::Rfc9000StreamResets;
-use sakuya_stream_v1::send_options::{
-    SendOptions, destination::AnyActiveLinkPath, urgency::Urgency,
+use bytes::{Buf, BufMut as _, Bytes};
+use nitori_sync::IntoShared as _;
+use sakuya_stream_v1::{
+    receive::ReceiveStreamState,
+    send::{SendStreamState, flow_control::SharedSendBufferBudget},
+    send_options::{SendOptions, destination::AnyActiveLinkPath, urgency::Urgency},
 };
 use sakuya_wire_v1::stream_id::StreamId;
 
 use super::{
     super::{
-        frame_release_tests::{Intake, Ticket},
+        SendBufferLimit,
+        frame_release_tests::{Intake, Ticket, publisher_panics},
         locked::{LockedStreamSet, tests::Read},
         owned::OwnedStreamSet,
         send::StreamIntentKey,
+        test_resets::ExtensionTestResets,
     },
     ComparedSet, Lender,
-    final_size::{Harness, PEER_UNI, Reader, Writer, on_both_sets, v},
+    final_size::{Harness, PEER_UNI, Reader, Task as Counted, Writer, on_both_sets, v},
     publisher_panics::{Task, drop_watch, read},
 };
 use crate::{
@@ -51,17 +59,27 @@ use crate::{
     },
 };
 
-type Owned = OwnedStreamSet<(), KeyIntentTicket, Rfc9000StreamResets, Urgency, PanickingEvents>;
-type Locked = LockedStreamSet<(), Ticket, Intake, Rfc9000StreamResets, Urgency, PanickingEvents>;
+type Owned = OwnedStreamSet<(), KeyIntentTicket, ExtensionTestResets, Urgency, PanickingEvents>;
+type Locked = LockedStreamSet<(), Ticket, Intake, ExtensionTestResets, Urgency, PanickingEvents>;
 
 on_both_sets!(
     a_stream_frame_wakes_who_waits_to_accept,
     a_stop_of_the_peer_wakes_who_waits_to_accept,
+    the_frame_that_creates_a_stream_is_taken_where_the_receiver_panics,
+    a_stop_that_creates_a_stream_is_taken_where_the_receiver_panics,
+    the_events_of_a_stream_a_frame_creates_come_in_order,
     a_reclaim_leaves_who_waits_to_the_drivers_panic,
     giving_a_loan_back_wakes_who_waits_to_write,
     a_view_dropped_gives_its_loan_back_wherever_the_receiver_panics,
     a_write_gives_the_loan_before_back_wherever_the_receiver_panics,
     a_view_unwound_past_gives_its_loan_back,
+    the_publisher_panics_where_the_receiver_would,
+    views_unwound_past_as_the_receiver_panics_give_their_loans_back,
+    a_write_that_took_data_waits_no_more_where_the_receiver_panics,
+    a_write_waits_for_the_connection_where_the_receiver_panics,
+    a_write_waits_for_room_where_the_receiver_panics,
+    a_stream_is_reclaimed_before_the_receiver_panics_at_its_last_change,
+    what_was_written_before_an_input_that_panics_is_sent,
     a_waker_an_accept_lets_go_is_dropped_outside_the_locks,
 );
 
@@ -71,6 +89,8 @@ on_both_sets!(
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum PanicsAt {
     Made,
+    /// A change between two states of a part.
+    Changed,
     Reclaimed,
     /// Data moving from the application to the transport.
     Appended,
@@ -78,8 +98,13 @@ enum PanicsAt {
     Asked(usize),
 }
 
+/// The first bidirectional stream of the peer.
+const PEER_BI: u32 = 1;
+
 std::thread_local! {
     static PANICS_AT: Cell<Option<PanicsAt>> = const { Cell::new(None) };
+    /// The changes of state the receiver was given.
+    static CHANGES: RefCell<Vec<StreamStateChange>> = const { RefCell::new(Vec::new()) };
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -106,9 +131,10 @@ impl SharedEvents for PanickingEvents {
         let at = match (had, has) {
             (false, _) => PanicsAt::Made,
             (_, false) => PanicsAt::Reclaimed,
-            _ => return,
+            _ => PanicsAt::Changed,
         };
         assert!(PANICS_AT.get() != Some(at), "the events' receiver panics");
+        CHANGES.with_borrow_mut(|changes| changes.push(change));
     }
 
     fn stream_data_moved(&self, moved: &StreamDataMoved) {
@@ -174,9 +200,64 @@ fn a_stream_frame_wakes_who_waits_to_accept<S: ComparedSet>() {
 fn a_stop_of_the_peer_wakes_who_waits_to_accept<S: ComparedSet>() {
     the_wait_to_accept_is_woken::<S, _, _, _>(
         |lender| LayerCall::new(lender, S::accept_bi()),
-        // the first bidirectional stream of the peer
-        |harness| harness.stop_sending(1),
+        |harness| harness.stop_sending(PEER_BI),
     );
+}
+
+/// The first frame of a stream carries all its data and its FIN. The receiver
+/// panics as it hears of the stream: the data and the FIN are there to read.
+fn the_frame_that_creates_a_stream_is_taken_where_the_receiver_panics<S: ComparedSet>() {
+    let harness = Harness::<S>::new();
+
+    events_panic(PanicsAt::Made, || harness.data(PEER_UNI, 0, 10, true));
+
+    let mut reader: Reader<S> = harness.accept_uni().into_shared();
+    let data = Task::new(&harness);
+    assert!(matches!(read(&mut reader, &data), Some(Ok(10))));
+    assert!(matches!(read(&mut reader, &data), Some(Ok(0))));
+}
+
+/// The peer opens a stream with a STOP_SENDING, which is answered with a
+/// reset though the receiver panics as it hears of the stream.
+fn a_stop_that_creates_a_stream_is_taken_where_the_receiver_panics<S: ComparedSet>() {
+    let harness = Harness::<S>::new();
+
+    events_panic(PanicsAt::Made, || harness.stop_sending(PEER_BI));
+
+    let reset = StreamIntentKey::ResetStream(StreamId::from(v(PEER_BI)));
+    let published = harness.published();
+    assert!(
+        published.contains(&reset),
+        "only {published:?} is to be sent"
+    );
+}
+
+/// Both parts are made before the frame that creates them changes one.
+fn the_events_of_a_stream_a_frame_creates_come_in_order<S: ComparedSet>() {
+    use ReceiveStreamState::{DataRecvd, Recv};
+    let receiving = |old, new| StreamStateChange::Receiving { old, new };
+    let made = [
+        receiving(None, Some(Recv)),
+        StreamStateChange::Sending {
+            old: None,
+            new: Some(SendStreamState::Ready),
+        },
+    ];
+
+    let harness = Harness::<S>::new();
+    CHANGES.take();
+    harness.data(PEER_BI, 0, 10, true);
+    let all_received = receiving(Some(Recv), Some(DataRecvd));
+    assert_eq!(CHANGES.take(), [&made[..], &[all_received]].concat());
+
+    let harness = Harness::<S>::new();
+    harness.stop_sending(PEER_BI);
+    assert_eq!(CHANGES.take(), made);
+
+    // refused, as it goes past the limit of the stream
+    let harness = Harness::<S>::new();
+    assert!(!harness.takes_data(PEER_BI, 200, 10, true));
+    assert_eq!(CHANGES.take(), made);
 }
 
 // ---- reclaiming ----
@@ -382,4 +463,239 @@ fn a_view_unwound_past_gives_its_loan_back<S: ComparedSet>() {
             return;
         }
     }
+}
+
+/// Write `len` bytes through `view`, with `waker` to wait with.
+fn write_with<S: ComparedSet>(
+    view: &mut <Writer<S> as StreamWrite>::WriteView<'_>,
+    waker: &Waker,
+    len: usize,
+) -> bool {
+    let mut input = Bytes::from(vec![7; len]);
+    match <Writer<S>>::poll_write(view, &mut Context::from_waker(waker), &mut input) {
+        Poll::Ready(written) => written.is_ok_and(|report| report.new_bytes > v(0)),
+        Poll::Pending => false,
+    }
+}
+
+/// What a view wrote is published for the first time as it gives its loan
+/// back. The publisher panics there, and the receiver would at the byte: only
+/// one of them is called, and what the loan held beyond the byte is free.
+fn the_publisher_panics_where_the_receiver_would<S: ComparedSet>() {
+    let options = SendOptions::new(Urgency::default(), AnyActiveLinkPath);
+    let harness = Harness::<S>::with_credit(100, 200);
+    let (mut writer, stream) = harness.writer();
+    let (mut other, _) = harness.writer();
+    let mut view = writer.write_view(&options);
+    assert!(write_with::<S>(&mut view, Waker::noop(), 1));
+
+    PANICS_AT.set(Some(PanicsAt::Appended));
+    publisher_panics(|| drop(view));
+    PANICS_AT.set(None);
+
+    assert!(matches!(
+        harness.send(stream)[..],
+        [Read::Stream { len: 1, .. }]
+    ));
+    let mut view = other.write_view(&options);
+    assert!(write_with::<S>(&mut view, Waker::noop(), 99));
+}
+
+/// Two views of one stream hold a byte each. The receiver panics at every
+/// byte it hears of: at that of the view dropped first, whose panic drops the
+/// other. Both bytes are published and sent.
+fn views_unwound_past_as_the_receiver_panics_give_their_loans_back<S: ComparedSet>() {
+    let options = SendOptions::new(Urgency::default(), AnyActiveLinkPath);
+    let harness = Harness::<S>::with_credit(1 << 20, 1 << 20);
+    let (mut writer, stream) = harness.writer();
+    let mut second = writer.clone();
+
+    events_panic(PanicsAt::Appended, || {
+        let mut one = writer.write_view(&options);
+        let mut two = second.write_view(&options);
+        assert!(write_with::<S>(&mut one, Waker::noop(), 1));
+        assert!(write_with::<S>(&mut two, Waker::noop(), 1));
+        drop(two);
+        drop(one);
+    });
+
+    let key = StreamIntentKey::Stream(StreamId::from(v(stream)));
+    assert!(harness.published().contains(&key));
+    let sent: usize = harness
+        .send(stream)
+        .iter()
+        .map(|frame| match frame {
+            Read::Stream { len, .. } => *len,
+            _ => 0,
+        })
+        .sum();
+    assert_eq!(sent, 2);
+}
+
+/// A write too long for a loan waits for the credit of the connection, which
+/// comes; polled again with another waker, it takes its data, at which the
+/// receiver panics. The stream keeps neither waker.
+fn a_write_that_took_data_waits_no_more_where_the_receiver_panics<S: ComparedSet>() {
+    let options = SendOptions::new(Urgency::default(), AnyActiveLinkPath);
+    let harness = Harness::<S>::with_credit(10, 5000);
+    let (mut other, _) = harness.writer();
+    let mut writer: Writer<S> = nitori_sync::IntoShared::into_shared(harness.open_uni());
+    assert!(write_with::<S>(
+        &mut other.write_view(&options),
+        Waker::noop(),
+        10
+    ));
+    let waiting = Counted::new();
+    assert!(!write_with::<S>(
+        &mut writer.write_view(&options),
+        waiting.cx().waker(),
+        2000
+    ));
+    assert!(waiting.kept());
+    harness.more_data(5000);
+
+    events_panic(PanicsAt::Appended, || {
+        write_with::<S>(&mut writer.write_view(&options), Waker::noop(), 2000)
+    });
+
+    assert!(!waiting.kept(), "the write that took its data still waits");
+}
+
+/// A view holds a byte, and gives its loan back, at which the receiver panics,
+/// for a write too long for it, with the waker of `waiting`.
+fn the_receiver_panics_as_a_write_waits<S: ComparedSet>(writer: &mut Writer<S>, waiting: &Task) {
+    let options = SendOptions::new(Urgency::default(), AnyActiveLinkPath);
+    let mut view = writer.write_view(&options);
+    assert!(write_with::<S>(&mut view, Waker::noop(), 1));
+    events_panic(PanicsAt::Appended, || {
+        write_with::<S>(&mut view, waiting.cx().waker(), 2000)
+    });
+}
+
+/// The send buffer has room for a byte of each of two streams, and none for the
+/// write that gives the loan back. It waits for some all the same, and is woken
+/// for what the other stream gives back.
+fn a_write_waits_for_room_where_the_receiver_panics<S: ComparedSet>() {
+    let options = SendOptions::new(Urgency::default(), AnyActiveLinkPath);
+    let room = 2 * (SharedSendBufferBudget::PIECE_OVERHEAD + 1);
+    let limit = SendBufferLimit::Fixed(NonZeroUsize::new(room).expect("not zero"));
+    let harness = Harness::<S>::with_limits(1000, limit);
+    let (mut other, stream) = harness.writer();
+    let mut writer: Writer<S> = harness.open_uni().into_shared();
+    assert!(write_with::<S>(
+        &mut other.write_view(&options),
+        Waker::noop(),
+        1
+    ));
+    let waiting = Task::new(&harness);
+
+    the_receiver_panics_as_a_write_waits::<S>(&mut writer, &waiting);
+
+    harness.send_and_acknowledge(stream);
+    waiting.assert_woken("for room in the send buffer");
+}
+
+/// The write that gives the loan back finds no credit of the connection left.
+/// It waits for some all the same, and the peer is told.
+fn a_write_waits_for_the_connection_where_the_receiver_panics<S: ComparedSet>() {
+    let harness = Harness::<S>::with_credit(1, 5000);
+    let (mut writer, _) = harness.writer();
+    let waiting = Task::new(&harness);
+
+    the_receiver_panics_as_a_write_waits::<S>(&mut writer, &waiting);
+
+    let published = harness.published();
+    assert!(
+        published.contains(&StreamIntentKey::DataBlocked),
+        "only {published:?} is to be sent"
+    );
+    harness.more_data(5000);
+    waiting.assert_woken("for the credit of the connection");
+}
+
+/// The read to the end of a stream of the peer leaves it done. The receiver
+/// panics at the state that read leaves the stream in, and nothing else is
+/// done with the stream: the peer may open another all the same.
+fn a_stream_is_reclaimed_before_the_receiver_panics_at_its_last_change<S: ComparedSet>() {
+    let harness = Harness::<S>::new();
+    let mut reader: Reader<S> = harness.reader(0);
+    harness.data(PEER_UNI, 10, 5, true);
+    let data = Task::new(&harness);
+    harness.published();
+
+    events_panic(PanicsAt::Changed, || {
+        while matches!(read(&mut reader, &data), Some(Ok(1..))) {}
+    });
+
+    let published = harness.published();
+    assert!(
+        published
+            .iter()
+            .any(|key| matches!(key, StreamIntentKey::MaxStreams(_))),
+        "only {published:?} is to be sent"
+    );
+}
+
+/// A long input that panics when its bytes are asked for.
+struct PanickingInput;
+
+impl Buf for PanickingInput {
+    fn remaining(&self) -> usize {
+        20_000
+    }
+
+    fn chunk(&self) -> &[u8] {
+        panic!("the input panics")
+    }
+
+    fn advance(&mut self, _: usize) {
+        panic!("the input panics")
+    }
+}
+
+/// A view gives its loan back for a write too long for it, whose input
+/// panics: the byte the loan held is published and sent.
+fn what_was_written_before_an_input_that_panics_is_sent<S: ComparedSet>() {
+    let options = SendOptions::new(Urgency::default(), AnyActiveLinkPath);
+    let harness = Harness::<S>::with_credit(1 << 20, 1 << 20);
+    let (mut writer, stream) = harness.writer();
+
+    let unwound = catch_unwind(AssertUnwindSafe(|| {
+        let mut view = writer.write_view(&options);
+        assert!(write_with::<S>(&mut view, Waker::noop(), 1));
+        let cx = &mut Context::from_waker(Waker::noop());
+        let _ = <Writer<S>>::poll_write(&mut view, cx, &mut PanickingInput);
+    }));
+    assert!(unwound.is_err());
+
+    let key = StreamIntentKey::Stream(StreamId::from(v(stream)));
+    assert!(harness.published().contains(&key));
+    assert!(matches!(
+        harness.send(stream)[..],
+        [Read::Stream { len: 1, .. }]
+    ));
+}
+
+/// Dropping the last reader releases what it left unread, and leaves the
+/// stream done. The publisher panics at the MAX_DATA that makes due: the
+/// stream is reclaimed all the same, and its MAX_STREAMS is published with
+/// the next change of what the connection sends about its streams.
+#[test]
+fn a_stream_is_reclaimed_as_the_publisher_panics() {
+    let harness = Harness::<Locked>::with_credit(100, 100);
+    let reader = harness.reader(0);
+    harness.data(PEER_UNI, 10, 50, true);
+    harness.published();
+
+    publisher_panics(|| drop(reader));
+    assert!(harness.published().is_empty());
+
+    harness.open_uni();
+    let published = harness.published();
+    assert!(
+        published
+            .iter()
+            .any(|key| matches!(key, StreamIntentKey::MaxStreams(_))),
+        "only {published:?} is to be sent"
+    );
 }

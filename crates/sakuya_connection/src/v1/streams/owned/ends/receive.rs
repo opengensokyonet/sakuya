@@ -25,9 +25,8 @@ use sakuya_wire_v1::{application_error::ApplicationErrorCode, stream_id::StreamI
 
 use super::{
     super::{
-        ChunkOf, IntentPublisher, OnPanic, OwnedStreamSet, PlacedPublisher, ReadErrorOf,
-        ReaderWakes, SharedEvents, StrategyPublisherForTicket, StreamIntent, WaitSlot,
-        held_part_gone, placed,
+        ChunkOf, IntentPublisher, OwnedStreamSet, PlacedPublisher, ReadErrorOf, SharedEvents,
+        StrategyPublisherForTicket, StreamIntent, WaitSlot, held_part_gone, placed,
     },
     LetGo,
 };
@@ -67,13 +66,11 @@ where
     ) where
         H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K>,
     {
-        let mut readers = OnPanic::new(ReaderWakes::default(), ReaderWakes::wake);
         // once the driver panicked nothing changes, and nobody is taken out
-        let _ = self.change_held_receiving(id, publish, |end, _, _| {
+        let _ = self.change_held_receiving(id, publish, |end, _, readers| {
             end.receiver.abort_reading(code);
-            *readers.held() = end.take_readers();
+            *readers = end.take_readers();
         });
-        readers.disarm().wake();
     }
 
     /// The wait of [`ResetReceived`] on the stream `id`, with `registration`

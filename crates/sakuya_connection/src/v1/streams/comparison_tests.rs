@@ -31,6 +31,7 @@ mod handle_waits;
 mod peer;
 mod publisher_panics;
 mod steps;
+mod termination_policies;
 
 use steps::{Acknowledged, Step};
 
@@ -45,7 +46,6 @@ use nitori_call::Receiver;
 use nitori_hetero::position::In;
 use nitori_io::Read;
 use nitori_sync::{IntoShared, LocalShare};
-use sakuya_stream_sets::resets::Rfc9000StreamResets;
 use sakuya_stream_v1::{
     connection::{LayerEnd, LayerEndedError},
     send_options::{destination::AnyActiveLinkPath, urgency::Urgency},
@@ -61,6 +61,7 @@ use super::{
     },
     owned::{OwnedStreamSet, OwnedStreamSetConfig},
     send::StreamIntentKey,
+    test_resets::ExtensionTestResets,
 };
 use crate::{
     send_strategy::ranked::KeyIntentTicket,
@@ -133,9 +134,11 @@ impl<S> LayerLender for Lender<S> {
 /// The stream intents are the first of the first part of the intents.
 type Place = (In<0>, In<0>);
 
-/// A set that is compared, with handles that can be cloned on one thread.
+/// A set that is compared, with handles that can be cloned on one thread. Its
+/// streams are reset as RFC 9000 has it, but for what a test asks of their
+/// termination policy.
 trait ComparedSet:
-    StreamSet<(), TestTypes, Rfc9000StreamResets, SendParameters = Urgency>
+    StreamSet<(), TestTypes, ExtensionTestResets, SendParameters = Urgency>
     + ApplicationStreams<
         Lender<Self>,
         Place,
@@ -148,7 +151,7 @@ trait ComparedSet:
                            + IntoShared<LocalShare, Shared: ComparedReader>,
     > + 'static
 {
-    fn made(facts: StreamSetFacts, limit: SendBufferLimit, intake: &Intake) -> Self;
+    fn made(facts: StreamSetFacts<bool>, limit: SendBufferLimit, intake: &Intake) -> Self;
 
     /// The keys of the intents published since the last call.
     fn published(publish: &mut TestPublisher, intake: &Intake) -> Vec<StreamIntentKey>;
@@ -224,16 +227,16 @@ impl<R> ComparedReader for R where
 {
 }
 
-impl<E> ComparedSet for OwnedStreamSet<(), KeyIntentTicket, Rfc9000StreamResets, Urgency, E>
+impl<E> ComparedSet for OwnedStreamSet<(), KeyIntentTicket, ExtensionTestResets, Urgency, E>
 where
     E: SharedEvents + Clone + Default + Send + Sync + 'static,
 {
-    fn made(facts: StreamSetFacts, limit: SendBufferLimit, _: &Intake) -> Self {
+    fn made(facts: StreamSetFacts<bool>, limit: SendBufferLimit, _: &Intake) -> Self {
         let config = OwnedStreamSetConfig {
             send_buffer_limit: limit,
             ..OwnedStreamSetConfig::default()
         };
-        <Self as StreamSet<(), TestTypes, Rfc9000StreamResets>>::new(
+        <Self as StreamSet<(), TestTypes, ExtensionTestResets>>::new(
             facts,
             config,
             E::default(),
@@ -251,16 +254,16 @@ where
     }
 }
 
-impl<E> ComparedSet for LockedStreamSet<(), Ticket, Intake, Rfc9000StreamResets, Urgency, E>
+impl<E> ComparedSet for LockedStreamSet<(), Ticket, Intake, ExtensionTestResets, Urgency, E>
 where
     E: SharedEvents + Clone + Default + Send + Sync + 'static,
 {
-    fn made(facts: StreamSetFacts, limit: SendBufferLimit, intake: &Intake) -> Self {
+    fn made(facts: StreamSetFacts<bool>, limit: SendBufferLimit, intake: &Intake) -> Self {
         let config = LockedStreamSetConfig {
             send_buffer_limit: limit,
             ..LockedStreamSetConfig::default()
         };
-        <Self as StreamSet<(), TestTypes, Rfc9000StreamResets>>::new(
+        <Self as StreamSet<(), TestTypes, ExtensionTestResets>>::new(
             facts,
             config,
             E::default(),
@@ -277,8 +280,8 @@ where
     }
 }
 
-type Owned = OwnedStreamSet<(), KeyIntentTicket, Rfc9000StreamResets>;
-type Locked = LockedStreamSet<(), Ticket, Intake, Rfc9000StreamResets>;
+type Owned = OwnedStreamSet<(), KeyIntentTicket, ExtensionTestResets>;
+type Locked = LockedStreamSet<(), Ticket, Intake, ExtensionTestResets>;
 
 #[test]
 fn the_same_steps_give_the_same_on_both_sets() {
