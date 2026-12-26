@@ -4,7 +4,7 @@ use super::*;
 use crate::v1::streams::{
     StreamSet as _,
     frame_release_tests::{BEFORE_RECLAIM, PUBLISHER_CALLED_WHILE_UNWINDING, WITHDRAW_PANICS},
-    locked::tests::{lent, written_through},
+    locked::tests::{BEFORE_DROP_CHANGE, is_reclaimed, lent, sender_backlog, written_through},
     send::{ResetStreamSummary, StreamSetFrameSummary, StreamSummary},
 };
 use sakuya_stream_v1::send::{SendStreamState::*, SendTerminalState};
@@ -58,7 +58,7 @@ fn catch_fill(run: impl FnOnce()) {
     check_callbacks();
 }
 
-fn send_reset<S: ComparedSet>(h: &Harness<S>, id: StreamId) {
+fn supply_reset<S: ComparedSet>(h: &Harness<S>, id: StreamId) -> StreamSetFrameSummary {
     let frames = h.drive(|set, publish| {
         written_through(set, publish, StreamIntentKey::ResetStream(id), 100, true)
     });
@@ -66,12 +66,16 @@ fn send_reset<S: ComparedSet>(h: &Harness<S>, id: StreamId) {
         panic!("expected one reset, got {frames:?}");
     };
     assert_eq!(stream, id);
-    let summary = StreamSetFrameSummary::ResetStream(ResetStreamSummary {
+    StreamSetFrameSummary::ResetStream(ResetStreamSummary {
         stream_id: stream,
         final_size,
         reliable_size: v(0),
         acknowledged_state: SendTerminalState::ResetRecvd,
-    });
+    })
+}
+
+fn send_reset<S: ComparedSet>(h: &Harness<S>, id: StreamId) {
+    let summary = supply_reset(h, id);
     h.drive(|set, publish| set.on_frame_delivered(publish, summary));
 }
 
@@ -162,6 +166,165 @@ fn the_last_owned_writer_reports_the_reclaim_if_the_view_unwound() {
 #[test]
 fn the_last_locked_writer_reports_the_reclaim_after_layer_end_if_the_view_unwound() {
     finish_locked(false);
+}
+
+#[test]
+fn the_reset_ack_races_with_an_unwinding_locked_view() {
+    use std::sync::mpsc::channel;
+
+    let h = Harness::<Locked>::with_credit(5000, 5000);
+    let writer = h.open_uni();
+    let id = StreamId::from(v(2));
+    start();
+    let (reached, step) = channel();
+    let (resume, wait) = channel();
+    let writing = std::thread::spawn(move || {
+        let mut writer = nitori_sync::IntoShared::<nitori_sync::LocalShare>::into_shared(writer);
+        let options = SendOptions::new(Urgency::default(), AnyActiveLinkPath);
+        start();
+        catch_fill(|| {
+            let mut view = writer.write_view(&options);
+            assert!(write_with::<Locked>(&mut view, Waker::noop(), 1024));
+            fill::<Locked>(&mut view, || {
+                reached.send(()).unwrap();
+                wait.recv().unwrap();
+                // Wait for the ACK just before taking the lock for the
+                // return. Never assert on the unwinding stack.
+                BEFORE_DROP_CHANGE.set(Some(Box::new(move || {
+                    let _ = reached.send(());
+                    let _ = wait.recv();
+                })));
+            });
+        });
+        assert!(APPENDED.take().is_empty());
+        assert!(CHANGES.take().is_empty());
+        drop(writer);
+        (APPENDED.take(), CHANGES.take())
+    });
+
+    step.recv().expect("filling");
+    let sent = h.drive(|set, publish| {
+        written_through(set, publish, StreamIntentKey::Stream(id), 1200, true)
+    });
+    assert!(matches!(
+        sent[..],
+        [Read::Stream {
+            len: 1024,
+            fin: false,
+            ..
+        }]
+    ));
+    h.stop_sending(2);
+    let reset = supply_reset(&h, id);
+    assert!(APPENDED.take().is_empty());
+    assert!(CHANGES.take().is_empty());
+    resume.send(()).unwrap();
+    step.recv().expect("returning the loan");
+    // The ACK has marked the part done and unlocked it. Do not
+    // reclaim on this thread until the other thread has unwound.
+    let observed = Rc::new(Cell::new(None));
+    let result = observed.clone();
+    Intake::on_nested_hold(move || {
+        resume.send(()).unwrap();
+        result.set(Some(writing.join()));
+    });
+    h.drive(|set, publish| lent(set).on_frame_delivered(publish, reset));
+    let (moves, changes) = observed
+        .take()
+        .expect("ACK reached reclaim")
+        .expect("the writer unwound");
+    // Dropping the writer after catch can give only the old prefix.
+    assert_eq!(moves, [0]);
+    assert_eq!(
+        changes,
+        [sending(Ready, Some(Send)), sending(Send, Some(ResetSent))]
+    );
+    h.end(false);
+    assert!(APPENDED.take().is_empty());
+    assert_eq!(
+        CHANGES.take(),
+        [
+            sending(ResetSent, Some(ResetRecvd)),
+            sending(ResetRecvd, None)
+        ]
+    );
+}
+
+#[test]
+fn an_empty_locked_view_unwinds_without_holding_wakes() {
+    let h = Harness::<Locked>::with_credit(1, 5000);
+    let (mut writer, stream) = h.writer();
+    let options = SendOptions::new(Urgency::default(), AnyActiveLinkPath);
+    start();
+    catch_fill(|| {
+        let mut view = writer.write_view(&options);
+        assert!(write_with::<Locked>(&mut view, Waker::noop(), 1));
+        h.more_data(5000);
+        fill::<Locked>(&mut view, || {
+            h.send_and_acknowledge(stream);
+            h.published();
+        });
+    });
+    assert!(h.published().is_empty());
+    drop(writer);
+    assert_eq!(APPENDED.take(), [0]);
+}
+
+#[test]
+fn layer_end_reports_the_move_when_the_last_locked_writer_unwound() {
+    let h = Harness::<Locked>::with_credit(5000, 5000);
+    let (writer, _) = h.writer();
+    let options = SendOptions::new(Urgency::default(), AnyActiveLinkPath);
+    start();
+    catch_fill(|| {
+        let mut writer = writer;
+        let mut view = writer.write_view(&options);
+        assert!(write_with::<Locked>(&mut view, Waker::noop(), 1024));
+        fill::<Locked>(&mut view, || {});
+    });
+    assert!(APPENDED.take().is_empty());
+    h.end(false);
+    assert_eq!(APPENDED.take(), [0]);
+}
+
+#[test]
+fn layer_end_reports_the_reclaim_when_the_last_locked_writer_unwound() {
+    let h = Harness::<Locked>::with_credit(1, 5000);
+    let (writer, stream) = h.writer();
+    let options = SendOptions::new(Urgency::default(), AnyActiveLinkPath);
+    start();
+    catch_fill(|| {
+        let mut writer = writer;
+        let mut view = writer.write_view(&options);
+        reset_during_fill::<Locked>(&h, stream, &mut view);
+    });
+    assert!(h.drive(|set, _| is_reclaimed(set, stream)));
+    h.end(false);
+    check_reset();
+}
+
+#[test]
+fn locked_layer_end_does_not_release_a_live_exchange() {
+    let h = Harness::<Locked>::with_credit(1000, 2);
+    let (mut writer, stream) = h.writer();
+    start();
+    let finish = short_write(writer.clone());
+    writer.close().expect("open");
+    drop(writer);
+    h.send_and_acknowledge(stream);
+    h.end(false);
+    assert!(APPENDED.take().is_empty());
+    assert!(CHANGES.take().is_empty());
+    finish();
+    assert_eq!(APPENDED.take(), [0, 1, 2]);
+    assert_eq!(
+        CHANGES.take(),
+        [
+            sending(Ready, Some(DataSent)),
+            sending(DataSent, Some(DataRecvd)),
+            sending(DataRecvd, None),
+        ]
+    );
 }
 
 on_both_sets!(
@@ -260,11 +423,22 @@ fn a_close_during_the_fill_waits_for_the_surviving_view<S: ComparedSet>() {
 
 #[test]
 fn a_late_ack_withdrawing_the_retransmission_cannot_escape_before_reclaim() {
+    late_ack(true);
+}
+
+#[test]
+fn layer_end_reports_the_late_ack_when_the_last_writer_left_before_reclaim() {
+    late_ack(false);
+}
+
+fn late_ack(keep_writer: bool) {
     let h = Harness::<Locked>::with_credit(1000, 2);
     let mut writer = nitori_sync::IntoShared::<nitori_sync::SendShare>::into_shared(h.open_uni());
     start();
     let finish = short_write(writer.clone());
     writer.close().expect("open");
+    let writer = keep_writer.then_some(writer);
+    let backlog = h.drive(|set, _| sender_backlog(set, 2));
     let mut fin_frame = None;
     for frame in h.send(2) {
         let Read::Stream {
@@ -322,11 +496,19 @@ fn a_late_ack_withdrawing_the_retransmission_cannot_escape_before_reclaim() {
     assert_eq!(moves, [0, 1, 2]);
     assert_eq!(changes, [sending(Ready, Some(DataSent))]);
     check_callbacks();
-    assert!(matches!(
-        pin!(writer.all_acknowledged()).poll(&mut Context::from_waker(Waker::noop())),
-        Poll::Ready(Ok(()))
-    ));
-    drop(writer);
+    assert!(CHANGES.with_borrow(Vec::is_empty));
+    assert!(h.drive(|set, _| is_reclaimed(set, 2)));
+    assert_eq!(backlog(), Some(2), "both terminal changes are queued");
+    if let Some(mut writer) = writer {
+        assert!(matches!(
+            pin!(writer.all_acknowledged()).poll(&mut Context::from_waker(Waker::noop())),
+            Poll::Ready(Ok(()))
+        ));
+        drop(writer);
+    } else {
+        h.end(false);
+    }
+    assert_eq!(backlog(), None, "delivery lets the reclaimed sender go");
     assert!(APPENDED.take().is_empty());
     assert_eq!(
         CHANGES.take(),

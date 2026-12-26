@@ -514,7 +514,10 @@ impl<Lc, K, Rs: StreamResets, P> SetStateOf<Lc, K, Rs, P> {
     /// ([`LockedStreamEnd::is_done`]), without taking the lock. Nothing is
     /// reclaimed once the layer ended, nor a stream reclaimed already.
     /// The parts taken out of the tables, if it was reclaimed now.
-    fn reclaim_if_done(&mut self, id: StreamId) -> Option<StreamParts<Lc, K, Rs, P>> {
+    fn reclaim_if_done<E: SharedEvents>(
+        &mut self,
+        id: StreamId,
+    ) -> Option<StreamParts<Lc, K, Rs, P>> {
         if self.end.is_some() {
             return None;
         }
@@ -537,8 +540,15 @@ impl<Lc, K, Rs: StreamResets, P> SetStateOf<Lc, K, Rs, P> {
             return None;
         }
         let parts = (self.senders.remove(&id), self.receivers.remove(&id));
-        if let Some(part) = parts.0.as_ref().filter(|part| part.is_held()) {
-            self.held_senders.insert(id, Arc::clone(part));
+        if let Some(part) = &parts.0 {
+            if part.is_held() {
+                self.held_senders.insert(id, Arc::clone(part));
+            }
+            if E::ENABLED {
+                // The last writer may leave before the terminal change
+                // is ready. Keep the sender reachable until delivery.
+                self.undelivered.insert(id, Arc::clone(part));
+            }
         }
         if let Some(part) = parts.1.as_ref().filter(|part| part.is_held()) {
             self.held_receivers.insert(id, Arc::clone(part));
@@ -869,6 +879,8 @@ where
         // Declared before the cleanup so a panicking withdrawal cannot
         // release the terminal change until after reclaim and settlement.
         let mut deferred = None;
+        // If a drop has to publish, release the hold only after unlocking.
+        let _hold;
         let mut changed = OnPanic::new((end, publish, &mut wakes), |(mut end, publish, wakes)| {
             end.after_change(wakes);
             if wakes.gave_loan_back {
@@ -897,21 +909,42 @@ where
         if E::ENABLED && done {
             deferred = end.events_due().defer_since(start);
         }
+        let unwinding = std::thread::panicking();
         if !wakes.only_lent {
-            end.sync_intents_after(*publish, data_sync);
+            if !unwinding {
+                end.sync_intents_after(*publish, data_sync);
+            } else if end.data.is_none()
+                && end.sends()
+                && (end.data_due().is_some()
+                    || (end.reset.is_none() && end.reset_due().is_some())
+                    || (end.blocked.is_none() && end.sender.stream_data_blocked_limit().is_some()))
+            {
+                // An existing STREAM ticket already brings the driver
+                // back. Otherwise publish only a newly due first frame.
+                _hold = publish.hold_wakes();
+                end.sync_intents_after(*publish, data_sync);
+            }
             part.note_done(end);
         }
-        if !done && !wakes.goes_on && !std::thread::panicking() {
+        if !done && !wakes.goes_on && !unwinding {
             self.events.give(id, end.events_due());
         }
         let (end, publish, wakes) = changed.disarm();
         drop(end);
         if done {
             let unsettled = OnPanic::new(wakes, settle);
-            let reclaimed = self.reclaim_if_done(id, false, publish);
+            let reclaimed = if unwinding {
+                self.reclaim_unpublished(part, id, false);
+                None
+            } else {
+                self.reclaim_if_done(id, false, publish)
+            };
             settle(unsettled.disarm());
             drop(deferred);
-            self.give_last_events(part, id, reclaimed);
+            if E::ENABLED && !unwinding {
+                self.give_sender(part.lock());
+                self.finish_reclaim(id, reclaimed);
+            }
         } else {
             settle(wakes);
         }
@@ -1065,7 +1098,7 @@ where
         end.sync_intents(id, publish);
         part.note_done(end);
         let done = part.is_done();
-        if !done && !matches!(of, ReceivingChange::Creating) {
+        if !done && !matches!(of, ReceivingChange::Creating) && !std::thread::panicking() {
             self.events.give(id, end.events_due());
         }
         drop(changed.disarm());
@@ -1074,8 +1107,11 @@ where
             .flatten();
         readers.disarm();
         woken.wake();
-        if done {
-            self.give_last_events(part, id, reclaimed);
+        if done && E::ENABLED {
+            if !std::thread::panicking() {
+                self.events.give(id, part.lock().events_due());
+            }
+            self.finish_reclaim(id, reclaimed);
         }
         Ok(result)
     }
@@ -1099,7 +1135,7 @@ where
     /// it is taken.
     ///
     /// The parts come back here, to give their last events once the set's lock
-    /// is let go ([`give_last_events`](Self::give_last_events)).
+    /// is let go ([`finish_reclaim`](Self::finish_reclaim)).
     fn reclaim_if_done(
         &self,
         id: StreamId,
@@ -1118,7 +1154,7 @@ where
             return None;
         }
         forgotten = gives_up.then(|| set.held_receivers.remove(&id));
-        reclaimed = set.reclaim_if_done(id);
+        reclaimed = set.reclaim_if_done::<E>(id);
         set.sync_intents(publish);
         drop(set);
         drop(forgotten);
@@ -1140,15 +1176,11 @@ where
             return;
         }
         let forgotten = gives_up.then(|| set.held_receivers.remove(&id));
-        let reclaimed = set.reclaim_if_done(id);
+        let reclaimed = set.reclaim_if_done::<E>(id);
         drop(set);
         drop(forgotten);
-        // A writer can outlive the panic. Queue the last change behind
-        // the terminal state, without calling the receiver here.
-        if E::ENABLED
-            && let Some((Some(sender), _)) = reclaimed
-        {
-            part_reclaimed(&self.events, &mut *sender.lock());
+        if E::ENABLED {
+            self.finish_reclaim(id, reclaimed);
         }
     }
 
@@ -1164,6 +1196,9 @@ where
         let Some(made) = made else {
             return;
         };
+        if std::thread::panicking() {
+            return;
+        }
         self.give_events_of_made(id, EventInitiator::Remote, made);
         if let Some(part) = &made.1 {
             self.events.give(id, part.lock().events_due());
@@ -1182,7 +1217,7 @@ where
         by: EventInitiator,
         made: &StreamParts<Lc, K, Rs, P>,
     ) {
-        if !E::ENABLED {
+        if !E::ENABLED || std::thread::panicking() {
             return;
         }
         let give_sending = || {
@@ -1201,37 +1236,39 @@ where
         }
     }
 
-    /// Give the events of a change that left `changed`, a part of `id`, done,
-    /// under no lock of the set but the part's: they waited for the stream to
-    /// be reclaimed. If that change did so, `reclaimed` are the parts, and
-    /// their last state is an event too.
-    fn give_last_events<X: PartState>(
-        &self,
-        changed: &LockedStreamEnd<X>,
-        id: StreamId,
-        reclaimed: Option<StreamParts<Lc, K, Rs, P>>,
-    ) {
-        if !E::ENABLED {
+    /// A normal completion may release the last events of a reclaimed
+    /// sender. Once its queue is empty, the set can let go of it.
+    fn give_sender(&self, mut end: MutexGuard<'_, SendingEnd<Lc, K, Rs, P>>) {
+        if std::thread::panicking() || end.events_due().position() == 0 {
             return;
         }
-        self.events.give(id, changed.lock().events_due());
+        let id = end.sender.stream_id();
+        self.events.give(id, end.events_due());
+        if end.last_event_queued && end.events_due().position() == 0 {
+            drop(end);
+            lock(&self.set).undelivered.remove(&id);
+        }
+    }
+
+    /// Only the change that removed the stream queues its last states.
+    /// During unwinding leave them behind the changes that led to reclaim.
+    fn finish_reclaim(&self, id: StreamId, reclaimed: Option<StreamParts<Lc, K, Rs, P>>) {
         let Some((sending, receiving)) = reclaimed else {
             return;
         };
         if let Some(part) = sending {
-            self.give_reclaimed(id, &part);
+            let mut end = part.lock();
+            part_reclaimed(&self.events, &mut *end);
+            end.last_event_queued = true;
+            self.give_sender(end);
         }
         if let Some(part) = receiving {
-            self.give_reclaimed(id, &part);
+            let mut end = part.lock();
+            part_reclaimed(&self.events, &mut *end);
+            if !std::thread::panicking() {
+                self.events.give(id, end.events_due());
+            }
         }
-    }
-
-    /// The part `part` of `id` was reclaimed: give its last state, read under
-    /// its lock.
-    fn give_reclaimed<X: PartState>(&self, id: StreamId, part: &LockedStreamEnd<X>) {
-        let mut end = part.lock();
-        part_reclaimed(&self.events, &mut *end);
-        self.events.give(id, end.events_due());
     }
 
     /// Change what the set's lock holds with `change`, which is given
@@ -1582,7 +1619,7 @@ where
     fn layer_ended<Ij, Kp>(&mut self, _: &mut StrategyPublisherOf<I>, end: LayerEnd<Lc>) {
         let publish = &mut self.intake;
         let _hold = publish.hold_wakes();
-        let (mut waiting, senders, receivers) = {
+        let (mut waiting, senders, receivers, mut undelivered) = {
             let mut set = lock(&self.shared.set);
             let Some(waiting) = set.layer_ended(end.clone(), publish) else {
                 return;
@@ -1595,13 +1632,20 @@ where
                     .chain(set.held_receivers.values())
                     .cloned()
                     .collect::<Vec<_>>(),
+                core::mem::take(&mut set.undelivered),
             )
         };
         wake_all(&mut waiting);
         lock(&self.shared.connection_receive).layer_ended(publish);
         for sender in senders {
             let mut wakes = WriterWakes::default();
-            sender.lock().layer_ended(end.clone(), publish, &mut wakes);
+            {
+                let mut part = sender.lock();
+                part.layer_ended(end.clone(), publish, &mut wakes);
+                if E::ENABLED && part.writer_gone && part.events_due().position() != 0 {
+                    undelivered.insert(part.sender.stream_id(), Arc::clone(&sender));
+                }
+            }
             wakes.settle(
                 &self.shared.send_buffer_budget,
                 &self.shared.connection_send,
@@ -1612,6 +1656,12 @@ where
             readers.wake();
         }
         self.shared.send_buffer_budget.wake_all();
+        if !std::thread::panicking() {
+            // A live exchange still owns its marker and will give its own tail.
+            for (id, part) in undelivered {
+                self.shared.events.give(id, part.lock().events_due());
+            }
+        }
     }
 
     fn supply_stream<Ij, Kp, W, Q, Idx>(

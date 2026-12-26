@@ -182,9 +182,17 @@ where
         if let Some(marked) = self.shared.panic_end() {
             return Err(LayerEndedError::new(marked.clone()));
         }
-        let _hold = self.publish.hold_wakes();
+        // During unwinding the change itself decides whether there is
+        // anything to publish, under the same lock as the return.
+        let _hold = (!std::thread::panicking()).then(|| self.publish.hold_wakes());
         self.end_once_done()?;
         let (part, shared) = (self.part, self.shared);
+        #[cfg(test)]
+        if std::thread::panicking()
+            && let Some(before) = super::tests::BEFORE_DROP_CHANGE.take()
+        {
+            before();
+        }
         let end = part.lock();
         if let Some(marked) = shared.panic_end() {
             // nothing changed, and what the driver left is not settled
@@ -215,29 +223,6 @@ where
         gives_up: bool,
         change: impl FnOnce(&mut SendingEnd<Lc, K, Rs, P>, &mut WriterWakes),
     ) {
-        if std::thread::panicking() {
-            if self.shared.panic_end().is_some() || self.end_once_done().is_err() {
-                return;
-            }
-            let mut end = self.part.lock();
-            if self.shared.panic_end().is_some() {
-                return;
-            }
-            if end.data.is_some() || !end.sends() {
-                if gives_up {
-                    self.part.let_go();
-                }
-                let mut wakes = WriterWakes::default();
-                change(&mut end, &mut wakes);
-                end.after_change(&mut wakes);
-                drop(end);
-                wakes.settle(
-                    &self.shared.send_buffer_budget,
-                    &self.shared.connection_send,
-                );
-                return;
-            }
-        }
         if self.change_part(gives_up, change).is_err()
             && gives_up
             && E::ENABLED
@@ -416,10 +401,9 @@ where
     }
 
     fn give_after_write(&self, deferred: Option<Deferred>) {
-        let mut end = self.part.lock();
+        let end = self.part.lock();
         drop(deferred);
-        let id = end.sender.stream_id();
-        self.shared.events.give(id, end.events_due());
+        self.shared.give_sender(end);
     }
 
     /// Has the write wait for room in the send buffer budget, with `waker` in
@@ -688,6 +672,7 @@ where
         let mut end = part.lock();
         if end.takes_small_read(maximum)
             && !shared.peer_blocked.load(Ordering::Relaxed)
+            && !std::thread::panicking()
             && !shared.events.recorded()
             && shared.panic_end().is_none()
             // What gives no data gives the same again below. What does finds

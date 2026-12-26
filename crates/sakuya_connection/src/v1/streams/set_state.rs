@@ -443,6 +443,11 @@ impl EndFrameDelivery {
 /// handle writes again or is dropped, or the wait ends.
 pub(super) struct SendingEnd<Lc, K, Rs: StreamResets, P> {
     pub(super) sender: SenderOf<Lc, Rs, P>,
+    /// No writer remains to give a move left on the active part.
+    pub(super) writer_gone: bool,
+    /// Only draining the queue through the reclaim releases the locked
+    /// set's reference. A concurrent write might give an earlier prefix.
+    pub(super) last_event_queued: bool,
     pub(super) data: Option<Ticketed<K, P>>,
     pub(super) reset: Option<Ticketed<K, P>>,
     pub(super) blocked: Option<Ticketed<K, P>>,
@@ -505,6 +510,8 @@ where
     pub(super) fn new(sender: SenderOf<Lc, Rs, P>) -> Self {
         Self {
             sender,
+            writer_gone: false,
+            last_event_queued: false,
             data: None,
             reset: None,
             blocked: None,
@@ -1385,6 +1392,9 @@ pub(super) struct SetState<Lc, K, P, S, R, Ps> {
     /// connection, with their last result, until their holders give them
     /// back.
     pub(super) held_senders: BTreeMap<StreamId, S>,
+    /// Reclaimed sending parts whose last events the locked set could
+    /// not give yet. A writer need not still hold them.
+    pub(super) undelivered: BTreeMap<StreamId, S>,
     /// The receiving parts reclaimed while they were held, as the sending.
     pub(super) held_receivers: BTreeMap<StreamId, R>,
     /// How the layer ended, once it did.
@@ -1986,6 +1996,7 @@ where
     /// writer was abandoned, and nobody waits to write any more; the wakers
     /// of those who did are dropped through `wakes`.
     pub(super) fn give_up(&mut self, wakes: &mut WriterWakes) {
+        self.writer_gone = true;
         self.sender.on_writer_abandoned();
         self.sync_budget();
         wakes.let_go_writers(self.writers.take());
@@ -2326,6 +2337,7 @@ where
             senders: BTreeMap::new(),
             receivers: BTreeMap::new(),
             held_senders: BTreeMap::new(),
+            undelivered: BTreeMap::new(),
             held_receivers: BTreeMap::new(),
             end: None,
             connection: ConnectionIntents::default(),

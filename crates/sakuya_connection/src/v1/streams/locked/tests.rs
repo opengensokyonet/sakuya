@@ -1969,9 +1969,33 @@ fn acknowledge(set: &mut TestSet, sent: Vec<StreamSummary>) {
     }
 }
 
-fn is_reclaimed(set: &TestSet, stream: u32) -> bool {
-    let reclaimed = lock(&set.shared.set).ledger.is_reclaimed(id(stream));
-    let in_tables = receiver(set, stream).is_some() || sender(set, stream).is_some();
+thread_local! {
+    pub(in crate::v1::streams) static BEFORE_DROP_CHANGE: core::cell::Cell<Option<Box<dyn FnOnce()>>> = const { core::cell::Cell::new(None) };
+}
+
+/// Observe the queue after reclaim without keeping the sender alive.
+pub(in crate::v1::streams) fn sender_backlog<Lc, K, H, Rs: StreamResets, P, E>(
+    set: &LockedStreamSet<Lc, K, H, Rs, P, E>,
+    stream: u32,
+) -> impl Fn() -> Option<usize> + use<Lc, K, H, Rs, P, E>
+where
+    P: Clone + PartialEq + Default + SendUrgency,
+{
+    let weak = Arc::downgrade(&lock(&set.shared.set).senders[&id(stream)]);
+    move || {
+        weak.upgrade()
+            .map(|part| part.lock().events_due().position())
+    }
+}
+
+pub(in crate::v1::streams) fn is_reclaimed<Lc, K, H, Rs: StreamResets, P, E>(
+    set: &LockedStreamSet<Lc, K, H, Rs, P, E>,
+    stream: u32,
+) -> bool {
+    let state = lock(&set.shared.set);
+    let reclaimed = state.ledger.is_reclaimed(id(stream));
+    let in_tables =
+        state.receivers.contains_key(&id(stream)) || state.senders.contains_key(&id(stream));
     assert_eq!(
         reclaimed, !in_tables,
         "stream {stream} leaves the tables when it is reclaimed"
