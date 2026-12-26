@@ -68,10 +68,10 @@ pub struct CompatibleV1V2ClientArgs {
 /// without another round trip.
 ///
 /// A server that speaks only v2 ends the attempt with Version Negotiation,
-/// which the application has to react to. And a connection that starts with v1
-/// cannot use a session ticket or a token from one that negotiated v2
-/// ([RFC 9369 §5]): with a server that speaks v2, these arguments never resume a
-/// session or send 0-RTT data. For a server known to speak v2, start with v2:
+/// which the application has to react to. If the previous connection
+/// negotiated v2, a first packet in v1 cannot use its ticket for resumption
+/// or 0-RTT, or reuse its address validation token ([RFC 9369 §5]).
+/// To start with v2 for a server known to support it, use
 /// [`CompatibleV1V2ClientArgs::new`] with [`V1OrV2::V2`] as `original`.
 ///
 /// [RFC 9369 §5]: https://www.rfc-editor.org/rfc/rfc9369.html#section-5
@@ -108,7 +108,7 @@ impl CompatibleV1V2ClientArgs {
     }
 
     /// These arguments for an attempt made in reaction to an incompatible
-    /// Version Negotiation packet ([RFC 9368 §2.2]).
+    /// Version Negotiation packet ([RFC 9368 §2.1]).
     ///
     /// `version_preference` lists every version the application would have
     /// used, most preferred first: each of [`acceptable`](Self::acceptable),
@@ -123,7 +123,7 @@ impl CompatibleV1V2ClientArgs {
     /// [`SuiteVersionMissingError`] with the first version of `acceptable`
     /// that `version_preference` does not list.
     ///
-    /// [RFC 9368 §2.2]: https://www.rfc-editor.org/rfc/rfc9368.html#section-2.2
+    /// [RFC 9368 §2.1]: https://www.rfc-editor.org/rfc/rfc9368.html#section-2.1
     /// [RFC 9368 §4]: https://www.rfc-editor.org/rfc/rfc9368.html#section-4
     pub fn reacting_to_version_negotiation(
         mut self,

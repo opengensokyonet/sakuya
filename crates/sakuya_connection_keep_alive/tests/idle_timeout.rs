@@ -10,7 +10,7 @@ mod fixtures;
 mod pair;
 include!("../../sakuya_connection/tests/common/choices.rs");
 
-use std::{future::Future, pin::pin, task::Poll};
+use std::{pin::pin, task::Poll};
 
 use common::{Outer, TestClock, TestLink, TestReceiver, ms};
 use fixtures::{ClientConfiguration, ServerConfiguration, poll_now};
@@ -137,15 +137,41 @@ fn keep_alive_returns_the_reason_at_once_when_the_connection_closes() {
         pair.client.clone(),
         KeepAliveInterval::default(),
     ));
-    let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
-    assert!(keep_alive.as_mut().poll(&mut cx).is_pending());
+    let outer = Outer::new();
+    assert!(outer.poll(&mut keep_alive).is_pending());
 
+    let now = common::now();
+    let before = outer.wakes();
     pair.client.close(common::AppClose(7));
-    let Poll::Ready(CloseReason::Local(cause)) = keep_alive.as_mut().poll(&mut cx) else {
+    pair.exchange();
+    assert_eq!(common::now(), now);
+    assert!(outer.wakes() > before, "close did not wake keep_alive");
+    let Poll::Ready(CloseReason::Local(cause)) = outer.poll(&mut keep_alive) else {
         panic!("keep_alive goes on after the close");
     };
     assert!(matches!(
         &*cause,
         LocalCloseCause::Application(common::AppClose(7))
+    ));
+}
+
+#[test]
+fn close_wins_when_the_interval_is_also_due() {
+    let mut pair = Pair::new((), ());
+    pair.run_for(ms(1_000));
+    let outer = Outer::new();
+    let interval = KeepAliveInterval::default();
+    let mut task = pin!(keep_alive(pair.client.clone(), interval));
+    assert!(outer.poll(&mut task).is_pending());
+    let before = outer.wakes();
+    common::advance_to(common::now() + interval.get());
+    assert!(outer.wakes() > before, "the interval is due");
+    pair.client.close(common::AppClose(9));
+    let Poll::Ready(CloseReason::Local(cause)) = outer.poll(&mut task) else {
+        panic!("keep_alive did not return the close at the deadline");
+    };
+    assert!(matches!(
+        &*cause,
+        LocalCloseCause::Application(common::AppClose(9))
     ));
 }

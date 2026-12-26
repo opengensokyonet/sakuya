@@ -29,7 +29,7 @@ impl OnlyV2ClientArgs {
     }
 
     /// The arguments of an attempt made in reaction to an incompatible
-    /// Version Negotiation packet ([RFC 9368 §2.2]).
+    /// Version Negotiation packet ([RFC 9368 §2.1]).
     ///
     /// `version_preference` lists every version the application would have
     /// used, most preferred first, QUIC v2 among them. The handshake checks the
@@ -42,7 +42,7 @@ impl OnlyV2ClientArgs {
     /// [`SuiteVersionMissingError`] when `version_preference` does not list
     /// QUIC v2.
     ///
-    /// [RFC 9368 §2.2]: https://www.rfc-editor.org/rfc/rfc9368.html#section-2.2
+    /// [RFC 9368 §2.1]: https://www.rfc-editor.org/rfc/rfc9368.html#section-2.1
     /// [RFC 9368 §4]: https://www.rfc-editor.org/rfc/rfc9368.html#section-4
     pub fn reacting_to_version_negotiation(
         version_preference: Vec<Version>,

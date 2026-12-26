@@ -24,10 +24,11 @@
 //! its flow-control window rounded out to whole pages, however the peer cuts
 //! its frames.
 //!
-//! A page whose bytes have all arrived is handed to the reader whole,
-//! without copying, and leaves the buffer; data of a page that is not full
-//! is copied out. Both come as a
-//! [`PageChunk`](nitori_buffer::reassembly::paged::PageChunk).
+//! A [`PageChunk`](nitori_buffer::reassembly::paged::PageChunk) that reaches
+//! the end of a page takes the remaining bytes without copying, and the
+//! buffer releases the page. A chunk ending earlier shares the page's
+//! allocation if it contains at least 512 bytes. Shorter chunks ending
+//! before the page boundary are copied, even from a full page.
 #![warn(missing_docs)]
 
 use bytes::BufMut;
@@ -157,9 +158,11 @@ impl<const PAGE_SIZE: usize> ReassemblyReceiveBuffer<PagedReassemblyBuffer<VarIn
     /// The number of pages currently held; zero once the buffer is
     /// destroyed.
     ///
-    /// The buffer's payload memory is this many times `PAGE_SIZE`, plus a
-    /// bitmap of one bit per byte, in whole 64-bit words, for each page not
-    /// yet full.
+    /// Each held page has `PAGE_SIZE` bytes. Only a page with written
+    /// bytes beyond a gap also needs a bitmap, one bit per byte rounded
+    /// up to whole 64-bit words. An in-order prefix needs no bitmap.
+    /// A chunk sharing the page can keep its allocation alive after the
+    /// buffer releases it.
     pub fn held_page_count(&self) -> usize {
         match &self.storage {
             Storage::Holding(pages) => pages.held_page_count(),
