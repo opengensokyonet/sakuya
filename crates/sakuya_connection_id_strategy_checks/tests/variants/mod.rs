@@ -26,6 +26,7 @@ use strategy_checks::{RecordedResetTokenRegistration, connection_id, reset_token
 enum Variant {
     CurrentOnly,
     RotateOnReceipt,
+    StaleOfferAfterRotation,
     PauseSharing,
     StaleSharedOffer,
     LongFrameType,
@@ -78,7 +79,15 @@ impl Destination<u8, Instant, Registrar> for Strategy {
     fn offer(&self, path: &u8) -> Self::Offer<'_> {
         let mut offered: Vec<_> = Destination::<_, Instant, _>::offer(&self.inner, path).collect();
         match self.variant {
-            Variant::CurrentOnly => offered.retain(|item| item.sequence == 0),
+            Variant::CurrentOnly | Variant::RetireOnDuplicate => {
+                offered.retain(|item| item.sequence == 0);
+            }
+            Variant::StaleOfferAfterRotation if self.received > 0 => {
+                offered.push(OfferedConnectionId {
+                    sequence: 0,
+                    id: connection_id(0),
+                });
+            }
             Variant::PauseSharing if *path == 2 => {
                 offered.retain(|item| Some(*item) != self.shared_use);
             }
@@ -154,7 +163,11 @@ impl Destination<u8, Instant, Registrar> for Strategy {
         }
         // Use the map's retirement machinery to rotate away from 0 as soon
         // as the first replacement arrives, even though the peer allows 0.
-        let issued = if self.variant == Variant::RotateOnReceipt && self.received == 1 {
+        let issued = if matches!(
+            self.variant,
+            Variant::RotateOnReceipt | Variant::StaleOfferAfterRotation
+        ) && self.received == 1
+        {
             assert_eq!(issued, strategy_checks::new_connection_id(1, 0));
             strategy_checks::new_connection_id(1, 1)
         } else {
@@ -181,7 +194,9 @@ impl Destination<u8, Instant, Registrar> for Strategy {
     }
 
     fn on_link_path_ended(&mut self, path: &u8) -> bool {
-        self.shared_use = None;
+        if *path == 2 {
+            self.shared_use = None;
+        }
         Destination::<_, Instant, _>::on_link_path_ended(&mut self.inner, path)
     }
 
@@ -194,8 +209,9 @@ impl Destination<u8, Instant, Registrar> for Strategy {
         Destination::<_, Instant, _>::waiting_retirements(&self.inner)
             .flat_map(move |item| std::iter::repeat_n(item, copies))
             .chain(
+                // Only the waiting list changes: 1 was never offered.
                 (self.variant == Variant::RetireOnDuplicate && self.received == 2)
-                    .then(|| RetireConnectionIdIntent::new(0)),
+                    .then(|| RetireConnectionIdIntent::new(1)),
             )
     }
 }
@@ -278,12 +294,18 @@ fn a_strategy_can_retire_the_handshake_id_before_the_duplicate() {
 }
 
 #[test]
-fn a_strategy_can_temporarily_offer_only_the_unused_id_after_sharing() {
+#[should_panic(expected = "connection ID 0 is offered while waiting for retirement")]
+fn rotation_leaves_the_retired_id_as_a_fallback() {
+    strategy_checks::check_repeated_new_connection_id(factory(Variant::StaleOfferAfterRotation), 1);
+}
+
+#[test]
+fn a_strategy_can_pause_sharing_past_the_end_of_the_first_path() {
     strategy_checks::check_change_of_peer_address_alone(factory(Variant::PauseSharing), [1, 2]);
 }
 
 #[test]
-#[should_panic(expected = "below Retire Prior To")]
+#[should_panic(expected = "connection ID 0 is offered while waiting for retirement")]
 fn shared_id_stays_in_the_second_offer_after_retirement() {
     strategy_checks::check_change_of_peer_address_alone(factory(Variant::StaleSharedOffer), [1, 2]);
 }

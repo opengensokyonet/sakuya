@@ -328,7 +328,7 @@ impl<'a, Id> Script<'a, Id> {
     where
         S: DestinationConnectionIdStrategy<Id, I, RecordingResetTokenRegistrar>,
     {
-        Snapshot {
+        let snapshot = Snapshot {
             offers: self
                 .paths
                 .iter()
@@ -337,7 +337,15 @@ impl<'a, Id> Script<'a, Id> {
             waiting: waiting(strategy),
             // The public checks do not require I: PartialEq.
             has_deadline: strategy.next_deadline().is_some(),
+        };
+        for item in snapshot.offers.iter().flatten() {
+            assert!(
+                !snapshot.waiting.contains(&item.sequence),
+                "connection ID {} is offered while waiting for retirement",
+                item.sequence
+            );
         }
+        snapshot
     }
 
     fn event<I, S>(&self, strategy: &mut S, apply: impl FnOnce(&mut S) -> bool)
@@ -359,7 +367,7 @@ impl<'a, Id> Script<'a, Id> {
     {
         self.event(strategy, |s| s.on_link_path_added(path, switched));
         self.paths.push(path);
-        self.offer(strategy, path);
+        self.snapshot(strategy);
     }
 
     fn end_first<I, S>(&mut self, strategy: &mut S)
@@ -692,20 +700,19 @@ where
 
         script.end_first(&mut strategy);
         assert!(
-            script
-                .offer(&strategy, &second)
-                .iter()
-                .any(|item| item.sequence == kept),
-            "connection ID {kept} is not offered any more at the address still in use"
+            strategy.is_bound(kept, &second),
+            "connection ID {kept} lost its binding at the address still in use"
         );
         assert!(
             !write_waiting(&mut strategy).contains(&kept),
             "connection ID {kept} is retired while it is in use at another address"
         );
-        assert!(
-            !first_registrar.is_registered(token),
+        assert_eq!(
+            first_registrar.count(),
+            0,
             "the registration of a link path outlives it"
         );
+        assert_eq!(second_registrar.count(), 1, "register only once per path");
         assert!(
             second_registrar.is_registered(token),
             "ending one link path revoked the registration of another"
