@@ -33,6 +33,7 @@ use crate::{
         Choices, EventsOf,
         common_choices::CommonSide,
         confirmation::HandshakeConfirmation,
+        ecn::can_be_counted,
         events::ConnectionEvents,
         key_phase::KeyPhaseNumbers,
         key_update::ack_confirms_send,
@@ -334,12 +335,21 @@ where
     if (ecn_taken.validated || ecn_taken.before_active)
         && let Some(counts) = frame.ecn_counts()
     {
-        needs.with_records(|::nitori_driver::nitori_hetero::list_pat![_, numbers]| {
-            if let Some(numbers) = numbers.0.get_mut(space) {
-                let _increase = numbers.on_ecn_counts(reported_counts(counts));
-            }
-        });
-        if ecn_taken.late_elsewhere {
+        let counts = reported_counts(counts);
+        let taken = needs.with_records(
+            |::nitori_driver::nitori_hetero::list_pat![journals, numbers]| {
+                if let Some(journal) = journals.spaces.get(space)
+                    && can_be_counted(counts, journal.next_packet_number())
+                    && let Some(numbers) = numbers.0.get_mut(space)
+                {
+                    let _increase = numbers.on_ecn_counts(counts);
+                    true
+                } else {
+                    false
+                }
+            },
+        );
+        if taken && ecn_taken.late_elsewhere {
             needs.recoveries(|mut recovery| {
                 recovery.with_settle(|settle| settle.ecn.on_counts_taken(space));
             });

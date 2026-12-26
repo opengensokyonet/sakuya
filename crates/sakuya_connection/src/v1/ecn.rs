@@ -42,12 +42,14 @@
 //!   the one marking for it. The counts of any other frame are not validated
 //!   (RFC 9002 Appendix A.7; RFC 9000 §13.4.2.1, MUST NOT fail), and neither
 //!   are those of a frame that no link path has marked packets outstanding
-//!   for. Counts not validated do not become the base later counts are
-//!   compared with, so a later frame shows what they had. After a switch to
-//!   a link path with a layer of its own that has not started to mark, those
-//!   of a frame that no link path has marked packets outstanding for do:
-//!   the link paths before it sent what they count (RFC 9000 §9.4). The
-//!   validation fails when the frame
+//!   for. Counts checked on a link path become the base for later counts
+//!   even on failure. The network may have changed the marks, and a new
+//!   path or a new validation must not count those CE marks again. After
+//!   a switch to a new recovery layer that has yet to mark, even counts
+//!   with no marked packets outstanding become the base for the same reason
+//!   (RFC 9000 §9.4). In either case a total above the number of packet
+//!   numbers allocated in the space is impossible and never becomes the
+//!   base. The validation fails when the frame
 //!   newly acknowledges a marked packet of the link path and has no ECN counts,
 //!   when the increase of the ECT(0) or ECT(1) count with the CE count is
 //!   less than the newly acknowledged packets sent with that codepoint, or
@@ -222,8 +224,7 @@ impl<I> Default for LinkPathEcnState<I> {
 /// acknowledged packet number of a space come to in the space.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct EcnAckCounts {
-    /// The increase of the counts over those a link path last validated in
-    /// the space; `None` when the frame has no ECN counts.
+    /// The increase over the space's base, or `None` without ECN counts.
     pub(crate) increase: Option<ReceivedEcnCounts>,
     /// Whether a count the frame reports exceeds the packets the space sent
     /// with that codepoint, or the CE count exceeds the packets it sent
@@ -239,7 +240,8 @@ pub(crate) struct EcnAckCounts {
 /// taken the frame yet: `None` when the frame does not increase the
 /// largest acknowledged packet number, and is not validated (RFC 9000
 /// §13.4.2.1, MUST NOT fail); otherwise what they come to. Once a link path
-/// validated them, they are the base later counts are compared with
+/// checks them, counts that [can be counted](can_be_counted) become the base
+/// for later counts even if validation failed
 /// ([`on_ecn_counts`](PacketNumberSpaceState::on_ecn_counts)).
 pub(crate) fn ack_counts(
     numbers: &PacketNumberSpaceState,
@@ -253,6 +255,16 @@ pub(crate) fn ack_counts(
         return None;
     }
     Some(counts_since_base(numbers, counts))
+}
+
+/// A peer counts each packet number at most once (RFC 9000 §13.4.1).
+/// Even remarking every packet cannot give a higher total.
+pub(crate) fn can_be_counted(counts: ReceivedEcnCounts, next: PacketNumber) -> bool {
+    counts
+        .ect0
+        .saturating_add(counts.ect1)
+        .saturating_add(counts.ce)
+        <= next.get()
 }
 
 /// By how much the CE count of `counts` exceeds the base of the space whose
@@ -377,8 +389,8 @@ impl<I: Copy> LinkPathEcnState<I> {
             if !policy.wants_revalidation(&self.context(now, rtt, pto)) {
                 return EcnMarking::NotEct;
             }
-            // the base of the next counts stays: while it was failed, the
-            // counts for its marked packets were taken as the base too
+            // Keep the base for revalidation. It includes counts from the
+            // failed path except totals the peer could never have counted.
             self.outcome = EcnValidationOutcome::Unvalidated;
             self.test = EcnTest::NotStarted;
         }

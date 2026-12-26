@@ -401,6 +401,16 @@ fn a_frame_that_does_not_increase_the_largest_acknowledged_is_not_validated() {
     assert!(ect1.unwrap().exceeds_sent, "no ECT(1) was ever sent");
 }
 
+#[test]
+fn the_ecn_base_counts_at_most_one_mark_per_packet_number() {
+    let next = pn(13);
+    assert!(super::can_be_counted(counts(0, 0, 12), next));
+    assert!(super::can_be_counted(counts(3, 0, 10), next));
+    assert!(!super::can_be_counted(counts(3, 1, 10), next));
+    assert!(!super::can_be_counted(counts(0, 0, 14), next));
+    assert!(!super::can_be_counted(counts(0, 0, 1 << 60), next));
+}
+
 /// A CE mark falls only on a packet sent marked: a CE count beyond the
 /// packets the space sent marked fails the validation, and a huge one
 /// reaches no congestion controller.

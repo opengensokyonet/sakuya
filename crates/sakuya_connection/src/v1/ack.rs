@@ -47,8 +47,8 @@
 //! A.7).
 //!
 //! The ECN counts of a frame that newly acknowledges a packet and increases
-//! the largest acknowledged packet number of the space are compared with
-//! those last validated in the space, at the logical path, and the link path
+//! the largest acknowledged packet number of the space are compared with the
+//! base of the space, kept at the logical path, and the link path
 //! that has marked packets outstanding in the space validates them before its
 //! losses are detected, an increase of the CE count being a congestion event of its
 //! lent controller, as the [`ecn`](super::ecn) module says. Each link path

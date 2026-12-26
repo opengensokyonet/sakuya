@@ -131,7 +131,8 @@ pub fn settle_lost_pmtu<T: Choices, P: LogicalPathKeys>(
 /// Which link path the ECN counts of an ACK frame are for.
 #[derive(Debug, Clone, Copy, Default)]
 pub(super) struct EcnCountsTaken {
-    /// A link path with marked packets outstanding validated them.
+    /// A link path with marked packets outstanding took them for validation,
+    /// regardless of the outcome.
     pub(super) validated: bool,
     /// The active link path has not started to mark: what they increased by
     /// is of link paths before it, and is not to count against it later.
