@@ -124,7 +124,8 @@ pub trait ReceiveFlowControlPolicy {
 /// the stream limit opened to the peer, and withholds otherwise: with
 /// `W` = 64 KiB and 64 KiB opened, delivering 20 KiB makes a target of
 /// 84 KiB, which is withheld, and delivering 32 KiB makes one of 96 KiB,
-/// which is advertised.
+/// which is advertised. A target at the largest offset, 2^62 - 1, cannot
+/// move on, so it is advertised however little it adds.
 ///
 /// The fixed window `W` is taken from [`Self::new`] at construction and does
 /// not change later. Consequently, if `W` is zero (for instance, when the
@@ -180,7 +181,9 @@ impl ReceiveFlowControlPolicy for SlidingWindowAdvertisement {
 
 /// The limit a fixed window `window` sliding with `progress` advertises over
 /// the limit `advertised`: `progress + window`, saturating at the largest
-/// offset, once it lies above `advertised` by at least `window / 2`.
+/// offset, once it lies above `advertised` by at least `window / 2`. At the
+/// largest offset anything above `advertised` is enough: progress does not
+/// move the target any further, and the last bytes would never be allowed.
 pub(crate) fn sliding_window_target(
     progress: VarInt,
     advertised: VarInt,
@@ -188,7 +191,9 @@ pub(crate) fn sliding_window_target(
 ) -> Option<VarInt> {
     let target = progress.saturating_add(window);
     let threshold = window.get() / 2;
-    (target > advertised && target.get() - advertised.get() >= threshold).then_some(target)
+    let advertises = target > advertised
+        && (target == VarInt::MAX || target.get() - advertised.get() >= threshold);
+    advertises.then_some(target)
 }
 
 #[cfg(test)]

@@ -107,6 +107,34 @@ fn threshold_rounds_down_and_target_saturates() {
     );
 }
 
+/// At the largest offset the target moves no further: what is left below it
+/// is advertised although it is less than `W / 2`, and only once.
+#[test]
+fn a_target_at_the_largest_offset_does_not_wait_for_half_a_window() {
+    let almost = VarInt::new(VarInt::MAX.get() - 1).unwrap();
+    let mut policy = SlidingWindowAdvertisement::new(v(4));
+    assert_eq!(
+        intent_after(&mut policy, almost, almost),
+        advertise(VarInt::MAX)
+    );
+    assert_eq!(
+        intent_after(&mut policy, VarInt::MAX, almost),
+        AdvertisementIntent::Withhold
+    );
+
+    let below = VarInt::new(almost.get() - 4).unwrap();
+    assert_eq!(
+        intent_after(&mut policy, VarInt::new(almost.get() - 1).unwrap(), below),
+        AdvertisementIntent::Withhold
+    );
+
+    let mut policy = SlidingWindowAdvertisement::new(VarInt::ZERO);
+    assert_eq!(
+        intent_after(&mut policy, almost, almost),
+        AdvertisementIntent::Withhold
+    );
+}
+
 /// A zero window never advertises.
 #[test]
 fn zero_window_never_advertises() {

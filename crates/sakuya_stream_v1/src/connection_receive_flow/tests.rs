@@ -112,6 +112,23 @@ fn a_blocked_peer_is_given_what_is_released() {
     assert_eq!(controller.advertisement(), Some(v(120)));
 }
 
+/// The largest limit is given however little it adds to the one in effect.
+#[test]
+fn the_largest_limit_does_not_wait_for_half_a_window() {
+    let almost = VarInt::new(VarInt::MAX.get() - 1).unwrap();
+    let mut controller = ConnectionReceiveFlowController::new(v(4));
+    assert!(controller.raise_limit(almost));
+    controller.record_usage(almost).unwrap();
+    controller
+        .record_release(VarInt::new(almost.get() - 4).unwrap())
+        .unwrap();
+    assert_eq!(controller.advertisement(), None);
+    controller.record_release(v(4)).unwrap();
+    assert_eq!(controller.advertisement(), Some(VarInt::MAX));
+    assert!(controller.raise_limit(VarInt::MAX));
+    assert_eq!(controller.advertisement(), None);
+}
+
 /// A report at any limit but the one in effect leaves the threshold at half
 /// a window.
 #[test]

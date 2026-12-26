@@ -103,8 +103,9 @@ impl ConnectionReceiveFlowController {
     ///
     /// The target is the released progress plus `W`, an absolute limit; it is
     /// returned once it lies at least `W / 2` (rounded down) above the
-    /// limit that may be visible to the peer, or above it at all while the
-    /// peer is [blocked](Self::record_peer_blocked) at that limit. Querying
+    /// limit that may be visible to the peer, or above it at all when it is
+    /// the largest offset, 2^62 - 1, or while the peer is
+    /// [blocked](Self::record_peer_blocked) at that limit. Querying
     /// changes nothing: once a `MAX_DATA` carrying it may be visible, record
     /// it with [`raise_limit`](Self::raise_limit), which withdraws it.
     pub fn advertisement(&self) -> Option<VarInt> {
