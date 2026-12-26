@@ -38,7 +38,8 @@ use super::{
         locked::tests::{Read, TestPublisher, publisher, written_through},
         send::{
             MaxDataSummary, MaxStreamDataSummary, MaxStreamsSummary, ResetStreamSummary,
-            StopSendingSummary, StreamIntentKey, StreamSetFrameSummary, StreamSummary,
+            StopSendingSummary, StreamDataBlockedSummary, StreamIntentKey, StreamSetFrameSummary,
+            StreamSummary,
         },
     },
     AbortReading as _, AccountedEnd as _, ApplicationStreams, CloseStream as _, ComparedReader,
@@ -710,6 +711,12 @@ impl<S: ComparedSet> Run<S> {
                     stream_id: stream,
                     final_size,
                     reliable_size: v(0),
+                })
+            }
+            (_, Read::StreamDataBlocked { stream, limit }) => {
+                StreamSetFrameSummary::StreamDataBlocked(StreamDataBlockedSummary {
+                    stream_id: stream,
+                    maximum_stream_data: limit,
                 })
             }
             (_, Read::MaxStreamData { stream, limit }) => {

@@ -1730,6 +1730,26 @@ fn an_exhausted_unfulfilled_intent_resets_once() {
 // ---------------------------------------------------------------------------
 // States (RFC 9000 §3.1)
 
+#[test]
+fn the_first_stream_data_blocked_opens_the_sending_part() {
+    let connection = new_connection(1000);
+    let mut sender = default_sender(&connection, 0);
+    let mut input = source(1);
+    assert_eq!(
+        sender.write(&mut input, &options()).unwrap(),
+        WriteOutcome::Wait(WriteWait::StreamCredit)
+    );
+    assert_eq!(sender.stream_data_blocked_limit(), Some(v(0)));
+    assert_eq!(sender.send_state(), SendStreamState::Ready);
+    sender.on_stream_data_blocked_sent(v(0));
+    assert_eq!(sender.send_state(), SendStreamState::Send);
+    sender.on_stream_data_blocked_lost(v(0));
+    assert_eq!(sender.send_state(), SendStreamState::Send);
+    sender.on_max_stream_data(v(10));
+    assert_eq!(sender.exposure_end(), v(0));
+    assert_eq!(sender.send_state(), SendStreamState::Send);
+}
+
 /// Ready, Send, Data Sent and Data Recvd; a FIN without data leads from
 /// Ready to Data Sent.
 #[test]

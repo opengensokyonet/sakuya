@@ -98,6 +98,7 @@ pub struct StreamSender<
 {
     stream_id: StreamId,
     peer_stream_limit: VarInt,
+    stream_data_blocked_sent: bool,
     composition: C,
     connection: Arc<K>,
     end: EndPhase<T>,
@@ -259,6 +260,7 @@ where
         Self {
             stream_id,
             peer_stream_limit,
+            stream_data_blocked_sent: false,
             composition,
             connection,
             end: EndPhase::Open,
@@ -381,7 +383,9 @@ where
             Some(SendTerminalState::ResetRecvd) => SendStreamState::ResetSent,
             Some(SendTerminalState::DataRecvd) => SendStreamState::DataSent,
             None if sent.fin => SendStreamState::DataSent,
-            None if self.exposure_end() > VarInt::ZERO => SendStreamState::Send,
+            None if self.stream_data_blocked_sent || self.exposure_end() > VarInt::ZERO => {
+                SendStreamState::Send
+            }
             None => SendStreamState::Ready,
         }
     }
@@ -751,6 +755,7 @@ where
     ///
     /// Every sending is reported, also of a value sent before.
     pub fn on_stream_data_blocked_sent(&mut self, stream_data_limit: VarInt) {
+        self.stream_data_blocked_sent = true;
         self.notify_flow_control(StreamCreditEvent::StreamBlockedSignalSent { stream_data_limit });
     }
 

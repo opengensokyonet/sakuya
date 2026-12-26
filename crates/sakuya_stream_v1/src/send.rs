@@ -74,7 +74,8 @@ impl<T: LocalResetTarget> SendEndState<T> {
 /// stream sender knows it.
 ///
 /// It follows from the committed end, the end frames exposed so far, the
-/// exposure end and the terminal state; it is read, never kept, and no
+/// exposure end, whether STREAM_DATA_BLOCKED was sent and the terminal
+/// state. It is read, never kept, and no
 /// operation acts on it. A `RESET_STREAM_AT` of the reliable stream reset
 /// extension leads to Data Sent, as a FIN does
 /// ([draft-ietf-quic-reliable-stream-reset-11 §5.3]).
@@ -83,12 +84,9 @@ impl<T: LocalResetTarget> SendEndState<T> {
 /// [draft-ietf-quic-reliable-stream-reset-11 §5.3]: https://www.ietf.org/archive/id/draft-ietf-quic-reliable-stream-reset-11.html#section-5.3
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum SendStreamState {
-    /// Nothing of the stream was exposed yet.
-    ///
-    /// A sender that sent only `STREAM_DATA_BLOCKED` frames is still read as
-    /// Ready: it does not keep whether one was sent.
+    /// No STREAM, STREAM_DATA_BLOCKED or reset frame was sent yet.
     Ready,
-    /// Data was exposed, and no end frame yet.
+    /// A STREAM or STREAM_DATA_BLOCKED was sent, and no end frame yet.
     Send,
     /// The FIN, or a reset frame whose acknowledgement leads to Data Recvd
     /// (a `RESET_STREAM_AT`), was exposed last among the end frames.

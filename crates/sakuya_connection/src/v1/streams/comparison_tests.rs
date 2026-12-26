@@ -23,6 +23,7 @@
 //!   that is not small. A read into no room comes after each read here: it is
 //!   never small, and so has both sets ask for the same.
 
+mod blocked;
 mod events_panics;
 mod fin_after_reset;
 mod final_size;
