@@ -390,14 +390,12 @@ impl<C: MonotonicClock + 'static> Shared<C> {
                 entry
             }
             None => {
-                let attachment = self
-                    .network
-                    .interfaces()
-                    .attach(interface, local_ip)
-                    .ok_or_else(|| ConnectError::NoRoute {
-                        peer,
-                        source: io::Error::from_raw_os_error(sys::INTERFACE_GONE),
-                    })?;
+                let attachment =
+                    self.attach(interface, local_ip)
+                        .ok_or_else(|| ConnectError::NoRoute {
+                            peer,
+                            source: io::Error::from_raw_os_error(sys::INTERFACE_GONE),
+                        })?;
                 let entry = new_entry::<C>(local, peer, &self.id, attachment, Charge::Taken);
                 demux.links.insert(key, Arc::clone(&entry));
                 entry
@@ -443,14 +441,18 @@ impl<C: MonotonicClock + 'static> Shared<C> {
         // An address may have come since the reports were last taken in.
         self.network.catch_up();
         let interface = self.replying(local_ip, interface, peer);
+        self.attach(interface, local_ip)
+    }
+
+    /// What a link from `local_ip` through `interface` depends on from now on;
+    /// `None` if the interface is gone, or if the binding does not cover the
+    /// address, which may have moved since it was looked up.
+    fn attach(&self, interface: InterfaceIndex, local_ip: IpAddr) -> Option<Attachment> {
         let interfaces = self.network.interfaces();
-        let covered = match self.coverage.tie {
-            Tie::Host | Tie::Address(..) => true,
-            Tie::Interface(index, _) => interfaces.has(index, local_ip),
-        };
-        covered
-            .then(|| interfaces.attach(interface, local_ip))
-            .flatten()
+        match self.coverage.tie {
+            Tie::Host | Tie::Address(..) => interfaces.attach(interface, local_ip),
+            Tie::Interface(holder, _) => interfaces.attach_from(interface, holder, local_ip),
+        }
     }
 
     /// Reads the sockets until `own` has a datagram queued (for a link's

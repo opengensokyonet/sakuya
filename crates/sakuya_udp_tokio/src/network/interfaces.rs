@@ -344,19 +344,34 @@ impl Interfaces {
     /// address can be on another interface: the host takes datagrams for any
     /// of its addresses on any interface.
     pub(crate) fn attach(&self, index: InterfaceIndex, local: IpAddr) -> Option<Attachment> {
-        let interface = self.interfaces.get(&index)?;
         let holder = if self.has(index, local) {
             Some(index)
         } else {
             self.holders(local).first().copied()
         };
+        match holder {
+            Some(holder) => self.attach_from(index, holder, local),
+            None => Some(Attachment {
+                interface: index,
+                connection: self.interfaces.get(&index)?.connection,
+                address: None,
+            }),
+        }
+    }
+
+    /// As [`attach`](Self::attach), for a link that depends on `local` being on
+    /// the interface `holder`, whichever others have it; also `None` when it is
+    /// not there.
+    pub(crate) fn attach_from(
+        &self,
+        index: InterfaceIndex,
+        holder: InterfaceIndex,
+        local: IpAddr,
+    ) -> Option<Attachment> {
         Some(Attachment {
             interface: index,
-            connection: interface.connection,
-            address: holder.and_then(|holder| {
-                let appearance = self.presence(holder, local)?;
-                Some((holder, local, appearance))
-            }),
+            connection: self.interfaces.get(&index)?.connection,
+            address: Some((holder, local, self.presence(holder, local)?)),
         })
     }
 

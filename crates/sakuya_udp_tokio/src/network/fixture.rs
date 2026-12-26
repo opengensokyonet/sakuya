@@ -18,6 +18,18 @@ fn parse(text: &str) -> InterfaceAddress {
     }
 }
 
+/// The interface `number` is there and connected. Number 1 is the loopback one.
+pub(crate) fn connected(number: u32) -> Update {
+    let facts = InterfaceFacts {
+        name: format!("if{number}"),
+        mtu: Mtu::of_both(1500),
+        loopback: number == 1,
+        running: true,
+        times_connected: Some(1),
+    };
+    Update::Interface(index(number), facts)
+}
+
 /// `address` comes to the interface `number`.
 pub(crate) fn comes(number: u32, address: &str) -> Update {
     Update::Address {
@@ -37,14 +49,7 @@ pub(crate) fn leaves(number: u32, address: &str) -> Update {
 pub(crate) fn interfaces(all: &[(u32, &[&str])]) -> Interfaces {
     let mut interfaces = Interfaces::default();
     for (number, addresses) in all {
-        let facts = InterfaceFacts {
-            name: format!("if{number}"),
-            mtu: Mtu::of_both(1500),
-            loopback: *number == 1,
-            running: true,
-            times_connected: Some(1),
-        };
-        interfaces.apply(Update::Interface(index(*number), facts));
+        interfaces.apply(connected(*number));
         for address in *addresses {
             interfaces.apply(comes(*number, address));
         }

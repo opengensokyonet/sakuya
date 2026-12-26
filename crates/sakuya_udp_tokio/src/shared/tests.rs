@@ -27,9 +27,16 @@ use sakuya_link::{
 
 use super::{Charge, QueuedPayload, Resting, Shared, lock};
 use crate::{
-    BindingEndedError, ConnectError, LinkEndedError, SocketFailedError, UdpBinding,
-    UdpBindingConfig, UdpBindingRequest, UdpLink, UdpLinkDriver, link::SystemError,
-    receive_pool::BLOCK_SIZE, sys,
+    BindingEndedError, ConnectError, InterfaceSelector, IpVersions, LinkEndedError,
+    SocketFailedError, UdpBinding, UdpBindingConfig, UdpBindingRequest, UdpLink, UdpLinkDriver,
+    link::SystemError,
+    network::{
+        Loss,
+        fixture::{comes, connected, leaves},
+    },
+    receive_pool::BLOCK_SIZE,
+    request::InterfaceIndex,
+    sys,
 };
 
 /// The bytes of a large datagram. The send buffer of macOS takes none above
@@ -39,6 +46,9 @@ const LARGE: usize = if cfg!(target_os = "macos") {
 } else {
     60_000
 };
+
+/// The number of an interface that this host does not have.
+const OTHER_INTERFACE: u32 = 4_000_000;
 
 /// How many large datagrams a block takes: with the start of the block, they
 /// leave less than a receive's room in it.
@@ -67,6 +77,19 @@ fn bind_with(config: UdpBindingConfig) -> UdpBinding<TokioClock> {
             config,
         )
         .expect("a loopback socket binds")
+}
+
+/// A binding of the loopback interface.
+fn bind_interface() -> UdpBinding<TokioClock> {
+    let interface = bind().interface().expect("it covers one address").index;
+    let interface = InterfaceSelector::Index(interface);
+    UdpLinkDriver::new(TokioClock)
+        .expect("the interfaces are read")
+        .bind(
+            &UdpBindingRequest::interface(interface, IpVersions::V4, 0),
+            UdpBindingConfig::default(),
+        )
+        .expect("the loopback interface has a socket")
 }
 
 /// The link of `binding` to `peer`.
@@ -412,6 +435,55 @@ fn receiving_notifies_acceptors_and_receivers_after_releasing_locks() {
         within(shared.read(Some(link.entry()))).await;
         assert!(check.observed.load(Ordering::Relaxed));
         assert_eq!(&within(link.recv()).await.unwrap().payload()[..], b"second");
+    });
+}
+
+/// The source of a link is looked up before the link is made, and its address
+/// can move to another interface in between.
+#[test]
+fn a_binding_of_an_interface_makes_no_link_from_an_address_of_another() {
+    run(async {
+        let binding = bind_interface();
+        let interface = binding.interface().expect("it covers one interface").index;
+        let shared = binding.shared();
+        {
+            let mut interfaces = shared.network.interfaces();
+            interfaces.apply(connected(OTHER_INTERFACE));
+            interfaces.apply(comes(OTHER_INTERFACE, "192.0.2.5/24"));
+        }
+        let peer = SocketAddr::from(([192, 0, 2, 77], 9));
+        let link = shared.connect_link([192, 0, 2, 5].into(), interface, peer);
+        assert!(matches!(link, Err(ConnectError::NoRoute { .. })));
+        assert!(shared.demux().links.is_empty());
+    });
+}
+
+/// The host uses an address of the loopback interface on another one too, and a
+/// link from there can leave through that one.
+#[test]
+fn a_link_of_a_binding_of_an_interface_goes_by_the_address_there() {
+    run(async {
+        let binding = bind_interface();
+        let interface = binding.interface().expect("it covers one interface").index;
+        let shared = binding.shared();
+        {
+            let mut interfaces = shared.network.interfaces();
+            interfaces.apply(connected(OTHER_INTERFACE));
+            interfaces.apply(comes(OTHER_INTERFACE, "192.0.2.5/24"));
+            interfaces.apply(comes(interface.get(), "192.0.2.5/24"));
+        }
+        let other = InterfaceIndex::new(OTHER_INTERFACE).unwrap();
+        let peer = SocketAddr::from(([192, 0, 2, 77], 9));
+        let link = shared
+            .connect_link([192, 0, 2, 5].into(), other, peer)
+            .unwrap();
+
+        let mut interfaces = shared.network.interfaces();
+        let attachment = &link.entry().attachment;
+        assert_eq!(interfaces.lost(attachment), None);
+        interfaces.apply(leaves(interface.get(), "192.0.2.5/24"));
+        assert_eq!(interfaces.lost(attachment), Some(Loss::Address));
+        drop(interfaces);
     });
 }
 
