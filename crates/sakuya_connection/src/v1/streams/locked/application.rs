@@ -268,7 +268,7 @@ where
         let mut wakes = WriterWakes::default();
         self.part
             .lock()
-            .writer_stops_waiting(Some(slot), &mut wakes);
+            .writer_stops_waiting(&mut Some(slot), &mut wakes);
         wakes.settle(
             &self.shared.send_buffer_budget,
             &self.shared.connection_send,
@@ -351,8 +351,8 @@ where
     }
 
     /// Has `attempt` make a write under the part's lock, with the slot of its
-    /// writer and the waker to keep there if it waits, until it is admitted, fails, or has to wait for what
-    /// is not there.
+    /// writer and the waker to keep there if it waits, until it is admitted,
+    /// fails, or has to wait for what is not there.
     #[allow(clippy::type_complexity)] // the write's result
     fn poll_admitted<R>(
         &mut self,
@@ -639,7 +639,7 @@ where
     /// The reader of `slot`, which is dropped, waits no more. Nothing else of
     /// the part changes.
     fn stop_waiting(&self, slot: WaitSlot) {
-        let waker = self.part.lock().reader_stops_waiting(Some(slot));
+        let waker = self.part.lock().reader_stops_waiting(&mut Some(slot));
         // under no lock, as a waker may use the stream
         drop(waker);
     }

@@ -56,8 +56,8 @@ impl<T, F: FnOnce(T)> Drop for OnPanic<T, F> {
     }
 }
 
-/// The wakers of some of those who waited on one part of a stream
-/// (`PartWaiters`).
+/// The wakers of those who wait on one part of a stream, or did before they
+/// were taken out (`PartWaiters`).
 pub(in crate::v1::streams) type PartWaiters = SmallVec<[Waker; 1]>;
 
 /// Wake those who waited to open or to accept a stream, taken out of the set,

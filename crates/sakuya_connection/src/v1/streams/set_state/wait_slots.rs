@@ -11,7 +11,7 @@ use core::num::NonZeroU64;
 use smallvec::SmallVec;
 
 /// The slot of one handle in a [`WaitSlots`] (`WaitSlot`), which the handle
-/// keeps from its first wait on.
+/// keeps from the first try that waits to the result.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::v1::streams) struct WaitSlot(NonZeroU64);
 
@@ -46,8 +46,8 @@ impl<W> WaitSlots<W> {
         self.waiting.is_empty()
     }
 
-    /// Have `wait` in `slot`, which is given here with the first wait of a
-    /// handle. Returns what was there.
+    /// Have `wait` in `slot`, which is given here to a handle that has none.
+    /// Returns what was there.
     pub(super) fn keep(&mut self, slot: &mut Option<WaitSlot>, wait: W) -> Option<W> {
         if let Some(kept) = self.get_mut(*slot) {
             return Some(core::mem::replace(kept, wait));
@@ -69,9 +69,9 @@ impl<W> WaitSlots<W> {
             .find_map(|(kept, wait)| (*kept == slot).then_some(wait))
     }
 
-    /// Empty `slot`: what was there.
-    pub(super) fn withdraw(&mut self, slot: Option<WaitSlot>) -> Option<W> {
-        let slot = slot?;
+    /// Take `slot` back, if the handle has one: what was there.
+    pub(super) fn withdraw(&mut self, slot: &mut Option<WaitSlot>) -> Option<W> {
+        let slot = slot.take()?;
         let place = self.waiting.iter().position(|(kept, _)| *kept == slot)?;
         Some(self.waiting.remove(place).1)
     }

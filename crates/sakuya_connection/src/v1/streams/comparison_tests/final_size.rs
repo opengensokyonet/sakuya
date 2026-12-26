@@ -256,7 +256,7 @@ impl<S: ComparedSet> Harness<S> {
     }
 
     /// Accept the peer's unidirectional stream, which it has opened.
-    fn accept_uni(&self) -> Receiving<S> {
+    pub(super) fn accept_uni(&self) -> Receiving<S> {
         let call = LayerCall::new(self.lender.clone(), S::accept_uni());
         match pin!(call).poll(&mut Context::from_waker(Waker::noop())) {
             Poll::Ready(Ok(reader)) => reader,

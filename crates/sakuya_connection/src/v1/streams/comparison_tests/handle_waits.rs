@@ -12,7 +12,8 @@ use core::{
 };
 
 use bytes::{BufMut as _, Bytes};
-use nitori_io::ReadHostExt as _;
+use nitori_call::Receiver;
+use nitori_io::{Read, ReadHostExt as _};
 use nitori_sync::{IntoShared, LocalShare};
 use sakuya_stream_sets::resets::Rfc9000StreamResets;
 use sakuya_stream_v1::send_options::{
@@ -24,7 +25,7 @@ use sakuya_wire_v1::stream_id::{Directionality, StreamId};
 use super::{
     super::{SendBufferLimit, StreamWaiter, held_ends::HeldEnds, locked::tests::TestTypes},
     ComparedSet, ComparedWriter, Locked, Owned, StreamWrite,
-    final_size::{Harness, PEER_UNI, Sending, Task, Writer, on_both_sets, read, v},
+    final_size::{Harness, PEER_UNI, Receiving, Sending, Task, Writer, on_both_sets, read, v},
 };
 
 on_both_sets!(
@@ -36,7 +37,8 @@ on_both_sets!(
     the_result_of_a_write_withdraws_the_wait_of_its_writer_alone,
     a_dropped_writer_withdraws_its_wait_alone,
     a_writer_that_waits_for_something_else_keeps_one_waker,
-    a_share_takes_along_the_wait_of_the_handle_it_was,
+    a_shared_writer_takes_along_the_wait_of_the_exclusive_one,
+    a_shared_reader_takes_along_the_wait_of_the_exclusive_one,
     a_borrowed_half_keeps_the_waker_it_was_polled_with_last,
 );
 
@@ -76,6 +78,9 @@ struct Wanted<S> {
     /// How much a write takes before the next one waits.
     room: u64,
     grant: fn(&Harness<S>, u32),
+    /// Whether the grant takes the writers of the stream out: one of the
+    /// connection's credit only wakes those registered for it.
+    takes_writers_out: bool,
 }
 
 /// A set for each thing a write waits for, which has room for a few bytes.
@@ -88,18 +93,21 @@ fn wanted<S: ComparedSet>() -> [Wanted<S>; 3] {
             harness: Harness::new(),
             room: 100,
             grant: Harness::more_credit,
+            takes_writers_out: true,
         },
         Wanted {
             what: "the connection's credit",
             harness: Harness::with_limits(50, SendBufferLimit::Unbounded),
             room: 50,
-            grant: Harness::more_credit,
+            grant: |harness, _| harness.more_data(5000),
+            takes_writers_out: false,
         },
         Wanted {
             what: "room in the send buffers",
             harness: Harness::with_limits(1000, room),
             room: 60,
             grant: Harness::send_and_acknowledge,
+            takes_writers_out: true,
         },
     ]
 }
@@ -230,8 +238,10 @@ fn the_result_of_a_write_withdraws_the_wait_of_its_writer_alone<S: ComparedSet>(
         (wanted.grant)(&wanted.harness, stream);
         let before = task.woken();
         assert!(before >= 2, "{what}: each is woken");
-        assert_eq!(write(&mut writer, Waker::noop(), 5), Some(5), "{what}");
+        // a short write would wake the others, as it gives lent storage back
+        assert!(write(&mut writer, Waker::noop(), 2000).is_some(), "{what}");
         assert_eq!(task.woken(), before, "{what}: nobody else is told");
+        assert_eq!(task.kept(), !wanted.takes_writers_out, "{what}");
         drop(other);
         assert!(!task.kept(), "{what}");
     }
@@ -255,8 +265,7 @@ fn a_dropped_writer_withdraws_its_wait_alone<S: ComparedSet>() {
     }
 }
 
-/// The write waits for the connection's credit, then for the stream's limit:
-/// what grants credit does not wake it any more.
+/// The write waits for the connection's credit, then for the stream's limit.
 fn a_writer_that_waits_for_something_else_keeps_one_waker<S: ComparedSet>() {
     let harness = Harness::<S>::with_limits(50, SendBufferLimit::Unbounded);
     let (mut writer, stream) = harness.writer();
@@ -288,7 +297,22 @@ fn a_writer_that_waits_for_something_else_keeps_one_waker<S: ComparedSet>() {
 
 // ---- both ----
 
-fn a_share_takes_along_the_wait_of_the_handle_it_was<S: ComparedSet>() {
+fn a_shared_reader_takes_along_the_wait_of_the_exclusive_one<S: ComparedSet>()
+where
+    Receiving<S>: Read<Error: Debug> + Receiver<Family = Receiving<S>> + Unpin,
+{
+    let harness = Harness::<S>::new();
+    harness.data(PEER_UNI, 10, 10, false);
+    let mut reader = harness.accept_uni();
+    let polls: [Task; 2] = tasks();
+    assert_eq!(read(&mut reader, &polls[0]), None);
+    let mut reader = IntoShared::<LocalShare>::into_shared(reader);
+    assert_eq!(kept(&polls), [0]);
+    assert_eq!(read(&mut reader, &polls[1]), None);
+    assert_eq!(kept(&polls), [1], "it is the same handle");
+}
+
+fn a_shared_writer_takes_along_the_wait_of_the_exclusive_one<S: ComparedSet>() {
     let harness = Harness::<S>::new();
     let mut writer = harness.open_uni();
     let options = SendOptions::new(Urgency::default(), AnyActiveLinkPath);

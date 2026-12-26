@@ -390,6 +390,34 @@ fn a_result_leaves_the_other_writers_of_the_stream_waiting() {
     assert_eq!((first_wakes.count(), second_wakes.count()), (0, 1));
 }
 
+/// A write waits for room in the send buffers, and then for the stream's limit,
+/// which another writer used up meanwhile: room wakes it no more.
+#[test]
+fn a_writer_that_waits_for_something_else_is_not_woken_for_the_first() {
+    let (_set, layer, _intake, _publish) = client_with_budget(3000, 10_000, fixed(5000));
+    let (writer, _reader) = layer.try_open_bi().expect("a stream");
+    let mut waits = IntoShared::<SyncShare>::into_shared(writer)
+        .with_send_options(Urgency::default(), AnyActiveLinkPath);
+    let mut other = waits.clone();
+    let budget = &layer.shared.send_buffer_budget;
+    while budget.reserve_up_to(v(5000)) != v(0) {}
+    let write =
+        |writer: &mut _, waker: &Waker| poll_write(writer, &mut Bytes::from(vec![1; 4000]), waker);
+    let (for_room, waker) = counting();
+    assert!(write(&mut waits, &waker).is_pending());
+    drop(waker);
+    assert!(budget.release_without_wake(budget.used()));
+    assert_eq!(write(&mut other, Waker::noop()), Poll::Ready(3000));
+
+    let (for_limit, waker) = counting();
+    assert!(write(&mut waits, &waker).is_pending());
+    drop(waker);
+    assert_eq!(Arc::strong_count(&for_room), 1, "no waker is kept");
+    budget.wake_all();
+    assert_eq!((for_room.count(), for_limit.count()), (0, 0));
+    assert!(Arc::strong_count(&for_limit) > 1, "it waits still");
+}
+
 /// A handle dropped while another holds the stream drops its waker outside the
 /// locks.
 #[test]

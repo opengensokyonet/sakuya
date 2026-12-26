@@ -127,7 +127,8 @@ pub trait HeldEnds<Lc, I: HostSendStrategyTypes, X: StreamResets>: StreamSet<Lc,
 
     /// Writes from `input` into the sending part of `id`, with `options`, as
     /// [`StreamWrite::poll_write`] does. `back`, a loan of
-    /// [`poll_lend`](Self::poll_lend), is given back first.
+    /// [`poll_lend`](Self::poll_lend), is given back first. A write that waits
+    /// takes the place of the one that waited on the part before.
     ///
     /// # Errors
     ///
@@ -299,8 +300,8 @@ pub trait HeldEnds<Lc, I: HostSendStrategyTypes, X: StreamResets>: StreamSet<Lc,
 
     /// Reads from the receiving part of `id` into `destination`; `Ok(0)`
     /// at the end of the stream or for no room, as nitori_io's `Read` has
-    /// it, and `Pending` with the waker of `cx` kept while nothing is there
-    /// to read. What it reads may raise the limits the peer is given.
+    /// it, and `Pending` while nothing is there to read, with the waker of `cx`
+    /// kept in place of the one that waited to read before. What it reads may raise the limits the peer is given.
     ///
     /// # Errors
     ///

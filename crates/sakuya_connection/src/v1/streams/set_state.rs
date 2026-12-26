@@ -1596,7 +1596,7 @@ where
             Ok(WriteOutcome::Wait(wait)) => self.writer_waits(*wait, slot, waker, wakes),
             // took nothing, and says nothing of a write that waits
             Ok(WriteOutcome::Written(report)) if report.new_bytes == VarInt::ZERO => {}
-            Ok(WriteOutcome::Written(_)) | Err(_) => self.writer_stops_waiting(*slot, wakes),
+            Ok(WriteOutcome::Written(_)) | Err(_) => self.writer_stops_waiting(slot, wakes),
         }
         outcome
     }
@@ -1662,9 +1662,13 @@ where
         assert!(self.writers.keep(&mut None, writer).is_none());
     }
 
-    /// The writer of `slot`, if it has one, has a result, or is dropped: it
-    /// waits no more, and what it left is dropped through `wakes`.
-    pub(super) fn writer_stops_waiting(&mut self, slot: Option<WaitSlot>, wakes: &mut WriterWakes) {
+    /// The writer of `slot` has a result, or is dropped: it waits no more, and
+    /// has no slot any more. What it left is dropped through `wakes`.
+    pub(super) fn writer_stops_waiting(
+        &mut self,
+        slot: &mut Option<WaitSlot>,
+        wakes: &mut WriterWakes,
+    ) {
         wakes.let_go_writers(self.writers.withdraw(slot));
     }
 
@@ -1683,9 +1687,9 @@ where
             Ok(LendOutcome::Wait(wait)) => self.writer_waits(*wait, slot, waker, wakes),
             Ok(LendOutcome::Lent(loan)) => {
                 self.lent_budget = self.lent_budget.saturating_add(loan_budget(loan));
-                self.writer_stops_waiting(*slot, wakes);
+                self.writer_stops_waiting(slot, wakes);
             }
-            Err(_) => self.writer_stops_waiting(*slot, wakes),
+            Err(_) => self.writer_stops_waiting(slot, wakes),
         }
         outcome
     }
@@ -2014,17 +2018,17 @@ where
             // took nothing, and says nothing of a read that waits
             Ok(ReadOutcome::NoProgress) => Poll::Ready(result),
             other => {
-                readers.let_go(self.reader_stops_waiting(*slot));
+                readers.let_go(self.reader_stops_waiting(slot));
                 Poll::Ready(other)
             }
         }
     }
 
-    /// The reader of `slot`, if it has one, has a result, or is dropped: it
-    /// waits no more. Its waker, to be dropped once the part's lock is let
+    /// The reader of `slot` has a result, or is dropped: it waits no more, and
+    /// has no slot any more. Its waker, to be dropped once the part's lock is let
     /// go.
     #[must_use = "a waker is dropped under no lock of the set"]
-    pub(super) fn reader_stops_waiting(&mut self, slot: Option<WaitSlot>) -> Option<Waker> {
+    pub(super) fn reader_stops_waiting(&mut self, slot: &mut Option<WaitSlot>) -> Option<Waker> {
         self.readers.withdraw(slot)
     }
 

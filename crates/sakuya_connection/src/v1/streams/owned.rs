@@ -1077,7 +1077,7 @@ where
     pub(in crate::v1::streams::owned) fn withdraw_writer(&mut self, id: StreamId, slot: WaitSlot) {
         let mut wakes = WriterWakes::default();
         if let Ok(end) = self.held_sending(id) {
-            end.writer_stops_waiting(Some(slot), &mut wakes);
+            end.writer_stops_waiting(&mut Some(slot), &mut wakes);
         }
         wakes.settle(&self.send_buffer_budget, &self.connection_send);
     }
@@ -1086,7 +1086,7 @@ where
     /// is dropped and waits no more. Nothing once the part was given back.
     pub(in crate::v1::streams::owned) fn withdraw_reader(&mut self, id: StreamId, slot: WaitSlot) {
         if let Ok(end) = self.held_receiving(id) {
-            drop(end.reader_stops_waiting(Some(slot)));
+            drop(end.reader_stops_waiting(&mut Some(slot)));
         }
     }
 
@@ -1183,8 +1183,8 @@ where
     }
 
     /// Has `attempt` make a write into the held part of `id`, with the slot of
-    /// its writer and the waker to keep there if it waits, until it is admitted, fails, or has to wait for
-    /// what is not there.
+    /// its writer and the waker to keep there if it waits, until it is
+    /// admitted, fails, or has to wait for what is not there.
     #[allow(clippy::type_complexity)] // the write's result
     fn poll_admitted<H, R>(
         &mut self,
