@@ -516,6 +516,39 @@ fn a_send_on_a_link_that_ended_opens_no_socket() {
     });
 }
 
+#[cfg(not(target_os = "linux"))]
+#[test]
+fn a_socket_that_comes_or_goes_tells_that_the_size_limit_may_have_changed() {
+    run(async {
+        let (server, client) = (bind(), bind());
+        let link = client.connect(server.local_address()).await.unwrap();
+        let shared = client.shared();
+        let sockets = &shared.sockets;
+        // Held, so that no other program takes the port meanwhile.
+        let held = sockets.only();
+        let lose_it = || sockets.keep(&crate::network::Interfaces::default());
+
+        let told = sockets.limits_changed();
+        shared.end_what_was_lost();
+        within(told).await;
+
+        // Made first: it takes in the changes there are, which can open it.
+        let link_told = link.max_datagram_size_changed();
+        lose_it();
+        let told = sockets.limits_changed();
+        send(&link, b"one").await;
+        assert!(Arc::ptr_eq(&sockets.only(), &held));
+        within(told).await;
+        within(link_told).await;
+
+        lose_it();
+        let told = sockets.limits_changed();
+        shared.open_missing();
+        assert!(Arc::ptr_eq(&sockets.only(), &held));
+        within(told).await;
+    });
+}
+
 #[test]
 fn a_socket_whose_receive_failed_is_read_again_after_a_rest() {
     run(async {

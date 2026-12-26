@@ -647,8 +647,10 @@ impl<C: MonotonicClock + 'static> Link for UdpLink<C> {
     }
 
     /// Ready when an interface of this host or an address has changed, when a
-    /// refused send has lowered the limit, or when the link has ended. A wait
-    /// made after the end never ends. It does not keep the socket open.
+    /// refused send has lowered the limit, or when the link has ended. Where each
+    /// address has a socket of its own, on macOS and Windows, also when the
+    /// binding has opened one that it was without, or may have lost one. A wait made after the end
+    /// never ends. It does not keep the socket open.
     fn max_datagram_size_changed(&self) -> Self::MaxDatagramSizeChanged {
         // Take the snapshot now: what changes before the first poll counts.
         let network = Arc::clone(&self.shared.network);
@@ -657,6 +659,7 @@ impl<C: MonotonicClock + 'static> Link for UdpLink<C> {
         let seen = network.generation();
         let lowered = Arc::clone(&self.entry.lowered);
         let times = lowered.times();
+        let opened = self.shared.sockets.limits_changed();
         let ended = self
             .shared
             .link_end(&self.entry)
@@ -667,7 +670,9 @@ impl<C: MonotonicClock + 'static> Link for UdpLink<C> {
                 Some(ended) => {
                     let changed = pin!(network.changed_from(&clock, seen));
                     let lowered = pin!(lowered.changed_from(times));
-                    select(pin!(ended), select(changed, lowered)).await;
+                    let opened = pin!(opened);
+                    let limits = select(lowered, opened);
+                    select(pin!(ended), select(changed, limits)).await;
                 }
                 None => core::future::pending().await,
             }

@@ -321,6 +321,7 @@ impl<C: MonotonicClock + 'static> Shared<C> {
         };
         // As in `end_with`: outside the locks.
         drop(unaccepted);
+        self.sockets.tell_limits_changed();
         for entry in ended {
             let queued = core::mem::take(&mut *lock(&entry.queue));
             drop(queued);

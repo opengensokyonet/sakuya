@@ -180,6 +180,14 @@ impl Sockets {
         self.limits.largest_unfragmented(entry.id.peer.ip())
     }
 
+    /// Never ready: what those that were opened first allow holds for all.
+    pub(crate) fn limits_changed(&self) -> impl Future<Output = ()> + use<> {
+        core::future::pending()
+    }
+
+    /// Nothing waits for it, as [`limits_changed`](Self::limits_changed) says.
+    pub(crate) fn tell_limits_changed(&self) {}
+
     /// The socket that sends for `entry` through its interface, which is a
     /// loopback one if `interfaces` says so. One that is missing is opened.
     pub(crate) fn sender<I>(

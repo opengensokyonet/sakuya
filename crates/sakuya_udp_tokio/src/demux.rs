@@ -91,7 +91,7 @@ pub(crate) struct LinkEntry<I> {
     pub(crate) may_mark_ecn: AtomicBool,
     /// What is known of the size of datagrams it sends.
     size: Mutex<KnownSize>,
-    pub(crate) lowered: Arc<Lowered>,
+    pub(crate) lowered: Arc<Changes>,
     /// Locked only under the demux lock.
     pub(crate) charge: Mutex<Charge>,
 }
@@ -154,8 +154,7 @@ impl<I> LinkEntry<I> {
         };
         known.lowered = Some(lowered);
         drop(known);
-        self.lowered.times.fetch_add(1, Ordering::Release);
-        self.lowered.notification.notify_waiters();
+        self.lowered.tell();
     }
 }
 
@@ -200,15 +199,21 @@ impl SizeLimit {
     }
 }
 
-/// How often a link's size limit was lowered by a refused send. A wait for it
-/// can outlive the socket and the queues.
+/// How often something a size limit goes by has changed. A wait for the next
+/// time can outlive the socket and the queues.
 #[derive(Default)]
-pub(crate) struct Lowered {
+pub(crate) struct Changes {
     times: AtomicU64,
     notification: Notify,
 }
 
-impl Lowered {
+impl Changes {
+    /// It has changed once more. This can wake a task.
+    pub(crate) fn tell(&self) {
+        self.times.fetch_add(1, Ordering::Release);
+        self.notification.notify_waiters();
+    }
+
     pub(crate) fn times(&self) -> u64 {
         self.times.load(Ordering::Acquire)
     }

@@ -1,9 +1,9 @@
 //! Which addresses have a socket, as addresses come and go: with a system made
 //! up for the test, and on the loopback addresses of this one.
 
-use core::{cell::RefCell, future::Future};
+use core::{cell::RefCell, future::Future, pin::pin};
 
-use futures_util::future::join;
+use futures_util::{FutureExt, future::join};
 use nitori_clock_tokio::TokioClock;
 use sakuya_link::BindingId;
 
@@ -29,6 +29,12 @@ fn run(test: impl Future<Output = ()>) {
         .build()
         .expect("a runtime builds")
         .block_on(test);
+}
+
+async fn within<T>(future: impl Future<Output = T>) -> T {
+    tokio::time::timeout(Duration::from_secs(5), future)
+        .await
+        .expect("finishes in time")
 }
 
 fn at(text: &str) -> SocketAddr {
@@ -545,6 +551,50 @@ fn a_link_has_the_size_limits_of_the_socket_at_its_address_if_there_is_one() {
         interfaces.apply(leaves(2, "192.0.2.5/24"));
         sockets.keep(&interfaces);
         assert_eq!(sockets.largest_unfragmented(&link), Some(65_507));
+    });
+}
+
+#[test]
+fn a_socket_opened_where_one_was_missing_tells_that_the_limits_may_have_changed() {
+    run(async {
+        let interfaces = three();
+        let coverage = host(IpVersions::V4);
+        refuse("192.0.2.5", Refusal::NotYet);
+        refuse("198.51.100.5", Refusal::NotYet);
+        let sockets = open(&coverage, 443, &interfaces).unwrap();
+        let link = entry(&interfaces, 2, "192.0.2.5:443", "192.0.2.77:9");
+
+        // Nothing is opened yet, though it is tried.
+        let mut told = pin!(sockets.limits_changed());
+        assert!(sender(&sockets, &interfaces, &link).is_err());
+        follow(&sockets, &coverage, &interfaces);
+        assert!((&mut told).now_or_never().is_none());
+
+        // Opened by a send, while one waits and before another begins to.
+        let unpolled = sockets.limits_changed();
+        allow("192.0.2.5");
+        let ((), socket) = join(within(told), async {
+            sender(&sockets, &interfaces, &link).unwrap()
+        })
+        .await;
+        assert!(unpolled.now_or_never().is_some());
+
+        // One that is there already changes nothing.
+        let mut told = pin!(sockets.limits_changed());
+        assert!(Arc::ptr_eq(
+            &sender(&sockets, &interfaces, &link).unwrap(),
+            &socket
+        ));
+        assert!((&mut told).now_or_never().is_none());
+
+        // Opened as it is tried again.
+        allow("198.51.100.5");
+        let ((), followed) = join(within(told), async {
+            tokio::task::yield_now().await;
+            follow(&sockets, &coverage, &interfaces)
+        })
+        .await;
+        assert_eq!(followed.sockets.len(), 1);
     });
 }
 

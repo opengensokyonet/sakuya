@@ -20,7 +20,7 @@ use tokio::runtime::Handle;
 use super::{Obtained, PORT_ATTEMPTS, REOPEN_AFTER, Ready, Reopened, Socket};
 use crate::{
     BindError,
-    demux::LinkEntry,
+    demux::{Changes, LinkEntry},
     driver::{Coverage, RegisterSnafu},
     network::{Interfaces, LocalAddress, Tie},
     request::IpVersions,
@@ -80,6 +80,10 @@ pub(crate) struct Sockets {
     /// `None` once the binding has ended and nothing is opened any more.
     table: Mutex<Option<Table>>,
     pub(crate) ready: Arc<Ready>,
+    /// How often a socket came into the table or may have gone from it, since
+    /// either can change what [`largest_unfragmented`](Self::largest_unfragmented)
+    /// gives.
+    limits: Arc<Changes>,
     open_at: OpenAt,
     /// The runtime of the sockets: one for a new address is opened by whichever
     /// call takes in that the address is there.
@@ -171,6 +175,7 @@ impl Sockets {
             bound,
             table: Mutex::new(Some(table)),
             ready,
+            limits: Arc::default(),
             open_at,
             runtime: Handle::current(),
         })
@@ -180,12 +185,8 @@ impl Sockets {
     /// interface takes; `None` if it could not be kept from being fragmented.
     ///
     /// While there is no socket at its address, none sets a limit. Nothing can
-    /// be sent then, so no datagram is too large for that. A limit that held
-    /// only until there is a socket would rise with nobody told, and the link
-    /// would stay with small datagrams. The other way round it is told: if the
-    /// socket has a smaller send buffer, the first datagram too large for it is
-    /// refused, which lowers the limit of the link and wakes those that wait
-    /// for a change.
+    /// be sent then, so no datagram is too large for that. When one comes or
+    /// goes, [`limits_changed`](Self::limits_changed) tells.
     pub(crate) fn largest_unfragmented<I>(&self, entry: &LinkEntry<I>) -> Option<usize> {
         let peer = entry.id.peer.ip();
         let table = lock(&self.table);
@@ -196,6 +197,21 @@ impl Sockets {
             Some(held) => held.socket.limits.largest_unfragmented(peer),
             None => Some(sys::largest_payload(peer)),
         }
+    }
+
+    /// Waits until a socket that was missing is opened, or one may have gone,
+    /// after this call and at whichever address: another limit may hold then.
+    pub(crate) fn limits_changed(&self) -> impl Future<Output = ()> + use<> {
+        let limits = Arc::clone(&self.limits);
+        let times = limits.times();
+        async move { limits.changed_from(times).await }
+    }
+
+    /// Has the waits of [`limits_changed`](Self::limits_changed) end, after
+    /// [`keep`](Self::keep). It can wake a task, so none of the locks that
+    /// `keep` was called under may be held.
+    pub(crate) fn tell_limits_changed(&self) {
+        self.limits.tell();
     }
 
     /// Whether there is a socket at `address`.
@@ -279,15 +295,18 @@ impl Sockets {
         reopened
     }
 
-    /// Has the reader read `socket` too, which is new in the table. It can wake
-    /// the reader, so no lock may be held.
+    /// Has the reader read `socket` too, which is new in the table, and tells
+    /// those who wait for [`limits_changed`](Self::limits_changed). It can wake
+    /// both, so none of the locks taken to open it may be held.
     pub(crate) fn start_reading(&self, socket: &Socket) {
         read_from_now(socket);
+        self.tell_limits_changed();
     }
 
     /// Takes out the sockets at addresses that have left the interface they were
     /// opened for, also those that have come back since. They close once nobody
-    /// holds them.
+    /// holds them. The caller then calls
+    /// [`tell_limits_changed`](Self::tell_limits_changed).
     pub(crate) fn keep(&self, interfaces: &Interfaces) {
         let mut table = lock(&self.table);
         let Some(Table { open, closing }) = table.as_mut() else {
