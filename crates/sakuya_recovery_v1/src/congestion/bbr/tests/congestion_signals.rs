@@ -1,6 +1,6 @@
 //! Congestion signals whose size or timing the peer decides.
 
-use super::{bbr, context, ms, seal};
+use super::{BbrState, bbr, context, ms, seal};
 use crate::congestion::CongestionController;
 
 #[test]
@@ -44,12 +44,49 @@ fn persistent_congestion_within_a_recovery_is_not_undone_by_the_same_ack() {
     bbr.on_persistent_congestion(&context(1000, 1200));
     assert_eq!(bbr.window(), 2400);
     bbr.on_acked([probe].into_iter(), &context(1000, 0));
-    // RFC 9002 §7.6.2: the window stays reduced, raised only to
-    // MinPipeCwnd (§5.6.4.6), and the recovery goes on.
-    assert!(bbr.window() <= 4800, "window {}", bbr.window());
+    // Only a later ACK can raise the window to MinPipeCwnd.
+    assert_eq!(bbr.window(), 2400);
     assert_eq!(bbr.recovery_start, Some(ms(1000)));
     // The ACK of a packet sent after persistent congestion ends it.
     let after = seal(&mut bbr, 1010, 1200, false);
     bbr.on_acked([after].into_iter(), &context(1050, 0));
     assert!(bbr.recovery_start.is_none());
+}
+
+#[test]
+fn the_ack_establishing_persistent_congestion_keeps_the_minimum_window_however_much_it_acknowledges()
+ {
+    let mut bbr = bbr();
+    let lost: Vec<_> = (1..=5)
+        .map(|n| seal(&mut bbr, 0, 1200 * n, false))
+        .collect();
+    let acked: Vec<_> = (6..=10)
+        .map(|n| seal(&mut bbr, 500, 1200 * n, false))
+        .collect();
+    let _ = bbr.on_lost(lost.into_iter(), &context(1000, 6000));
+    bbr.on_persistent_congestion(&context(1000, 6000));
+    bbr.on_acked(acked.into_iter(), &context(1000, 0));
+    assert_eq!(bbr.rate_sampler.delivered(), 6000);
+    assert_eq!(bbr.window(), 2400);
+    assert_eq!(bbr.recovery_start, Some(ms(1000)));
+
+    let after = seal(&mut bbr, 1010, 1200, false);
+    bbr.on_acked([after].into_iter(), &context(1050, 0));
+    assert!(bbr.recovery_start.is_none());
+    assert!(bbr.window() > 2400);
+}
+
+#[test]
+fn leaving_probe_rtt_on_the_same_ack_preserves_the_minimum_window() {
+    let mut bbr = bbr();
+    let lost = seal(&mut bbr, 0, 1200, false);
+    let acked = seal(&mut bbr, 500, 2400, false);
+    bbr.state = BbrState::ProbeRtt;
+    bbr.probe_rtt_done_stamp = Some(ms(900));
+    bbr.probe_rtt_round_done = true;
+    let _ = bbr.on_lost([lost].into_iter(), &context(1000, 1200));
+    bbr.on_persistent_congestion(&context(1000, 1200));
+    bbr.on_acked([acked].into_iter(), &context(1000, 0));
+    assert_ne!(bbr.state, BbrState::ProbeRtt);
+    assert_eq!(bbr.window(), 2400);
 }

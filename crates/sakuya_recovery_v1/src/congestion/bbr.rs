@@ -367,6 +367,9 @@ pub struct Bbr<I> {
     loss_events_in_round: u64,
     /// When the current loss recovery started; `None` outside one.
     recovery_start: Option<I>,
+    /// The first ACK after persistent congestion keeps the minimum window
+    /// if it arrives at the instant congestion was declared.
+    persistent_congestion_at: Option<I>,
 
     // Startup (§2.13)
     full_bw_reached: bool,
@@ -565,6 +568,7 @@ impl<I> Bbr<I> {
             is_loss_in_round: false,
             loss_events_in_round: 0,
             recovery_start: None,
+            persistent_congestion_at: None,
             full_bw_reached: false,
             full_bw_now: false,
             full_bw: 0.0,
@@ -1504,6 +1508,7 @@ impl<I: Ord + Copy + Add<Duration, Output = I> + Sub<Output = Duration>> Congest
         self.save_cwnd();
         self.cwnd = self.config.window.minimum_bytes(self.max_datagram_size);
         self.recovery_start = Some(context.now);
+        self.persistent_congestion_at = Some(context.now);
     }
 
     /// BBR sends no datagram beyond the window at a congestion event.
@@ -1521,6 +1526,7 @@ impl<I: Ord + Copy + Add<Duration, Output = I> + Sub<Output = Duration>> Congest
         context: &CongestionContext<I>,
     ) {
         let now = context.now;
+        let holds_minimum = self.persistent_congestion_at.take() == Some(now);
         let mut sample = RateSampleBuilder::new();
         let mut newest_sent_at = None;
         for packet in packets {
@@ -1553,7 +1559,12 @@ impl<I: Ord + Copy + Add<Duration, Output = I> + Sub<Output = Duration>> Congest
         // UpdateControlParameters
         self.set_pacing_rate_with_gain(self.state.pacing_gain());
         self.set_send_quantum();
-        self.set_cwnd(&ack.rs);
+        if holds_minimum {
+            // Leaving ProbeRTT may have restored the saved window.
+            self.cwnd = self.config.window.minimum_bytes(self.max_datagram_size);
+        } else {
+            self.set_cwnd(&ack.rs);
+        }
     }
 
     fn on_removed(
