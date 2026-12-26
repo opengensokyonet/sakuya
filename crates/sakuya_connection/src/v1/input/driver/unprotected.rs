@@ -102,7 +102,8 @@ where
     ) -> Option<R>;
     fn return_retry_frames(&mut self, over: &LinkIdOf<T>, at: InstantOf<T>) -> Option<Duration>;
     fn retry_state<R>(&mut self, decide: impl FnOnce(&mut RetrySideState<T>) -> R) -> R;
-    /// Give the Retry packet `packet` to the connection's events.
+    /// Record the accepted Retry as receive activity and give it to the
+    /// connection's events.
     fn report_retry(&mut self, at: InstantOf<T>, packet: &[u8]);
     fn install_retry(&mut self, source: sakuya_wire_v1::connection_id::ConnectionId);
     fn restart_link_recovery(&mut self, over: &LinkIdOf<T>, initial_rtt: Option<Duration>);

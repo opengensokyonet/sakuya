@@ -490,6 +490,17 @@ where
     }
 
     fn report_retry(&mut self, at: InstantOf<T>, packet: &[u8]) {
+        // A Retry has no packet number, but accepting it restarts the
+        // idle timer just like processing a numbered packet (RFC 9000 §10.1).
+        let rearm = self.idle(|mut timeouts| {
+            timeouts
+                .iter_mut()
+                .next()
+                .is_some_and(|(_, idle)| idle.packet_processed(at))
+        });
+        if rearm {
+            self.idle_changed(|firing| firing.defer());
+        }
         self.events(|sink| report_retry::<T, P>(sink, at, packet));
     }
 

@@ -12,7 +12,8 @@
 //! 2. asks its [`ClientRetryPolicy`] whether to go on ([`RetryDecision`]):
 //!    giving up ends the connection without sending anything, for
 //!    [`CloseReason::RetryAbandoned`](sakuya_stream_v1::connection::CloseReason::RetryAbandoned);
-//! 3. going on, gives the Retry to the connection's events
+//! 3. going on, restarts the idle timer at the Retry's arrival (RFC 9000
+//!    §10.1), gives the Retry to the connection's events
 //!    ([`retry_received`](super::events::ConnectionEvents::retry_received)),
 //!    derives the Initial keys from the Retry's Source Connection
 //!    ID ([`retry_initial_keys`]), sends to that connection ID, puts the

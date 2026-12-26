@@ -484,3 +484,116 @@ fn an_ack_eliciting_send_before_the_restart_leaves_the_deadline_in_place() {
         },
     );
 }
+
+fn retry_packet(source: sakuya_wire_v1::connection_id::ConnectionId) -> Vec<u8> {
+    use sakuya_packet_protection_v1::retry::compute_retry_integrity_tag;
+    use sakuya_wire_v1::header::codec::write_retry_packet_without_tag;
+
+    let mut wire = Vec::new();
+    write_retry_packet_without_tag(&mut wire, 0, cid(&CLIENT_CID), source, b"retry-token");
+    let tag = compute_retry_integrity_tag(&AwsLcBackend, &cid(&CLIENT_DCID), &wire).unwrap();
+    wire.extend_from_slice(&tag);
+    wire
+}
+
+fn client_idle(client: &mut ConnectionDriver<ClientDriver>) -> IdleTimeout<Duration> {
+    client
+        .operate(
+            &sakuya_connection::kind::Open::<ClientChoices, Parts>::at(),
+            |view| ViewField::<IdleTimeout<Duration>>::field(&view).clone(),
+        )
+        .unwrap()
+        .expect("the client is open")
+}
+
+const RETRY_IDLE_MS: u32 = 30_000;
+
+#[test]
+fn the_native_client_restarts_idle_on_retry_and_the_next_initial() {
+    with_native_drivers_with_idle_timeouts(
+        ServerFirstFlight::Datagrams,
+        1,
+        Some([RETRY_IDLE_MS; 2]),
+        |client, outer, routing, link, _, _, _, _| {
+            // The fixture sent the first Initial without advancing the clock.
+            let first_at = common::now();
+            let period = ms(u64::from(RETRY_IDLE_MS));
+            assert_eq!(
+                client_idle(client).deadline(Duration::checked_add),
+                Some(first_at + period)
+            );
+
+            let retry_at = ms(100);
+            advance_to(retry_at);
+            routing.deliver(retry_packet(cid(&SERVER_CID)).into(), link);
+            common::plan_sends([common::SendOutcome::Hold(usize::MAX)]);
+            common::watch_next_held_batch();
+            advance_to(ms(105));
+            assert!(outer.poll(client).is_pending());
+            let retry = client_idle(client);
+            assert_eq!(
+                retry.deadline(Duration::checked_add),
+                Some(retry_at + period)
+            );
+            // With initial variation RTT/2, the PTO is 3 RTTs plus the
+            // default 25 ms max_ack_delay (RFC 9002 §6.2.1).
+            assert_eq!(retry.probe_timeout(), 3 * (retry_at - first_at) + ms(25));
+            assert!(
+                common::take_held_batch()
+                    .iter()
+                    .any(|bytes| starts_with_initial(bytes))
+            );
+            assert!(common::take_sent().is_empty());
+
+            advance_to(ms(110));
+            common::release_held_send();
+            assert!(outer.poll(client).is_pending());
+            let (accepted_at, _) = common::take_sent()
+                .into_iter()
+                .find(|(_, bytes)| starts_with_initial(bytes))
+                .expect("the link accepted the retried Initial");
+            assert_eq!(accepted_at, common::now());
+            let deadline = accepted_at + period;
+            assert_eq!(
+                client_idle(client).deadline(Duration::checked_add),
+                Some(deadline)
+            );
+
+            advance_to(ms(120));
+            routing.deliver(retry_packet(cid(&[0x42; 8])).into(), link);
+            assert!(outer.poll(client).is_pending());
+            assert_eq!(
+                client_idle(client).deadline(Duration::checked_add),
+                Some(deadline)
+            );
+            assert!(common::take_sent().is_empty());
+        },
+    );
+}
+
+#[test]
+fn an_invalid_retry_leaves_the_initial_idle_deadline_in_place() {
+    with_native_drivers_with_idle_timeouts(
+        ServerFirstFlight::Datagrams,
+        1,
+        Some([RETRY_IDLE_MS; 2]),
+        |client, outer, routing, link, _, _, _, _| {
+            let deadline = common::now() + ms(u64::from(RETRY_IDLE_MS));
+            assert_eq!(
+                client_idle(client).deadline(Duration::checked_add),
+                Some(deadline)
+            );
+
+            let mut invalid = retry_packet(cid(&SERVER_CID));
+            *invalid.last_mut().unwrap() ^= 1;
+            advance_to(ms(100));
+            routing.deliver(invalid.into(), link);
+            assert!(outer.poll(client).is_pending());
+            assert_eq!(
+                client_idle(client).deadline(Duration::checked_add),
+                Some(deadline)
+            );
+            assert!(common::take_sent().is_empty());
+        },
+    );
+}
