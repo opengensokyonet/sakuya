@@ -177,9 +177,10 @@ fn an_ack_frame_before_the_link_reports_the_send_does_not_fail_the_validation() 
         peer.receive(&original, &path_challenge());
         let (largest, marked) = sent_marked(&mut peer);
         assert!(largest > held);
+        // The batch includes the marked response already acknowledged.
         assert_eq!(
             state(&mut peer, &original),
-            (EcnValidationOutcome::Capable, u64::from(marked)),
+            (EcnValidationOutcome::Capable, u64::from(marked) - 1),
             "{earlier}"
         );
         advance_to(common::now() + ms(2));
@@ -200,6 +201,50 @@ fn an_ack_frame_before_the_link_reports_the_send_does_not_fail_the_validation() 
             "{earlier}"
         );
     }
+}
+
+#[test]
+fn an_early_ack_prevents_all_marked_packets_from_counting_as_lost() {
+    let mut peer = Peer::connected();
+    let original = peer.original.clone();
+    common::set_links_mark_ecn(true);
+    common::watch_next_held_batch();
+    common::plan_sends([SendOutcome::Hold(usize::MAX)]);
+    peer.receive(&original, &path_challenge());
+    assert!(peer.sent().is_empty());
+    let early = peer.held_number();
+    acknowledge(&mut peer, &original, early, 1, 0);
+    common::release_held_send();
+    peer.pending();
+    let sent = peer.sent();
+    assert_eq!(marked_among(&sent), (early, 1));
+    assert_eq!(
+        state(&mut peer, &original),
+        (EcnValidationOutcome::Unvalidated, 0)
+    );
+
+    advance_to(common::now() + ms(2));
+    let lost = send_marked_response(&mut peer, &original);
+    // Reach the packet threshold without acknowledging another marked packet.
+    common::set_links_mark_ecn(false);
+    for _ in 0..3 {
+        advance_to(common::now() + ms(2));
+        peer.receive(&original, &path_challenge());
+    }
+    let (last, marked) = sent_marked(&mut peer);
+    assert_eq!(marked, 0);
+    assert!(last >= lost.checked_add(3).unwrap());
+    advance_to(common::now() + ms(2));
+    acknowledge(&mut peer, &original, last, 1, 0);
+    assert!(common::events::recorded(Role::Server).iter().any(|event| {
+        matches!(event, common::events::Recorded::Lost {
+            space: PacketNumberSpaceKind::ApplicationData, number, ..
+        } if *number == lost.get())
+    }));
+    assert_eq!(
+        state(&mut peer, &original),
+        (EcnValidationOutcome::Unvalidated, 0)
+    );
 }
 
 // The link gave the datagram up, but it had gone out.

@@ -22,8 +22,11 @@ use nitori_hetero::{
 };
 use sakuya_link::EcnMarking;
 use sakuya_recovery_v1::{
-    factory::LendCongestion, packet_number_space::PacketNumberSpaceKind, pmtu::PmtuPolicy,
-    rtt::RttEstimator as _, send_journals::SendJournals,
+    factory::LendCongestion,
+    packet_number_space::PacketNumberSpaceKind,
+    pmtu::PmtuPolicy,
+    rtt::RttEstimator as _,
+    send_journals::{SendJournals, SentPacketState},
 };
 
 use crate::{
@@ -36,6 +39,7 @@ use crate::{
     share::{LogicalPathKeys, PathKey},
     v1::{
         Choices, CloseCauseOf, SendParametersOf, Side, StreamSetFamilyOf,
+        ack::driver::EarlyAcksReady,
         advancing::cancel_driver::HandshakeCancellation,
         close::CloseReasonRecord,
         close_request::DatagramAcceptance,
@@ -56,8 +60,10 @@ use crate::{
             SendStrategyPublisher, StrategyPublisherFor, link_path_driver::notify_intents_changed,
         },
         spaces::{
-            ack_driver::PathAckObligationsOf, receive_journals_driver::PathReceiveJournals,
-            send_journals_driver::PathSendJournalsOf,
+            ack_driver::PathAckObligationsOf,
+            driver::PacketNumbers,
+            receive_journals_driver::PathReceiveJournals,
+            send_journals_driver::{EarlyDelivery, PathSendJournalsOf},
         },
         state_choices::{CryptoSendBufferOf, StateSide},
         streams::{
@@ -576,17 +582,29 @@ macro_rules! recovery_feedback {
                 Under<KeyPhaseNumbers, List![
                     Ref<RecoveryLossDetection<T, P>>, Mut<LinkPathEcnState<InstantOf<T>>>,
                 ]>,
+                At<PacketNumbers, Fire<EarlyAcksReady>>,
             ]>];
             fn run<I: Pos>(steps: View<'_, Self::Needs, I>, _: ()) {
-                let ((identifier, at), mut records) = steps.next(|list_pat![path, link, clock]| {
-                    (P::link_path_identifier(&path, &link), clock.now())
+                let ((identifier, link, at), mut records) = steps.next(|list_pat![path, link, clock]| {
+                    (P::link_path_identifier(&path, &link), link, clock.now())
                 });
                 let mut marked = Vec::new();
                 for space in PacketNumberSpaceKind::ALL {
                     let (packets, mut report) = records.reborrow().next(|path| {
-                        path.spaces.get_mut(space).map(|journal| {
-                            journal.take_link_path(&identifier).collect::<Vec<_>>()
-                        })
+                        let journal = path.spaces.get_mut(space)?;
+                        let mut lost = Vec::new();
+                        for record in journal.take_link_path(&identifier) {
+                            if matches!(record.state, SentPacketState::Sealed)
+                                && let Some(at) = path.early.ack_at(space, record.number)
+                            {
+                                path.early.delivered.push(EarlyDelivery {
+                                    space, at, layer: None, record,
+                                });
+                            } else {
+                                lost.push(record);
+                            }
+                        }
+                        Some(lost)
                     });
                     let Some(packets) = packets else {
                         continue;
@@ -599,8 +617,13 @@ macro_rules! recovery_feedback {
                         marked.push((space, numbers));
                     }
                 }
+                let (delivered, rest) = records.next(|path| {
+                    path.early.release(&link);
+                    !path.early.delivered.is_empty()
+                });
+                let mut rest = rest.skip();
                 if !marked.is_empty() {
-                    records.skip().skip().next(|mut owners| {
+                    rest.reborrow().next(|mut owners| {
                         for (_, list_pat![detections, ecn]) in owners.iter_mut() {
                             for (space, numbers) in &marked {
                                 if let Some(detection) = detections.0.get(*space) {
@@ -616,6 +639,9 @@ macro_rules! recovery_feedback {
                             }
                         }
                     });
+                }
+                if delivered {
+                    rest.skip().next(|mut firing| firing.fire(()));
                 }
             }
         }

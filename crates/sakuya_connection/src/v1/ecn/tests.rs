@@ -539,6 +539,15 @@ fn a_marked_packet_acknowledged_keeps_the_losses_from_failing_it() {
 }
 
 #[test]
+fn a_marked_packet_acknowledged_before_its_acceptance_keeps_the_losses_from_failing_it() {
+    let (mut state, _) = marked(3);
+    state.on_acknowledged_before_accepted();
+    assert_eq!(state.marked_outstanding(), 3);
+    state.on_lost(APP, 3);
+    assert_eq!(state.outcome(), EcnValidationOutcome::Unvalidated);
+}
+
+#[test]
 fn a_retired_space_has_nothing_outstanding() {
     let mut state = LinkPathEcnState::<Duration>::new();
     let mut policy = Policy::default();

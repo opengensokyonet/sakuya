@@ -25,7 +25,7 @@ use core::{ops::Add, ops::Sub, time::Duration};
 
 use sakuya_recovery_v1::{
     congestion::{CongestionContext, CongestionController, InFlightPacket, RemovedPacket},
-    loss::LossThresholds,
+    loss::{LossThresholds, PacketThreshold},
     loss_detection::{LossDetectionState, LostBatch, Outstanding},
     packet_number_space::{PacketNumberSpaceKind, PacketNumberSpaceState, PacketNumberSpaces},
     persistent_congestion::{
@@ -189,6 +189,41 @@ where
         retain_until,
         persistent,
     }
+}
+
+/// Later than the send of the packet by the least there is.
+const SHORTEST_DELAY: Duration = Duration::from_nanos(1);
+
+/// Let the loss timer look again at what was sent before `largest_acked`, at
+/// once if a packet reached the packet threshold, else at the loss time.
+/// Nothing is declared lost here: the timer hands that back too.
+pub(super) fn arm_loss_time<I, S, Ls>(
+    detection: &mut LossDetectionState<I, S, Ls>,
+    largest_acked: PacketNumber,
+    delay: Duration,
+    packet_threshold: PacketThreshold,
+) where
+    I: Ord + Copy + Add<Duration, Output = I>,
+{
+    let Some(first) = detection.outstanding().map(|p| p.sent_at).min() else {
+        return;
+    };
+    let reached = detection.largest_acked_seq().is_some_and(|acked| {
+        detection
+            .outstanding()
+            .take_while(|p| p.number < largest_acked)
+            .any(|p| acked >= p.seq.saturating_add(packet_threshold.get()))
+    });
+    let delay = if reached {
+        SHORTEST_DELAY
+    } else {
+        delay.max(SHORTEST_DELAY)
+    };
+    // With no packet due yet and a threshold none reaches, detection only
+    // sets the loss time.
+    let unreachable = PacketThreshold::new(u64::MAX).expect("it is at least 3");
+    let lost = detection.detect_lost(first, largest_acked, delay, unreachable);
+    debug_assert_eq!(lost.len(), 0);
 }
 
 #[cfg(test)]
@@ -408,5 +443,24 @@ mod tests {
 
         assert!(!batch.persistent);
         assert_eq!(controller.persistent_congestion_calls, 0);
+    }
+
+    #[test]
+    fn the_loss_time_is_armed_at_once_only_past_the_packet_threshold() {
+        for (acknowledged, armed) in [(2, ms(1000) + ms(45)), (3, ms(1000) + SHORTEST_DELAY)] {
+            let mut detection = LossDetectionState::<Duration, (), ()>::new();
+            for number in 0..=acknowledged {
+                detection.accept(pn(number), ms(1000 + number), true, false, None);
+            }
+            drop(detection.take_acknowledged(&(pn(acknowledged)..=pn(acknowledged))));
+            arm_loss_time(
+                &mut detection,
+                pn(acknowledged),
+                ms(45),
+                PacketThreshold::RECOMMENDED,
+            );
+            assert_eq!(detection.loss_time(), Some(armed));
+            assert_eq!(detection.outstanding().len() as u64, acknowledged);
+        }
     }
 }

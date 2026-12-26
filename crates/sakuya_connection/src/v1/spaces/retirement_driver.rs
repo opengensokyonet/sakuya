@@ -172,6 +172,7 @@ where
         space.take(&mut self.numbers.0);
         space.take(&mut self.received.0);
         space.take(&mut self.sent.spaces);
+        self.sent.early.clear_space(space.kind());
         space.take(&mut self.acks.spaces);
         self.acks
             .update_timer::<T::Clock>(::nitori_driver::nitori_hetero::list![

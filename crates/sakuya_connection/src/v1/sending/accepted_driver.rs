@@ -90,7 +90,7 @@ where
     let (accepted_datagrams, sent_packets) =
         batch.take_accepted_with_events(acceptance.count.get());
     let accepted = accept_records(
-        &mut fields.journals.spaces,
+        fields.journals,
         layer,
         &mut untracked,
         &fields.numbers.0,

@@ -12,7 +12,10 @@ use sakuya_recovery_v1::{
 };
 use sakuya_wire_v1::packet_number::PacketNumber;
 
-use crate::v1::{datagram_batch::BatchedDatagram, ecn::LinkPathEcnState};
+use crate::v1::{
+    datagram_batch::BatchedDatagram, ecn::LinkPathEcnState,
+    spaces::send_journals_driver::HandoverJournals,
+};
 
 use super::packets_of;
 
@@ -100,8 +103,21 @@ type LayerRecords<'a, I, S, Ls> = (
     &'a mut LinkPathEcnState<I>,
 );
 
-pub(super) fn accept_records<I, J, Summary, Link, S, Ls>(
-    journals: &mut PacketNumberSpaces<J>,
+/// Enter a packet that is acknowledged already. Its sequence number separates
+/// the packets sent around it, so that their losses are not taken for
+/// persistent congestion across an acknowledged packet (RFC 9002 §7.6.2).
+pub(in crate::v1) fn accept_acknowledged<I: Ord + Copy + Add<Duration, Output = I>, S, Ls>(
+    detection: &mut LossDetectionState<I, S, Ls>,
+    number: PacketNumber,
+    sent_at: I,
+    ack_eliciting: bool,
+) {
+    detection.accept(number, sent_at, ack_eliciting, false, None);
+    drop(detection.take_acknowledged(&(number..=number)));
+}
+
+pub(super) fn accept_records<I, J, Summary, Link, S, Ls, Id>(
+    journals: &mut HandoverJournals<J, I, Id, Summary, Link>,
     layer: Option<LayerRecords<'_, I, S, Ls>>,
     untracked: &mut UntrackedPackets,
     numbers: &PacketNumberSpaces<PacketNumberSpaceState>,
@@ -123,18 +139,47 @@ where
     for datagram in datagrams {
         accepted.sent = true;
         let early_rejected = zero_rtt_rejected && datagram.carries_zero_rtt();
-        let under_layer = datagram.layer().is_some();
+        let layer = datagram.layer();
+        let under_layer = layer.is_some();
         for (space, packet) in packets_of(datagram) {
             let journal = journals
+                .spaces
                 .get_mut(space)
                 .filter(|_| !(early_rejected && space == PacketNumberSpaceKind::ApplicationData));
             let Some(journal) = journal else {
                 accepted.retired.extend(packet.in_flight);
                 continue;
             };
+            if under_layer && space == PacketNumberSpaceKind::ApplicationData {
+                // The candidate became active, even if its first packet
+                // under recovery was already acknowledged.
+                for probe in untracked.0.drain(..) {
+                    drop_record(journal, probe);
+                }
+            }
             let record = journal.sent(packet.sealed, at);
             accepted.ack_eliciting |= record.ack_eliciting;
             let number = record.number;
+            let largest_acked = numbers
+                .get(space)
+                .and_then(PacketNumberSpaceState::largest_acked);
+            if largest_acked.is_some_and(|largest| number <= largest) {
+                if let Some(ecn) = ecn.as_mut() {
+                    ecn.on_accepted_after_ack(space, number);
+                }
+                if let Some(ack_at) = journals.early.ack_at(space, number) {
+                    // The receipt gives no usable send time. Release the charge
+                    // without a rate sample or a marked packet outstanding.
+                    if let Some(detection) =
+                        detections.as_mut().and_then(|spaces| spaces.get_mut(space))
+                    {
+                        accept_acknowledged(detection, number, at, record.ack_eliciting);
+                    }
+                    journals.early.settle(journal, space, number, ack_at, layer);
+                    accepted.retired.extend(packet.in_flight);
+                    continue;
+                }
+            }
             if let Some(detection) = detections.as_mut().and_then(|spaces| spaces.get_mut(space)) {
                 detection.accept(
                     number,
@@ -145,12 +190,6 @@ where
                 );
                 if let Some(ecn) = ecn.as_mut() {
                     ecn.on_accepted(space, record.ecn);
-                    let largest_acked = numbers
-                        .get(space)
-                        .and_then(PacketNumberSpaceState::largest_acked);
-                    if largest_acked.is_some_and(|largest| number <= largest) {
-                        ecn.on_accepted_after_ack(space, number);
-                    }
                 }
                 let forgotten =
                     forget_excess_non_ack_eliciting(journal, detection, ecn.as_deref_mut(), space);
@@ -158,15 +197,11 @@ where
             } else if under_layer {
                 accepted.unwatched.push((space, number));
             }
-            if space == PacketNumberSpaceKind::ApplicationData {
-                if under_layer {
-                    // the candidate became the active link path
-                    for probe in untracked.0.drain(..) {
-                        drop_record(journal, probe);
-                    }
-                } else if let Some(oldest) = untracked.accepted(number) {
-                    drop_record(journal, oldest);
-                }
+            if !under_layer
+                && space == PacketNumberSpaceKind::ApplicationData
+                && let Some(oldest) = untracked.accepted(number)
+            {
+                drop_record(journal, oldest);
             }
         }
     }
@@ -177,6 +212,7 @@ where
 mod tests {
     use super::*;
     use crate::v1::datagram_batch::BatchedPacket;
+    use crate::v1::spaces::send_journals_driver::PathSendJournals;
     use sakuya_recovery_v1::{
         loss_detection::InFlightCharge,
         send_journals::{DequeSendJournals, PacketSendAttempt},
@@ -186,11 +222,11 @@ mod tests {
     /// marked, every fourth padded, and none is acknowledged.
     #[test]
     fn a_forgotten_packet_leaves_everything_that_counts_it() {
-        let mut journals = PacketNumberSpaces {
+        let mut journals = PathSendJournals::<_, _, u8, _>::new(PacketNumberSpaces {
             initial: None,
             handshake: None,
             application_data: DequeSendJournals::<Duration, (), u8>::new(),
-        };
+        });
         let mut detections = PacketNumberSpaces {
             initial: None,
             handshake: None,
@@ -207,7 +243,7 @@ mod tests {
             // the link takes several datagrams at once
             let datagrams: Vec<_> = (accepted..accepted + 10)
                 .map(|n| {
-                    let mut attempt = journals.application_data.start_attempt(1);
+                    let mut attempt = journals.spaces.application_data.start_attempt(1);
                     attempt.record_frame((), false, false);
                     BatchedDatagram::with_application_data(BatchedPacket {
                         sealed: attempt.seal(40, false, marking(n)).unwrap(),
@@ -242,7 +278,7 @@ mod tests {
         let first = outstanding[0];
         assert!(first > 0, "the oldest are forgotten");
         assert_eq!(outstanding, Vec::from_iter(first..accepted));
-        let mut journal = journals.application_data;
+        let mut journal = journals.spaces.application_data;
         let recorded: Vec<_> = journal.take_link_path(&1).map(|r| r.number.get()).collect();
         assert_eq!(recorded, outstanding);
         let marked = outstanding
@@ -250,5 +286,66 @@ mod tests {
             .filter(|n| marking(**n) != EcnMarking::NotEct);
         assert_eq!(ecn.marked_outstanding(), marked.count() as u64);
         assert_eq!(retired, Vec::from_iter((0..first).filter_map(bytes)));
+    }
+
+    #[test]
+    fn a_packet_acknowledged_early_separates_the_losses_around_it() {
+        let mut journals = PathSendJournals::<_, _, u8, _>::new(PacketNumberSpaces {
+            initial: None,
+            handshake: None,
+            application_data: DequeSendJournals::<Duration, (), u8>::new(),
+        });
+        let mut detections = PacketNumberSpaces {
+            initial: None,
+            handshake: None,
+            application_data: LossDetectionState::<Duration, (), ()>::new(),
+        };
+        let mut ecn = LinkPathEcnState::new();
+        let datagrams: Vec<_> = (0..3)
+            .map(|_| {
+                let mut attempt = journals.spaces.application_data.start_attempt(1);
+                attempt.record_frame((), true, true);
+                BatchedDatagram::with_application_data(BatchedPacket {
+                    sealed: attempt.seal(40, false, EcnMarking::NotEct).unwrap(),
+                    in_flight: Some(InFlightCharge {
+                        bytes: 40,
+                        app_limited: false,
+                        path_challenge_past_window: false,
+                        sent_state: (),
+                    }),
+                })
+            })
+            .collect();
+        let acknowledged = PacketNumber::new(1).unwrap();
+        let mut numbers = PacketNumberSpaceState::new();
+        numbers.on_ack(acknowledged, acknowledged);
+        journals.early.hold(&1);
+        journals.early.remember(
+            PacketNumberSpaceKind::ApplicationData,
+            &[acknowledged..=acknowledged],
+            Duration::ZERO,
+        );
+        let settled = accept_records(
+            &mut journals,
+            Some((&mut detections, &mut ecn)),
+            &mut UntrackedPackets::default(),
+            &PacketNumberSpaces {
+                initial: None,
+                handshake: None,
+                application_data: numbers,
+            },
+            datagrams,
+            Duration::ZERO,
+            false,
+        );
+        assert_eq!(settled.retired.len(), 1);
+        assert_eq!(journals.early.delivered.len(), 1);
+        let detection = detections.application_data;
+        let outstanding: Vec<_> = detection
+            .outstanding()
+            .map(|p| (p.number.get(), p.seq))
+            .collect();
+        assert_eq!(outstanding, [(0, 0), (2, 2)]);
+        assert_eq!(detection.largest_acked_seq(), Some(1));
     }
 }

@@ -213,9 +213,10 @@ macro_rules! __v1_prepare_handover {
             );
         }
         if batch.is_empty() {
+            phases.end_handover();
             return None;
         }
-        phases.hold_charges(batch);
+        phases.hold_charges(batch, true);
         Some(link)
     }};
 }
@@ -255,9 +256,11 @@ macro_rules! __v1_settle_handover {
                     }
                 }
             }
-            if !batch.is_empty() {
-                // The call can wait before it hands the rest over.
-                phases.hold_charges(batch);
+            if batch.is_empty() {
+                phases.end_handover();
+            } else {
+                // Keep early ACKs for the tail across partial receipts.
+                phases.hold_charges(batch, false);
             }
         }
     }};

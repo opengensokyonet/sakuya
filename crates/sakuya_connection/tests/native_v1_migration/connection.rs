@@ -366,6 +366,29 @@ impl Peer {
         );
     }
 
+    /// Read the packet number on the wire before the sender receives its receipt.
+    pub fn held_number(&mut self) -> PacketNumber {
+        let batch = common::take_held_batch();
+        let [datagram] = batch.as_slice() else {
+            panic!("expected one held datagram, got {}", batch.len());
+        };
+        assert_eq!(datagram[0] & 0x80, 0);
+        let offset = 1 + self.client_id_len;
+        let largest = self.received_at_client;
+        self.client
+            .operate(&KeyAddress::<ClientRoot, ClientRoot>::here(), |view| {
+                let keys = ViewField::<OneRttKeys<AwsLcBackend, Duration>>::field(&view);
+                let keys = keys.receive().expect("the client has 1-RTT receive keys");
+                let mut wire = datagram.to_vec();
+                keys.header()
+                    .remove(&mut wire, offset)
+                    .unwrap()
+                    .decode(largest)
+            })
+            .unwrap()
+            .unwrap()
+    }
+
     pub fn sent(&mut self) -> Vec<Sent> {
         let datagrams = common::take_sent();
         let markings = common::take_sent_markings();

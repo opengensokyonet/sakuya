@@ -71,6 +71,46 @@ fn at_the_deadline(peer: &mut Peer, link: &TestLinkId) -> (Duration, Vec<Sent>) 
 }
 
 #[test]
+fn a_candidate_challenge_acknowledged_before_acceptance_extends_minimum_validation() {
+    let mut peer = Peer::connected();
+    let original = peer.original.clone();
+    let candidate = link();
+    peer.receive(&candidate, &path_challenge());
+    let short = peer.sent();
+    let (size, data) = challenge(&short, &candidate);
+    assert!(size < MIN_DATAGRAM_SIZE);
+    // Settle the active path before waiting for a candidate-only resend.
+    let mut client = super::moved_recovery::Acknowledging::default();
+    client.arrived(&short);
+    peer.receive(&original, &path_challenge());
+    client.settle(&mut peer, &original);
+    respond(&mut peer, &candidate, data);
+    assert_eq!(challenge(&peer.sent(), &candidate).0, MIN_DATAGRAM_SIZE);
+
+    let (resend, deadline) = peer.validation_times(&candidate);
+    advance_to(resend - ms(1));
+    peer.pending();
+    peer.sent();
+    advance_to(resend);
+    common::watch_next_held_batch();
+    common::plan_sends([common::SendOutcome::Hold(usize::MAX)]);
+    peer.pending();
+    assert!(peer.sent().is_empty());
+    let next = peer.held_number();
+    acknowledge(&mut peer, &original, next, 0, 0);
+    common::release_held_send();
+    peer.pending();
+    let sent = peer.sent();
+    assert_eq!(challenged_in(&sent, &candidate), next);
+    assert_eq!(challenge(&sent, &candidate).0, MIN_DATAGRAM_SIZE);
+
+    advance_to(deadline);
+    peer.pending();
+    assert_eq!(peer.role(&candidate), Some(ObservedLinkPathRole::Candidate));
+    assert!(peer.abandon_at(&candidate) > deadline);
+}
+
+#[test]
 fn a_challenge_acknowledged_without_a_response_gives_the_link_path_another_period() {
     let (mut peer, new) = moved_and_validated_short(false);
     let started = common::now();

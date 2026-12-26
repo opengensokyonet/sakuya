@@ -160,6 +160,87 @@ fn what_was_lost_before_the_layer_moved_twice_is_sent_again_after_the_last_ends(
     lost_before_the_layer_ends(2);
 }
 
+#[test]
+fn an_early_ack_survives_the_end_of_the_recovery_layer() {
+    let (mut peer, others) = settled_with(1);
+    let original = peer.original.clone();
+    common::watch_next_held_batch();
+    common::plan_sends([SendOutcome::Hold(usize::MAX)]);
+    retire_a_connection_id(&mut peer);
+    assert!(peer.sent().is_empty());
+    let next = peer.held_number();
+    acknowledge(&mut peer, &original, next, 0, 0);
+    ends_away_from_home(&mut peer, &others);
+    common::release_held_send();
+    peer.pending();
+    let (taken, sequence) = only_issuing(&peer.sent());
+    assert_eq!(taken, next);
+    assert!(!is_given_again(&mut peer, sequence));
+}
+
+#[test]
+fn an_early_ack_delivers_the_connection_id_when_the_holding_link_ends() {
+    use sakuya_connection::{
+        connection_id::local::PendingNewConnectionIds, v1::connection_ids::PathLocalConnectionIdsOf,
+    };
+
+    let (mut peer, others) = settled_with(1);
+    let original = peer.original.clone();
+    let active = &others[0];
+    let path = ServerPath::at(SoleLogicalPath);
+    let sequence = peer
+        .server
+        .operate(&path, |view| {
+            ViewField::<PathLocalConnectionIdsOf<ServerChoices>>::field(&view)
+                .local_strategy()
+                .next_sequence_number()
+                .unwrap()
+                .get()
+        })
+        .unwrap()
+        .unwrap();
+    common::watch_next_held_batch();
+    common::plan_sends([SendOutcome::Hold(usize::MAX)]);
+    retire_a_connection_id(&mut peer);
+    assert!(peer.sent().is_empty());
+    let held = peer.held_number();
+    acknowledge(&mut peer, &original, held, 0, 0);
+
+    // Leave the send pending until the sending link path itself is gone.
+    super::fallback::moves_to(&mut peer, active);
+    assert!(peer.role(&original).is_some());
+    assert!(
+        peer.sent()
+            .iter()
+            .all(|packet| packet.link == *active && !issued(packet).contains(&sequence))
+    );
+    common::end_link(&original);
+    peer.pending();
+    assert_eq!(peer.role(&original), None);
+    advance_to(common::now() + ms(2));
+    peer.receive(active, &super::fallback::expanded(path_challenge()));
+    let sent = peer.sent();
+    assert!(sent.iter().any(|packet| packet.link == *active));
+    let repeated: Vec<_> = sent.iter().flat_map(issued).collect();
+    assert!(
+        !repeated.contains(&sequence),
+        "sent ID {sequence} again: {repeated:?}"
+    );
+
+    // A later loss report would requeue an ID still in flight. Only delivery
+    // protects the active ID against it, even if its packet record is gone.
+    peer.server
+        .operate(&path, |mut view| {
+            let ids = ViewField::<PathLocalConnectionIdsOf<ServerChoices>>::field_mut(&mut view)
+                .local_strategy_mut();
+            assert!(ids.inner().active().any(|(id, _)| id == sequence));
+            ids.on_lost(sequence);
+            assert!(ids.peek_pending(sequence).is_none());
+        })
+        .unwrap()
+        .unwrap();
+}
+
 /// The link of the first link path takes a datagram only after the recovery
 /// layer it was sealed under ended on another link path.
 #[test]

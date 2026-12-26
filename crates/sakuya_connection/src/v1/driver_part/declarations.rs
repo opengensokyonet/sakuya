@@ -48,6 +48,7 @@ pub use crate::{
 pub use crate::v1::{
     BaseConnectionStart, Choices, CloseCauseOf, DriverConnectionArgs, EventsOf,
     ImmediateClosePolicyOf, Part, SendParametersOf, Side, StreamSetConfigOf, StreamSetFamilyOf,
+    ack::driver::EarlyAcksReady,
     application_handles::connection::ExporterOf,
     close::TransportClose,
     common_choices::{ApplicationErrorOf, ResumedParametersPolicyOf},
@@ -167,6 +168,7 @@ pub use crate::v1::send_planning::unfulfilled_driver::ReturnV1EndedIntent;
 
 #[nitori_driver::reexport_declarations(Reaction)]
 pub use crate::v1::{
+    ack::driver::ReportEarlyAcks,
     advancing::{cancel_driver::CancelHandshake, exporter_driver::ReleaseExporter},
     amplification::driver::{AddPendingPrepayment, RefreshCreditPtoWithNeeds},
     application_handles::connection::driver::UpdateHandleCloseReason,
@@ -563,6 +565,7 @@ nitori_driver::part! { pub
             ActiveLinkPathChanged => RefreshProbeTimeoutAfterRoleChange<T>,
             AckPendingChanged => WakeLinkPlanners<T, P, AckPendingChanged, PacketNumbers>,
             LocalConnectionIdsChanged => WakeLinkPlanners<T, P, LocalConnectionIdsChanged, PacketNumbers>,
+            EarlyAcksReady => ReportEarlyAcks<T, P, Ack>,
             EarlyPacketContentsLost<T, P> => ReturnEarlyPacketFrames<T, P, EarlyFeedback>,
             ReturnPathContents => ReturnPathContentsInPlace<T, P, Q, Own, Tokens, Extra>,
             RetirePathSpace => RemovePathSpace<T, P, Q>,

@@ -2,13 +2,13 @@
 
 use core::ops::RangeInclusive;
 
-use nitori_driver::need::{EmptyPos, Mut, Pos, Ref, View};
+use nitori_driver::need::{Cap, EmptyPos, Mut, Pos, Ref, View};
 use sakuya_link::EcnMarking;
 use sakuya_recovery_v1::{
     factory::LendCongestion,
     packet_number_space::{PacketNumberSpaceKind, PacketNumberSpaceState},
     rtt::effective_ack_delay,
-    send_journals::{SendJournals, SentPacketRecord},
+    send_journals::{SendJournals, SentPacketRecord, SentPacketState},
 };
 use sakuya_wire::parts::Lookup;
 use sakuya_wire_v1::{
@@ -183,6 +183,7 @@ where
     fn record_new_acks_on_active_link(
         &mut self,
         packets: &[DeliveredPacket<T, P>],
+        is_new: impl Fn(&DeliveredPacket<T, P>) -> bool,
         at: InstantOf<T>,
     ) -> Option<LinkPathIdentifierOf<T, P>>;
     /// Tell the path validations of this logical path's link paths which of
@@ -288,24 +289,21 @@ where
     let at = packet.at();
     let (packets, backoff_resets) = needs.with_records(
         |::nitori_driver::nitori_hetero::list_pat![journals, numbers]| {
+            journals.early.remember(space, &ranges, at);
             let journal = journals
                 .spaces
                 .get_mut(space)
                 .expect("the validated ACK's space is live");
             let packets =
                 AcknowledgedPackets::take(journal, numbers.0.get_mut(space), frame, &ranges, at);
-            let backoff_resets = <T::Side as CommonSide>::ROLE == Role::Server
-                || confirmed
-                || numbers
-                    .0
-                    .handshake
-                    .as_ref()
-                    .and_then(PacketNumberSpaceState::largest_acked)
-                    .is_some();
-            (packets, backoff_resets)
+            (packets, ack_resets_backoff::<T>(confirmed, numbers))
         },
     );
-    let active = needs.record_new_acks_on_active_link(&packets.acknowledged, at);
+    let active = needs.record_new_acks_on_active_link(
+        &packets.acknowledged,
+        |record| matches!(record.state, SentPacketState::Sent(_)),
+        at,
+    );
     needs.tell_path_validations(&packets.acknowledged);
     let facts = RecoveryFacts {
         packet,
@@ -387,6 +385,49 @@ where
         );
     }
     Ok(())
+}
+
+/// Whether an ACK that newly acknowledges a packet clears the probe timeout's
+/// backoff. At a client it does not until the peer is known to have validated
+/// its address (RFC 9002 §6.2.1).
+fn ack_resets_backoff<T: Choices>(confirmed: bool, numbers: &PacketNumbers) -> bool {
+    <T::Side as CommonSide>::ROLE == Role::Server
+        || confirmed
+        || numbers
+            .0
+            .handshake
+            .as_ref()
+            .and_then(PacketNumberSpaceState::largest_acked)
+            .is_some()
+}
+
+/// The sender settled packets that were acknowledged during handover.
+#[doc(hidden)]
+#[derive(nitori_driver::id::Numbered)]
+pub struct EarlyAcksReady;
+
+impl nitori_driver::react::ReactionPoint for EarlyAcksReady {
+    type Payload<'a> = ();
+}
+
+type DeliveryTypes<T, P, Ack> = fn() -> (T, P, Ack);
+
+/// Reuse the logical path's ACK loans after the send loans have ended.
+#[doc(hidden)]
+pub struct ReportEarlyAcks<T, P, Ack>(core::marker::PhantomData<DeliveryTypes<T, P, Ack>>);
+
+#[nitori_driver::export_needs(export)]
+impl<T, P, Ack> nitori_driver::react::Reaction<EarlyAcksReady> for ReportEarlyAcks<T, P, Ack>
+where
+    T: Choices,
+    P: LogicalPathKeys + 'static,
+    Ack: crate::v1::dispatch::frames_driver::ReceiveAck<T, P>,
+{
+    type Needs = Cap<Ack>;
+
+    fn run<I: Pos>(loan: View<'_, Self::Needs, I>, _: ()) {
+        Ack::deliver_early::<I::Inner>(loan);
+    }
 }
 
 mod declared;

@@ -14,6 +14,7 @@ use sakuya_connection::{
         amplification::{AntiAmplification, AntiAmplificationFactor},
         keys::OneRttKeys,
         link::LinkFacts,
+        recovery::LinkPathCongestionState,
         sending::LinkPathSendingLimits,
     },
 };
@@ -260,6 +261,110 @@ fn a_send_the_link_holds_wakes_the_connection_when_it_is_released() {
     assert_eq!(server.outer.wakes(), wakes + 1);
     server.poll();
     assert_eq!(common::take_sent().len(), 3);
+}
+
+fn held_probes() -> Server {
+    let mut server = probe_server(16, true);
+    common::plan_sends([common::SendOutcome::Hold(usize::MAX)]);
+    advance_to(ms(1005));
+    server.poll();
+    assert_eq!(common::take_batch_sizes(), [2]);
+    assert!(common::take_sent().is_empty());
+    assert_eq!(server.recovery().0, 3 * MIN_DATAGRAM_SIZE);
+    server
+}
+
+#[test]
+fn probes_acknowledged_before_acceptance_leave_no_flight_or_timeout() {
+    let mut server = held_probes();
+    server.receive(initial(1, &[0x02, 2, 0, 0, 2]), ms(1100));
+    assert_eq!(server.recovery().0, 2 * MIN_DATAGRAM_SIZE);
+    common::release_held_send();
+    server.poll();
+    assert_eq!(common::take_sent().len(), 2);
+    assert_eq!(events::sent_details(Role::Server).len(), 3);
+    assert_eq!(server.recovery(), (0, None, 0));
+
+    advance_to(ms(2099));
+    server.poll();
+    assert!(common::take_sent().is_empty());
+}
+
+#[test]
+fn an_early_ack_of_the_probes_alone_ends_the_backoff_and_shows_the_loss() {
+    let mut server = held_probes();
+    server.receive(initial(1, &[0x02, 2, 0, 0, 1]), ms(1100));
+    common::release_held_send();
+    server.poll();
+    assert_eq!(common::take_sent().len(), 2);
+    // the first packet, sent more than 9/8 of 333 ms ago, is lost at once
+    assert!(events::recorded(Role::Server).iter().any(|event| matches!(
+        event,
+        events::Recorded::Lost {
+            space: Initial,
+            number: 0,
+            ..
+        }
+    )));
+    assert_eq!(server.recovery(), (0, None, 0));
+}
+
+/// How many datagrams may go past the window, once `more` bytes are in
+/// flight.
+fn probe_permits(server: &mut Server, more: usize) -> u8 {
+    let recovery = Path::below(
+        SoleLogicalPath,
+        KeyAddress::below::<LinkNode, _, _>(
+            server.link.clone(),
+            KeyAddress::child::<RecoveryNode, _>(()),
+        ),
+    );
+    server
+        .driver
+        .operate(&recovery, |mut view| {
+            let state = ViewField::<LinkPathCongestionState<Duration>>::field_mut(&mut view);
+            state.add_in_flight(more);
+            state.probe_permits()
+        })
+        .unwrap()
+        .unwrap()
+}
+
+#[test]
+fn an_early_ack_leaves_the_permits_of_a_later_timeout() {
+    let mut server = held_probes();
+    server.receive(initial(1, &[0x02, 2, 0, 0, 1]), ms(1100));
+    // twice 999 ms after the timeout at 1005 ms
+    advance_to(ms(3004));
+    server.poll();
+    assert!(probe_permits(&mut server, 100 * MIN_DATAGRAM_SIZE) > 0);
+    common::release_held_send();
+    server.poll();
+    assert_eq!(common::take_sent().len(), 4);
+}
+
+#[test]
+fn an_early_ack_takes_back_the_permits_of_an_earlier_timeout() {
+    let mut server = held_probes();
+    server.receive(initial(1, &[0x02, 2, 0, 0, 1]), ms(1100));
+    common::release_held_send();
+    server.poll();
+    // the one for the loss of the first packet
+    assert_eq!(probe_permits(&mut server, 0), 1);
+}
+
+#[test]
+fn a_gap_in_an_early_ack_leaves_only_the_missing_probe_outstanding() {
+    let mut server = held_probes();
+    // Acknowledge 2 and 0, skipping 1 in the same batch as 2.
+    server.receive(initial(1, &[0x02, 2, 0, 1, 0, 0, 0]), ms(1100));
+    common::release_held_send();
+    server.poll();
+    assert_eq!(common::take_sent().len(), 2);
+    // the loss timer runs for it instead of the probe timeout
+    assert_eq!(server.recovery(), (MIN_DATAGRAM_SIZE, None, 0));
+    server.receive(initial(2, &[0x02, 1, 0, 0, 0]), ms(1110));
+    assert_eq!(server.recovery(), (0, None, 0));
 }
 
 #[test]

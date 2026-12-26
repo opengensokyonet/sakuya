@@ -28,8 +28,9 @@
 //!   and stays counted when the link does not take it or its send result is
 //!   unknown: a link can send a datagram before it reports that, and the
 //!   peer's count must not exceed the packets sent for it.
-//! - Outstanding marked packets. A marked packet the link accepted is
-//!   outstanding in its space until it is newly acknowledged, declared
+//! - Outstanding marked packets. A marked packet the link accepted, unless
+//!   it was acknowledged before the link reported that, is outstanding in its
+//!   space until it is newly acknowledged, declared
 //!   lost, or its space is retired, or until the link path that sent it
 //!   ends, which hands it back as lost, when the layer moved away from that
 //!   link path, or, when it is not ack-eliciting, until loss detection
@@ -530,6 +531,14 @@ impl<I: Copy> LinkPathEcnState<I> {
         }
         let outstanding = self.outstanding.of(space);
         *outstanding = outstanding.saturating_sub(marked);
+        if let EcnTest::Started { acknowledged, .. } = &mut self.test {
+            *acknowledged = true;
+        }
+    }
+
+    /// A marked packet was acknowledged before the link reported its send. It
+    /// was never outstanding, but the test saw one acknowledged.
+    pub(crate) fn on_acknowledged_before_accepted(&mut self) {
         if let EcnTest::Started { acknowledged, .. } = &mut self.test {
             *acknowledged = true;
         }

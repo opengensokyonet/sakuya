@@ -457,8 +457,11 @@ with_send_path_pos! {
 
     /// Leave the batch's charges with their recovery layers while the call
     /// waits or retires the Initial space.
-    fn hold_charges(&mut self, batch: &mut DatagramBatchOf<T, P, S>) {
-        self.accept_columns(|list_pat![_, _, _, mut recoveries, _, _, _, _, link]| {
+    fn hold_charges(&mut self, batch: &mut DatagramBatchOf<T, P, S>, handing_over: bool) {
+        self.accept_columns(|list_pat![_, _, journals, mut recoveries, _, _, _, _, link]| {
+            if handing_over {
+                journals.early.hold(&link);
+            }
             for (_, list_pat![congestion, loss, _]) in recoveries.iter_mut() {
                 loss.1.hold(&link, batch.take_charges(congestion.1));
             }
@@ -471,6 +474,14 @@ with_send_path_pos! {
                 batch.put_back_charges(congestion.1, &link, &mut loss.1);
             }
         });
+    }
+
+    fn report_early_acks(&mut self) {
+        if self.handover_fields(|steps| {
+            steps.next(|journals| !journals.early.delivered.is_empty()).0
+        }) {
+            self.early_ack_notice(|mut firing| firing.fire(()));
+        }
     }
 
     fn accept_validation(&mut self, at: Instant<T>) {
@@ -500,6 +511,7 @@ with_send_path_pos! {
             accepted -= count.get();
         }
         self.return_after_send_side_ended(now);
+        self.report_early_acks();
     }
 
     /// With the connection open and the logical path's send side ended, the
@@ -776,6 +788,10 @@ with_send_path_pos! {
         self.restore_charges(batch);
     }
 
+    fn end_handover(&mut self) {
+        self.handover_status(|list_pat![journals, link]| journals.early.release(&link));
+    }
+
     fn give_up(
         &mut self,
         datagrams: impl IntoIterator<Item = PendingDatagram<T, P, S>>,
@@ -808,6 +824,7 @@ with_send_path_pos! {
             );
             crate::__v1_give_up_datagrams!(@settle &mut *self, layer, unsent, now, link_ceiling);
         }
+        self.report_early_acks();
     }
 
     fn seal_close(&mut self, now: Instant<T>) {
@@ -1529,7 +1546,7 @@ batch_impl! {
             // fill. Let retirement see the whole batch, including any probes
             // taken back after a partial receipt. Only the other spaces'
             // charges come back for the rest of the fill.
-            self.hold_charges(batch);
+            self.hold_charges(batch, false);
             // Consume the notices once, leaving only the stop decision for
             // the outer planning loop.
             let report = ReportRemainder::<T> {

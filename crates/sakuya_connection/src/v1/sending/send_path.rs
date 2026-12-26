@@ -84,6 +84,8 @@ where
     /// Take what the datagrams of `batch` count in flight back from the
     /// recovery layers, which kept it while the batch waited.
     fn take_back_charges(&mut self, batch: &mut DatagramBatchOf<T, P, S>);
+    /// Release this sender's registration after its last datagram is settled.
+    fn end_handover(&mut self);
     fn give_up(
         &mut self,
         datagrams: impl IntoIterator<Item = PendingDatagram<T, P, S>>,
@@ -240,6 +242,7 @@ where
         LinkPathRoleKind::Closing => {
             if !*closing && !batch.is_empty() {
                 needs.give_up(batch.take_accepted(usize::MAX), now, None);
+                needs.end_handover();
             }
             *closing = true;
             needs.seal_close(now);
@@ -288,6 +291,7 @@ where
                             needs.end_connection();
                             if !batch.is_empty() {
                                 needs.give_up(batch.take_accepted(usize::MAX), now, None);
+                                needs.end_handover();
                             }
                             cx.waker().wake_by_ref();
                             return Poll::Pending;
@@ -490,6 +494,7 @@ where
         })
         .await;
         if !ready {
+            host.with(|mut driver| driver.needs().end_handover());
             return;
         }
 

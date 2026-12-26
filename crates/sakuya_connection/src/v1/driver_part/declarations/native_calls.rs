@@ -448,6 +448,18 @@ macro_rules! __v1_native_calls {
         impl<$($g_decl_trail)*> $crate::v1::dispatch::frames_driver::ReceiveAck<$choices, $protocol>
             for AckCapability $($g_args)*
         {
+            fn deliver_early<I: $crate::composition::__private::nitori_driver::need::Pos>(
+                loan: Self::Object<'_, I>,
+            ) {
+                <$crate::v1::driver_declarations::V1AckCapability<
+                    $choices, $protocol, $q, $($own)+, $($tokens)+, $($retained)+,
+                    FrameFeedbackCapability $($g_args)*,
+                    SentStateOf<$choices, $protocol>, LossStateOf<$choices, $protocol>,
+                > as $crate::v1::dispatch::frames_driver::ReceiveAck<$choices, $protocol>>::deliver_early::<
+                    <I as $crate::composition::__private::nitori_driver::need::Pos>::Inner,
+                >(loan)
+            }
+
             fn receive<I: $crate::composition::__private::nitori_driver::need::Pos>(
                 loan: Self::Object<'_, I>,
                 frame: &::sakuya_wire_v1::frame::ack::AckFrame,

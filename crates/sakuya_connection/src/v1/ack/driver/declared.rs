@@ -12,8 +12,13 @@ use nitori_hetero::{
     List, list_pat,
     sum::{self, Alternative},
 };
+use sakuya_link::EcnMarking;
 use sakuya_recovery_v1::{
-    factory::LendCongestion, packet_number_space::PacketNumberSpaceKind,
+    factory::LendCongestion,
+    loss::loss_delay,
+    packet_number_space::{PacketNumberSpaceKind, PacketNumberSpaceState},
+    pmtu::PmtuPolicy,
+    rtt::RttEstimator as _,
     send_journals::SentPacketState,
 };
 use sakuya_wire::parts::Lookup;
@@ -42,12 +47,14 @@ use crate::{
         Choices, CloseCauseOf, EventsOf, SendParametersOf, Side, StreamSetFamilyOf,
         ack::{
             AckError,
-            recovery_driver::{ApplyAckSizes, SettleAckRecovery, SettleAckSizes},
+            recovery_driver::{
+                AckRecoveryPhases, ApplyAckSizes, SettleAckRecovery, SettleAckSizes,
+            },
             stream_data::{DeliveredFrame, JoinStreamData},
         },
         close_request::DatagramAcceptance,
         component_events::SendIntentsChanged,
-        confirmation::HandshakePhase,
+        confirmation::{HandshakeConfirmation, HandshakePhase},
         dispatch::frames_driver::ReceiveAck,
         driver_declarations::DispatchFeedbackCapability,
         feedback::{
@@ -55,6 +62,7 @@ use crate::{
         },
         key_phase::KeyPhaseNumbers,
         keys::{OneRttKeys, OneRttProtection},
+        loss_detection::arm_loss_time,
         migration::rules::LinkPathMigrationOf,
         parameters::PeerTransportParameters,
         path_validation::PathValidationOf,
@@ -72,6 +80,7 @@ use crate::{
             ComponentPublishing, DriverLinkPathPlannerOf, HostSendStrategyTypes, PublisherOf,
             SendStrategyCore, SendStrategyOf, SendStrategyPublisher, StrategyPublisherFor,
         },
+        sending::accepted::accept_acknowledged,
         spaces::{driver::PacketNumbers, send_journals_driver::PathSendJournalsOf},
         state_choices::{StateMakerChoices, StateSide},
         streams::{
@@ -86,7 +95,7 @@ use crate::{
 
 use super::{
     AckDelayExponentIndex, AckPeer, AckPhases, AckRecords, DeliveredPacket, ValidateAckNeeds,
-    receive_ack,
+    ack_resets_backoff, receive_ack,
 };
 
 /// Reborrows validation, peer, recovery, delivery feedback and loss stages for one ACK frame.
@@ -329,6 +338,114 @@ where
             LossState = Ls,
         >,
 {
+    fn deliver_early<I: Pos>(mut loan: Self::Object<'_, I>) {
+        // A receipt can outlive the open node and its recovery factory.
+        let confirmed = loan.with_peer(|list_pat![confirmation, _, _]| {
+            *confirmation == HandshakeConfirmation::Confirmed
+        });
+        let (deliveries, resets_backoff, acknowledged) =
+            loan.with_records(|list_pat![journals, numbers]| {
+                let deliveries = core::mem::take(&mut journals.early.delivered);
+                let mut acknowledged = Vec::new();
+                for delivery in &deliveries {
+                    if let Some(largest) = numbers
+                        .0
+                        .get(delivery.space)
+                        .and_then(PacketNumberSpaceState::largest_acked)
+                        && !acknowledged.contains(&(delivery.space, largest))
+                    {
+                        acknowledged.push((delivery.space, largest));
+                    }
+                }
+                (
+                    deliveries,
+                    ack_resets_backoff::<T>(confirmed == Some(true), numbers),
+                    acknowledged,
+                )
+            });
+        for delivery in deliveries {
+            let at = delivery.at;
+            let record = delivery.record;
+            let packets = core::slice::from_ref(&record);
+            // Even a token returned as an uncertain send (Lost in the
+            // journal) was still sealed when the peer acknowledged it.
+            let _ = loan.record_new_acks_on_active_link(packets, |_| true, at);
+            loan.tell_path_validations(packets);
+            if confirmed.is_some()
+                && let Some(layer) = delivery.layer
+            {
+                loan.recoveries(|mut recovery| {
+                    let changed = recovery.with_settle(|fields| {
+                        if fields.congestion.current.1 != layer {
+                            return None;
+                        }
+                        if record.ecn != EcnMarking::NotEct {
+                            fields.ecn.on_acknowledged_before_accepted();
+                        }
+                        // Settling the acceptance did this for a packet the
+                        // link took. This one it gave up, but the packet went
+                        // out no later than the ACK arrived.
+                        if matches!(record.state, SentPacketState::Lost { .. })
+                            && let Some(detection) = fields.detection.0.get_mut(delivery.space)
+                        {
+                            accept_acknowledged(detection, record.number, at, record.ack_eliciting);
+                        }
+                        Some(if record.pmtu_probe {
+                            fields.state.on_pmtu_probe_settled();
+                            fields.pmtu.policy.on_probe_acked(record.bytes, at)
+                        } else {
+                            fields.pmtu.policy.on_packets(
+                                core::iter::once(record.bytes),
+                                core::iter::empty(),
+                                at,
+                            )
+                        })
+                    });
+                    let Some(pmtu_changed) = changed else {
+                        return;
+                    };
+                    recovery.with_conclude(|list_pat![_, state, _, pto]| {
+                        // The permits of a timeout after the ACK are for its
+                        // probes, which nothing answered yet.
+                        if pto.expired_at().is_none_or(|expired| expired <= at) {
+                            state.clear_probe_permits();
+                            if resets_backoff {
+                                pto.reset_backoff();
+                            }
+                        }
+                    });
+                    if pmtu_changed {
+                        recovery.pmtu_deadline_changed();
+                        recovery.pmtu_concluded();
+                    }
+                });
+            }
+            loan.report_delivered(vec![record], at, delivery.space);
+        }
+        if confirmed.is_none() || acknowledged.is_empty() {
+            return;
+        }
+        // The ACK declared nothing lost that these packets now show to be, on
+        // any link path of the space.
+        loan.recoveries(|mut recovery| {
+            let (delay, threshold) = recovery.with_sample(|fields| {
+                let thresholds = &fields.thresholds.0;
+                (
+                    loss_delay(&fields.rtt.0.estimate(), thresholds),
+                    thresholds.packet_threshold(),
+                )
+            });
+            recovery.with_settle(|fields| {
+                for (space, largest) in &acknowledged {
+                    if let Some(detection) = fields.detection.0.get_mut(*space) {
+                        arm_loss_time(detection, *largest, delay, threshold);
+                    }
+                }
+            });
+            recovery.recovery_changed();
+        });
+    }
+
     fn receive<I: Pos>(
         mut loan: Self::Object<'_, I>,
         frame: &AckFrame,
@@ -474,6 +591,7 @@ where
     fn record_new_acks_on_active_link(
         &mut self,
         packets: &[DeliveredPacket<T, P>],
+        is_new: impl Fn(&DeliveredPacket<T, P>) -> bool,
         at: InstantOf<T>,
     ) -> Option<LinkPathIdentifierOf<T, P>> {
         if packets.is_empty() {
@@ -486,9 +604,10 @@ where
                 .find(|(_, list_pat![key, _])| active.is_active(key))?;
             // Recovery can move to another link after the packet was sent.
             let identifier = P::link_path_identifier(&path, key);
-            if packets.iter().any(|record| {
-                matches!(record.state, SentPacketState::Sent(_)) && record.link_path == identifier
-            }) {
+            if packets
+                .iter()
+                .any(|record| is_new(record) && record.link_path == identifier)
+            {
                 migration.record_new_ack(at);
             }
             Some(identifier)

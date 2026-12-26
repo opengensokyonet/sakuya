@@ -88,6 +88,9 @@ use super::{ReceiveCryptoFrame, ReceiveValidationFrame};
 /// Apply a frame using its own acknowledgement capability.
 #[doc(hidden)]
 pub trait ReceiveAck<T: Choices, P: LogicalPathKeys>: Capability {
+    /// Report delivery once the link hands back packets covered by an earlier ACK.
+    fn deliver_early<I: Pos>(loan: Self::Object<'_, I>);
+
     /// Process a decoded ACK using the capability's loans.
     fn receive<I: Pos>(
         loan: Self::Object<'_, I>,

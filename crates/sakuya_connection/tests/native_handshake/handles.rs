@@ -789,3 +789,114 @@ fn writing_a_stream_wakes_the_driver_and_the_data_goes_out() {
         );
     });
 }
+
+fn acknowledge_held_stream(outcome: common::SendOutcome) {
+    use sakuya_connection::{kind::Recovery, v1::recovery::LinkPathCongestionState};
+    use std::time::Duration;
+
+    let clock = tls_clock();
+    let mut pair = native_drivers(
+        ServerFirstFlight::Read,
+        client_configuration(&clock, 1),
+        server_configuration(&clock),
+        None,
+    );
+    pair.run_handshake();
+    // Complete delayed handshake ACKs before isolating the stream packet.
+    let start = common::now();
+    for tick in 0..=50 {
+        advance_to(start + ms(tick));
+        poll_and_deliver(
+            &pair.client_outer,
+            &mut pair.client,
+            &pair.server_routing,
+            &pair.server_link,
+        );
+        poll_and_deliver(
+            &pair.server_outer,
+            &mut pair.server,
+            &pair.client_routing,
+            &pair.client_link,
+        );
+    }
+    let recovery = LogicalPath::<ServerChoices, Parts>::below(
+        SoleLogicalPath,
+        KeyAddress::below::<LinkPath<ServerChoices, Parts>, _, _>(
+            pair.server_link.clone(),
+            KeyAddress::child::<Recovery<ServerChoices, Parts>, _>(()),
+        ),
+    );
+    let mut server = pair.server.into_shared();
+    let shared = Shared::of(server.connection);
+    let (_handle, layer) = handle_and_layer(&shared);
+    let (mut writer, _reader) = layer.try_open_bi().unwrap();
+    let mut input: &[u8] = b"one packet and FIN";
+    assert!(matches!(
+        Pin::new(&mut writer).poll_write(&mut Context::from_waker(Waker::noop()), &mut input, &()),
+        Poll::Ready(Ok(_))
+    ));
+    assert!(input.is_empty());
+    writer.close().unwrap();
+    let waiter = Outer::new();
+    let mut delivered = pin!(writer.all_acknowledged());
+    assert!(waiter.poll(&mut delivered).is_pending());
+
+    common::watch_next_held_batch();
+    common::plan_sends([outcome]);
+    advance_to(common::now() + ms(1));
+    assert!(pair.server_outer.poll(&mut server.driver).is_pending());
+    let held = common::take_held_batch();
+    assert_eq!(held.len(), 1);
+    assert_eq!(held[0][0] & 0x80, 0);
+    assert!(common::take_sent().is_empty());
+    pair.client_routing
+        .deliver(held[0].clone(), &pair.client_link);
+    assert!(pair.client_outer.poll(&mut pair.client).is_pending());
+    advance_to(common::now() + ms(30));
+    assert!(pair.client_outer.poll(&mut pair.client).is_pending());
+    let acks = common::take_sent();
+    assert_eq!(acks.len(), 1);
+    for (_, ack) in acks {
+        pair.server_routing.deliver(ack, &pair.server_link);
+    }
+    assert!(pair.server_outer.poll(&mut server.driver).is_pending());
+    assert!(waiter.poll(&mut delivered).is_pending());
+    let wakes = waiter.wakes();
+
+    advance_to(common::now() + ms(1));
+    common::release_held_send();
+    assert!(pair.server_outer.poll(&mut server.driver).is_pending());
+    assert!(waiter.wakes() > wakes);
+    assert!(matches!(waiter.poll(&mut delivered), Poll::Ready(Ok(()))));
+    let flight = shared.with(|driver| {
+        driver
+            .operate(&recovery, |view| {
+                ViewField::<LinkPathCongestionState<Duration>>::field(&view).bytes_in_flight()
+            })
+            .unwrap()
+            .unwrap()
+    });
+    assert_eq!(flight, 0);
+    match outcome {
+        common::SendOutcome::HoldThenGiveUp => {
+            assert_eq!(common::take_given_up(), held);
+            assert!(common::take_sent().is_empty());
+        }
+        common::SendOutcome::Hold(_) => assert_eq!(common::take_sent().len(), 1),
+        _ => unreachable!(),
+    }
+    // Let the pause after a refusal expire without delivering a second ACK.
+    advance_to(common::now() + ms(30));
+    assert!(pair.server_outer.poll(&mut server.driver).is_pending());
+    assert!(common::take_sent().is_empty());
+}
+
+#[test]
+fn an_ack_before_link_acceptance_wakes_the_stream_and_fin_waiter() {
+    acknowledge_held_stream(common::SendOutcome::Hold(usize::MAX));
+}
+
+#[test]
+fn a_refusal_after_the_stream_ack_does_not_retransmit_data_or_fin() {
+    acknowledge_held_stream(common::SendOutcome::HoldThenGiveUp);
+}

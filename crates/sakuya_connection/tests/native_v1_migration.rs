@@ -52,6 +52,8 @@ mod moved_recovery;
 mod peer_close;
 #[path = "native_v1_migration/permits.rs"]
 mod permits;
+#[path = "native_v1_migration/persistent_congestion.rs"]
+mod persistent_congestion;
 #[path = "native_v1_migration/port_change.rs"]
 mod port_change;
 #[path = "native_v1_migration/probe.rs"]

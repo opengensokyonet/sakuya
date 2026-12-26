@@ -32,6 +32,7 @@ use crate::{
     v1::{
         Choices, CloseCauseOf, EventsOf, ImmediateClosePolicyOf, SendParametersOf, Side,
         StreamSetFamilyOf,
+        ack::driver::EarlyAcksReady,
         advancing::cancel_driver::HandshakeCancellation,
         aead_usage::AeadUsage,
         amplification::AntiAmplification,
@@ -587,6 +588,8 @@ crate::v1::input::driver::__v1_branch_tree! {
             EachChild<PendingProbePings, RecoveryRtt<RttOf<T, P>>, Defer<ProbeTimeoutInputsChanged>>>];
         // The positions below count the branches before this one.
         shared_send_inputs_changed => [At<PendingProbePings, Defer<SharedSendInputsChanged>>];
+        handover_status => [List![Mut<PathSendJournalsOf<T, P>>, OwnKey<LinkIdOf<T>>]];
+        early_ack_notice => [At<PacketNumbers, Fire<EarlyAcksReady>>];
     }
 }
 

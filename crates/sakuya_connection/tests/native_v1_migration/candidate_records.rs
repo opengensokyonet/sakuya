@@ -92,6 +92,27 @@ fn challenged(peer: &mut Peer, candidate: &TestLinkId, times: usize) -> Vec<Pack
 }
 
 #[test]
+fn an_early_ack_does_not_displace_an_outstanding_candidate_response() {
+    let (mut peer, candidate) = validated_candidate();
+    let original = peer.original.clone();
+    let answers = challenged(&mut peer, &candidate, LIMIT);
+    // Flush any delayed ACK on the active path before holding the response.
+    advance_to(common::now() + ms(30));
+    peer.pending();
+    peer.sent();
+    common::watch_next_held_batch();
+    common::plan_sends([common::SendOutcome::Hold(usize::MAX)]);
+    peer.receive(&candidate, &path_challenge());
+    assert!(responses(&peer.sent(), &candidate).is_empty());
+    let next = peer.held_number();
+    acknowledge(&mut peer, &original, next, 0, 0);
+    common::release_held_send();
+    peer.pending();
+    assert_eq!(responses(&peer.sent(), &candidate), [next]);
+    assert_eq!(take_records(&mut peer, &candidate), answers);
+}
+
+#[test]
 fn a_candidate_challenged_without_end_keeps_the_newest_records_only() {
     let (mut peer, candidate) = validated_candidate();
     let answers = challenged(&mut peer, &candidate, 200);

@@ -58,10 +58,10 @@
 //!    layer can move to another link path meanwhile, and the end of this
 //!    one then releases it.
 //! 3. Settling. The datagrams the link accepted have their packets marked
-//!    sent at the instant the link gives; they enter the loss detection
-//!    state of their space, at the recovery layer they were sealed under
-//!    even if it is at another link path by then, and an ack-eliciting one
-//!    restarts the idle timeout (RFC 9000 §10.1). The first datagram a link
+//!    sent at the instant the link gives. Unless already acknowledged,
+//!    they enter loss detection at the recovery layer they were sealed
+//!    under even if it is at another link path by then. An ack-eliciting
+//!    packet restarts the idle timeout (RFC 9000 §10.1). The first datagram a link
 //!    accepts is noted in the connection's [`DatagramAcceptance`]. When the
 //!    link gives the first datagram up, its packets are given up; the rest
 //!    wait for the next round. When the link has given up every datagram of one filling
@@ -69,7 +69,12 @@
 //!    included: what was given up is owed again at once, so a link that
 //!    refuses everything would otherwise keep the call from ever returning.
 //!
-//! A packet given up counts as declared lost: it leaves the bytes in
+//! An ACK can precede the link's answer. Whether accepted or given up,
+//! such a packet is delivered at settlement and leaves flight without a
+//! congestion signal. The receipt cannot supply a send time for RTT or
+//! delivery rate sampling.
+//!
+//! An unacknowledged packet given up counts as declared lost: it leaves the bytes in
 //! flight without a congestion signal, its record is kept as long as one of
 //! a packet declared lost, and the summaries of its frames go back to their
 //! frame sources as lost. What the datagram was charged with when it was
@@ -100,8 +105,8 @@
 //! Application Data space, unless it holds, another link path of its
 //! logical path having marked packets outstanding, or its validation
 //! failed; every other datagram is Not-ECT. A marked datagram sealed counts
-//! its QUIC packets toward the test; a marked packet the link accepts
-//! counts in the packet number space as sent with its codepoint and is
+//! its QUIC packets toward the test and the packet number space's sent
+//! counts. At acceptance, only marked packets still unacknowledged become
 //! outstanding in the link path's ECN state.
 //!
 //! A link path without a recovery layer sends nothing new, and its call is

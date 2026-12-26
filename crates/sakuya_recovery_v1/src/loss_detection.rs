@@ -4,9 +4,9 @@
 //! A packet enters it when the link accepts the datagram that carries it,
 //! with the next consecutive sequence number of this link path in this
 //! space; a packet the link never accepted never enters and takes no
-//! number. The packet threshold compares these sequence numbers, so packet
-//! numbers that the send journals skipped, or that other link paths of the
-//! same space used, do not count. Every packet enters, including those with
+//! number, unless the peer acknowledged it. The packet threshold compares
+//! these sequence numbers, so packet numbers that the send journals skipped,
+//! or that other link paths of the same space used, do not count. Every packet enters, including those with
 //! only ACK frames: Appendix A.10 looks at every packet sent.
 //!
 //! On one link path in one space the packet numbers, the sequence numbers

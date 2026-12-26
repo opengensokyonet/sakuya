@@ -151,8 +151,9 @@ pub trait SendJournals<S, I, P> {
     /// Take out the records of `range`, acknowledged: the ones still sent
     /// are newly acknowledged, the ones lost are acknowledged late. A
     /// record still sealed stays: its packet is handed back to the journals
-    /// once the link accepts it or not, and a later acknowledgment, which
-    /// repeats the ranges, covers it then.
+    /// once the link accepts it or not. A later ACK may repeat the range,
+    /// but the peer need not repeat it (RFC 9000 §§13.2.3–13.2.4). The connection
+    /// remembers early acknowledgments across the handover.
     ///
     /// The record of a packet that loss detection forgot
     /// ([`forget_excess_non_ack_eliciting`]) is taken out this way as well,
