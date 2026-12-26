@@ -1701,6 +1701,7 @@ fn a_reset_is_sent_until_acknowledged() {
         stream_id: id(1),
         final_size: v(0),
         reliable_size: v(0),
+        acknowledged_state: SendTerminalState::ResetRecvd,
     };
     lent(&mut set).on_frame_lost(
         &mut publisher(),

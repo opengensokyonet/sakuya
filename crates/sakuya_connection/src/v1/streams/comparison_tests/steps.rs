@@ -14,7 +14,10 @@ use bytes::{BufMut, Bytes};
 use nitori_sync::{IntoShared, LocalShare};
 use sakuya_stream_v1::{
     connection::{CloseReason, LayerEnd, LayerEndedError},
-    send::write::{WriteError, WriteReport},
+    send::{
+        SendTerminalState,
+        write::{WriteError, WriteReport},
+    },
     send_options::{SendOptions, destination::AnyActiveLinkPath, urgency::Urgency},
 };
 use sakuya_var_int::VarIntField;
@@ -711,6 +714,7 @@ impl<S: ComparedSet> Run<S> {
                     stream_id: stream,
                     final_size,
                     reliable_size: v(0),
+                    acknowledged_state: SendTerminalState::ResetRecvd,
                 })
             }
             (_, Read::DataBlocked { limit }) => {

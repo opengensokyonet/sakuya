@@ -70,14 +70,10 @@ fn data_delivered(set: &mut ReliableSet, len: usize, fin: bool) {
     );
 }
 
-fn reset_delivered(set: &mut ReliableSet, reliable: u32) {
+fn reset_delivered(set: &mut ReliableSet, summary: ResetStreamSummary) {
     lent(set).on_frame_delivered(
         &mut publisher(),
-        StreamSetFrameSummary::ResetStream(ResetStreamSummary {
-            stream_id: id(1),
-            final_size: v(10),
-            reliable_size: v(reliable),
-        }),
+        StreamSetFrameSummary::ResetStream(summary),
     );
 }
 
@@ -122,10 +118,10 @@ fn a_closed_stream_gives_its_final_size() {
 fn a_plain_reset_gives_zero() {
     let (mut set, (mut writer, _reader), mut waiting) = in_flight();
     writer.reset(code()).expect("open");
-    written(&mut set, RESET, 100);
+    let reset = written_reset(&mut set, id(1));
     assert!(waiting.poll(&mut writer).is_pending());
     waiting.woken();
-    reset_delivered(&mut set, 0);
+    reset_delivered(&mut set, reset);
     assert!(waiting.woken());
     assert_eq!(waiting.poll(&mut writer), Poll::Ready(Ok(v(0))));
 }
@@ -134,8 +130,8 @@ fn a_plain_reset_gives_zero() {
 fn a_reliable_reset_waits_for_its_frame_and_the_data_below_it() {
     let (mut set, (mut writer, _reader), mut waiting) = in_flight();
     reset_at(&mut writer, 6);
-    written(&mut set, RESET, 100);
-    reset_delivered(&mut set, 6);
+    let reset = written_reset(&mut set, id(1));
+    reset_delivered(&mut set, reset);
     assert!(waiting.poll(&mut writer).is_pending(), "the data");
     waiting.woken();
     data_delivered(&mut set, 10, false);
@@ -161,17 +157,17 @@ fn a_lowered_reliable_size_is_waited_for_instead() {
     for lower in [by_the_application, by_stop_sending] {
         let (mut set, (mut writer, _reader), mut waiting) = in_flight();
         reset_at(&mut writer, 6);
-        written(&mut set, RESET, 100);
+        let reset = written_reset(&mut set, id(1));
         assert!(waiting.poll(&mut writer).is_pending());
         waiting.woken();
         let lowered = lower(&mut set, &mut writer);
-        written(&mut set, RESET, 100);
+        let replacement = written_reset(&mut set, id(1));
         data_delivered(&mut set, 10, false);
         // the frame with the earlier size settles nothing
-        reset_delivered(&mut set, 6);
+        reset_delivered(&mut set, reset);
         assert!(waiting.poll(&mut writer).is_pending());
         waiting.woken();
-        reset_delivered(&mut set, lowered);
+        reset_delivered(&mut set, replacement);
         assert!(waiting.woken());
         assert_eq!(waiting.poll(&mut writer), Poll::Ready(Ok(v(lowered))));
     }
@@ -328,5 +324,156 @@ mod fin_after_reset {
             let layer = Layer::new(OwnedStreamSetConfig::default(), sending.clone(), ());
             follow_fin!(layer, Set, _, sending, ack_first);
         }
+    }
+}
+
+mod replaced_reset {
+    use core::future::Future as _;
+
+    use sakuya_connection::{
+        send_strategy::ranked::KeyIntentTicket,
+        v1::{
+            application_handles::{layer_call::LayerLender, stream_layer::ApplicationStreams},
+            streams::owned::{OwnedStreamSet, OwnedStreamSetConfig},
+        },
+    };
+
+    use super::{super::await_reset::Layer, *};
+
+    type Owned = OwnedStreamSet<(), KeyIntentTicket, ReliableStreamResets, Urgency, SendingState>;
+
+    enum OldFeedback {
+        Acknowledged,
+        Lost,
+    }
+
+    /// The first local unidirectional stream has no receiving part to
+    /// delay reclamation. Both resets abandon the same byte without a FIN.
+    macro_rules! replace_zero_prefix {
+        ($Set:ty, $Ij:ty, $config:expr, $intake:expr, $feedback:expr) => {{
+            let sending = SendingState::default();
+            let layer = Layer::<$Set>::new($config, sending.clone(), $intake);
+            let opened = layer.with(|set, publish| {
+                <$Set as ApplicationStreams<Layer<$Set>, $Ij, role::Client>>::try_open_uni(
+                    set, publish, &layer,
+                )
+            });
+            let Ok(Ok(mut writer)) = opened else {
+                panic!("the peer grants unidirectional streams");
+            };
+            let stream = writer.stream_id();
+            let write = Pin::new(&mut writer).poll_write(
+                &mut context(),
+                &mut Bytes::from_static(&[7]),
+                &(),
+            );
+            assert!(matches!(write, Poll::Ready(Ok(_))));
+            let send = |key| written(&mut *layer.0.borrow_mut(), key, 100);
+            assert_eq!(
+                send(StreamIntentKey::Stream(stream)),
+                [Read::Stream {
+                    stream,
+                    offset: v(0),
+                    len: 1,
+                    fin: false
+                }]
+            );
+
+            let reset = || written_reset(&mut *layer.0.borrow_mut(), stream);
+            writer.reset_at(code(), v(0)).unwrap();
+            let old = reset();
+            assert_eq!(old.acknowledged_state, SendTerminalState::DataRecvd);
+            assert_eq!(old.final_size, v(1));
+            assert_eq!(old.reliable_size, v(0));
+            writer.reset(code()).unwrap();
+            let plain = reset();
+            assert_eq!(plain.acknowledged_state, SendTerminalState::ResetRecvd);
+            assert_eq!(plain.final_size, old.final_size);
+            assert_eq!(plain.reliable_size, old.reliable_size);
+            assert_eq!(sending.get(), Some(SendStreamState::ResetSent));
+
+            let delivered = |summary| {
+                <$Set as StreamSet<(), TestTypes, ReliableStreamResets>>::on_frame_delivered(
+                    &mut *layer.0.borrow_mut(),
+                    &mut publisher(),
+                    StreamSetFrameSummary::ResetStream(summary),
+                );
+            };
+            let lost = |summary| {
+                <$Set as StreamSet<(), TestTypes, ReliableStreamResets>>::on_frame_lost(
+                    &mut *layer.0.borrow_mut(),
+                    &mut publisher(),
+                    StreamSetFrameSummary::ResetStream(summary),
+                );
+            };
+            match $feedback {
+                OldFeedback::Acknowledged => delivered(old),
+                OldFeedback::Lost => lost(old),
+            }
+            assert_eq!(sending.get(), Some(SendStreamState::ResetSent));
+            assert!(!sending.reclaimed());
+            assert!(
+                pin!(writer.reliable_acknowledged())
+                    .poll(&mut context())
+                    .is_pending()
+            );
+            assert!(send(StreamIntentKey::ResetStream(stream)).is_empty());
+
+            lost(plain);
+            let retry = reset();
+            assert_eq!(retry, plain);
+            assert_eq!(sending.get(), Some(SendStreamState::ResetSent));
+            delivered(retry);
+            assert_eq!(sending.get(), Some(SendStreamState::ResetRecvd));
+            assert!(sending.reclaimed());
+            assert_eq!(
+                pin!(writer.reliable_acknowledged()).poll(&mut context()),
+                Poll::Ready(Ok(v(0)))
+            );
+        }};
+    }
+
+    #[test]
+    fn acknowledging_reset_at_zero_does_not_acknowledge_the_plain_reset_locked() {
+        replace_zero_prefix!(
+            ReliableSet,
+            (),
+            LockedStreamSetConfig::default(),
+            TestPublish,
+            OldFeedback::Acknowledged
+        );
+    }
+
+    #[test]
+    fn acknowledging_reset_at_zero_does_not_acknowledge_the_plain_reset_owned() {
+        replace_zero_prefix!(
+            Owned,
+            _,
+            OwnedStreamSetConfig::default(),
+            (),
+            OldFeedback::Acknowledged
+        );
+    }
+
+    #[test]
+    fn losing_reset_at_zero_does_not_repeat_the_plain_reset_locked() {
+        replace_zero_prefix!(
+            ReliableSet,
+            (),
+            LockedStreamSetConfig::default(),
+            TestPublish,
+            OldFeedback::Lost
+        );
+    }
+
+    #[test]
+    fn losing_reset_at_zero_does_not_repeat_the_plain_reset_owned() {
+        replace_zero_prefix!(
+            Owned,
+            _,
+            OwnedStreamSetConfig::default(),
+            (),
+            OldFeedback::Lost
+        );
     }
 }

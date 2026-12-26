@@ -266,6 +266,7 @@ fn the_fate_of_a_reset_frame_wakes_outside_the_locks() {
         stream_id: id(0),
         final_size: v(0),
         reliable_size: v(0),
+        acknowledged_state: SendTerminalState::ResetRecvd,
     });
     lent(&mut set).on_frame_lost(&mut publish, summary);
     seen.assert_outside();

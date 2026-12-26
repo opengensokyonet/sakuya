@@ -73,8 +73,7 @@ where
         }
         StreamSetFrameSummary::ResetStream(summary) => {
             host.on_sending_end(summary.stream_id, trigger, |end, _, wakes| {
-                end.reset_delivered(summary);
-                end.wake_writers(wakes);
+                end.reset_delivered(summary, wakes);
                 DataIntentSync::Refresh
             });
         }
@@ -112,7 +111,7 @@ where
         }
         StreamSetFrameSummary::ResetStream(summary) => {
             host.on_sending_end(summary.stream_id, trigger, |end, _, _| {
-                end.reset_frame.lost();
+                end.reset_lost(summary);
                 DataIntentSync::Refresh
             });
         }

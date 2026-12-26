@@ -8,8 +8,9 @@ use core::{
 };
 
 use bytes::Bytes;
-use sakuya_stream_v1::send_options::{
-    SendOptions, destination::AnyActiveLinkPath, urgency::Urgency,
+use sakuya_stream_v1::{
+    send::SendTerminalState,
+    send_options::{SendOptions, destination::AnyActiveLinkPath, urgency::Urgency},
 };
 use sakuya_wire_v1::{application_error::ApplicationErrorCode, stream_id::StreamId};
 
@@ -65,6 +66,7 @@ fn lose_reset<S: ComparedSet>(h: &Harness<S>, size: u32) {
         stream_id: id(),
         final_size: v(size),
         reliable_size: v(0),
+        acknowledged_state: SendTerminalState::ResetRecvd,
     });
     h.drive(|set, publish| set.on_frame_lost(publish, summary));
 }

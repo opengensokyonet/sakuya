@@ -17,7 +17,7 @@
 //! | Frame | Kind | Item | Summary |
 //! | --- | --- | --- | --- |
 //! | STREAM | [`StreamFrames`] | stream ID and planned urgency | [`StreamSummary`]: stream ID, offset, length, FIN |
-//! | RESET_STREAM, or the reset frame of the reset kind | [`ResetStreamFrames`] | stream ID | [`ResetStreamSummary`]: stream ID, final size, reliable size |
+//! | RESET_STREAM, or the reset frame of the reset kind | [`ResetStreamFrames`] | stream ID | [`ResetStreamSummary`]: stream ID, final size, reliable size, acknowledged state |
 //! | STOP_SENDING | [`StopSendingFrames`] | stream ID | [`StopSendingSummary`]: stream ID, error code |
 //! | MAX_DATA | [`MaxDataFrames`] | — | [`MaxDataSummary`]: the limit |
 //! | MAX_STREAM_DATA | [`MaxStreamDataFrames`] | stream ID | [`MaxStreamDataSummary`]: stream ID, the limit |
@@ -34,7 +34,7 @@ use sakuya_wire_v1::frame::write::InFlightClass;
 
 use sakuya_stream_v1::{
     connection::LayerEndedError,
-    send::StreamResetError,
+    send::{SendTerminalState, StreamResetError},
     send_options::urgency::{SendUrgency, Urgency},
 };
 use sakuya_var_int::{VarInt, VarIntField};
@@ -101,7 +101,7 @@ pub enum StreamIntent<P> {
         /// the FIN alone; without a Length field as the last frame.
         min: MinimumLengths,
     },
-    /// A stream's RESET_STREAM frame.
+    /// A stream's reset frame, such as RESET_STREAM or RESET_STREAM_AT.
     ResetStream {
         /// The stream.
         stream_id: StreamId,
@@ -166,7 +166,7 @@ impl<P: 'static> nitori_driver::driver::ExternalAuthority for StreamIntent<P> {
 pub enum StreamIntentKey {
     /// STREAM frames of the stream.
     Stream(StreamId),
-    /// The RESET_STREAM frame of the stream.
+    /// The reset frame of the stream.
     ResetStream(StreamId),
     /// The STOP_SENDING frame of the stream.
     StopSending(StreamId),
@@ -345,6 +345,10 @@ pub struct ResetStreamSummary {
     /// The size up to which the frame kept the data's delivery: 0 for
     /// RESET_STREAM, the Reliable Size of RESET_STREAM_AT.
     pub reliable_size: VarInt,
+    /// The terminal state this frame leads to once its delivery obligations
+    /// are met: `ResetRecvd` for RESET_STREAM and `DataRecvd` for
+    /// RESET_STREAM_AT, even when its Reliable Size is zero.
+    pub acknowledged_state: SendTerminalState,
 }
 
 /// The summary of a STOP_SENDING frame written into a packet.
@@ -412,7 +416,7 @@ pub struct StreamsBlockedSummary {
 pub enum StreamSetFrameSummary {
     /// A STREAM frame's.
     Stream(StreamSummary),
-    /// A RESET_STREAM frame's.
+    /// A reset frame's.
     ResetStream(ResetStreamSummary),
     /// A STOP_SENDING frame's.
     StopSending(StopSendingSummary),

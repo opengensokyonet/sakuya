@@ -45,6 +45,7 @@ fn a_panic_after_a_write_still_wakes_who_waits_for_the_budget() {
             stream_id: id(2),
             final_size: v(0),
             reliable_size: v(0),
+            acknowledged_state: SendTerminalState::ResetRecvd,
         }),
     );
     assert!(is_reclaimed(&set, 2));

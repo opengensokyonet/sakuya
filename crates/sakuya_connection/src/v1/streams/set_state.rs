@@ -422,9 +422,9 @@ impl EndFrameDelivery {
 /// The reset frame is the one of the target in effect
 /// ([`LocalResetTarget::frame`]): RESET_STREAM, or another kind's, such as
 /// RESET_STREAM_AT. `reset_written` is the target whose frame was written
-/// last, and `reset_frame` where that frame stands; a target that changed
-/// since, as a reset at a reliable size may lower its size, has its frame
-/// due again.
+/// last, and `reset_frame` where that frame stands. Lowering the reliable
+/// size or switching from RESET_STREAM_AT to RESET_STREAM makes a new
+/// frame due. Feedback for the previous target does not affect it.
 ///
 /// The writers that wait are woken when what they wait for may have come:
 /// room for their writes, or the end of the stream's sending. One held back by
@@ -442,8 +442,8 @@ pub(super) struct SendingEnd<Lc, K, Rs: StreamResets, P> {
     pub(super) blocked: Option<Ticketed<K, P>>,
     pub(super) fin: EndFrameDelivery,
     fin_data: Option<fin_data::FinData>,
-    pub(super) reset_written: Option<Rs::Local>,
-    pub(super) reset_frame: EndFrameDelivery,
+    reset_written: Option<Rs::Local>,
+    reset_frame: EndFrameDelivery,
     pub(super) writers: WaitSlots<WaitingWriter>,
     /// Who waits for the stream, or its reliable part, to be acknowledged,
     /// each until its registration is dropped; made with the first of them.
@@ -792,6 +792,7 @@ where
             stream_id,
             final_size: target.final_size(),
             reliable_size: target.reliable_size(),
+            acknowledged_state: target.acknowledged_state(),
         };
         if write_frame(&mut packet, target.frame(stream_id), summary) {
             if let Some(prepared) = self.sender.prepare_end_frame()
@@ -862,21 +863,31 @@ where
         data_sync
     }
 
-    /// The reset frame of `summary` was acknowledged: it counts when it is
-    /// the frame of the target in effect, as written last, with its final
-    /// size and reliable size; an earlier frame with a larger reliable size
-    /// does not (draft-ietf-quic-reliable-stream-reset §5.3). Then the part
-    /// may be done ([`reset_settled`](Self::reset_settled)).
-    pub(super) fn reset_delivered(&mut self, summary: ResetStreamSummary) {
+    /// Feedback counts only for the current target once it has been sent.
+    /// RESET_STREAM_AT with a zero Reliable Size and RESET_STREAM can
+    /// carry identical sizes but lead to different terminal states
+    /// (draft-ietf-quic-reliable-stream-reset §§5.2–5.3).
+    fn matches_reset(&self, summary: &ResetStreamSummary) -> bool {
         let SendEndState::Reset { target, .. } = self.sender.end_state() else {
-            return;
+            return false;
         };
-        if self.reset_written == Some(target)
+        self.reset_written == Some(target)
             && summary.final_size == target.final_size()
             && summary.reliable_size == target.reliable_size()
-        {
+            && summary.acknowledged_state == target.acknowledged_state()
+    }
+
+    pub(super) fn reset_delivered(&mut self, summary: ResetStreamSummary, wakes: &mut WriterWakes) {
+        if self.matches_reset(&summary) {
             self.reset_frame = EndFrameDelivery::Acknowledged;
             self.reset_settled();
+            self.wake_writers(wakes);
+        }
+    }
+
+    pub(super) fn reset_lost(&mut self, summary: ResetStreamSummary) {
+        if self.matches_reset(&summary) {
+            self.reset_frame.lost();
         }
     }
 

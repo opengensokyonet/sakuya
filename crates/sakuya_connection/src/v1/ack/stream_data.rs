@@ -123,6 +123,7 @@ mod tests {
 
     use kasen_handshake::crypto_stream::CryptoLevel;
     use nitori_hetero::sum::inject;
+    use sakuya_stream_v1::send::SendTerminalState;
     use sakuya_test_support::network::SplitMix64;
     use sakuya_var_int::VarInt;
     use sakuya_wire_v1::stream_id::{Directionality, Initiator, StreamId};
@@ -180,6 +181,7 @@ mod tests {
             stream_id,
             final_size: v(1),
             reliable_size: v(0),
+            acknowledged_state: SendTerminalState::ResetRecvd,
         });
         let crypto: Summary = inject(CryptoSummary {
             level: CryptoLevel::Initial,

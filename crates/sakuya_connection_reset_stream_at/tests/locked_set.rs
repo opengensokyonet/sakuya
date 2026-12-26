@@ -1,4 +1,4 @@
-//! The locked stream set with the reliable stream reset extension: the
+//! Both stream sets with the reliable stream reset extension: the
 //! frames the set takes, the operations of a stream's writer, the frames
 //! the set writes into a packet, and the acknowledgment of those frames.
 
@@ -63,7 +63,7 @@ use sakuya_stream_reset_stream_at::{
 };
 use sakuya_stream_v1::{
     connection::{LayerEnd, LayerEndedError},
-    send::SendStreamState,
+    send::{SendStreamState, SendTerminalState},
     send_options::urgency::Urgency,
     stream_end::ResetCodeChangeError,
 };
@@ -244,11 +244,21 @@ type Reader = LockedStreamReceiveShare<
 /// The state the sending part of a stream reached last, as the set reports
 /// it.
 #[derive(Debug, Clone, Default)]
-struct SendingState(Arc<Mutex<Option<SendStreamState>>>);
+struct SendingState(Arc<Mutex<SendingEvents>>);
+
+#[derive(Debug, Default)]
+struct SendingEvents {
+    last: Option<SendStreamState>,
+    reclaimed: bool,
+}
 
 impl SendingState {
     fn get(&self) -> Option<SendStreamState> {
-        *self.0.lock().unwrap()
+        self.0.lock().unwrap().last
+    }
+
+    fn reclaimed(&self) -> bool {
+        self.0.lock().unwrap().reclaimed
     }
 }
 
@@ -260,8 +270,12 @@ impl SharedEvents for SendingState {
     }
 
     fn stream_state(&self, _: StreamId, change: StreamStateChange, _: EventInitiator) {
-        if let StreamStateChange::Sending { new: Some(new), .. } = change {
-            *self.0.lock().unwrap() = Some(new);
+        if let StreamStateChange::Sending { new, .. } = change {
+            let mut events = self.0.lock().unwrap();
+            match new {
+                Some(state) => events.last = Some(state),
+                None => events.reclaimed = true,
+            }
         }
     }
 
@@ -461,14 +475,21 @@ enum Read {
     },
 }
 
-/// What the peer reads of the packet of `room` bytes, not the last of its
-/// datagram, that the item `key` of `set` is written into; the summaries of the frames are those of what
-/// was read.
+/// What the peer reads of the packet supplied for `key` in `room` bytes.
 fn written(
     set: &mut impl StreamSet<(), TestTypes, ReliableStreamResets, SendParameters = Urgency>,
     key: StreamIntentKey,
     room: usize,
 ) -> Vec<Read> {
+    read_packet(&write_packet(set, key, room))
+}
+
+/// The packet bytes and feedback recorded by the frame source.
+fn write_packet(
+    set: &mut impl StreamSet<(), TestTypes, ReliableStreamResets, SendParameters = Urgency>,
+    key: StreamIntentKey,
+    room: usize,
+) -> Written {
     let out = Rc::default();
     {
         let packet = OpenPacket::<_, InFlightClass, NotLast>::new(
@@ -490,10 +511,15 @@ fn written(
         };
         drop(supplied);
     }
-    let Written { bytes, summaries } = Rc::into_inner(out)
+    Rc::into_inner(out)
         .expect("the packet is dropped")
-        .into_inner();
-    let mut summaries = summaries.into_iter();
+        .into_inner()
+}
+
+/// Check each recorded summary against the frame decoded from the wire.
+fn read_packet(packet: &Written) -> Vec<Read> {
+    let Written { bytes, summaries } = packet;
+    let mut summaries = summaries.iter();
     let mut read = Vec::new();
     for run in Frames::new(
         &bytes[..],
@@ -510,7 +536,7 @@ fn written(
                     fin: frame.fin(),
                 };
                 assert_eq!(
-                    summary,
+                    *summary,
                     Sum1::V0(Sum2::V0(StreamSummary {
                         stream_id: frame.stream_id().get(),
                         offset: frame.data_offset(),
@@ -522,11 +548,12 @@ fn written(
             }
             Ok(FrameRun::ResetStream(frame)) => {
                 assert_eq!(
-                    summary,
+                    *summary,
                     Sum1::V0(Sum2::V1(ResetStreamSummary {
                         stream_id: frame.stream_id().get(),
                         final_size: frame.final_size().get(),
                         reliable_size: VarInt::ZERO,
+                        acknowledged_state: SendTerminalState::ResetRecvd,
                     }))
                 );
                 Read::ResetStream {
@@ -538,11 +565,12 @@ fn written(
             Err(other) => {
                 let frame: ResetStreamAtFrame = other.extract();
                 assert_eq!(
-                    summary,
+                    *summary,
                     Sum1::V0(Sum2::V1(ResetStreamSummary {
                         stream_id: frame.stream_id().get(),
                         final_size: frame.final_size().get(),
                         reliable_size: frame.reliable_size().get(),
+                        acknowledged_state: SendTerminalState::DataRecvd,
                     }))
                 );
                 Read::ResetStreamAt {
@@ -555,6 +583,20 @@ fn written(
     }
     assert!(summaries.next().is_none());
     read
+}
+
+/// The actual feedback of one reset frame, checked against its encoding.
+fn written_reset(
+    set: &mut impl StreamSet<(), TestTypes, ReliableStreamResets, SendParameters = Urgency>,
+    stream: StreamId,
+) -> ResetStreamSummary {
+    let packet = write_packet(set, StreamIntentKey::ResetStream(stream), 100);
+    let frames = read_packet(&packet);
+    let [Sum1::V0(Sum2::V1(summary))] = packet.summaries.as_slice() else {
+        panic!("expected one reset frame, got {frames:?}");
+    };
+    assert_eq!(summary.stream_id, stream);
+    *summary
 }
 
 // ---- the tests ----
@@ -651,6 +693,7 @@ fn a_reset_at_a_reliable_size_ends_once_its_frame_and_prefix_are_acknowledged() 
             stream_id: id(1),
             final_size: v(6),
             reliable_size: v(reliable),
+            acknowledged_state: SendTerminalState::DataRecvd,
         })
     };
     lent(&mut set).on_frame_delivered(
