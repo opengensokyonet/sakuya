@@ -29,8 +29,9 @@ use std::{
 
 use bytes::BytesMut;
 
-use sakuya_var_int::{VarInt, VarIntField};
+use sakuya_var_int::{VarInt, VarIntField, codec::read_var_int};
 use sakuya_wire_v1::connection_id::{ConnectionId, NonEmptyCid, StatelessResetToken};
+use sakuya_wire_v1::frame::FrameType;
 use sakuya_wire_v1::{
     frame::new_connection_id::NewConnectionIdFrame, transport_error::TransportErrorCode,
     transport_parameters::integer::ActiveConnectionIdLimit,
@@ -58,11 +59,11 @@ use sakuya_connection::{
 /// frame's, in a sum as a composition's.
 type CheckSummary = Sum1<Sum1<RetireConnectionIdSummary>>;
 
-/// A packet writer with room for anything, that keeps nothing but the
-/// sequence numbers of the frames written, in `written`.
+/// Reads each frame from its own range of the packet as its summary arrives.
 #[derive(Debug, Default)]
 struct CheckWriter {
     buffer: BytesMut,
+    offset: usize,
     written: Rc<RefCell<Vec<u64>>>,
 }
 
@@ -83,9 +84,20 @@ impl PacketWriting for CheckWriter {
     }
 
     fn frame_written(&mut self, summary: CheckSummary, _: bool, _: bool, _: bool) {
-        self.written
-            .borrow_mut()
-            .push(summary.extract().extract().sequence);
+        let mut bytes = &self.buffer[self.offset..];
+        let kind = read_var_int(&mut bytes).expect("a complete frame type");
+        assert_eq!(FrameType::of(kind), Some(FrameType::RetireConnectionId));
+        let encoded = read_var_int(&mut bytes)
+            .expect("a complete retirement sequence")
+            .get();
+        assert!(bytes.is_empty(), "trailing bytes after retirement");
+        self.offset = self.buffer.len();
+        let sequence = summary.extract().extract().sequence;
+        assert_eq!(
+            encoded, sequence,
+            "encoded retirement differs from its summary"
+        );
+        self.written.borrow_mut().push(sequence);
     }
 
     fn close(&mut self) {}
@@ -114,35 +126,54 @@ impl PacketSendAttempt for NoAttempt {
     }
 }
 
-/// The sequence numbers of the retirements `strategy` has waiting, sorted,
-/// each then written into a packet as the sending call would write it: the
-/// frames the strategy wrote.
+fn waiting<I, Id, S>(strategy: &S) -> Vec<u64>
+where
+    S: DestinationConnectionIdStrategy<Id, I, RecordingResetTokenRegistrar>,
+{
+    let mut waiting: Vec<_> = strategy
+        .waiting_retirements()
+        .map(|item| item.sequence())
+        .collect();
+    waiting.sort_unstable();
+    assert!(
+        waiting.windows(2).all(|pair| pair[0] != pair[1]),
+        "duplicate waiting retirement: {waiting:?}"
+    );
+    waiting
+}
+
+/// Each waiting item produces exactly one matching frame and summary.
 fn write_waiting<I, Id, S>(strategy: &mut S) -> Vec<u64>
 where
     S: DestinationConnectionIdStrategy<Id, I, RecordingResetTokenRegistrar>
         + for<'a> FrameSource<Item<'a> = u64, Summary = RetireConnectionIdSummary>,
 {
-    let waiting: Vec<u64> = strategy
-        .waiting_retirements()
-        .map(|retirement| retirement.sequence())
-        .collect();
+    let waiting_before = waiting(strategy);
     let written = Rc::default();
     let mut packet = OpenPacket::<CheckWriter, S::Class, NotLast>::new(
         CheckWriter {
-            buffer: BytesMut::new(),
             written: Rc::clone(&written),
+            ..CheckWriter::default()
         },
         &(),
     );
-    for sequence in waiting {
+    for &sequence in &waiting_before {
         packet = match strategy.supply(sequence, packet) {
             Supplied::Open(packet) => packet,
             Supplied::Closed(_) => panic!("a RETIRE_CONNECTION_ID frame closed its packet"),
         };
+        assert_eq!(
+            *written.borrow(),
+            [sequence],
+            "retirement summary differs from waiting item"
+        );
+        written.borrow_mut().clear();
     }
-    let mut written = written.take();
-    written.sort_unstable();
-    written
+    assert!(
+        waiting(strategy).is_empty(),
+        "a retirement written still waits"
+    );
+    waiting_before
 }
 
 /// A registrar that records which tokens are registered through it and not
@@ -156,6 +187,13 @@ impl RecordingResetTokenRegistrar {
     /// A registrar with nothing registered.
     pub fn new() -> Self {
         Self::default()
+    }
+
+    fn count(&self) -> usize {
+        self.live
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .len()
     }
 
     /// Whether `token` is registered through this registrar.
@@ -233,46 +271,138 @@ fn limit(value: u8) -> ActiveConnectionIdLimit {
     ActiveConnectionIdLimit::new(VarInt::from(value)).expect("scripts use limits of at least 2")
 }
 
-fn sequences<I, Id, S>(strategy: &S, link_path: &Id) -> Vec<u64>
-where
-    S: DestinationConnectionIdStrategy<Id, I, RecordingResetTokenRegistrar>,
-{
-    let offered: Vec<OfferedConnectionId> = strategy.offer(link_path).collect();
-    assert_eq!(
-        strategy.shortest_offered_len(link_path),
-        offered.iter().map(|offered| offered.id.len()).min(),
-        "the shortest length offered is that of the offer"
-    );
-    offered.iter().map(|offered| offered.sequence).collect()
+/// Only query paths between their addition and removal. The script knows
+/// the IDs issued by the peer independently of what the strategy offers.
+struct Script<'a, Id> {
+    paths: Vec<&'a Id>,
+    issued: Vec<OfferedConnectionId>,
 }
 
-/// Chooses the first offered connection ID for `link_path` and seals a
-/// datagram with it.
-fn send<I, Id, S>(
-    strategy: &mut S,
-    registrar: &mut RecordingResetTokenRegistrar,
-    link_path: &Id,
-) -> OfferedConnectionId
-where
-    S: DestinationConnectionIdStrategy<Id, I, RecordingResetTokenRegistrar>,
-{
-    let chosen = DatagramConnectionId::<S, RecordingResetTokenRegistrar, Id, I>::choose_first(
-        strategy,
-        link_path,
-        |_| true,
-    )
-    .expect("the strategy offers a connection ID");
-    let offered = chosen.offered();
-    chosen.used(strategy, registrar, link_path, 1200);
-    offered
+#[derive(PartialEq)]
+struct Snapshot {
+    offers: Vec<Vec<OfferedConnectionId>>,
+    waiting: Vec<u64>,
+    has_deadline: bool,
 }
 
-fn accept<I, Id, S>(strategy: &mut S, issued: NewConnectionId)
-where
-    S: DestinationConnectionIdStrategy<Id, I, RecordingResetTokenRegistrar>,
-{
-    if let Err(error) = strategy.on_new_connection_id(issued) {
-        panic!("a valid NEW_CONNECTION_ID was rejected: {error}");
+impl<'a, Id> Script<'a, Id> {
+    fn new(handshake: ConnectionId) -> Self {
+        Self {
+            paths: Vec::new(),
+            issued: vec![OfferedConnectionId {
+                sequence: 0,
+                id: handshake,
+            }],
+        }
+    }
+
+    fn offer<I, S>(&self, strategy: &S, path: &Id) -> Vec<OfferedConnectionId>
+    where
+        S: DestinationConnectionIdStrategy<Id, I, RecordingResetTokenRegistrar>,
+    {
+        let offered: Vec<_> = strategy.offer(path).collect();
+        for (index, item) in offered.iter().enumerate() {
+            assert!(
+                self.issued.contains(item),
+                "not an issued connection ID: {item:?}"
+            );
+            assert!(
+                !offered[..index].contains(item),
+                "duplicate offer: {item:?}"
+            );
+        }
+        assert_eq!(
+            strategy.shortest_offered_len(path),
+            offered.iter().map(|item| item.id.len()).min(),
+            "the shortest length offered is that of the offer"
+        );
+        offered
+    }
+
+    fn snapshot<I, S>(&self, strategy: &S) -> Snapshot
+    where
+        S: DestinationConnectionIdStrategy<Id, I, RecordingResetTokenRegistrar>,
+    {
+        Snapshot {
+            offers: self
+                .paths
+                .iter()
+                .map(|path| self.offer(strategy, path))
+                .collect(),
+            waiting: waiting(strategy),
+            // The public checks do not require I: PartialEq.
+            has_deadline: strategy.next_deadline().is_some(),
+        }
+    }
+
+    fn event<I, S>(&self, strategy: &mut S, apply: impl FnOnce(&mut S) -> bool)
+    where
+        S: DestinationConnectionIdStrategy<Id, I, RecordingResetTokenRegistrar>,
+    {
+        let before = self.snapshot(strategy);
+        let changed = apply(strategy);
+        let after = self.snapshot(strategy);
+        assert!(
+            changed || before == after,
+            "strategy reported no change despite changed queries"
+        );
+    }
+
+    fn add<I, S>(&mut self, strategy: &mut S, path: &'a Id, switched: bool)
+    where
+        S: DestinationConnectionIdStrategy<Id, I, RecordingResetTokenRegistrar>,
+    {
+        self.event(strategy, |s| s.on_link_path_added(path, switched));
+        self.paths.push(path);
+        self.offer(strategy, path);
+    }
+
+    fn end_first<I, S>(&mut self, strategy: &mut S)
+    where
+        S: DestinationConnectionIdStrategy<Id, I, RecordingResetTokenRegistrar>,
+    {
+        let path = self.paths.remove(0);
+        self.event(strategy, |s| s.on_link_path_ended(path));
+    }
+
+    fn accept<I, S>(&mut self, strategy: &mut S, issued: NewConnectionId)
+    where
+        S: DestinationConnectionIdStrategy<Id, I, RecordingResetTokenRegistrar>,
+    {
+        let item = OfferedConnectionId {
+            sequence: issued.sequence(),
+            id: issued.id().get(),
+        };
+        if !self.issued.contains(&item) {
+            self.issued.push(item);
+        }
+        self.event(strategy, |s| {
+            s.on_new_connection_id(issued)
+                .unwrap_or_else(|error| panic!("a valid NEW_CONNECTION_ID was rejected: {error}"))
+        });
+    }
+
+    fn send<I, S>(
+        &self,
+        strategy: &mut S,
+        registrar: &mut RecordingResetTokenRegistrar,
+        path: &Id,
+        fits: impl FnMut(&OfferedConnectionId) -> bool,
+    ) -> OfferedConnectionId
+    where
+        S: DestinationConnectionIdStrategy<Id, I, RecordingResetTokenRegistrar>,
+    {
+        let chosen = DatagramConnectionId::<S, RecordingResetTokenRegistrar, Id, I>::choose_first(
+            strategy, path, fits,
+        )
+        .expect("the strategy offers a connection ID");
+        let offered = chosen.offered();
+        assert!(
+            self.issued.contains(&offered),
+            "not an issued connection ID: {offered:?}"
+        );
+        self.event(strategy, |s| chosen.used(s, registrar, path, 1200));
+        offered
     }
 }
 
@@ -300,7 +430,8 @@ where
     New: Fn(ConnectionId, Option<StatelessResetToken>, ActiveConnectionIdLimit) -> S,
 {
     let mut strategy = new(connection_id(0), Some(reset_token(0)), limit(2));
-    accept(&mut strategy, new_connection_id(1, 0));
+    let mut script = Script::<Id>::new(connection_id(0));
+    script.accept(&mut strategy, new_connection_id(1, 0));
     assert_eq!(
         reject(&mut strategy, new_connection_id(2, 0)),
         TransportErrorCode::CONNECTION_ID_LIMIT_ERROR,
@@ -308,9 +439,10 @@ where
     );
 
     let mut strategy = new(connection_id(0), Some(reset_token(0)), limit(2));
-    accept(&mut strategy, new_connection_id(1, 0));
-    accept(&mut strategy, new_connection_id(2, 1));
-    accept(&mut strategy, new_connection_id(3, 3));
+    let mut script = Script::<Id>::new(connection_id(0));
+    script.accept(&mut strategy, new_connection_id(1, 0));
+    script.accept(&mut strategy, new_connection_id(2, 1));
+    script.accept(&mut strategy, new_connection_id(3, 3));
 }
 
 /// A repeated NEW_CONNECTION_ID frame is no violation and adds nothing
@@ -324,15 +456,19 @@ where
     S: DestinationConnectionIdStrategy<Id, I, RecordingResetTokenRegistrar>,
     New: Fn(ConnectionId, Option<StatelessResetToken>, ActiveConnectionIdLimit) -> S,
 {
-    let mut strategy = new(connection_id(0), Some(reset_token(0)), limit(2));
-    accept(&mut strategy, new_connection_id(1, 0));
-    accept(&mut strategy, new_connection_id(1, 0));
-    let offered = sequences(&strategy, &link_path);
-    assert_eq!(
-        offered.iter().filter(|&&sequence| sequence == 1).count(),
-        1,
-        "a repeated connection ID is offered once: {offered:?}"
-    );
+    let mut strategy = new(connection_id(0), Some(reset_token(0)), limit(3));
+    let mut script = Script::new(connection_id(0));
+    script.add(&mut strategy, &link_path, true);
+    script.accept(&mut strategy, new_connection_id(1, 0));
+    let mut before = script.offer(&strategy, &link_path);
+    script.accept(&mut strategy, new_connection_id(1, 0));
+    let mut after = script.offer(&strategy, &link_path);
+    before.sort_unstable_by_key(|item| item.sequence);
+    after.sort_unstable_by_key(|item| item.sequence);
+    assert_eq!(before, after, "a repeated frame changed the offered IDs");
+    assert!(waiting(&strategy).is_empty(), "unrelated retirement");
+    // The repeated frame did not consume the last slot.
+    script.accept(&mut strategy, new_connection_id(2, 0));
 }
 
 /// With a zero-length handshake connection ID, any NEW_CONNECTION_ID frame
@@ -367,18 +503,22 @@ where
     let [first, second] = link_paths;
     let mut registrar = RecordingResetTokenRegistrar::new();
     let mut strategy = new(connection_id(0), Some(reset_token(0)), limit(4));
-    strategy.on_link_path_added(&first, true);
-    accept(&mut strategy, new_connection_id(1, 0));
-    accept(&mut strategy, new_connection_id(2, 0));
-    let used = send(&mut strategy, &mut registrar, &first);
+    let mut script = Script::<Id>::new(connection_id(0));
+    script.add(&mut strategy, &first, true);
+    script.accept(&mut strategy, new_connection_id(1, 0));
+    script.accept(&mut strategy, new_connection_id(2, 0));
+    let used = script.send(&mut strategy, &mut registrar, &first, |_| true);
     let used_sequence =
         u8::try_from(used.sequence).expect("the script has sequence numbers below 3");
 
-    accept(&mut strategy, new_connection_id(9, used_sequence + 1));
+    script.add(&mut strategy, &second, true);
+    script.accept(&mut strategy, new_connection_id(9, used_sequence + 1));
     for link_path in [&first, &second] {
-        let offered = sequences(&strategy, link_path);
+        let offered = script.offer(&strategy, link_path);
         assert!(
-            offered.iter().all(|&sequence| sequence > used.sequence),
+            offered
+                .iter()
+                .all(|item| item.sequence > used.sequence && item.id != used.id),
             "connection IDs below Retire Prior To {} are still offered: {offered:?}",
             used_sequence + 1
         );
@@ -386,6 +526,20 @@ where
     assert!(
         !registrar.is_registered(reset_token(used_sequence)),
         "the token of a retired connection ID is still registered"
+    );
+
+    // Sequence 1 arrives for the first time after the retirement line advanced.
+    let mut strategy = new(connection_id(0), Some(reset_token(0)), limit(4));
+    let mut script = Script::new(connection_id(0));
+    script.add(&mut strategy, &first, true);
+    script.accept(&mut strategy, new_connection_id(3, 3));
+    script.accept(&mut strategy, new_connection_id(1, 0));
+    assert!(
+        script
+            .offer(&strategy, &first)
+            .iter()
+            .all(|item| item.sequence == 3),
+        "a late ID below Retire Prior To was offered"
     );
 }
 
@@ -403,24 +557,40 @@ where
     let [first, second] = link_paths;
     let mut first_registrar = RecordingResetTokenRegistrar::new();
     let mut second_registrar = RecordingResetTokenRegistrar::new();
-    let mut strategy = new(connection_id(0), Some(reset_token(0)), limit(4));
-    strategy.on_link_path_added(&first, true);
-    accept(&mut strategy, new_connection_id(1, 0));
-    accept(&mut strategy, new_connection_id(2, 0));
-    accept(&mut strategy, new_connection_id(3, 0));
+    // With just the handshake ID, a second path cannot send yet.
+    let short = ConnectionId::new(&[0xaa; 4]).expect("four bytes fit");
+    let mut strategy = new(short, Some(reset_token(0)), limit(3));
+    let mut script = Script::new(short);
+    script.add(&mut strategy, &first, true);
+    script.add(&mut strategy, &second, true);
+    script.send(&mut strategy, &mut first_registrar, &first, |_| true);
+    assert!(script.offer(&strategy, &second).is_empty());
+    script.accept(&mut strategy, new_connection_id(1, 0));
+    drop(strategy);
 
-    let on_first = send(&mut strategy, &mut first_registrar, &first);
-    strategy.on_link_path_added(&second, true);
-    let offered = sequences(&strategy, &second);
+    let mut strategy = new(connection_id(0), Some(reset_token(0)), limit(4));
+    let mut script = Script::<Id>::new(connection_id(0));
+    script.add(&mut strategy, &first, true);
+    script.accept(&mut strategy, new_connection_id(1, 0));
+    script.accept(&mut strategy, new_connection_id(2, 0));
+    script.accept(&mut strategy, new_connection_id(3, 0));
+
+    let on_first = script.send(&mut strategy, &mut first_registrar, &first, |_| true);
+    script.add(&mut strategy, &second, true);
+    let offered = script.offer(&strategy, &second);
     assert!(
-        !offered.contains(&on_first.sequence),
+        offered
+            .iter()
+            .all(|item| item.sequence != on_first.sequence && item.id != on_first.id),
         "connection ID {} used on one link path is offered for another: {offered:?}",
         on_first.sequence
     );
-    let on_second = send(&mut strategy, &mut second_registrar, &second);
-    let offered = sequences(&strategy, &first);
+    let on_second = script.send(&mut strategy, &mut second_registrar, &second, |_| true);
+    let offered = script.offer(&strategy, &first);
     assert!(
-        !offered.contains(&on_second.sequence),
+        offered
+            .iter()
+            .all(|item| item.sequence != on_second.sequence && item.id != on_second.id),
         "connection ID {} used on one link path is offered for another: {offered:?}",
         on_second.sequence
     );
@@ -443,63 +613,94 @@ where
     New: Fn(ConnectionId, Option<StatelessResetToken>, ActiveConnectionIdLimit) -> S,
 {
     let [first, second] = link_paths;
-    let mut first_registrar = RecordingResetTokenRegistrar::new();
-    let mut second_registrar = RecordingResetTokenRegistrar::new();
-    let mut strategy = new(connection_id(0), Some(reset_token(0)), limit(2));
-    strategy.on_link_path_added(&first, true);
-    accept(&mut strategy, new_connection_id(1, 0));
-    let kept = send(&mut strategy, &mut first_registrar, &first).sequence;
+    for retire_both in [false, true] {
+        let mut first_registrar = RecordingResetTokenRegistrar::new();
+        let mut second_registrar = RecordingResetTokenRegistrar::new();
+        let mut strategy = new(connection_id(0), Some(reset_token(0)), limit(2));
+        let mut script = Script::<Id>::new(connection_id(0));
+        script.add(&mut strategy, &first, true);
+        script.accept(&mut strategy, new_connection_id(1, 0));
+        let kept = script
+            .send(&mut strategy, &mut first_registrar, &first, |_| true)
+            .sequence;
 
-    strategy.on_link_path_added(&second, false);
-    strategy.on_peer_address_changed(&second, &first);
-    // Sakuya keeps the last connection ID offered for the active link path
-    // from one it is not bound to; told that it is, it would let that one
-    // take it away.
-    let unused = 1 - kept;
-    for link_path in [&first, &second] {
+        script.add(&mut strategy, &second, false);
+        script.event(&mut strategy, |s| {
+            s.on_peer_address_changed(&second, &first)
+        });
+        // Sakuya keeps the last connection ID offered for the active link path
+        // from one it is not bound to; told that it is, it would let that one
+        // take it away.
+        let unused = 1 - kept;
+        for link_path in [&first, &second] {
+            assert!(
+                !strategy.is_bound(unused, link_path),
+                "connection ID {unused} is said to be bound to a link path though it was never used"
+            );
+        }
+        if !script
+            .offer(&strategy, &second)
+            .iter()
+            .any(|item| item.sequence == kept)
+        {
+            return;
+        }
         assert!(
-            !strategy.is_bound(unused, link_path),
-            "connection ID {unused} is said to be bound to a link path though it was never used"
+            strategy.is_bound(kept, &second),
+            "connection ID {kept} is offered at the peer's new address and not said to be bound there"
+        );
+        assert_eq!(second_registrar.count(), 0);
+        let token = reset_token(u8::try_from(kept).expect("below 2"));
+        for _ in 0..2 {
+            script.send(&mut strategy, &mut second_registrar, &second, |item| {
+                item.sequence == kept
+            });
+            assert_eq!(second_registrar.count(), 1, "register only once per path");
+            assert!(second_registrar.is_registered(token));
+        }
+        assert_eq!(first_registrar.count(), 1);
+
+        assert!(first_registrar.is_registered(token));
+        if retire_both {
+            script.accept(&mut strategy, new_connection_id(2, 2));
+            assert_eq!(first_registrar.count(), 0);
+            assert_eq!(second_registrar.count(), 0);
+            assert_eq!(write_waiting(&mut strategy), [0, 1]);
+            continue;
+        }
+
+        script.end_first(&mut strategy);
+        assert!(
+            script
+                .offer(&strategy, &second)
+                .iter()
+                .any(|item| item.sequence == kept),
+            "connection ID {kept} is not offered any more at the address still in use"
+        );
+        assert!(
+            !write_waiting(&mut strategy).contains(&kept),
+            "connection ID {kept} is retired while it is in use at another address"
+        );
+        assert!(
+            !first_registrar.is_registered(token),
+            "the registration of a link path outlives it"
+        );
+        assert!(
+            second_registrar.is_registered(token),
+            "ending one link path revoked the registration of another"
+        );
+        script.end_first(&mut strategy);
+        assert_eq!(first_registrar.count(), 0);
+        assert_eq!(
+            second_registrar.count(),
+            0,
+            "the last link path left a registration"
+        );
+        assert!(
+            write_waiting(&mut strategy).contains(&kept),
+            "connection ID {kept} is not retired though it is in use nowhere"
         );
     }
-    if !sequences(&strategy, &second).contains(&kept) {
-        return;
-    }
-    assert!(
-        strategy.is_bound(kept, &second),
-        "connection ID {kept} is offered at the peer's new address and not said to be bound there"
-    );
-    let chosen = DatagramConnectionId::<S, RecordingResetTokenRegistrar, Id, I>::choose_first(
-        &strategy,
-        &second,
-        |offered| offered.sequence == kept,
-    )
-    .expect("it is offered");
-    chosen.used(&mut strategy, &mut second_registrar, &second, 1200);
-
-    strategy.on_link_path_ended(&first);
-    assert!(
-        sequences(&strategy, &second).contains(&kept),
-        "connection ID {kept} is not offered any more at the address still in use"
-    );
-    assert!(
-        !write_waiting(&mut strategy).contains(&kept),
-        "connection ID {kept} is retired while it is in use at another address"
-    );
-    let token = reset_token(u8::try_from(kept).expect("below 2"));
-    assert!(
-        !first_registrar.is_registered(token),
-        "the registration of a link path outlives it"
-    );
-    assert!(
-        second_registrar.is_registered(token),
-        "ending one link path revoked the registration of another"
-    );
-    strategy.on_link_path_ended(&second);
-    assert!(
-        write_waiting(&mut strategy).contains(&kept),
-        "connection ID {kept} is not retired though it is in use nowhere"
-    );
 }
 
 /// A token is registered only once its connection ID was used: offering
@@ -516,11 +717,12 @@ where
 {
     let mut registrar = RecordingResetTokenRegistrar::new();
     let mut strategy = new(connection_id(0), Some(reset_token(0)), limit(3));
-    strategy.on_link_path_added(&link_path, true);
-    accept(&mut strategy, new_connection_id(1, 0));
-    accept(&mut strategy, new_connection_id(2, 0));
+    let mut script = Script::<Id>::new(connection_id(0));
+    script.add(&mut strategy, &link_path, true);
+    script.accept(&mut strategy, new_connection_id(1, 0));
+    script.accept(&mut strategy, new_connection_id(2, 0));
 
-    drop(sequences(&strategy, &link_path));
+    script.offer(&strategy, &link_path);
     // Chosen for a datagram that stays empty: dropped unused.
     let _ = DatagramConnectionId::<S, RecordingResetTokenRegistrar, Id, I>::choose_first(
         &strategy,
@@ -532,7 +734,7 @@ where
         "a token is registered before its connection ID was used"
     );
 
-    let used = send(&mut strategy, &mut registrar, &link_path);
+    let used = script.send(&mut strategy, &mut registrar, &link_path, |_| true);
     let used_sequence =
         u8::try_from(used.sequence).expect("the script has sequence numbers below 3");
     assert!(
@@ -556,16 +758,17 @@ where
     let mut first_registrar = RecordingResetTokenRegistrar::new();
     let mut second_registrar = RecordingResetTokenRegistrar::new();
     let mut strategy = new(connection_id(0), Some(reset_token(0)), limit(3));
-    strategy.on_link_path_added(&first, true);
-    accept(&mut strategy, new_connection_id(1, 0));
-    accept(&mut strategy, new_connection_id(2, 0));
-    let on_first = send(&mut strategy, &mut first_registrar, &first);
-    strategy.on_link_path_added(&second, true);
-    let on_second = send(&mut strategy, &mut second_registrar, &second);
+    let mut script = Script::<Id>::new(connection_id(0));
+    script.add(&mut strategy, &first, true);
+    script.accept(&mut strategy, new_connection_id(1, 0));
+    script.accept(&mut strategy, new_connection_id(2, 0));
+    let on_first = script.send(&mut strategy, &mut first_registrar, &first, |_| true);
+    script.add(&mut strategy, &second, true);
+    let on_second = script.send(&mut strategy, &mut second_registrar, &second, |_| true);
     let first_token = reset_token(u8::try_from(on_first.sequence).expect("below 3"));
     let second_token = reset_token(u8::try_from(on_second.sequence).expect("below 3"));
 
-    strategy.on_link_path_ended(&first);
+    script.end_first(&mut strategy);
     assert!(
         !first_registrar.is_registered(first_token),
         "the token registered for an ended link path is still registered"
@@ -590,15 +793,16 @@ where
     New: Fn(ConnectionId, Option<StatelessResetToken>, ActiveConnectionIdLimit) -> S,
 {
     let mut strategy = new(connection_id(0), Some(reset_token(0)), limit(4));
-    accept(&mut strategy, new_connection_id(1, 0));
-    accept(&mut strategy, new_connection_id(2, 0));
+    let mut script = Script::<Id>::new(connection_id(0));
+    script.accept(&mut strategy, new_connection_id(1, 0));
+    script.accept(&mut strategy, new_connection_id(2, 0));
     assert_eq!(
         write_waiting(&mut strategy),
         [0u64; 0],
         "nothing is retired yet"
     );
 
-    accept(&mut strategy, new_connection_id(3, 2));
+    script.accept(&mut strategy, new_connection_id(3, 2));
     assert_eq!(
         write_waiting(&mut strategy),
         [0, 1],
@@ -609,11 +813,22 @@ where
         [0u64; 0],
         "a retirement written no longer waits"
     );
-    accept(&mut strategy, new_connection_id(1, 0));
+    script.accept(&mut strategy, new_connection_id(1, 0));
     let late = write_waiting(&mut strategy);
     assert!(
         late.iter().all(|&sequence| sequence == 1),
         "a connection ID below Retire Prior To is retired, and nothing else: {late:?}"
+    );
+
+    let mut strategy = new(connection_id(0), Some(reset_token(0)), limit(4));
+    let mut script = Script::<Id>::new(connection_id(0));
+    script.accept(&mut strategy, new_connection_id(3, 3));
+    assert_eq!(write_waiting(&mut strategy), [0]);
+    script.accept(&mut strategy, new_connection_id(1, 0));
+    assert_eq!(
+        write_waiting(&mut strategy),
+        [1],
+        "first arrival below Retire Prior To"
     );
 }
 
@@ -632,8 +847,9 @@ where
 {
     let space = PacketNumberSpaceKind::ApplicationData;
     let mut strategy = new(connection_id(0), Some(reset_token(0)), limit(4));
-    accept(&mut strategy, new_connection_id(1, 0));
-    accept(&mut strategy, new_connection_id(2, 1));
+    let mut script = Script::<Id>::new(connection_id(0));
+    script.accept(&mut strategy, new_connection_id(1, 0));
+    script.accept(&mut strategy, new_connection_id(2, 1));
     assert_eq!(
         write_waiting(&mut strategy),
         [0],

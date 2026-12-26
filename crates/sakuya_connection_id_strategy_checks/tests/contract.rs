@@ -91,3 +91,5 @@ fn retire_prior_to_leaves_retirements_waiting() {
 fn lost_retirement_waits_again() {
     strategy_checks::check_lost_retirement_waits_again::<Instant, u8, _, _>(new);
 }
+
+mod variants;
