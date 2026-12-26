@@ -30,7 +30,12 @@ use sakuya_wire_v1::{
     stream_id::{Directionality, StreamId},
 };
 
-use super::{StreamSet, StreamWaiter, StreamWaiterToken, lending::LoanOf, send::StreamIntent};
+use super::{
+    StreamSet, StreamWaiter, StreamWaiterToken,
+    lending::{LoanExchange, LoanOf},
+    send::StreamIntent,
+    set_state::Deferred,
+};
 use crate::v1::{
     application_handles::{
         established_layer::TryOpenStreamError,
@@ -168,13 +173,16 @@ pub trait HeldEnds<Lc, I: HostSendStrategyTypes, X: StreamResets>: StreamSet<Lc,
         publish: &mut StrategyPublisherOf<I>,
         id: StreamId,
         cx: &mut Context<'_>,
-        loan: &mut Option<LoanOf>,
+        loan: &mut LoanExchange<'_>,
         options: &SendOptions<Self::SendParameters, AnyActiveLinkPath>,
         wanted: NonZeroUsize,
     ) -> Poll<Result<(), WriteError<Self::WriteLimitReason, Lc>>>
     where
         StrategyPublisherOf<I>:
             StrategyPublisherForTicket<StreamIntent<Self::SendParameters>, Ij, Kp>;
+
+    /// The view has finished the write that exchanged loans.
+    fn finish_exchange(&mut self, id: StreamId, deferred: Deferred);
 
     /// Gives `loan` back to the sending part of `id`: what was put into it is
     /// appended with `options`, unless the stream takes no more.

@@ -44,9 +44,10 @@ use crate::{
         streams::{
             StreamSetFamily,
             held_ends::HeldEnds,
-            lending::{LentStorageView, LoanOf, StorageLender},
+            lending::{LentStorageView, LoanExchange, LoanOf, StorageLender},
             native_set::StreamSetPositions,
             send::StreamIntent,
+            set_state::Deferred,
         },
     },
 };
@@ -314,7 +315,7 @@ where
     fn poll_lend(
         &mut self,
         cx: &mut Context<'_>,
-        loan: &mut Option<LoanOf>,
+        loan: &mut LoanExchange<'_>,
         options: &SendOptions<SendParametersOf<T>, AnyActiveLinkPath>,
         wanted: NonZeroUsize,
     ) -> Poll<Result<(), WriteError<WriteLimitReasonOf<T, P, F>, CloseCauseOf<T, P>>>> {
@@ -338,6 +339,10 @@ where
             input,
             options,
         )
+    }
+
+    fn finish_exchange(&mut self, deferred: Deferred) {
+        self.streams.finish_exchange(self.id, deferred);
     }
 
     fn give_back(

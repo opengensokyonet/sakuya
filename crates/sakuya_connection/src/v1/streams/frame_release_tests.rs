@@ -277,10 +277,32 @@ impl Intake {
     }
 }
 
-impl HoldWakes for Intake {
-    type Hold = ();
+thread_local! {
+    static ON_RELEASE: Cell<Option<Box<dyn FnOnce()>>> = const { Cell::new(None) };
+}
 
-    fn hold_wakes(&self) {}
+impl Intake {
+    pub(super) fn on_release(call: impl FnOnce() + 'static) {
+        ON_RELEASE.set(Some(Box::new(call)));
+    }
+}
+
+pub(super) struct Hold;
+
+impl Drop for Hold {
+    fn drop(&mut self) {
+        if let Some(call) = ON_RELEASE.take() {
+            call();
+        }
+    }
+}
+
+impl HoldWakes for Intake {
+    type Hold = Hold;
+
+    fn hold_wakes(&self) -> Hold {
+        Hold
+    }
 }
 
 impl IntentPublisher<StreamIntent<Urgency>, AnyActiveLinkPath> for Intake {

@@ -40,10 +40,10 @@ use crate::{
             StreamWaiter, StreamWaiterToken,
             held_ends::HeldEnds,
             held_part_gone,
-            lending::LoanOf,
+            lending::{LoanExchange, LoanOf},
             send::StreamIntent,
             set_state::{
-                ChunkOf, MarkerOf, ReadErrorOf, ReceiveTerminationReasonOf, WaitSlot,
+                ChunkOf, Deferred, MarkerOf, ReadErrorOf, ReceiveTerminationReasonOf, WaitSlot,
                 WriteLimitReasonOf,
             },
         },
@@ -141,7 +141,7 @@ where
         _: &mut StrategyPublisherOf<I>,
         id: StreamId,
         cx: &mut Context<'_>,
-        loan: &mut Option<LoanOf>,
+        loan: &mut LoanExchange<'_>,
         options: &MarkerOf<P>,
         wanted: NonZeroUsize,
     ) -> Poll<Result<(), WriteError<WriteLimitReasonOf<Rs, P>, Lc>>> {
@@ -154,6 +154,12 @@ where
                 wanted,
             ),
             None => Poll::Ready(Err(held_part_gone(id).into())),
+        }
+    }
+
+    fn finish_exchange(&mut self, id: StreamId, deferred: Deferred) {
+        if let Some(part) = self.shared.held_sending(id) {
+            self.shared.sending_access(&part).finish_exchange(deferred);
         }
     }
 

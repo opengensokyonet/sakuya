@@ -86,7 +86,7 @@ use super::{
     StreamWaiter, StreamWaiterToken,
     feedback::{self, StreamFeedbackHost},
     held_part_gone,
-    lending::LoanOf,
+    lending::{LoanExchange, LoanOf},
     native_set::peer_reset_support::PeerResetSupport,
     send::{
         DataBlockedSummary, MaxDataSummary, MaxStreamDataSummary, MaxStreamsSummary,
@@ -94,11 +94,11 @@ use super::{
         StreamIntentKey, StreamSetFrameSummary, StreamSummary, StreamsBlockedSummary,
     },
     set_state::{
-        ChunkOf, ConnectionIntents, ConnectionReceive, DataIntentSync, EventsDue, MarkerOf,
-        OnPanic, PartDone, PartState, ReadErrorOf, ReaderWakes, ReceivingEnd, SendingEnd, SetState,
-        StreamEvents, WaitSlot, WriteLimitReasonOf, WriterWakes, max_data_frame, new_receiving_end,
-        new_sending_end, part_made, part_reclaimed, read_block, read_count, state_after,
-        state_before, waits_for_shared, wake_waiting,
+        ChunkOf, ConnectionIntents, ConnectionReceive, DataIntentSync, Deferred, EventsDue,
+        MarkerOf, OnPanic, PartDone, PartState, ReadErrorOf, ReaderWakes, ReceivingEnd, SendingEnd,
+        SetState, StreamEvents, WaitSlot, WriteLimitReasonOf, WriterWakes, max_data_frame,
+        new_receiving_end, new_sending_end, part_made, part_reclaimed, read_block, read_count,
+        state_after, state_before, waits_for_shared, wake_waiting,
     },
 };
 use crate::{
@@ -389,7 +389,7 @@ where
         let mut due = if wakes.goes_on {
             EventsDue::new()
         } else {
-            core::mem::take(end.events_due())
+            end.events_due().take_ready()
         };
         let (_, publish, wakes) = changed.disarm();
         let unsettled = OnPanic::new(wakes, settle);
@@ -553,7 +553,7 @@ where
         }
         if let Some(mut part) = set.senders.remove(&id) {
             part_reclaimed(events, &mut part.end);
-            due.append(part.end.events_due());
+            due.append(&mut part.end.events_due().take_ready());
             if part.held {
                 set.held_senders.insert(id, part);
             }
@@ -1271,7 +1271,7 @@ where
         id: StreamId,
         slot: &mut Option<WaitSlot>,
         cx: &mut Context<'_>,
-        loan: &mut Option<LoanOf>,
+        loan: &mut LoanExchange<'_>,
         marker: &MarkerOf<P>,
         wanted: NonZeroUsize,
     ) -> Poll<Result<(), WriteError<WriteLimitReasonOf<Rs, P>, Lc>>>
@@ -1281,6 +1281,14 @@ where
         self.poll_admitted(publish, id, slot, cx, |end, events, slot, waker, wakes| {
             end.lend_into(events, loan, marker, wanted, slot, waker, wakes)
         })
+    }
+
+    fn finish_exchange(&mut self, id: StreamId, deferred: Deferred) {
+        drop(deferred);
+        let set = &mut self.set;
+        if let Some(end) = found(&mut set.senders, &mut set.held_senders, id, Find::Held) {
+            self.events.give(id, end.events_due());
+        }
     }
 
     /// Gives `loan` back to the held part of `id`

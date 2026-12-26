@@ -94,12 +94,12 @@ use super::{
     LockedStreamEnd, MutexGuard, ReceivingChange, ReceivingPart, SendingPart, SetStateOf,
     StreamParts, StreamSetShare, lock,
 };
-use crate::v1::streams::lending::{LentStorageView, LoanOf, StorageLender};
+use crate::v1::streams::lending::{LentStorageView, LoanExchange, LoanOf, StorageLender};
 use crate::v1::streams::send::SendingEndedError;
 use crate::v1::streams::set_state::{
-    ChunkOf, MarkerOf, PartState as _, ReadErrorOf, ReaderWakes, ReceivingEnd, SendingEnd,
-    WaitSlot, WriteLimitReasonOf, WriterWakes, new_receiving_end, new_sending_end, part_made,
-    read_block, read_count, waits_for_shared,
+    ChunkOf, Deferred, MarkerOf, PartState as _, ReadErrorOf, ReaderWakes, ReceivingEnd,
+    SendingEnd, WaitSlot, WriteLimitReasonOf, WriterWakes, new_receiving_end, new_sending_end,
+    part_made, read_block, read_count, waits_for_shared,
 };
 use crate::{
     send_strategy::{HoldWakes, IntentPublisher},
@@ -179,6 +179,9 @@ where
         gives_up: bool,
         change: impl FnOnce(&mut SendingEnd<Lc, K, Rs, P>, &mut WriterWakes) -> R,
     ) -> Result<R, LayerEndedError<Lc>> {
+        if let Some(marked) = self.shared.panic_end() {
+            return Err(LayerEndedError::new(marked.clone()));
+        }
         let _hold = self.publish.hold_wakes();
         self.end_once_done()?;
         let (part, shared) = (self.part, self.shared);
@@ -282,7 +285,7 @@ where
         &mut self,
         slot: &mut Option<WaitSlot>,
         cx: &mut Context<'_>,
-        loan: &mut Option<LoanOf>,
+        loan: &mut LoanExchange<'_>,
         marker: &MarkerOf<P>,
         wanted: NonZeroUsize,
     ) -> Poll<Result<(), WriteError<WriteLimitReasonOf<Rs, P>, Lc>>> {
@@ -320,32 +323,43 @@ where
             WriteError<WriteLimitReasonOf<Rs, P>, Lc>,
         >,
     ) -> Poll<Result<R, WriteError<WriteLimitReasonOf<Rs, P>, Lc>>> {
-        loop {
+        let mut deferred = None;
+        let polled = loop {
             let outcome = self.with_part(|end, wakes| {
+                let start = end.events_due().position();
                 let outcome = attempt(end, slot, cx.waker(), wakes);
-                wakes.goes_on = waits_for_shared(&outcome);
+                if E::ENABLED && deferred.is_none() && waits_for_shared(&outcome) {
+                    deferred = end.events_due().defer_since(start);
+                }
                 outcome
             });
             let waits = match outcome {
-                Ok(Ok(Ok(admitted))) => return Poll::Ready(Ok(admitted)),
-                Ok(Err(error)) => return Poll::Ready(Err(error)),
+                Ok(Ok(Ok(admitted))) => break Poll::Ready(Ok(admitted)),
+                Ok(Err(error)) => break Poll::Ready(Err(error)),
                 Ok(Ok(Err(WriteWait::ConnectionCredit))) => self.wait_for_credit(slot, cx.waker()),
                 Ok(Ok(Err(WriteWait::Admission))) => self.wait_for_room(slot, cx.waker()),
-                Ok(Ok(Err(_))) => return Poll::Pending,
-                Err(ended) => Err(ended),
+                Ok(Ok(Err(_))) => break Poll::Pending,
+                Err(ended) => break Poll::Ready(Err(ended.into())),
             };
-            let polled = match waits {
-                Ok(true) => Poll::Pending,
+            match waits {
+                Ok(true) => break Poll::Pending,
                 Ok(false) => continue,
-                Err(ended) => Poll::Ready(Err(ended.into())),
-            };
-            if E::ENABLED {
-                let mut end = self.part.lock();
-                let id = end.sender.stream_id();
-                self.shared.events.give(id, end.events_due());
+                Err(ended) => break Poll::Ready(Err(ended.into())),
             }
-            return polled;
+        };
+        // A refused first attempt never touched the part. Only a write
+        // that left events behind has anything to finish here.
+        if let Some(deferred) = deferred {
+            self.finish_exchange(deferred);
         }
+        polled
+    }
+
+    pub(super) fn finish_exchange(&self, deferred: Deferred) {
+        let mut end = self.part.lock();
+        drop(deferred);
+        let id = end.sender.stream_id();
+        self.shared.events.give(id, end.events_due());
     }
 
     /// Has the write wait for room in the send buffer budget, with `waker` in
@@ -1157,7 +1171,7 @@ where
     fn poll_lend(
         &mut self,
         cx: &mut Context<'_>,
-        loan: &mut Option<LoanOf>,
+        loan: &mut LoanExchange<'_>,
         options: &MarkerOf<P>,
         wanted: NonZeroUsize,
     ) -> Poll<Result<(), WriteError<WriteLimitReasonOf<Rs, P>, Lc>>> {
@@ -1184,6 +1198,10 @@ where
             options,
             input,
         )
+    }
+
+    fn finish_exchange(&mut self, deferred: Deferred) {
+        self.access().finish_exchange(deferred);
     }
 
     fn give_back(&mut self, loan: LoanOf, options: &MarkerOf<P>) {

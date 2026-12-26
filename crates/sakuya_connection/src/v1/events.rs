@@ -215,8 +215,8 @@ impl SealObserver for () {
 ///
 /// A stream set gives the events of an operation once the rest of it is
 /// done, but that tasks may still be woken then, so that a panic of the handle
-/// skips none of it. It begins no call of a handle that panicked, on any
-/// thread: what follows in its streams is not recorded.
+/// skips none of it. After a panic the set skips further calls to the handle.
+/// A concurrent call that already passed its check may still proceed.
 pub trait SharedEvents {
     /// Whether the handle records anything at all; `false` makes every
     /// place that gives an event through it compile to nothing.

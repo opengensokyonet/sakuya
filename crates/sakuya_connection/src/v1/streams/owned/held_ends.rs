@@ -42,10 +42,10 @@ use crate::{
         streams::{
             StreamWaiter, StreamWaiterToken,
             held_ends::HeldEnds,
-            lending::LoanOf,
+            lending::{LoanExchange, LoanOf},
             send::StreamIntent,
             set_state::{
-                ChunkOf, MarkerOf, ReadErrorOf, ReceiveTerminationReasonOf, WaitSlot,
+                ChunkOf, Deferred, MarkerOf, ReadErrorOf, ReceiveTerminationReasonOf, WaitSlot,
                 WriteLimitReasonOf,
             },
         },
@@ -131,7 +131,7 @@ where
         publish: &mut StrategyPublisherOf<I>,
         id: StreamId,
         cx: &mut Context<'_>,
-        loan: &mut Option<LoanOf>,
+        loan: &mut LoanExchange<'_>,
         options: &MarkerOf<P>,
         wanted: NonZeroUsize,
     ) -> Poll<Result<(), WriteError<WriteLimitReasonOf<Rs, P>, Lc>>>
@@ -141,6 +141,10 @@ where
         let publish = &mut placed::<_, P, Ij>(publish);
         let slot = &mut Some(WaitSlot::BORROWED);
         self.poll_lend_through(publish, id, slot, cx, loan, options, wanted)
+    }
+
+    fn finish_exchange(&mut self, id: StreamId, deferred: Deferred) {
+        self.finish_exchange(id, deferred);
     }
 
     fn give_loan_back<Ij, Kp>(

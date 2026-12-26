@@ -8,6 +8,15 @@ use sakuya_stream_v1::{
 
 mod view;
 
+use super::set_state::Deferred;
+
+/// A loan being exchanged by a view. The old loan's events wait for the
+/// view to finish the write, including any handover after a short grant.
+pub struct LoanExchange<'a> {
+    pub(super) loan: &'a mut Option<LoanOf>,
+    pub(super) deferred: Option<Deferred>,
+}
+
 pub use view::{LentStorageView, StorageLender};
 
 /// What a sending part of the default set lends.

@@ -42,8 +42,9 @@ use crate::v1::application_handles::{
         lending::StreamWriteLent,
     },
 };
-use crate::v1::streams::lending::{LentStorageView, LoanOf, StorageLender};
+use crate::v1::streams::lending::{LentStorageView, LoanExchange, LoanOf, StorageLender};
 use crate::v1::streams::send::SendingEndedError;
+use crate::v1::streams::set_state::Deferred;
 
 /// What the holder of a sending part has the set do, besides writing.
 impl<Lc, K, Rs: StreamResets, P, E> OwnedStreamSet<Lc, K, Rs, P, E>
@@ -512,7 +513,7 @@ where
     fn poll_lend(
         &mut self,
         cx: &mut Context<'_>,
-        loan: &mut Option<LoanOf>,
+        loan: &mut LoanExchange<'_>,
         options: &MarkerOf<P>,
         wanted: NonZeroUsize,
     ) -> Poll<Result<(), WriteError<WriteLimitReasonOf<Rs, P>, Lc>>> {
@@ -541,6 +542,11 @@ where
                 set.poll_write_through(publish, id, slot, cx, back, input, options)
             })
             .unwrap_or_else(|ended| Poll::Ready(Err(ended.into())))
+    }
+
+    fn finish_exchange(&mut self, deferred: Deferred) {
+        let id = self.stream_id;
+        let _ = self.lender.with(|set, _| set.finish_exchange(id, deferred));
     }
 
     fn give_back(&mut self, loan: LoanOf, options: &MarkerOf<P>) {

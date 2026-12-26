@@ -10,7 +10,7 @@
 
 use core::{
     num::NonZeroUsize,
-    task::{Context, Poll, ready},
+    task::{Context, Poll},
 };
 
 use bytes::{Buf, Bytes, BytesMut};
@@ -26,7 +26,7 @@ use sakuya_stream_v1::{
 };
 use sakuya_var_int::VarInt;
 
-use super::LoanOf;
+use super::{Deferred, LoanExchange, LoanOf};
 use crate::v1::application_handles::{capabilities::ConnectionCloseCause, stream::StreamWrite};
 
 /// The send buffer that lends, whose sizes do not depend on its marker.
@@ -67,7 +67,7 @@ pub trait StorageLender: StreamWrite {
     fn poll_lend(
         &mut self,
         cx: &mut Context<'_>,
-        loan: &mut Option<LoanOf>,
+        loan: &mut LoanExchange<'_>,
         options: &OptionsOf<Self>,
         wanted: NonZeroUsize,
     ) -> Poll<Result<(), ErrorOf<Self>>>;
@@ -81,6 +81,9 @@ pub trait StorageLender: StreamWrite {
         options: &OptionsOf<Self>,
         input: &mut B,
     ) -> Poll<Result<WriteReport, ErrorOf<Self>>>;
+
+    /// Deliver the previous loan's events after this write.
+    fn finish_exchange(&mut self, deferred: Deferred);
 
     /// Only gives `loan` back. Once the layer ended, nothing takes it.
     fn give_back(&mut self, loan: LoanOf, options: &OptionsOf<Self>);
@@ -126,23 +129,48 @@ impl<'v, L: StorageLender> LentStorageView<'v, L> {
         // the part lends the same room again while so much of it is left
         let same_again = |loan: &LoanOf| (LEAST_ROOM..len).contains(&loan.storage().room());
         if (1..=LONGEST_LENT_FOR).contains(&len) && !self.loan.as_ref().is_some_and(same_again) {
-            let loan = ready!(self.poll_lend(cx))?;
-            if len <= room_of(loan) {
-                return Poll::Ready(Ok(copy(loan, input, len)));
-            }
+            return self.with_loan(cx, |view, cx| {
+                let loan = view.lent();
+                if len <= room_of(loan) {
+                    return Poll::Ready(Ok(copy(loan, input, len)));
+                }
+                view.lender
+                    .poll_write_after(cx, view.loan.take(), view.options, input)
+            });
         }
         let back = self.loan.take();
         self.lender.poll_write_after(cx, back, self.options, input)
     }
 
-    /// Takes the next loan, the one before given back.
-    fn poll_lend(&mut self, cx: &mut Context<'_>) -> Poll<Result<&mut LoanOf, ErrorOf<L>>> {
-        ready!(
-            self.lender
-                .poll_lend(cx, &mut self.loan, self.options, LARGEST_LOAN)
-        )?;
-        // invariant: what was lent is in `loan`.
-        Poll::Ready(Ok(self.loan.as_mut().expect("storage was lent")))
+    /// Run the rest of a write outside the lender, then release the
+    /// previous loan's events even if the write had to wait or failed.
+    fn with_loan<R>(
+        &mut self,
+        cx: &mut Context<'_>,
+        write: impl FnOnce(&mut Self, &mut Context<'_>) -> Poll<Result<R, ErrorOf<L>>>,
+    ) -> Poll<Result<R, ErrorOf<L>>> {
+        let mut exchange = LoanExchange {
+            loan: &mut self.loan,
+            deferred: None,
+        };
+        let lent = self
+            .lender
+            .poll_lend(cx, &mut exchange, self.options, LARGEST_LOAN);
+        let deferred = exchange.deferred;
+        let result = match lent {
+            Poll::Ready(Ok(())) => write(self, cx),
+            Poll::Ready(Err(error)) => Poll::Ready(Err(error)),
+            Poll::Pending => Poll::Pending,
+        };
+        if let Some(deferred) = deferred {
+            self.lender.finish_exchange(deferred);
+        }
+        result
+    }
+
+    fn lent(&mut self) -> &mut LoanOf {
+        // invariant: a successful loan is in the view.
+        self.loan.as_mut().expect("storage was lent")
     }
 
     /// See [`StreamWriteLent::poll_write_lent`].
@@ -155,21 +183,23 @@ impl<'v, L: StorageLender> LentStorageView<'v, L> {
         wanted: NonZeroUsize,
         fill: impl for<'l> FnOnce(&mut LentBuffer<&'l mut BytesMut>) -> Result<T, A>,
     ) -> Poll<Result<LentOutcome<(), T, A>, ErrorOf<L>>> {
-        let loan = match &mut self.loan {
-            Some(loan) if room_of(loan) > 0 => loan,
-            _ => ready!(self.poll_lend(cx))?,
+        let write = |loan: &mut LoanOf| {
+            // invariant: what was just lent has the room it was granted.
+            let room = NonZeroUsize::new(room_of(loan)).unwrap_or(loan.granted());
+            let storage = loan.storage_mut();
+            // the rest of one block at a time: the next write goes on in the next
+            if storage.block_room() == 0 {
+                storage.move_on();
+            }
+            // invariant: there is room, so there is some in this block or the next.
+            let block = NonZeroUsize::new(storage.block_room()).unwrap_or(room);
+            let granted = room.min(block).min(wanted);
+            Poll::Ready(Ok(fill_behind(storage.block_mut(), granted, fill)))
         };
-        // invariant: what was just lent has the room it was granted.
-        let room = NonZeroUsize::new(room_of(loan)).unwrap_or(loan.granted());
-        let storage = loan.storage_mut();
-        // the rest of one block at a time: the next write goes on in the next
-        if storage.block_room() == 0 {
-            storage.move_on();
+        match &mut self.loan {
+            Some(loan) if room_of(loan) > 0 => write(loan),
+            _ => self.with_loan(cx, |view, _| write(view.lent())),
         }
-        // invariant: there is room, so there is some in this block or the next.
-        let block = NonZeroUsize::new(storage.block_room()).unwrap_or(room);
-        let granted = room.min(block).min(wanted);
-        Poll::Ready(Ok(fill_behind(storage.block_mut(), granted, fill)))
     }
 }
 

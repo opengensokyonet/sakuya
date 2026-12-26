@@ -17,16 +17,19 @@ use core::{
     pin::pin,
     task::{Context, Poll, Waker},
 };
-use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::{
+    panic::{AssertUnwindSafe, catch_unwind},
+    rc::Rc,
+};
 
 use bytes::{Buf, BufMut as _, Bytes};
 use nitori_sync::IntoShared as _;
 use sakuya_stream_v1::{
     receive::ReceiveStreamState,
-    send::{SendStreamState, flow_control::SharedSendBufferBudget},
+    send::{SendStreamState, flow_control::SharedSendBufferBudget, write::WriteError},
     send_options::{SendOptions, destination::AnyActiveLinkPath, urgency::Urgency},
 };
-use sakuya_wire_v1::stream_id::StreamId;
+use sakuya_wire_v1::{application_error::ApplicationErrorCode, stream_id::StreamId};
 
 use super::{
     super::{
@@ -35,7 +38,7 @@ use super::{
         locked::{LockedStreamSet, tests::Read},
         owned::OwnedStreamSet,
         send::StreamIntentKey,
-        test_resets::ExtensionTestResets,
+        test_resets::{ExtensionTestResets, SENT_AFTER_CLOSE},
     },
     ComparedSet, Lender,
     final_size::{Harness, PEER_UNI, Reader, Task as Counted, Writer, on_both_sets, v},
@@ -77,6 +80,8 @@ on_both_sets!(
     views_unwound_past_as_the_receiver_panics_give_their_loans_back,
     a_write_that_took_data_waits_no_more_where_the_receiver_panics,
     a_write_waits_for_the_connection_where_the_receiver_panics,
+    a_short_write_finishes_before_the_previous_loan_is_reported,
+    a_write_into_a_new_loan_precedes_the_previous_loans_event,
     a_write_waits_for_room_where_the_receiver_panics,
     a_stream_is_reclaimed_before_the_receiver_panics_at_its_last_change,
     what_was_written_before_an_input_that_panics_is_sent,
@@ -103,6 +108,8 @@ const PEER_BI: u32 = 1;
 
 std::thread_local! {
     static PANICS_AT: Cell<Option<PanicsAt>> = const { Cell::new(None) };
+    /// Moves from the application to the transport.
+    static APPENDED: RefCell<Vec<u64>> = const { RefCell::new(Vec::new()) };
     /// The changes of state the receiver was given.
     static CHANGES: RefCell<Vec<StreamStateChange>> = const { RefCell::new(Vec::new()) };
 }
@@ -139,6 +146,7 @@ impl SharedEvents for PanickingEvents {
 
     fn stream_data_moved(&self, moved: &StreamDataMoved) {
         if matches!(moved.to, DataLocation::Transport) {
+            APPENDED.with_borrow_mut(|offsets| offsets.push(moved.offset));
             assert!(
                 PANICS_AT.get() != Some(PanicsAt::Appended),
                 "the events' receiver panics"
@@ -698,4 +706,215 @@ fn a_stream_is_reclaimed_as_the_publisher_panics() {
             .any(|key| matches!(key, StreamIntentKey::MaxStreams(_))),
         "only {published:?} is to be sent"
     );
+}
+
+/// The publisher left a state change on the part. A write refused at the
+/// entrance must not give it to the receiver.
+#[test]
+fn a_write_after_the_driver_panicked_leaves_old_events_alone() {
+    SENT_AFTER_CLOSE.set(Some(ApplicationErrorCode::new(v(7))));
+    let harness = Harness::<Locked>::new();
+    let (mut writer, stream) = harness.writer();
+    SENT_AFTER_CLOSE.set(None);
+    let options = SendOptions::new(Urgency::default(), AnyActiveLinkPath);
+    assert!(write_with::<Locked>(
+        &mut writer.write_view(&options),
+        Waker::noop(),
+        10
+    ));
+    writer.close().expect("the stream is open");
+    publisher_panics(|| harness.send(stream));
+    harness.end(true);
+
+    CHANGES.take();
+    PANICS_AT.set(Some(PanicsAt::Asked(0)));
+    let result = <Writer<Locked>>::poll_write(
+        &mut writer.write_view(&options),
+        &mut Context::from_waker(Waker::noop()),
+        &mut Bytes::from_static(b"x"),
+    );
+    PANICS_AT.set(None);
+    assert!(matches!(
+        result,
+        Poll::Ready(Err(WriteError::LayerEnded { .. }))
+    ));
+    assert!(CHANGES.take().is_empty());
+}
+
+/// The next loan has room for only one of two bytes. The direct write
+/// takes that byte and tells the peer before the old loan is reported.
+fn a_short_write_finishes_before_the_previous_loan_is_reported<S: ComparedSet>() {
+    let harness = Harness::<S>::with_credit(1000, 2);
+    let (mut writer, stream) = harness.writer();
+    let options = SendOptions::new(Urgency::default(), AnyActiveLinkPath);
+    let mut view = writer.write_view(&options);
+    assert!(write_with::<S>(&mut view, Waker::noop(), 1));
+    let mut input = Bytes::from_static(b"ab");
+    events_panic(PanicsAt::Appended, || {
+        <Writer<S>>::poll_write(
+            &mut view,
+            &mut Context::from_waker(Waker::noop()),
+            &mut input,
+        )
+    });
+    assert_eq!(&input[..], b"b");
+    let id = StreamId::from(v(stream));
+    assert!(
+        harness
+            .published()
+            .contains(&StreamIntentKey::StreamDataBlocked(id))
+    );
+}
+
+/// The intake releases its hold just after the part was unlocked, before
+/// the writer registers with the connection. Run another share then.
+#[test]
+fn another_write_cannot_report_a_loan_before_the_credit_wait() {
+    let harness = Harness::<Locked>::with_credit(1, 5000);
+    let (_writer, waiting) = interleave_empty_write(&harness);
+    assert!(harness.published().contains(&StreamIntentKey::DataBlocked));
+    harness.more_data(5000);
+    assert!(waiting.woken() > 0);
+    assert!(APPENDED.take().is_empty());
+}
+
+#[test]
+fn another_write_cannot_report_a_loan_before_the_budget_wait() {
+    let room = 2 * (SharedSendBufferBudget::PIECE_OVERHEAD + 1);
+    let limit = SendBufferLimit::Fixed(NonZeroUsize::new(room).expect("not zero"));
+    let harness = Harness::<Locked>::with_limits(1000, limit);
+    let (mut other, stream) = harness.writer();
+    let options = SendOptions::new(Urgency::default(), AnyActiveLinkPath);
+    assert!(write_with::<Locked>(
+        &mut other.write_view(&options),
+        Waker::noop(),
+        1
+    ));
+    let (_writer, waiting) = interleave_empty_write(&harness);
+    harness.send_and_acknowledge(stream);
+    assert!(waiting.woken() > 0);
+    assert!(APPENDED.take().is_empty());
+}
+
+fn interleave_empty_write(harness: &Harness<Locked>) -> (Writer<Locked>, Counted) {
+    let (mut writer, _) = harness.writer();
+    let mut other = writer.clone();
+    let options = SendOptions::new(Urgency::default(), AnyActiveLinkPath);
+    let mut view = writer.write_view(&options);
+    assert!(write_with::<Locked>(&mut view, Waker::noop(), 1));
+    let waiting = Counted::new();
+    APPENDED.take();
+    let ran = Rc::new(Cell::new(false));
+    let mark = ran.clone();
+    Intake::on_release(move || {
+        let options = SendOptions::new(Urgency::default(), AnyActiveLinkPath);
+        let result = <Writer<Locked>>::poll_write(
+            &mut other.write_view(&options),
+            &mut Context::from_waker(Waker::noop()),
+            &mut Bytes::new(),
+        );
+        assert!(matches!(result, Poll::Ready(Ok(report)) if report.new_bytes == v(0)));
+        assert!(APPENDED.take().is_empty());
+        mark.set(true);
+    });
+    assert!(
+        <Writer<Locked>>::poll_write(
+            &mut view,
+            &mut waiting.cx(),
+            &mut Bytes::from(vec![1; 2000])
+        )
+        .is_pending()
+    );
+    assert!(ran.get());
+    assert!(waiting.kept());
+    assert_eq!(APPENDED.take(), [0]);
+    drop(view);
+    (writer, waiting)
+}
+
+/// A replacement loan that fits keeps its bytes even when the event for
+/// the old loan unwinds the write.
+fn a_write_into_a_new_loan_precedes_the_previous_loans_event<S: ComparedSet>() {
+    let harness = Harness::<S>::with_credit(5000, 5000);
+    let (mut writer, _) = harness.writer();
+    let options = SendOptions::new(Urgency::default(), AnyActiveLinkPath);
+    let mut view = writer.write_view(&options);
+    assert!(write_with::<S>(&mut view, Waker::noop(), 1000));
+    let mut input = Bytes::from(vec![9; 100]);
+    events_panic(PanicsAt::Appended, || {
+        <Writer<S>>::poll_write(
+            &mut view,
+            &mut Context::from_waker(Waker::noop()),
+            &mut input,
+        )
+    });
+    assert!(input.is_empty());
+}
+
+/// The peer grants credit between unlocking and registering. The first
+/// event waits for both the frame and the successful retry.
+#[test]
+fn a_credit_retry_releases_both_moves_in_order() {
+    let harness = Rc::new(Harness::<Locked>::with_credit(1, 5000));
+    let (mut writer, _) = harness.writer();
+    let options = SendOptions::new(Urgency::default(), AnyActiveLinkPath);
+    let mut view = writer.write_view(&options);
+    assert!(write_with::<Locked>(&mut view, Waker::noop(), 1));
+    APPENDED.take();
+    let peer = harness.clone();
+    Intake::on_release(move || {
+        peer.more_data(5000);
+        assert!(APPENDED.take().is_empty());
+    });
+    assert!(write_with::<Locked>(&mut view, Waker::noop(), 2000));
+    assert_eq!(APPENDED.take(), [0, 1]);
+    assert!(!harness.published().contains(&StreamIntentKey::DataBlocked));
+}
+
+/// Unlike a write refused from the outset, this one has returned a loan.
+#[test]
+fn a_layer_end_during_registration_releases_the_move() {
+    let harness = Harness::<Locked>::with_credit(1, 5000);
+    let (mut writer, _) = harness.writer();
+    let options = SendOptions::new(Urgency::default(), AnyActiveLinkPath);
+    let mut view = writer.write_view(&options);
+    assert!(write_with::<Locked>(&mut view, Waker::noop(), 1));
+    APPENDED.take();
+    Intake::on_release(move || harness.end(true));
+    let result = <Writer<Locked>>::poll_write(
+        &mut view,
+        &mut Context::from_waker(Waker::noop()),
+        &mut Bytes::from(vec![1; 2000]),
+    );
+    assert!(matches!(
+        result,
+        Poll::Ready(Err(WriteError::LayerEnded { .. }))
+    ));
+    assert_eq!(APPENDED.take(), [0]);
+}
+
+/// Unwinding leaves the events ready for the next change, without
+/// calling the receiver in the middle of a publisher's panic.
+#[test]
+fn unwinding_a_credit_wait_leaves_the_move_ready() {
+    let harness = Harness::<Locked>::with_credit(2, 5000);
+    let (mut writer, _) = harness.writer();
+    let options = SendOptions::new(Urgency::default(), AnyActiveLinkPath);
+    // Publish STREAM first so that only DATA_BLOCKED needs a new ticket.
+    assert!(write_with::<Locked>(
+        &mut writer.write_view(&options),
+        Waker::noop(),
+        1
+    ));
+    let mut view = writer.write_view(&options);
+    assert!(write_with::<Locked>(&mut view, Waker::noop(), 1));
+    APPENDED.take();
+    let waiting = Counted::new();
+    publisher_panics(|| write_with::<Locked>(&mut view, waiting.cx().waker(), 2000));
+    assert!(waiting.kept());
+    assert!(APPENDED.take().is_empty());
+    harness.more_data(5000);
+    assert!(waiting.woken() > 0);
+    assert!(write_with::<Locked>(&mut view, Waker::noop(), 2000));
+    assert_eq!(APPENDED.take(), [1, 2]);
 }

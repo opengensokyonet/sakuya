@@ -94,14 +94,14 @@ use crate::{
     write::{OpenPacket, PacketPosition, PacketWriting, SummaryOf, Supplied},
 };
 
-use super::lending::LoanOf;
+use super::lending::{LoanExchange, LoanOf};
 
 mod fin_data;
 mod final_size;
 use final_size::KeptEndWaits;
 mod part_events;
 pub(super) use part_events::{
-    EventsDue, StreamEvents, part_made, part_reclaimed, state_after, state_before,
+    Deferred, EventsDue, StreamEvents, part_made, part_reclaimed, state_after, state_before,
 };
 mod part_waiters;
 pub(super) use part_waiters::{OnPanic, ReaderWakes, WriterWakes, wake_waiting};
@@ -1732,7 +1732,7 @@ where
         outcome
     }
 
-    /// Lends into `loan` for a write of `wanted` bytes, as
+    /// Lends into `exchange` for a write of `wanted` bytes, as
     /// [`lend_from`](Self::lend_from) does. What is in it, a loan the part gave
     /// before, is given back first, what was put there appended with `marker`
     /// ([`give_loan_back`](Self::give_loan_back)). It is empty when nothing is
@@ -1742,21 +1742,25 @@ where
     pub(super) fn lend_into<E: SharedEvents>(
         &mut self,
         events: &StreamEvents<E>,
-        loan: &mut Option<LoanOf>,
+        exchange: &mut LoanExchange<'_>,
         marker: &MarkerOf<P>,
         wanted: NonZeroUsize,
         slot: &mut Option<WaitSlot>,
         waker: &Waker,
         wakes: &mut WriterWakes,
     ) -> Result<Result<(), WriteWait>, WriteError<WriteLimitReasonOf<Rs, P>, Lc>> {
-        let back = loan.take();
+        let back = exchange.loan.take();
         let only_lends = back.is_none();
         if let Some(back) = back {
+            let start = self.events_due.position();
             self.give_loan_back(events, back, marker, wakes);
+            if E::ENABLED {
+                exchange.deferred = self.events_due.defer_since(start);
+            }
         }
         Ok(match self.lend_from(wanted, slot, waker, wakes)? {
             LendOutcome::Lent(lent) => {
-                *loan = Some(lent);
+                *exchange.loan = Some(lent);
                 wakes.only_lent = only_lends;
                 Ok(())
             }

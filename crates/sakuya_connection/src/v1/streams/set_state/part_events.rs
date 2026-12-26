@@ -13,7 +13,7 @@
 //! those of a later change gives them first: they come in the order of the
 //! changes.
 
-use alloc::vec::Vec;
+use alloc::{sync::Arc, vec::Vec};
 use core::sync::atomic::{AtomicBool, Ordering};
 
 use sakuya_wire_v1::stream_id::StreamId;
@@ -42,31 +42,34 @@ impl<E: SharedEvents> StreamEvents<E> {
         E::ENABLED && self.call(E::enabled) == Some(true)
     }
 
-    /// Give the events in `due` of a part of `id`, and leave it empty. What
-    /// follows a call the receiver panics in is not given.
+    /// Give the ready prefix. A later change may finish before the write
+    /// ahead of it has registered its wait.
     #[inline(always)]
     pub(in crate::v1::streams) fn give(&self, id: StreamId, due: &mut EventsDue) {
         if E::ENABLED && !due.0.is_empty() {
-            self.give_each(id, due);
+            self.give_each(id, due, due.0.len());
         }
     }
 
-    /// Give the first event in `due` of a part of `id`, if there is one, as
-    /// [`give`](Self::give) does; the others stay.
+    /// Give only the first event, if ready.
     pub(in crate::v1::streams) fn give_first(&self, id: StreamId, due: &mut EventsDue) {
         if E::ENABLED && !due.0.is_empty() {
-            let mut first = EventsDue(due.0.drain(..1).collect());
-            self.give_each(id, &mut first);
+            self.give_each(id, due, 1);
         }
     }
 
     #[inline(never)]
-    fn give_each(&self, id: StreamId, due: &mut EventsDue) {
-        // taken out before the receiver is called: none is given twice
-        let mut events = core::mem::take(&mut due.0);
-        if self.recorded() {
-            for event in events.drain(..) {
-                self.call(|receiver| match event {
+    fn give_each(&self, id: StreamId, due: &mut EventsDue, limit: usize) {
+        let count = due.0[..limit]
+            .iter()
+            .take_while(|entry| entry.ready())
+            .count();
+        // Draining drops the rest of this prefix on panic, leaving the
+        // unfinished writes and everything behind them in place.
+        let events = due.0.drain(..count);
+        if count != 0 && self.recorded() {
+            for entry in events {
+                self.call(|receiver| match entry.event {
                     EventDue::State { change, trigger } => {
                         receiver.stream_state(id, change, trigger);
                     }
@@ -74,14 +77,11 @@ impl<E: SharedEvents> StreamEvents<E> {
                 });
             }
         }
-        // its room is for the next ones
-        events.clear();
-        due.0 = events;
     }
 
     /// What `call` gives of the receiver; `None`, and it is not called, once it
     /// panicked. Looked at before each call, as another thread may be in the
-    /// receiver meanwhile: only a call begun before that panic goes on past it.
+    /// receiver meanwhile: a call that passed its check may still proceed.
     fn call<R>(&self, call: impl FnOnce(&E) -> R) -> Option<R> {
         if self.panicked.load(Ordering::Relaxed) {
             return None;
@@ -105,16 +105,72 @@ enum EventDue {
     DataMoved(StreamDataMoved),
 }
 
+/// Only the first event of a write needs to hold the queue back.
+#[derive(Debug)]
+struct Queued {
+    event: EventDue,
+    waiting: Option<Arc<AtomicBool>>,
+}
+
+impl Queued {
+    fn ready(&self) -> bool {
+        self.waiting
+            .as_ref()
+            .is_none_or(|waiting| !waiting.load(Ordering::Acquire))
+    }
+}
+
+/// Kept across retries. Unwinding releases the queue for the next delivery
+/// without calling a second host callback during a panic.
+pub struct Deferred(Arc<AtomicBool>);
+
+impl Drop for Deferred {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
+
 /// The events of a part that are not given yet, in the order of its changes.
 /// None is recorded for a handle that records nothing
 /// ([`SharedEvents::ENABLED`]).
 #[derive(Debug, Default)]
 #[must_use = "the events are given only through `StreamEvents::give`"]
-pub(in crate::v1::streams) struct EventsDue(Vec<EventDue>);
+pub(in crate::v1::streams) struct EventsDue(Vec<Queued>);
 
 impl EventsDue {
     pub(in crate::v1::streams) const fn new() -> Self {
         Self(Vec::new())
+    }
+
+    pub(in crate::v1::streams) fn position(&self) -> usize {
+        self.0.len()
+    }
+
+    /// Under the part's lock, before another operation can give these events.
+    pub(in crate::v1::streams) fn defer_since(&mut self, start: usize) -> Option<Deferred> {
+        let first = self.0.get_mut(start)?;
+        if first.waiting.is_some() {
+            return None;
+        }
+        let waiting = Arc::new(AtomicBool::new(true));
+        first.waiting = Some(waiting.clone());
+        Some(Deferred(waiting))
+    }
+
+    fn push(&mut self, event: EventDue) {
+        self.0.push(Queued {
+            event,
+            waiting: None,
+        });
+    }
+
+    /// Owned takes events out before reclaiming a stream. Keep any
+    /// unfinished write on the part, even across another borrow of the set.
+    pub(in crate::v1::streams) fn take_ready(&mut self) -> Self {
+        match self.0.iter().position(|entry| !entry.ready()) {
+            Some(count) => Self(self.0.drain(..count).collect()),
+            None => core::mem::take(self),
+        }
     }
 
     /// Move the events of `later` behind these.
@@ -138,7 +194,7 @@ impl EventsDue {
         moved: StreamDataMoved,
     ) {
         if E::ENABLED {
-            self.0.push(EventDue::DataMoved(moved));
+            self.push(EventDue::DataMoved(moved));
         }
     }
 
@@ -149,7 +205,7 @@ impl EventsDue {
         trigger: EventInitiator,
     ) {
         if E::ENABLED {
-            self.0.push(EventDue::State { change, trigger });
+            self.push(EventDue::State { change, trigger });
         }
     }
 }
