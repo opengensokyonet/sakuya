@@ -41,6 +41,16 @@ pub(super) fn seal_server_packet(
     number: u32,
     payload: &[u8],
 ) -> Bytes {
+    seal_server_packet_on(pair, ADDITIONAL_PATH, destination, number, payload)
+}
+
+pub(super) fn seal_server_packet_on(
+    pair: &fixture::ExtConnected,
+    path: PathId,
+    destination: ConnectionId,
+    number: u32,
+    payload: &[u8],
+) -> Bytes {
     pair.server
         .borrow_mut()
         .operate(
@@ -64,7 +74,7 @@ pub(super) fn seal_server_packet(
                 packet.resize(packet.len() + 16, 0);
                 keys.packet()
                     .seal(
-                        &ADDITIONAL_PATH,
+                        &path,
                         PacketNumber::new(u64::from(number)).unwrap(),
                         &mut packet,
                         header_len,

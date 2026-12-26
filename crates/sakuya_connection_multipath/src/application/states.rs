@@ -49,7 +49,8 @@ use crate::{
 /// A task that waits to open a path is woken whenever what blocked it may
 /// have changed: an additional path's logical path started, so that a
 /// prepared path is there or the one there is ready; a prepared path got
-/// the peer's first connection ID; the peer's transport parameters arrived
+/// the peer's first connection ID or was claimed by ID;
+/// the peer's transport parameters arrived
 /// and may forbid the requested address; the handshake was confirmed, which
 /// also ends the negotiation; a path was abandoned, by either side; the
 /// connection began to close; and as this ends with the connection's tree,

@@ -606,7 +606,9 @@ where
                 .context(claim_and_add_error::ClaimSnafu)
         });
         claimed?;
-        let next = next.skip();
+        // A claim by ID can take the smallest prepared path even while
+        // opens are waiting for its first peer ID.
+        let (_, next) = next.next(|list_pat![states, _]| states.wake_openers());
         next.next(|add| add.add_candidate(MULTIPATH_AUTH, path, link, options))
             .0
             .context(claim_and_add_error::AddLinkSnafu)

@@ -514,3 +514,81 @@ fn unprivileged_probe_and_switch_rejects_prepared_path_without_claiming_it() {
         "rejected probe_and_switch must leave Prepared path unclaimed"
     );
 }
+
+#[test]
+fn claiming_by_id_wakes_an_open_waiting_for_the_first_paths_peer_id() {
+    use super::{CLIENT_CID, cid};
+    use multipath::application::OpenPaths;
+    use sakuya_var_int::{VarInt, VarIntField};
+    use sakuya_wire_multipath::frame::{
+        path_connection_id::{PathNewConnectionIdFrame, codec::write_path_new_connection_id_frame},
+        path_limits::{MaxPathIdFrame, codec::write_max_path_id_frame},
+    };
+    use sakuya_wire_v1::connection_id::{NonEmptyCid, StatelessResetToken};
+
+    let two = PathId::new(2);
+    let pair = connect_with_ext(
+        multipath_args(Some(two)),
+        multipath_args(Some(PathId::ZERO)),
+    );
+    let mut payload = Vec::new();
+    write_path_new_connection_id_frame(
+        &mut payload,
+        PathNewConnectionIdFrame::new(
+            VarIntField::shortest(two),
+            VarIntField::shortest(VarInt::ZERO),
+            VarIntField::shortest(VarInt::ZERO),
+            NonEmptyCid::new(cid(&[0x61; 8])).unwrap(),
+            StatelessResetToken::new([0x61; 16]),
+        )
+        .unwrap(),
+    );
+    write_max_path_id_frame(
+        &mut payload,
+        MaxPathIdFrame::new(VarIntField::shortest(two)),
+    );
+    let packet =
+        may_await::seal_server_packet_on(&pair, PathId::ZERO, cid(&CLIENT_CID), 1000, &payload);
+    pair.client_routing.deliver(packet, &pair.client_link);
+    pair.poll_client();
+    for path in [ADDITIONAL_PATH, two] {
+        pair.client
+            .borrow_mut()
+            .operate(
+                &sakuya_connection::kind::LogicalPath::<ClientChoices, ExtParts>::at(path),
+                |_| (),
+            )
+            .unwrap()
+            .expect("both paths are prepared");
+    }
+
+    let handle = ConnectionHandle::new(Rc::clone(&pair.client));
+    let opener = common::Outer::new();
+    let extension = common::Outer::new();
+    let mut open = pin!(handle.open_path(TestLink(link())));
+    assert!(opener.poll(&mut open).is_pending());
+    let claim = |path| {
+        handle.lend_connection::<Cap<ClaimPathCap<ClientChoices, ExtParts>>, (), _>(|loan| {
+            match loan {
+                ConnectionLoan::Live(guard) => guard.claim_and_add::<mock_ext::Part>(
+                    mock_ext::MockAuth,
+                    path,
+                    TestLink(link()),
+                    CandidateLinkOptions::probe_only(),
+                ),
+                ConnectionLoan::Ended(_) => panic!("client must be live"),
+            }
+        })
+    };
+    let mut claiming = pin!(async {
+        assert!(claim(PathId::ZERO).is_err());
+        assert_eq!(opener.wakes(), 0);
+        claim(ADDITIONAL_PATH).unwrap();
+    });
+    assert!(extension.poll(&mut claiming).is_ready());
+    assert_eq!(opener.wakes(), 1);
+    let Poll::Ready(Ok(path)) = opener.poll(&mut open) else {
+        panic!("the next prepared path already has its peer ID")
+    };
+    assert_eq!(path.id(), two);
+}
