@@ -523,7 +523,7 @@ fn an_initial_ack_after_the_initial_space_retired_settles_nothing() {
 }
 
 #[test]
-fn an_initial_packet_the_link_accepts_after_the_space_retired_leaves_the_bytes_in_flight() {
+fn a_partial_receipt_after_initial_retirement_keeps_the_probes_out_of_flight() {
     let mut server = Server::new(b"initial crypto", initial(0, PING), ms(10));
     server.poll();
     assert_eq!(common::take_sent().len(), 1);
@@ -542,7 +542,7 @@ fn an_initial_packet_the_link_accepts_after_the_space_retired_leaves_the_bytes_i
     server.install_handshake_keys();
     server.receive(handshake_ping(), deadline + ms(1));
     assert_eq!(server.initial_space(), (false, false));
-    assert_eq!(server.recovery().0, 2 * MIN_DATAGRAM_SIZE);
+    assert_eq!(server.recovery().0, 0);
 
     advance_to(deadline + ms(2));
     common::release_held_send();

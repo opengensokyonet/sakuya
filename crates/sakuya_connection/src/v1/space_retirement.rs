@@ -28,10 +28,9 @@
 //! receiving half of the keys, and the space with it, until they are
 //! discarded.
 //!
-//! A packet of the space that the sending call sealed but its link had not
-//! accepted yet is not outstanding: the sending call removes it from the
-//! bytes in flight without a signal when the link accepts it or gives it
-//! up.
+//! Retirement also removes the charges of sealed packets still in a batch,
+//! including those awaiting a link receipt. The receipt cannot remove those
+//! bytes a second time.
 
 /// The component of a logical path that retires its Initial and Handshake
 /// packet number spaces once the keys of their level are discarded, as the

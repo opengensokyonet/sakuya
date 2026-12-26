@@ -74,9 +74,9 @@
 //! a packet declared lost, and the summaries of its frames go back to their
 //! frame sources as lost. What the datagram was charged with when it was
 //! sealed stays charged. A packet of a packet number space retired after it
-//! was sealed ([`space_retirement`](super::space_retirement)) has no record:
-//! when the link accepts it or gives it up, it leaves the bytes in flight
-//! without a signal, and the summaries of its frames go with it.
+//! was sealed ([`space_retirement`](super::space_retirement)) leaves the bytes
+//! in flight without a signal at retirement. Its record and frame summaries
+//! go then too, even if the link has yet to answer.
 //!
 //! Before each filling, the call initiates a 1-RTT key update when one is
 //! due and may be initiated, as the [`key_update`](super::key_update) module

@@ -345,37 +345,16 @@ fn server_ticket_issue_failure_keeps_connection_open() {
     );
 }
 
-#[test]
-fn client_discards_zero_rtt_keys_on_hello_retry_request_before_server_finished() {
-    use std::sync::Arc;
+fn early_data_tickets(clock: &TlsClock) -> (ClientTickets, ServerTickets) {
+    use kasen_handshake::client::{ServerTarget, ticket::ClientTicketStore as _};
 
-    use kasen_handshake::{
-        cipher_suite::CipherSuite,
-        client::{
-            ServerTarget, checks::encrypted_extensions::EarlyDataOutcome,
-            ticket::ClientTicketStore as _,
-        },
-        server::{
-            choice::{GroupPreference, PreferenceTable},
-            handshake::{ServerHandshakeConfiguration, ServerHandshakeSettings},
-            identity::CertifiedKey,
-            layers::PassThroughLayers,
-            peer::NoCertificateRequest,
-            targets::SniTargets,
-        },
-    };
-    use nitori_crypto::NamedGroup;
-    use sakuya_connection::v1::keys::ZeroRttSending;
+    let client_store = client_tickets(clock);
+    let server_store = server_tickets(clock);
 
-    let clock = tls_clock();
-    let client_store = client_tickets(&clock);
-    let server_store = server_tickets(&clock);
-
-    // First handshake: populate a 0-RTT ticket in `client_store`.
     with_native_drivers_with_configurations(
         ServerFirstFlight::Datagrams,
-        client_configuration_with_tickets(&clock, 1, Arc::clone(&client_store)),
-        server_configuration_with_tickets(&clock, server_store.clone()),
+        client_configuration_with_tickets(clock, 1, client_store.clone()),
+        server_configuration_with_tickets(clock, server_store.clone()),
         None,
         |client, co, cr, cl, server, sr, sl, so| {
             run_native_handshake(client, co, cr, cl, server, sr, sl, so);
@@ -394,6 +373,122 @@ fn client_discards_zero_rtt_keys_on_hello_retry_request_before_server_finished()
             }
         },
     );
+    (client_store, server_store)
+}
+
+#[cfg(feature = "test-util")]
+#[test]
+fn rejection_releases_zero_rtt_while_the_link_holds_the_stream_packet() {
+    use std::time::Duration;
+
+    use kasen_handshake::client::checks::encrypted_extensions::EarlyDataOutcome;
+    use nitori_io::calls::WriteAllHostExt as _;
+    use sakuya_connection::{
+        kind::Recovery,
+        v1::{
+            application_handles::connection::ConnectionHandle,
+            loss_detection::RecoveryLossDetection, recovery::LinkPathCongestionState,
+        },
+    };
+
+    let clock = tls_clock();
+    let (tickets, _) = early_data_tickets(&clock);
+    // The new server has no copy of the ticket and rejects early data.
+    let mut pair = native_drivers(
+        ServerFirstFlight::Datagrams,
+        client_configuration_with_tickets(&clock, 1, tickets),
+        server_configuration(&clock),
+        None,
+    );
+    let recovery = LogicalPath::<ClientChoices, Parts>::below(
+        SoleLogicalPath,
+        KeyAddress::below::<LinkPath<ClientChoices, Parts>, _, _>(
+            pair.client_link.clone(),
+            KeyAddress::child::<Recovery<ClientChoices, Parts>, _>(()),
+        ),
+    );
+    let mut client = pair.client.into_shared();
+    let handle = ConnectionHandle::new(client.connection.clone());
+    let layer = ready(handle.early())
+        .unwrap()
+        .expect("the client offers 0-RTT");
+    let (mut writer, _reader) = layer.try_open_bi().unwrap();
+    ready(writer.write_all_unpin(Bytes::from_static(b"early"), ())).unwrap();
+    writer.close().unwrap();
+
+    // Only the held batch can count in flight outside loss detection.
+    let held_bytes = || {
+        client
+            .connection
+            .borrow_mut()
+            .operate(&recovery, |view| {
+                let list_pat![flight, losses] = view.into_fields::<List![
+                    LinkPathCongestionState<Duration>,
+                    RecoveryLossDetection<ClientChoices, Parts>,
+                ]>();
+                let accepted: usize = losses
+                    .0
+                    .iter()
+                    .flat_map(|(_, space)| space.outstanding())
+                    .filter_map(|packet| packet.in_flight.as_ref())
+                    .map(|charge| charge.bytes)
+                    .sum();
+                flight.bytes_in_flight() - accepted
+            })
+            .unwrap()
+            .unwrap()
+    };
+    common::watch_next_held_batch();
+    common::plan_sends([common::SendOutcome::Hold(usize::MAX)]);
+    advance_to(ms(1));
+    assert!(pair.client_outer.poll(&mut client.driver).is_pending());
+    let batch = common::take_held_batch();
+    assert_eq!(batch.len(), 1);
+    assert_eq!(batch[0][0] & 0xf0, 0xd0);
+    assert_eq!(held_bytes(), batch[0].len());
+
+    for _ in 0..50 {
+        advance_to(common::now() + ms(1));
+        poll_and_deliver(
+            &pair.server_outer,
+            &mut pair.server,
+            &pair.client_routing,
+            &pair.client_link,
+        );
+        assert!(pair.client_outer.poll(&mut client.driver).is_pending());
+        if let Poll::Ready(result) = poll_now(handle.handshake_completed()) {
+            assert_eq!(result.unwrap().early_data, EarlyDataOutcome::Rejected);
+            assert_eq!(held_bytes(), 0);
+            common::release_held_send();
+            assert!(pair.client_outer.poll(&mut client.driver).is_pending());
+            assert_eq!(held_bytes(), 0);
+            return;
+        }
+    }
+    panic!("the client did not complete the handshake");
+}
+
+#[test]
+fn client_discards_zero_rtt_keys_on_hello_retry_request_before_server_finished() {
+    use std::sync::Arc;
+
+    use kasen_handshake::{
+        cipher_suite::CipherSuite,
+        client::checks::encrypted_extensions::EarlyDataOutcome,
+        server::{
+            choice::{GroupPreference, PreferenceTable},
+            handshake::{ServerHandshakeConfiguration, ServerHandshakeSettings},
+            identity::CertifiedKey,
+            layers::PassThroughLayers,
+            peer::NoCertificateRequest,
+            targets::SniTargets,
+        },
+    };
+    use nitori_crypto::NamedGroup;
+    use sakuya_connection::v1::keys::ZeroRttSending;
+
+    let clock = tls_clock();
+    let (client_store, server_store) = early_data_tickets(&clock);
 
     // Second handshake: server requires SECP256R1 while client's first flight offers X25519 -> HRR.
     let mut targets = SniTargets::new();

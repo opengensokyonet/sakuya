@@ -486,6 +486,27 @@ fn a_delayed_one_rtt_ack_reports_its_delay_and_the_ecn_counts() {
 }
 
 #[test]
+fn retiring_initial_releases_both_probes_while_the_link_holds_them() {
+    let mut server = probe_server(16, true);
+    common::plan_sends([common::SendOutcome::Hold(usize::MAX)]);
+    advance_to(ms(1005));
+    server.poll();
+    assert_eq!(common::take_batch_sizes(), [2]);
+    assert_eq!(server.recovery().0, 3 * MIN_DATAGRAM_SIZE);
+
+    advance_to(ms(1049));
+    server.install_handshake_keys();
+    server.receive(handshake_ping(), ms(1050));
+    assert_eq!(server.initial_space(), (false, false));
+    assert_eq!(server.recovery().0, 0);
+
+    advance_to(ms(1060));
+    common::release_held_send();
+    server.poll();
+    assert_eq!(server.recovery().0, 0);
+}
+
+#[test]
 fn a_datagram_of_a_level_whose_keys_went_is_not_handed_over() {
     let mut server = probe_server(16, true);
     receive_ack_eliciting_pair(&mut server);

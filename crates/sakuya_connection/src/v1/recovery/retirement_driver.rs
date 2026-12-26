@@ -12,6 +12,7 @@ use sakuya_link::Link;
 use sakuya_recovery_v1::{
     congestion::{CongestionContext, CongestionController},
     factory::LendCongestion,
+    packet_number_space::PacketNumberSpaceKind,
     pmtu::PmtuPolicy,
     rtt::RttEstimator,
 };
@@ -310,25 +311,32 @@ where
         link,
     } = fields;
     let mut retired;
-    let detection = match cause {
+    let (detection, space) = match cause {
         Removal::Retired(space) => {
             let detection = space.take(&mut losses.0)?;
             pto.reset_backoff();
             ecn.on_space_retired(space.kind());
             retired = detection;
-            &mut retired
+            (&mut retired, space.kind())
         }
         Removal::RejectedEarlyData => {
             ecn.on_zero_rtt_rejected();
-            &mut losses.0.application_data
+            // Client completion installs 1-RTT keys and fires rejection
+            // in the same driver loan. No sender can seal a 1-RTT packet
+            // between them, so even held application data is all 0-RTT.
+            (
+                &mut losses.0.application_data,
+                PacketNumberSpaceKind::ApplicationData,
+            )
         }
     };
     let removed: Vec<_> = detection
         .take_all()
-        .filter_map(|packet| {
-            let charge = packet.in_flight?;
+        .filter_map(|packet| packet.in_flight)
+        .chain(losses.1.take_space(space))
+        .map(|charge| {
             state.remove_charge(&charge);
-            Some(crate::v1::sending::removed_packet(charge))
+            crate::v1::sending::removed_packet(charge)
         })
         .collect();
     if removed.is_empty() {

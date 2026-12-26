@@ -28,10 +28,9 @@
 //!    in the ECN state. The probe timeout's backoff stays: neither RFC
 //!    resets it here.
 //!
-//! A 0-RTT packet sealed before the rejection and handed to its link, or
-//! given up, after it has no record any more, and its frames went back
-//! with the records: the sending call removes it from the bytes in flight
-//! without a signal, as a packet of a retired space.
+//! Rejection removes the charges of sealed 0-RTT packets even while the
+//! link holds them. A later receipt finds neither the charge nor the record
+//! of a rejected packet.
 //!
 //! Afterwards an ACK frame that acknowledges a packet below the noted
 //! number is [`AckError::RejectedZeroRttPacketAcknowledged`], a
