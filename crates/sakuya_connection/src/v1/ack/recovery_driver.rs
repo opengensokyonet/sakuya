@@ -356,7 +356,7 @@ where
                 .iter()
                 .filter(|r| r.link_path == identifier || own_numbers.contains(&r.number));
             for probe in on_link.clone().filter(|r| r.pmtu_probe) {
-                state.on_pmtu_probe_settled();
+                state.pmtu_probe_settled(probe.bytes);
                 pmtu_changed |= pmtu.policy.on_probe_acked(probe.bytes, at);
             }
             let sizes = on_link.filter(|r| !r.pmtu_probe).map(|r| r.bytes);

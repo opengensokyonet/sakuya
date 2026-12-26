@@ -391,7 +391,7 @@ where
                             accept_acknowledged(detection, record.number, at, record.ack_eliciting);
                         }
                         Some(if record.pmtu_probe {
-                            fields.state.on_pmtu_probe_settled();
+                            fields.state.pmtu_probe_settled(record.bytes);
                             fields.pmtu.policy.on_probe_acked(record.bytes, at)
                         } else {
                             fields.pmtu.policy.on_packets(

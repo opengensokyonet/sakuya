@@ -141,7 +141,7 @@ where
         };
         state.remove_charge(&charge);
         if packet.pmtu_probe {
-            state.on_pmtu_probe_settled();
+            state.pmtu_probe_settled(charge.bytes);
             probe_lost(charge.bytes);
         }
         if without_signal {

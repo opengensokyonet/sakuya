@@ -269,11 +269,16 @@ impl<I: Copy> LinkPathCongestionState<I> {
         self.pmtu_probe_awaited = Some(size);
     }
 
-    /// A datagram size probe sent on the link path has its result:
-    /// acknowledged, declared lost, or its send result unknown. None
-    /// awaits its result any more.
+    /// Clear the wait for a datagram size probe regardless of its size.
     pub fn on_pmtu_probe_settled(&mut self) {
         self.pmtu_probe_awaited = None;
+    }
+
+    /// A result for an earlier size leaves the current probe outstanding.
+    pub(in crate::v1) fn pmtu_probe_settled(&mut self, size: usize) {
+        if self.pmtu_probe_awaited == Some(size) {
+            self.pmtu_probe_awaited = None;
+        }
     }
 
     /// The bytes in flight.
@@ -646,5 +651,21 @@ pub(super) fn datagram_limits(
         pacing_release_pending: congestion.pacing_release_pending,
         probe_permits: congestion.probe_permits,
         probe_timeout_backoff: congestion.probe_timeout_backoff,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::LinkPathCongestionState;
+    use core::time::Duration;
+
+    #[test]
+    fn only_a_result_for_the_awaited_probe_size_ends_the_wait() {
+        let mut state = LinkPathCongestionState::<Duration>::new();
+        state.on_pmtu_probe_sealed(1389);
+        state.pmtu_probe_settled(1326);
+        assert_eq!(state.pmtu_probe_awaited(), Some(1389));
+        state.pmtu_probe_settled(1389);
+        assert_eq!(state.pmtu_probe_awaited(), None);
     }
 }

@@ -383,8 +383,8 @@ fn a_link_below_the_minimum_declares_the_probe_lost_without_requesting_pto_datag
     assert!(common::take_sent().is_empty());
 }
 
-#[test]
-fn losing_a_size_probe_removes_its_bytes_and_a_late_ack_raises_the_size_in_use() {
+/// Packet 1 was declared lost and packet 5 probes the same size again.
+fn retrying_a_lost_size_probe() -> Server {
     let mut server = before_confirmation();
     server.confirm(ms(14));
     assert!(server.poll(ms(14)).is_pending());
@@ -421,6 +421,12 @@ fn losing_a_size_probe_removes_its_bytes_and_a_late_ack_raises_the_size_in_use()
             .iter()
             .all(|event| { !matches!(event, Observed::Lost | Observed::PersistentCongestion) })
     );
+    server
+}
+
+#[test]
+fn losing_a_size_probe_removes_its_bytes_and_a_late_ack_raises_the_size_in_use() {
+    let mut server = retrying_a_lost_size_probe();
     let expected = PacketNumber::new(1).unwrap();
     server.receive(ms(31), one_rtt_from_client(1, &[0x02, 1, 0, 0, 0]));
     let observed = strategy::observed_limits(0).expect("the sender measured the new size");
@@ -442,6 +448,25 @@ fn losing_a_size_probe_removes_its_bytes_and_a_late_ack_raises_the_size_in_use()
     assert!(events::recorded(Role::Server).iter().all(|event| {
         !matches!(event, events::Recorded::Lost { number, .. } if *number != expected.get())
     }));
+}
+
+#[test]
+fn acknowledging_the_retry_keeps_the_larger_probe_in_flight_without_repeating_it() {
+    let mut server = retrying_a_lost_size_probe();
+    // The late ACK for packet 1 raises the conclusion while packet 5 is
+    // still outstanding. Packet 6 probes halfway from 1326 to 1452.
+    server.receive(ms(31), one_rtt_from_client(1, &[0x02, 1, 0, 0, 0]));
+    let sent = common::take_sent();
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].1.len(), 1389);
+
+    // Acknowledging packet 5 can also declare packet 2 lost.
+    server.receive(ms(32), one_rtt_from_client(2, &[0x02, 5, 0, 0, 0]));
+    request_ping(&mut server);
+    assert!(server.poll(ms(33)).is_pending());
+    let sent = common::take_sent();
+    assert!(!sent.is_empty(), "the sender had a PING to send");
+    assert!(sent.iter().all(|(_, datagram)| datagram.len() != 1389));
 }
 
 fn request_ping(server: &mut Server) {

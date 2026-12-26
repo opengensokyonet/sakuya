@@ -148,7 +148,7 @@ pub fn settle_unsent_probes<T: Choices, P: LogicalPathKeys>(
 ) -> bool {
     let mut changed = false;
     for size in probes {
-        state.on_pmtu_probe_settled();
+        state.pmtu_probe_settled(size);
         changed |= pmtu
             .policy
             .on_probe_failed(size, PmtuProbeFailure::Unsent, now);
