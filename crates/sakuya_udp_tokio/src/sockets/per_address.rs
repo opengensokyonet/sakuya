@@ -4,6 +4,7 @@
 
 use core::{
     net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
+    ops::Deref,
     time::Duration,
 };
 use std::{
@@ -207,11 +208,16 @@ impl Sockets {
     }
 
     /// The socket that sends for `entry`: the one at its local address, whether
-    /// or not its interface is a loopback one. One that is missing is opened.
+    /// or not its interface is a loopback one. One that is missing is opened if,
+    /// by `interfaces`, the address has not left the interface it was on when the
+    /// link was made: it may be on another now, which this binding does not cover.
+    ///
+    /// `interfaces` is held until the socket is in the table. So if the address
+    /// leaves later, [`keep`](Self::keep) comes after that and takes it out.
     pub(crate) fn sender<I>(
         &self,
         entry: &LinkEntry<I>,
-        _loopback: impl FnOnce() -> bool,
+        interfaces: impl Deref<Target = Interfaces>,
     ) -> io::Result<Arc<Socket>> {
         let not_there = || io::Error::from_raw_os_error(sys::ADDRESS_NOT_AVAILABLE);
         let obtained = {
@@ -219,10 +225,15 @@ impl Sockets {
             let table = table.as_mut().ok_or_else(not_there)?;
             // The link's own interface may not be the lowest with the address.
             // The socket goes when the address leaves that one, as the link does.
-            let address = entry.attachment.local_address().ok_or_else(not_there)?;
+            let address = entry
+                .attachment
+                .local_address()
+                .filter(|address| interfaces.still_has(address))
+                .ok_or_else(not_there)?;
             self.obtain(table, entry.id.local, address)
                 .map_err(BindError::into_system_error)?
         };
+        drop(interfaces);
         Ok(match obtained {
             Obtained::Open(socket) => socket,
             Obtained::New(socket) => {
@@ -232,9 +243,14 @@ impl Sockets {
         })
     }
 
-    /// Opens a socket at each of `places` that has none. The caller gives those
-    /// it opened to [`start_reading`](Self::start_reading), without a lock held.
-    pub(crate) fn open_missing(&self, places: &Places) -> Reopened {
+    /// Opens a socket at each of `places` that has none. They are those by
+    /// `interfaces`, which are held as in [`sender`](Self::sender). The caller
+    /// gives those it opened to [`start_reading`](Self::start_reading), without a lock held.
+    pub(crate) fn open_missing(
+        &self,
+        places: &Places,
+        interfaces: impl Deref<Target = Interfaces>,
+    ) -> Reopened {
         let mut reopened = Reopened::default();
         for address in &places.wanted {
             let mut table = lock(&self.table);
@@ -259,6 +275,7 @@ impl Sockets {
             let soonest = reopened.retry_after.unwrap_or(retry_after);
             reopened.retry_after = Some(soonest.min(retry_after));
         }
+        drop(interfaces);
         reopened
     }
 

@@ -240,6 +240,10 @@ impl<C: MonotonicClock + 'static> UdpLink<C> {
     ) -> Result<SendAcceptance<C::Instant>, SendDatagramError> {
         let peer = entry.id.peer;
         shared.network.refresh();
+        // before a socket is opened for it
+        if let Some(end) = shared.link_end(&entry) {
+            return Err(end.into());
+        }
         let socket = match shared.sender(&entry) {
             Ok(socket) => socket,
             Err(source) => {

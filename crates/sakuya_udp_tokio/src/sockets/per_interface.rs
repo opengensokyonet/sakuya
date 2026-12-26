@@ -3,7 +3,7 @@
 //! Beside the one of a specific IPv6 address, there is one for each interface
 //! that only sends.
 
-use core::net::SocketAddr;
+use core::{net::SocketAddr, ops::Deref};
 use std::{
     collections::{HashMap, hash_map::Entry},
     io,
@@ -181,16 +181,20 @@ impl Sockets {
     }
 
     /// The socket that sends for `entry` through its interface, which is a
-    /// loopback one if `loopback` says so. One that is missing is opened.
+    /// loopback one if `interfaces` says so. One that is missing is opened.
     pub(crate) fn sender<I>(
         &self,
         entry: &LinkEntry<I>,
-        loopback: impl FnOnce() -> bool,
+        interfaces: impl Deref<Target = Interfaces>,
     ) -> io::Result<Arc<Socket>> {
+        let loopback = interfaces
+            .get(entry.attachment.interface)
+            .is_some_and(|facts| facts.loopback);
+        drop(interfaces);
         match &self.layout {
             Layout::One(socket) => Ok(Arc::clone(socket)),
             // The kernel keeps to the interface for a link-local peer.
-            Layout::OneWithSenders(socket) if link_local(entry.id.peer.ip()) || loopback() => {
+            Layout::OneWithSenders(socket) if link_local(entry.id.peer.ip()) || loopback => {
                 Ok(Arc::clone(socket))
             }
             Layout::OneWithSenders(_) | Layout::PerInterface { .. } => {
@@ -202,7 +206,15 @@ impl Sockets {
     /// Opens a socket on each interface of `places` that has none, in a binding
     /// with one on each. The caller gives those it opened to
     /// [`start_reading`](Self::start_reading), without a lock held.
-    pub(crate) fn open_missing(&self, places: &Places) -> Reopened {
+    ///
+    /// `interfaces`, which `places` are by, are not held meanwhile: opening one
+    /// can take several tries, and finds out by itself that an interface is gone.
+    pub(crate) fn open_missing(
+        &self,
+        places: &Places,
+        interfaces: impl Deref<Target = Interfaces>,
+    ) -> Reopened {
+        drop(interfaces);
         let mut reopened = Reopened::default();
         let Places::PerInterface(interfaces) = places else {
             return reopened;

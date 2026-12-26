@@ -68,6 +68,29 @@ fn a_socket_closes_when_its_address_leaves_and_a_new_one_opens_when_it_is_back()
     });
 }
 
+/// The address is on another interface now, so the system would give a socket
+/// there, and a binding of that interface could not have the port. A send that
+/// has outlived its link asks for one without the link having an end.
+#[test]
+fn a_link_has_no_socket_opened_at_an_address_that_has_moved() {
+    run(async {
+        let mut interfaces = three();
+        let coverage = one_interface(&interfaces, 2, IpVersions::V4);
+        let sockets = open(&coverage, 443, &interfaces).unwrap();
+        let link = entry(&interfaces, 2, "192.0.2.5:443", "192.0.2.77:9");
+        asked();
+
+        interfaces.apply(leaves(2, "192.0.2.5/24"));
+        interfaces.apply(comes(3, "192.0.2.5/24"));
+        sockets.keep(&interfaces);
+
+        let error = sender(&sockets, &interfaces, &link).err().unwrap();
+        assert_eq!(error.raw_os_error(), Some(sys::ADDRESS_NOT_AVAILABLE));
+        assert!(asked().is_empty());
+        assert!(open_at(&sockets).is_empty());
+    });
+}
+
 #[test]
 fn a_socket_someone_holds_is_taken_up_again_when_its_address_is_back() {
     run(async {
@@ -108,7 +131,7 @@ fn a_port_taken_where_a_socket_has_just_gone_is_tried_again_sooner_but_once() {
         // Nobody holds it any more.
         sockets.keep(&interfaces);
         let places = Places::of(&coverage, &interfaces);
-        let retry_after = || sockets.open_missing(&places).retry_after;
+        let retry_after = || sockets.open_missing(&places, &interfaces).retry_after;
 
         // Another error has nothing to do with it, and a send is not what tries
         // again.
@@ -116,7 +139,7 @@ fn a_port_taken_where_a_socket_has_just_gone_is_tried_again_sooner_but_once() {
         assert_eq!(retry_after(), Some(REOPEN_AFTER));
         refuse("192.0.2.5", Refusal::Taken(443));
         let link = entry(&interfaces, 2, "192.0.2.5:443", "192.0.2.77:9");
-        assert!(sender(&sockets, &link).is_err());
+        assert!(sender(&sockets, &interfaces, &link).is_err());
 
         assert_eq!(retry_after(), Some(Duration::from_secs(1)));
         assert_eq!(retry_after(), Some(Duration::from_secs(5)));
@@ -218,7 +241,7 @@ fn an_ended_binding_has_no_socket_and_opens_none() {
         let coverage = one_address(&interfaces, 2, "192.0.2.5");
         let sockets = open(&coverage, 443, &interfaces).unwrap();
         let link = entry(&interfaces, 2, "192.0.2.5:443", "192.0.2.77:9");
-        assert!(sender(&sockets, &link).is_ok());
+        assert!(sender(&sockets, &interfaces, &link).is_ok());
         let only = Arc::downgrade(&socket_at(&sockets, "192.0.2.5:443"));
         asked();
 
@@ -226,9 +249,9 @@ fn an_ended_binding_has_no_socket_and_opens_none() {
 
         assert!(only.upgrade().is_none());
         sockets.keep(&interfaces);
-        let reopened = sockets.open_missing(&Places::of(&coverage, &interfaces));
+        let reopened = sockets.open_missing(&Places::of(&coverage, &interfaces), &interfaces);
         assert!(reopened.sockets.is_empty() && reopened.retry_after.is_none());
-        assert!(sender(&sockets, &link).is_err());
+        assert!(sender(&sockets, &interfaces, &link).is_err());
         assert!(asked().is_empty());
     });
 }

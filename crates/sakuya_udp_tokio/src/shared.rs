@@ -116,12 +116,7 @@ impl<C: MonotonicClock + 'static> Shared<C> {
         if let Some(socket) = entry.sender.get().and_then(Weak::upgrade) {
             return Ok(socket);
         }
-        let socket = self.sockets.sender(entry, || {
-            let interfaces = self.network.interfaces();
-            interfaces
-                .get(entry.attachment.interface)
-                .is_some_and(|facts| facts.loopback)
-        })?;
+        let socket = self.sockets.sender(entry, self.network.interfaces())?;
         entry.sender.get_or_init(|| Arc::downgrade(&socket));
         Ok(socket)
     }
@@ -138,8 +133,9 @@ impl<C: MonotonicClock + 'static> Shared<C> {
             // Held throughout, so that of two calls the one that has seen the
             // later interfaces also sets the time last.
             let mut reopen_at = lock(&self.reopen_at);
-            let places = Places::of(&self.coverage, &self.network.interfaces());
-            let reopened = self.sockets.open_missing(&places);
+            let interfaces = self.network.interfaces();
+            let places = Places::of(&self.coverage, &interfaces);
+            let reopened = self.sockets.open_missing(&places, interfaces);
             *reopen_at = reopened.retry_after.map(|after| self.clock.now() + after);
             reopened
         };

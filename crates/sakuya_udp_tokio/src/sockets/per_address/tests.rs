@@ -165,7 +165,7 @@ fn open(coverage: &Coverage, port: u16, interfaces: &Interfaces) -> Result<Socke
 /// Closes what is lost and opens what is missing, as after a change.
 fn follow(sockets: &Sockets, coverage: &Coverage, interfaces: &Interfaces) -> Reopened {
     sockets.keep(interfaces);
-    let reopened = sockets.open_missing(&Places::of(coverage, interfaces));
+    let reopened = sockets.open_missing(&Places::of(coverage, interfaces), interfaces);
     for socket in &reopened.sockets {
         sockets.start_reading(socket);
     }
@@ -251,9 +251,10 @@ fn entry(
 
 fn sender(
     sockets: &Sockets,
+    interfaces: &Interfaces,
     entry: &LinkEntry<<TokioClock as nitori_clock::MonotonicClock>::Instant>,
 ) -> io::Result<Arc<Socket>> {
-    sockets.sender(entry, || panic!("it does not matter here"))
+    sockets.sender(entry, interfaces)
 }
 
 #[test]
@@ -487,17 +488,20 @@ fn a_link_sends_from_the_socket_at_its_address_which_is_opened_if_it_is_missing(
         let sockets = open(&host(IpVersions::Both), 443, &interfaces).unwrap();
         for (number, local) in [(3, "[fe80::5%3]:443"), (2, "[fe80::5%2]:443")] {
             let link = entry(&interfaces, number, local, "[fe80::9%3]:9");
-            let socket = sender(&sockets, &link).unwrap();
+            let socket = sender(&sockets, &interfaces, &link).unwrap();
             assert_eq!(socket.local, at(local));
         }
 
         let link = entry(&interfaces, 2, "192.0.2.5:443", "192.0.2.77:9");
-        let error = sender(&sockets, &link).err().unwrap();
+        let error = sender(&sockets, &interfaces, &link).err().unwrap();
         assert_eq!(error.raw_os_error(), Some(sys::ADDRESS_NOT_AVAILABLE));
         allow("192.0.2.5");
-        let socket = sender(&sockets, &link).unwrap();
+        let socket = sender(&sockets, &interfaces, &link).unwrap();
         assert_eq!(socket.local, at("192.0.2.5:443"));
-        assert!(Arc::ptr_eq(&sender(&sockets, &link).unwrap(), &socket));
+        assert!(Arc::ptr_eq(
+            &sender(&sockets, &interfaces, &link).unwrap(),
+            &socket
+        ));
         // It is read as well.
         send_to("192.0.2.5:443", b"answer");
         assert_eq!(read_next(&sockets).await, [b"answer"]);

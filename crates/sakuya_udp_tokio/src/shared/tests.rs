@@ -487,6 +487,35 @@ fn ending_interrupts_the_reader_while_a_socket_rests_and_wakes_each_wait_queue()
     });
 }
 
+#[cfg(not(target_os = "linux"))]
+#[test]
+fn a_send_on_a_link_that_ended_opens_no_socket() {
+    run(async {
+        let (server, client) = (bind(), bind());
+        let link = client.connect(server.local_address()).await.unwrap();
+        let entry = link.entry();
+        let address = entry.id.local.ip();
+        assert!(entry.end.set(LinkEndedError::AddressGone { address }));
+        // A change taken in by the send would have the socket opened.
+        client.shared().network.catch_up();
+        let sockets = &client.shared().sockets;
+        sockets.keep(&crate::network::Interfaces::default());
+
+        let batch = [OutgoingDatagram {
+            payload: b"late",
+            ecn: EcnMarking::NotEct,
+        }];
+        let sent = within(link.send(&batch)).await;
+        assert!(matches!(
+            sent,
+            Err(crate::SendDatagramError::Ended {
+                source: LinkEndedError::AddressGone { .. }
+            })
+        ));
+        assert!(!sockets.is_open(&entry.attachment.local_address().unwrap()));
+    });
+}
+
 #[test]
 fn a_socket_whose_receive_failed_is_read_again_after_a_rest() {
     run(async {
