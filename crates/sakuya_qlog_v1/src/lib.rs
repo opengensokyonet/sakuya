@@ -593,9 +593,12 @@ where
             if let Some(key_phase) = key.key_phase {
                 data.u64("key_phase", key_phase);
             }
-            // A discarded update may carry its generation alone. Its
-            // initiator is unknown, so omit the optional trigger (§6.2).
-            if key.trigger.is_some() || key.key_phase.unwrap_or(0) == 0 {
+            // Closing can discard 1-RTT keys of any generation. Only
+            // generation zero is known to come from TLS (§6.2).
+            if key.level != EncryptionLevel::OneRtt
+                || key.key_phase == Some(0)
+                || key.trigger.is_some()
+            {
                 data.str("trigger", key_trigger(key));
             }
         });

@@ -164,6 +164,7 @@ fn discarded_keys_report_only_known_triggers() {
     let mut writer =
         <QlogWriter<List![Part], ZeroClock> as ConnectionEvents<Duration>>::new(&config, &start);
     let mut key = KeyChange::new(EncryptionLevel::OneRtt, Role::Server);
+    writer.key_discarded(Duration::ZERO, key);
     key.key_phase = Some(0);
     writer.key_discarded(Duration::ZERO, key);
     for (generation, trigger) in [(1, EventInitiator::Remote), (2, EventInitiator::Local)] {
@@ -181,6 +182,10 @@ fn discarded_keys_report_only_known_triggers() {
     let log = fs::read_to_string(dir.join("aa_client.sqlog")).unwrap();
     fs::remove_dir_all(dir).unwrap();
     let mut events = log.lines().filter(|line| line.contains("quic:key_"));
+    let unknown = events.next().unwrap();
+    assert!(unknown.contains("quic:key_discarded"));
+    assert!(!unknown.contains(r#""trigger""#), "{unknown}");
+    assert!(!unknown.contains(r#""key_phase""#), "{unknown}");
     for (name, generation, trigger) in [
         ("discarded", 0, Some("tls")),
         ("updated", 1, Some("remote_update")),
