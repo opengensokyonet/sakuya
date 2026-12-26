@@ -17,7 +17,7 @@ pub(super) struct AcknowledgedPackets<I, S, P> {
     pub(super) acknowledged: Vec<SentPacketRecord<I, S, P>>,
     pub(super) any_newly: bool,
     pub(super) eliciting: bool,
-    pub(super) largest_sent: Option<(P, I)>,
+    pub(super) largest_sent: Option<I>,
     pub(super) largest_sent_at: I,
     pub(super) newly_marked: Vec<(PacketNumber, EcnMarking)>,
     /// Whether any marked packet was acknowledged after it had been declared
@@ -55,7 +55,7 @@ impl<I, S, P: PartialEq> AcknowledgedPackets<I, S, P> {
     }
 }
 
-impl<I: Copy, S, P: Clone> AcknowledgedPackets<I, S, P> {
+impl<I: Copy, S, P> AcknowledgedPackets<I, S, P> {
     pub(super) fn take(
         journals: &mut impl SendJournals<S, I, P>,
         numbers: Option<&mut PacketNumberSpaceState>,
@@ -76,9 +76,7 @@ impl<I: Copy, S, P: Clone> AcknowledgedPackets<I, S, P> {
             .any(|record| newly(&record.state) && record.ack_eliciting);
         // The RTT sample uses the largest packet only if newly acknowledged.
         let largest_sent = acknowledged.iter().find_map(|record| match record.state {
-            SentPacketState::Sent(sent_at) if record.number == largest => {
-                Some((record.link_path.clone(), sent_at))
-            }
+            SentPacketState::Sent(sent_at) if record.number == largest => Some(sent_at),
             _ => None,
         });
         // An ECN congestion event can use the send time of a late ACK. Of a

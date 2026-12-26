@@ -17,13 +17,13 @@ use sakuya_wire_v1::{
 };
 
 use super::{
-    admission::path_challenge,
-    connection::{Peer, Sent, ServerPath, link_at, recovery_at},
+    admission::{path_challenge, ping},
+    connection::{ObservedLinkPathRole, Peer, Sent, ServerPath, link_at, recovery_at},
     ecn::{acknowledge, move_recovery},
 };
 use crate::{
     common::{self, SendOutcome, TestLinkId, advance_to, ms},
-    fixtures::link,
+    fixtures::{link, link_to},
 };
 
 /// The bytes in flight at the recovery layer of `link`, and the size of the
@@ -151,12 +151,14 @@ fn moved_while_the_link_holds_a_datagram(replaced: bool) {
         assert_eq!(flight(&mut peer, &original).0, 0);
     }
     assert_eq!(flight(&mut peer, &candidate).0, held);
+    let before = peer.rtt(&candidate);
+    let replacement = replaced.then(|| peer.rtt(&original));
 
     common::release_held_send();
     peer.pending();
     assert!(!client.take(&mut peer).is_empty());
     assert_eq!(flight(&mut peer, &candidate).0, held);
-    advance_to(common::now() + ms(1));
+    advance_to(common::now() + ms(7));
     client.acknowledge(&mut peer, &candidate);
     // the ACK made the candidate active, which sends to validate both
     let since = size_over(&candidate, &peer.sent());
@@ -165,6 +167,41 @@ fn moved_while_the_link_holds_a_datagram(replaced: bool) {
         since,
         "every earlier packet was acknowledged"
     );
+    assert_ne!(before.latest, ms(7));
+    assert_eq!(peer.rtt(&candidate).latest, ms(7));
+    if let Some(replacement) = replacement {
+        assert_eq!(peer.rtt(&original), replacement, "it sent nothing");
+    }
+}
+
+#[test]
+fn an_ack_of_a_packet_sent_before_the_port_changed_gives_one_rtt_sample() {
+    let [original, new] = [4433, 4434].map(|port| link_to(([192, 0, 2, 1], port).into()));
+    let mut peer = Peer::connected_from(original.clone());
+    peer.sent();
+    common::set_recovery_kept(true);
+    peer.receive(&original, &path_challenge());
+    let number = peer
+        .sent()
+        .iter()
+        .map(|packet| packet.number)
+        .max()
+        .expect("the server answered the challenge");
+    advance_to(common::now() + ms(2));
+    peer.receive(&new, &ping());
+    assert_eq!(peer.role(&new), Some(ObservedLinkPathRole::Active));
+    assert!(!peer.recovery(&original));
+    let before = peer.rtt(&new);
+    assert_ne!(before.latest, ms(9));
+
+    advance_to(common::now() + ms(7));
+    acknowledge(&mut peer, &new, number, 0, 0);
+    let sampled = peer.rtt(&new);
+    assert_eq!(sampled.latest, ms(9));
+
+    advance_to(common::now() + ms(1));
+    acknowledge(&mut peer, &new, number, 0, 0);
+    assert_eq!(peer.rtt(&new), sampled, "nothing is newly acknowledged");
 }
 
 #[test]

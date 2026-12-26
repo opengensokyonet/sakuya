@@ -137,6 +137,14 @@ where
         self.acked.iter().map(|packet| packet.number)
     }
 
+    /// Whether `number` was outstanding at this recovery until the ACK.
+    pub(super) fn newly_acknowledges(&self, number: PacketNumber) -> bool {
+        self.acked
+            .iter()
+            .rev()
+            .any(|packet| packet.number == number)
+    }
+
     /// Whether `number` was declared lost at this recovery, whichever link
     /// path sent it, and is acknowledged now.
     pub(super) fn lost_here(&self, number: PacketNumber) -> bool {

@@ -211,13 +211,14 @@ where
              pmtu,
          }| {
             let identifier = P::link_path_identifier(&path, &link);
-            let rtt_sampled = if let Some((_, sent_at)) = facts
-                .packets
-                .largest_sent
-                .as_ref()
-                .filter(|(over, _)| facts.packets.eliciting && over == &identifier)
+            // The recovery that took the largest packet by its number gets the
+            // sample: its record names the link path that sent it even after
+            // the recovery moved, and another recovery may serve that one now.
+            let rtt_sampled = if let Some(sent_at) = facts.packets.largest_sent
+                && facts.packets.eliciting
+                && settled.newly_acknowledges(facts.ack.largest)
                 && let Some(sample) = RttSample::new(
-                    *sent_at,
+                    sent_at,
                     at,
                     facts.ack_delay,
                     rtt.0.estimate().min,

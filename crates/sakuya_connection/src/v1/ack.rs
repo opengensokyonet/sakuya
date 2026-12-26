@@ -20,10 +20,11 @@
 //!    the [`key_update`](super::key_update) module says.
 //! 2. Each link path of the logical path with a recovery layer then takes
 //!    its own packets out of its loss detection state for the space. The
-//!    link path of the largest acknowledged packet gets an RTT sample when
-//!    that packet is newly acknowledged and a newly acknowledged packet is
-//!    ack-eliciting (RFC 9002 §5.1), from the arrival of the datagram, with
-//!    the acknowledgment delay decoded by the peer's `ack_delay_exponent`.
+//!    layer that took out the largest acknowledged packet gets an RTT
+//!    sample when a newly acknowledged packet is ack-eliciting (RFC 9002
+//!    §5.1), from the arrival of the datagram, with the acknowledgment
+//!    delay decoded by the peer's `ack_delay_exponent`. A layer that moved
+//!    to another link path since it sent the packet still gets it.
 //!    Its lent congestion controller then hears, in order, of the packets
 //!    declared lost before and acknowledged late, as one call for each
 //!    batch they were declared lost in; of the packets the frame declares
