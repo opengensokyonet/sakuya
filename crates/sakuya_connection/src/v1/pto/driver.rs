@@ -914,9 +914,24 @@ mod tests {
     }
 
     #[test]
+    fn the_probe_timeout_still_has_a_deadline_after_32_expiries() {
+        let mut pto = ProbeTimeout::new();
+        let sent_at = Duration::from_millis(10);
+        for _ in 0..32 {
+            pto.expired(sent_at);
+        }
+        let timeout = Duration::new(4_290_672_328, 704_000_000);
+        assert_eq!(
+            earliest_initial_timeout(&pto),
+            Some((sent_at + timeout, PacketNumberSpaceKind::Initial))
+        );
+    }
+
+    #[test]
     fn a_timeout_past_the_last_representable_instant_gives_no_deadline() {
         let mut pto = ProbeTimeout::new();
-        for _ in 0..64 {
+        // A base of 999 ms still fits after 64 doublings.
+        for _ in 0..65 {
             pto.expired(Duration::from_millis(10));
         }
         assert_eq!(earliest_initial_timeout(&pto), None);

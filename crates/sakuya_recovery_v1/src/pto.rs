@@ -26,8 +26,8 @@ pub(crate) fn probe_timeout_base(rtt: &RttEstimate, granularity: Duration) -> Du
 /// `max_ack_delay` is the peer's in the Application Data space and zero in
 /// the Initial and Handshake spaces. With `backoff` zero it is the probe
 /// timeout without backoff, which the idle timeout and the ECN test read.
-/// It is at least `granularity`, and saturates at [`Duration::MAX`]: the
-/// backoff has no upper bound.
+/// It is at least `granularity`. The backoff has no upper bound, and the
+/// timeout saturates only when the result exceeds [`Duration::MAX`].
 pub fn probe_timeout(
     rtt: &RttEstimate,
     granularity: Duration,
@@ -43,7 +43,15 @@ pub fn probe_timeout(
     match 1u32.checked_shl(backoff) {
         Some(factor) => duration.saturating_mul(factor),
         None if duration.is_zero() => Duration::ZERO,
-        None => Duration::MAX,
+        None => {
+            let nanos = duration.as_nanos();
+            // For nonzero nanos this also keeps the shift below 128.
+            if backoff <= nanos.leading_zeros() {
+                crate::ratio::duration_from_nanos(nanos << backoff)
+            } else {
+                Duration::MAX
+            }
+        }
     }
 }
 

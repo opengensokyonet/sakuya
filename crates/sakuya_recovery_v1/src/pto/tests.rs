@@ -51,8 +51,29 @@ fn the_backoff_doubles_and_saturates() {
     };
     assert_eq!(pto(1), ms(170));
     assert_eq!(pto(3), ms(680));
-    assert_eq!(pto(40), Duration::MAX);
+    assert_eq!(pto(31), Duration::new(182_536_110, 80_000_000));
+    assert_eq!(pto(32), Duration::new(365_072_220, 160_000_000));
+    assert_eq!(pto(40), Duration::new(93_458_488_360, 960_000_000));
+    assert_eq!(
+        pto(67),
+        Duration::new(12_543_785_970_122_495_098, 880_000_000)
+    );
+    assert_eq!(pto(68), Duration::MAX);
     assert_eq!(pto(u32::MAX), Duration::MAX);
+}
+
+#[test]
+fn a_zero_timeout_stays_zero_under_backoff() {
+    assert_eq!(
+        probe_timeout(
+            &rtt(0, 0),
+            ms(0),
+            PacketNumberSpaceKind::Initial,
+            ms(25),
+            40
+        ),
+        Duration::ZERO
+    );
 }
 
 struct Defaults;
