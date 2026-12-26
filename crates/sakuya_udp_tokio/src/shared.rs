@@ -508,10 +508,11 @@ impl<C: MonotonicClock + 'static> Shared<C> {
 
     /// One receive, and the routing of its datagrams to their links.
     fn receive_once(self: &Arc<Self>, socket: &IoSocket) -> io::Result<()> {
-        let mut buffers = lock(&self.buffers);
-        let ReadBuffers { pool, control } = &mut *buffers;
-        let block = pool.room();
-        let received = socket.try_receive(&mut block[..sys::RECEIVE_SIZE], control)?;
+        let received = {
+            let mut buffers = lock(&self.buffers);
+            let ReadBuffers { pool, control } = &mut *buffers;
+            socket.try_receive(&mut pool.room()[..sys::RECEIVE_SIZE], control)?
+        };
         let at = self.clock.now();
         // A datagram that does not say where it arrived is dropped: a link's
         // local end is always a specific address, on a known interface.
@@ -550,7 +551,7 @@ impl<C: MonotonicClock + 'static> Shared<C> {
             }
             let Some(attachment) = attachment else {
                 // Looking at the network can end links, which takes the
-                // demux lock.
+                // demux lock, and wakes those who wait for a change.
                 drop(demux);
                 attachment = self.attach_arrival(local_ip, interface, received.peer);
                 if attachment.is_none() {
@@ -569,6 +570,11 @@ impl<C: MonotonicClock + 'static> Shared<C> {
                 .push_back(UdpLink::from_entry(Arc::clone(&entry), self));
             break (demux, entry, true);
         };
+        // Still the block of the receive, with what was read in front: only the
+        // holder of the reader permit uses the pool, and it moves on to another
+        // block only once something is split off this one.
+        let mut buffers = lock(&self.buffers);
+        let block = buffers.pool.room();
         let mut queue = lock(&entry.queue);
         let previous_len = queue.len();
         let mut charge = lock(&entry.charge);
@@ -616,8 +622,8 @@ impl<C: MonotonicClock + 'static> Shared<C> {
         let arrivals = queue.len() - previous_len;
         drop(charge);
         drop(queue);
-        drop(demux);
         drop(buffers);
+        drop(demux);
         // A waker can immediately receive from the link or end the binding.
         if new_link {
             self.new_link.notify_one();

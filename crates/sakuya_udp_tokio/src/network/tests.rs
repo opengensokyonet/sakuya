@@ -1,7 +1,10 @@
 //! In which order the listeners hear of a change, and reading without a report.
 
-use core::future::pending;
-use std::sync::Arc;
+use core::{
+    future::pending,
+    task::{Context, Waker},
+};
+use std::{sync::Arc, task::Wake};
 
 use futures_util::future::{join, join_all};
 use nitori_clock_tokio::TokioClock;
@@ -147,6 +150,41 @@ fn waits_read_again_after_a_read_that_failed_and_one_does_it_for_all() {
         let reads = *lock(&network.reads);
         assert_eq!(reads.count, count + 1);
         assert!(!reads.again);
+    });
+}
+
+/// Looks at the interfaces as it is woken, as a send of a task that runs at once
+/// does.
+struct LooksAtInterfaces {
+    network: Arc<Network<Recorder>>,
+    could: Mutex<Vec<bool>>,
+}
+
+impl Wake for LooksAtInterfaces {
+    fn wake(self: Arc<Self>) {
+        let could = self.network.interfaces.try_lock().is_ok();
+        lock(&self.could).push(could);
+    }
+}
+
+#[test]
+fn waits_are_told_to_read_again_after_the_interfaces_are_released() {
+    runtime().block_on(async {
+        let network = Arc::new(Network::open().expect("the interfaces are read"));
+        // The first read may have set it already.
+        lock(&network.reads).again = false;
+        let looks = Arc::new(LooksAtInterfaces {
+            network: Arc::clone(&network),
+            could: Mutex::default(),
+        });
+        let waker = Waker::from(Arc::clone(&looks));
+        let mut wait = pin!(network.during(&TokioClock, pending::<()>()));
+        let polled = wait.as_mut().poll(&mut Context::from_waker(&waker));
+        assert!(polled.is_pending());
+        fail_to_read(&network);
+        // A report that comes meanwhile wakes it as well.
+        let could = lock(&looks.could);
+        assert!(!could.is_empty() && could.iter().all(|could| *could));
     });
 }
 

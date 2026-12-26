@@ -438,6 +438,55 @@ fn receiving_notifies_acceptors_and_receivers_after_releasing_locks() {
     });
 }
 
+/// The network is looked at in the middle of a receive for a datagram of a new
+/// peer, which can wake those who wait for a change of it.
+#[test]
+fn a_receive_that_finds_the_network_changed_tells_after_releasing_locks() {
+    run(async {
+        let server = bind();
+        let shared = server.shared();
+        let interface = server.interface().expect("it covers one address").index;
+        let beside = link_to(&server, SocketAddr::from((Ipv4Addr::LOCALHOST, 9)));
+        let client = bind();
+        let to_server = client.connect(shared.sockets.bound).await.unwrap();
+        let _permit = shared.reader.acquire().await.unwrap();
+        send(&to_server, b"first").await;
+
+        let check = Arc::new(CheckReceiveLocks {
+            shared: Arc::downgrade(shared),
+            observed: AtomicBool::new(false),
+        });
+        let waker = Waker::from(Arc::clone(&check));
+        let mut changed = pin!(beside.max_datagram_size_changed());
+        let polled = changed.as_mut().poll(&mut Context::from_waker(&waker));
+        assert!(polled.is_pending());
+        // An address that this host does not have, so that a read finds it gone.
+        let gone = comes(interface.get(), "192.0.2.5/32");
+        shared.network.interfaces().apply(gone);
+        shared.network.lose_reports();
+
+        loop {
+            within(shared.sockets.ready.readable()).await;
+            let socket = shared.sockets.ready.take_ready().unwrap();
+            // A new socket is looked at before anything has arrived.
+            match shared.receive_once(&socket.io) {
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                    socket.wait_for_more().unwrap();
+                }
+                received => break received.unwrap(),
+            }
+        }
+        assert!(check.observed.load(Ordering::Relaxed));
+        within(changed).await;
+        // The datagram was still there after that.
+        let received = shared.take_unaccepted().unwrap();
+        assert_eq!(
+            &within(received.recv()).await.unwrap().payload()[..],
+            b"first"
+        );
+    });
+}
+
 /// The source of a link is looked up before the link is made, and its address
 /// can move to another interface in between.
 #[test]

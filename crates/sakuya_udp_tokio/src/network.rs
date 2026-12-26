@@ -183,7 +183,7 @@ impl<L: NetworkListener> Network<L> {
     /// `due`, it always reads, but does nothing at all if there have been more reads
     /// than that.
     fn take_reports(&self, take: fn(&NetworkWatch) -> Option<Report>, due: Option<u64>) {
-        let change = {
+        let (change, read_again_set) = {
             let mut interfaces = self.interfaces();
             // Looked at under the lock that is held through a read: of those who come
             // for the same one, the others find it done.
@@ -222,15 +222,24 @@ impl<L: NetworkListener> Network<L> {
                 take = NetworkWatch::take_now;
             }
             self.outdated.store(missed, Ordering::Relaxed);
-            self.set_read_again(missed || self.is_unsettled());
+            let read_again_set = self.set_read_again(missed || self.is_unsettled());
             if change != Change::Nothing {
                 self.generation.fetch_add(1, Ordering::Release);
             }
-            change
+            (change, read_again_set)
         };
+        if read_again_set {
+            self.read_again_set.notify_waiters();
+        }
         if change != Change::Nothing {
             self.tell(change);
         }
+    }
+
+    /// Has the next one that takes reports find that some were lost.
+    #[cfg(test)]
+    pub(crate) fn lose_reports(&self) {
+        self.outdated.store(true, Ordering::Relaxed);
     }
 
     fn read_all(&self) -> io::Result<Vec<Update>> {
@@ -251,11 +260,11 @@ impl<L: NetworkListener> Network<L> {
         false
     }
 
-    fn set_read_again(&self, again: bool) {
+    /// Whether it was not set before and is now. The caller then tells the waits,
+    /// once it has released the interfaces: they may be looked at at once.
+    fn set_read_again(&self, again: bool) -> bool {
         let was_set = core::mem::replace(&mut lock(&self.reads).again, again);
-        if again && !was_set {
-            self.read_again_set.notify_waiters();
-        }
+        again && !was_set
     }
 
     /// Has the listeners hear of `change`, and then wakes those who wait for
