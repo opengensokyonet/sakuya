@@ -47,7 +47,9 @@ pub enum ReceiveProgress<L: Link, V = sakuya_wire_v1::header::V1> {
     Next,
     /// Apply connection migration rules to the packet that was processed.
     Processed {
-        /// The packet is non-probing and has the highest received number.
+        /// The packet is non-probing and has the highest received number
+        /// including probes. The receiving loan also knows when only probes
+        /// have higher numbers, enough to move at the same local end.
         may_move_peer: bool,
     },
     /// Ask whether to build the path and resume with the opened packet.

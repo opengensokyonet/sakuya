@@ -106,7 +106,7 @@ use crate::{
                 ConnectionMigrationOf, LinkPathMigrationOf, PathValidationClose,
                 native::{
                     AdmitLinkPath, ApplyValidation as _, MigrationPath, RequestLinkPath,
-                    apply_processed_packet, apply_validation_at, request_link_path,
+                    apply_ordered_packet, apply_validation_at, request_link_path,
                 },
             },
         },
@@ -173,6 +173,10 @@ where
     Frames: DispatchFrameCapability<T, P>,
     Feedback: DispatchFeedbackCapability<T, P>,
 {
+    // record_opened and apply_processed run in the same loan. Keep the
+    // extra ordering fact here so PacketOutcome still reports the maximum
+    // across all packets, including probes.
+    pub(super) reordered_move: bool,
     steps: View<
         't,
         <V1ReceiveCapability<T, P, Own, Tokens, Early, Frames, Feedback> as Capability>::Needs,
@@ -182,7 +186,9 @@ where
 
 crate::v1::input::driver::__v1_branch_tree! {
     cap [V1ReceiveCapability<T, P, Own, Tokens, Early, Frames, Feedback>] [T, P, Own, Tokens, Early, Frames, Feedback];
-    loan [pub(super)] DeclaredReceive [T, P, Own, Tokens, Early, Frames, Feedback];
+    loan [pub(super)] DeclaredReceive [T, P, Own, Tokens, Early, Frames, Feedback] {
+        reordered_move: false,
+    };
     where [
         T: Choices<Clock: 'static>,
         T::Side: Side<Own = Own>
@@ -618,8 +624,16 @@ where
         may_move_peer: bool,
         at: InstantOf<T>,
     ) -> bool {
+        let reordered_move = core::mem::take(&mut self.reordered_move);
         self.migration(|mut fields| {
-            apply_processed_packet::<T, P>(&mut fields, over, destination, may_move_peer, at)
+            apply_ordered_packet::<T, P>(
+                &mut fields,
+                over,
+                destination,
+                may_move_peer,
+                reordered_move,
+                at,
+            )
         })
     }
 

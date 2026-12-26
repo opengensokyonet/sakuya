@@ -124,9 +124,28 @@ where
     P: LogicalPathKeys + PartStarts<T, P> + 'static,
     MigrationPolicyOf<T>: MigrationPolicy<LocalOf<T>, PeerOf<T>, InstantOf<T>>,
 {
+    apply_ordered_packet::<T, P>(phases, link, destination, moves, false, now)
+}
+
+/// A new largest non-probing packet can move the peer even when a probe
+/// has a higher number. Changing the local end requires a new largest
+/// number across all packets (RFC 9000 §9.6.2).
+pub(in crate::v1) fn apply_ordered_packet<T, P>(
+    phases: &mut impl ApplyProcessedPacket<T, P>,
+    link: &LinkIdOf<T>,
+    destination: ConnectionId,
+    new_largest: bool,
+    reordered_move: bool,
+    now: InstantOf<T>,
+) -> bool
+where
+    T: Choices,
+    P: LogicalPathKeys + PartStarts<T, P> + 'static,
+    MigrationPolicyOf<T>: MigrationPolicy<LocalOf<T>, PeerOf<T>, InstantOf<T>>,
+{
     // A client moves only on a path it follows the peer on, and there only
     // after validating the new address (`on_processed`).
-    let moves = moves
+    let moves = (new_largest || reordered_move)
         && (<T::Side as CommonSide>::ROLE == Role::Server
             || phases.with_migration(|migration, _| migration.follows_peer()) == Some(true));
     let Some((zero, quick, on_active)) = phases.arrival(link, |local, role, used| {
@@ -210,6 +229,8 @@ where
         }
     }
     let active = active.filter(|index| *index != arrival);
+    let moves =
+        moves && (new_largest || active.is_none_or(|index| paths[index].link.local == link.local));
     let switched_id = !zero && active.is_none_or(|index| paths[index].used != paths[arrival].used);
     let used = paths[arrival].used;
     // where the peer sent to the same connection ID: the active link path,

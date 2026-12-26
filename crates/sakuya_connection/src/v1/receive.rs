@@ -60,10 +60,10 @@
 //! What follows from the record, such as an ACK frame becoming due, belongs
 //! to sending and timing; so do the close packets a closing link path sends
 //! back. The anti-amplification limit counts whole datagrams and is the
-//! caller's. Migration is decided per packet (RFC 9000 §9.3, §9.3.2): the
-//! outcome of a processed packet says whether it is non-probing and has the
-//! highest packet number of its space, for the caller to act on
-//! ([`migration`](super::migration)).
+//! caller's. For [migration](super::migration) the receiving call tracks
+//! the highest non-probing packet number in application data (§9.3). The
+//! outcome also reports whether the number exceeds all packets in its
+//! space, including probes, for a change of local address (§9.6.2).
 
 use crate::protocol::{InitialKeysOf, OneRttKeyOf, ProtocolList, StreamResetsOf, VersionOf};
 use crate::v1::state_choices::StateSide;
@@ -220,9 +220,9 @@ where
 pub enum PacketOutcome<Lk: Link, V = V1> {
     /// Every frame was handled and the packet is recorded.
     ///
-    /// The peer migrates with the non-probing packet of the highest packet
-    /// number (RFC 9000 §9.3); the two fields are what that takes from this
-    /// packet.
+    /// Both facts are required for a move to the preferred address
+    /// (RFC 9000 §9.6.2). The receiving call separately tracks the highest
+    /// non-probing packet for ordinary peer migration (§9.3).
     Processed {
         /// Whether the packet number is higher than any processed before in
         /// the packet's space.

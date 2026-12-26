@@ -4,6 +4,7 @@ use nitori_driver::need::{Mut, Pos, Ref, View, WakerOf};
 use nitori_driver_timer::TimerTable;
 use sakuya_recovery_v1::{
     ack_obligation::{AckDue, AckObligation},
+    packet_number_space::PacketNumberSpaceKind,
     receive_journals::{Admission, ReceiveJournals},
 };
 
@@ -60,11 +61,7 @@ pub struct RecordedPacket {
 
 /// Record a packet whose frames all passed dispatch.
 pub fn record_packet<T, I, V>(
-    ::nitori_driver::nitori_hetero::list_pat![journals, max_ranges, acks, timer]: View<
-        '_,
-        JournalNeeds<T>,
-        I,
-    >,
+    fields: View<'_, JournalNeeds<T>, I>,
     packet: &OpenedPacket<impl Sized, T::Link, V>,
     admission: Admission,
     facts: &PacketFacts,
@@ -73,14 +70,45 @@ where
     T: Choices<Clock: 'static>,
     I: Pos,
 {
+    record_packet_for_migration::<T, I, V>(fields, packet, admission, facts).recorded
+}
+
+/// The journal result and the additional case where only a probe has
+/// a higher number. Only a peer move at the same local end can use it.
+pub(in crate::v1) struct MigrationRecord {
+    pub(in crate::v1) recorded: RecordedPacket,
+    pub(in crate::v1) reordered_move: bool,
+}
+
+impl MigrationRecord {
+    pub(in crate::v1) const UNRECORDED: Self = Self {
+        recorded: RecordedPacket {
+            highest_numbered: false,
+            ack_pending_changed: false,
+        },
+        reordered_move: false,
+    };
+}
+
+pub(in crate::v1) fn record_packet_for_migration<T, I, V>(
+    ::nitori_driver::nitori_hetero::list_pat![path, max_ranges, acks, timer]: View<
+        '_,
+        JournalNeeds<T>,
+        I,
+    >,
+    packet: &OpenedPacket<impl Sized, T::Link, V>,
+    admission: Admission,
+    facts: &PacketFacts,
+) -> MigrationRecord
+where
+    T: Choices<Clock: 'static>,
+    I: Pos,
+{
     let at = packet.arrival().at();
     let ecn = packet.arrival().ecn();
     let space = space_of(packet.level());
-    let Some(journals) = journals.0.get_mut(space) else {
-        return RecordedPacket {
-            highest_numbered: false,
-            ack_pending_changed: false,
-        };
+    let Some(journals) = path.0.get_mut(space) else {
+        return MigrationRecord::UNRECORDED;
     };
     // A due ACK in this space is the same planning input while its minimum
     // length stays the same. Its ranges still change in the journals.
@@ -94,9 +122,15 @@ where
         due_ack_len(ack, journals) != before
     });
     acks.update_timer::<<T as ConnectionChoices>::Clock>(timer);
-    RecordedPacket {
-        highest_numbered,
-        ack_pending_changed,
+    let highest_non_probing = space == PacketNumberSpaceKind::ApplicationData
+        && facts.is_non_probing()
+        && path.record_non_probing(packet.number());
+    MigrationRecord {
+        recorded: RecordedPacket {
+            highest_numbered,
+            ack_pending_changed,
+        },
+        reordered_move: highest_non_probing && !highest_numbered,
     }
 }
 

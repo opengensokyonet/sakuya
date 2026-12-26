@@ -7,6 +7,7 @@ use sakuya_connection::{
         migration::SwitchTiming,
     },
 };
+use sakuya_link::{BindingId, LinkId};
 use sakuya_test_support::connection_driver::ServerChoices;
 use sakuya_wire_v1::frame::{
     Frame,
@@ -14,7 +15,11 @@ use sakuya_wire_v1::frame::{
     ping::{PingFrame, codec::write_ping_frame},
 };
 
-use super::connection::{ObservedLinkPathRole, Parts, Peer, ServerRoot};
+use super::{
+    connection::{ObservedLinkPathRole, Parts, Peer, ServerRoot},
+    fallback::expanded,
+    minimum::{challenge, respond},
+};
 use crate::{
     common::{self, TestAdmission, TestLinkId, advance_to, ms},
     fixtures::link,
@@ -154,6 +159,89 @@ fn a_non_probing_packet_switches_at_once_with_a_new_layer_and_the_active_one_set
     ));
     assert!(peer.recovery(&original));
     assert!(peer.recovery(&candidate));
+}
+
+fn receive_numbered(peer: &mut Peer, over: &TestLinkId, number: u32, payload: &[u8]) {
+    let packet = peer.packet(number, payload);
+    peer.deliver(packet, over);
+    peer.pending();
+}
+
+#[test]
+fn a_probe_arriving_first_does_not_hide_the_highest_numbered_non_probing_packet() {
+    let mut peer = Peer::connected();
+    let original = peer.original.clone();
+    let candidate = link();
+    receive_numbered(&mut peer, &original, 100, &ping());
+    receive_numbered(&mut peer, &candidate, 102, &path_challenge());
+    assert_eq!(peer.role(&candidate), Some(ObservedLinkPathRole::Candidate));
+    receive_numbered(&mut peer, &candidate, 101, &ping());
+    assert_eq!(peer.role(&candidate), Some(ObservedLinkPathRole::Active));
+}
+
+#[test]
+fn an_older_non_probing_packet_does_not_switch_back_to_the_original_address() {
+    let mut peer = Peer::connected();
+    let original = peer.original.clone();
+    let candidate = link();
+    receive_numbered(&mut peer, &original, 100, &ping());
+    receive_numbered(&mut peer, &candidate, 102, &ping());
+    assert_eq!(peer.role(&candidate), Some(ObservedLinkPathRole::Active));
+    receive_numbered(&mut peer, &original, 101, &ping());
+    assert_eq!(peer.role(&candidate), Some(ObservedLinkPathRole::Active));
+}
+
+#[test]
+fn a_return_to_the_active_address_behind_a_probe_cancels_the_waiting_switch() {
+    let mut peer = Peer::connected();
+    let original = peer.original.clone();
+    let candidate = link();
+    common::set_migration(TestAdmission::Accept, SwitchTiming::AfterValidation);
+    receive_numbered(&mut peer, &candidate, 100, &expanded(ping()));
+    let (_, data) = challenge(&peer.sent(), &candidate);
+    receive_numbered(&mut peer, &candidate, 102, &path_challenge());
+    receive_numbered(&mut peer, &original, 101, &ping());
+    respond(&mut peer, &candidate, data);
+    assert_eq!(peer.role(&original), Some(ObservedLinkPathRole::Active));
+    assert_eq!(peer.role(&candidate), Some(ObservedLinkPathRole::Candidate));
+    assert_eq!(
+        credit(&mut peer, &candidate),
+        Some((AddressValidation::Validated, None))
+    );
+}
+
+fn probed_preferred_address() -> (Peer, TestLinkId, [u8; 8]) {
+    let mut peer = Peer::connected();
+    let original = peer.original.clone();
+    let preferred = LinkId::new::<()>(1, common::no_address(), &BindingId::new());
+    receive_numbered(&mut peer, &original, 100, &ping());
+    receive_numbered(&mut peer, &preferred, 102, &expanded(path_challenge()));
+    let (_, data) = challenge(&peer.sent(), &preferred);
+    assert_eq!(peer.role(&preferred), Some(ObservedLinkPathRole::Candidate));
+    (peer, preferred, data)
+}
+
+#[test]
+fn a_non_probing_packet_behind_a_probe_cannot_activate_the_preferred_address() {
+    let (mut peer, preferred, data) = probed_preferred_address();
+    let original = peer.original.clone();
+    receive_numbered(&mut peer, &preferred, 101, &ping());
+    respond(&mut peer, &preferred, data);
+    assert_eq!(peer.role(&original), Some(ObservedLinkPathRole::Active));
+    assert_eq!(peer.role(&preferred), Some(ObservedLinkPathRole::Candidate));
+    assert_eq!(
+        credit(&mut peer, &preferred),
+        Some((AddressValidation::Validated, None))
+    );
+}
+
+#[test]
+fn a_new_largest_non_probing_packet_at_the_preferred_address_switches_after_validation() {
+    let (mut peer, preferred, data) = probed_preferred_address();
+    receive_numbered(&mut peer, &preferred, 103, &ping());
+    assert_eq!(peer.role(&preferred), Some(ObservedLinkPathRole::Candidate));
+    respond(&mut peer, &preferred, data);
+    assert_eq!(peer.role(&preferred), Some(ObservedLinkPathRole::Active));
 }
 
 #[test]

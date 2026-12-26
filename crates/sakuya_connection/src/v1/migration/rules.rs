@@ -234,8 +234,9 @@ impl<M, Lo: Clone + PartialEq, P: Clone> ConnectionMigration<M, Lo, P> {
         Some(end)
     }
 
-    /// A packet was processed on `arrival`; it is the non-probing packet of
-    /// the highest number in its space when `moves`. `active` is the active
+    /// When `moves`, the packet processed on `arrival` has the highest
+    /// number among non-probing packets in its space, and among all packets
+    /// for a change of local end. `active` is the active
     /// link path, unless `arrival` is or none is; `awaits` says whether a
     /// switch to `arrival` already waits for its validation.
     ///

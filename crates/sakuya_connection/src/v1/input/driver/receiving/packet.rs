@@ -37,7 +37,9 @@ use crate::{
             opened_driver::{ReceiveKeyPhases, ReceiveKeys, report_packet},
             packet_driver::{note_peer_connection_id, open_packet_for},
             process_driver::{DispatchFramesWith, DispatchWith, ReceivePacketPhases},
-            record_driver::{RecordedPacket, admit_packet, record_packet},
+            record_driver::{
+                MigrationRecord, RecordedPacket, admit_packet, record_packet_for_migration,
+            },
         },
         recovery::{CongestionPartOf, OthersOf, RecoveryFactoryOf},
         state_choices::{MigrationPolicyOf, StateMakerChoices, StateSide},
@@ -305,7 +307,7 @@ where
         admission: Admission,
         facts: &PacketFacts,
     ) -> RecordedPacket {
-        self.journals(|steps| {
+        let record = self.journals(|steps| {
             steps
                 .skip()
                 .skip()
@@ -313,12 +315,9 @@ where
                     // A packet resumed after a structural change can outlive
                     // the open phase. It no longer creates an ACK obligation.
                     let Some((_, max_ranges)) = max_ranges.iter().next() else {
-                        return RecordedPacket {
-                            highest_numbered: false,
-                            ack_pending_changed: false,
-                        };
+                        return MigrationRecord::UNRECORDED;
                     };
-                    record_packet::<T, EmptyPos, VersionOf<P>>(
+                    record_packet_for_migration::<T, EmptyPos, VersionOf<P>>(
                         list![journals, *max_ranges, acks, list![timers, waker]],
                         packet,
                         admission,
@@ -326,7 +325,9 @@ where
                     )
                 })
                 .0
-        })
+        });
+        self.reordered_move = record.reordered_move;
+        record.recorded
     }
 
     fn ack_pending_changed(&mut self) {

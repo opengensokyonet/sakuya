@@ -111,7 +111,7 @@ macro_rules! __v1_receive_branches {
 macro_rules! __v1_branch_tree {
     (
         cap [$cap_ty:ty] [$($params:tt)*];
-        loan [$($fn_vis:tt)*] $loan:ident [$($args:tt)*];
+        loan [$($fn_vis:tt)*] $loan:ident [$($args:tt)*] $({ $($init:tt)* })?;
         where [$($bounds:tt)*];
         branches {
             $($method:ident => [$($needs:tt)+];)+
@@ -119,7 +119,7 @@ macro_rules! __v1_branch_tree {
     ) => {
         crate::v1::input::driver::__v1_branch_tree! {
             @group
-            [$cap_ty; [$($params)*]; [$($fn_vis)*]; $loan; [$($args)*]; [$($bounds)*]]
+            [$cap_ty; [$($params)*]; [$($fn_vis)*]; $loan; [$($args)*]; [$($($init)*)?]; [$($bounds)*]]
             [];
             $({
                 [::nitori_driver::need::BranchLeaf<$($needs)+>]
@@ -213,14 +213,14 @@ macro_rules! __v1_branch_tree {
             @group $ctx [$($nodes)+]; $($rest)+
         }
     };
-    (@layer [$cap_ty:ty; [$($params:tt)*]; [$($fn_vis:tt)*]; $loan:ident; [$($args:tt)*]; [$($bounds:tt)*]];
+    (@layer [$cap_ty:ty; [$($params:tt)*]; [$($fn_vis:tt)*]; $loan:ident; [$($args:tt)*]; [$($init:tt)*]; [$($bounds:tt)*]];
         $node:tt
     ) => {
         crate::v1::input::driver::__v1_branch_tree! {
-            @unwrap_vis [$cap_ty; [$($params)*]; $loan; [$($args)*]; [$($bounds)*]]; $node; $($fn_vis)*,
+            @unwrap_vis [$cap_ty; [$($params)*]; $loan; [$($args)*]; [$($init)*]; [$($bounds)*]]; $node; $($fn_vis)*,
         }
     };
-    (@unwrap_vis [$cap_ty:ty; [$($params:tt)*]; $loan:ident; [$($args:tt)*]; [$($bounds:tt)*]];
+    (@unwrap_vis [$cap_ty:ty; [$($params:tt)*]; $loan:ident; [$($args:tt)*]; [$($init:tt)*]; [$($bounds:tt)*]];
         { [$($root_ty:tt)+] [$( ([$($path:tt)*] $method:ident [$($needs:tt)+]) )+] };
         $fn_vis:vis,
     ) => {
@@ -239,7 +239,7 @@ macro_rules! __v1_branch_tree {
             fn assemble<'loan, I: ::nitori_driver::need::Pos>(
                 steps: ::nitori_driver::need::View<'loan, Self::Needs, I>,
             ) -> Self::Object<'loan, I> {
-                $loan { steps }
+                $loan { steps, $($init)* }
             }
         }
 

@@ -7,6 +7,7 @@ pub use crate::v1::migration::driver::{
 };
 pub(crate) use concluded::apply_validation_at;
 pub use concluded::{ApplyValidation, apply_validation};
+pub(in crate::v1) use processed::apply_ordered_packet;
 pub use processed::{
     ApplyProcessedPacket, MigrationMember, MigrationRequests, RecoveryPath, RecoveryPaths,
     apply_processed_packet,

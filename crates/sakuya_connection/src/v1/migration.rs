@@ -385,9 +385,9 @@ pub enum OldLocalAddressPacketHandling {
     Drop,
     /// It is processed, and does not switch the active link path back.
     Process,
-    /// It is processed, and switches the active link path back when it is
-    /// the non-probing packet of the highest number on a validated link
-    /// path, as any packet may (RFC 9000 §9.3).
+    /// It is processed and may switch back to a validated link path.
+    /// As for the move to the preferred address, the packet must be
+    /// non-probing and its number must exceed all those processed so far.
     ProcessAndMaySwitchBack,
 }
 /// The migration policy RFC 9000 recommends, version 1's default.

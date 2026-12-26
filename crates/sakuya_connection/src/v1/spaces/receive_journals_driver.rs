@@ -11,6 +11,7 @@ use sakuya_recovery_v1::{
     packet_number_space::{PacketNumberSpaceKind, PacketNumberSpaces},
     receive_journals::{MaxAckRanges, ReceiveJournals},
 };
+use sakuya_wire_v1::packet_number::PacketNumber;
 
 use crate::{
     clock::InstantOf,
@@ -33,7 +34,11 @@ use super::driver::live_spaces;
 pub struct AckRangeLimit(pub MaxAckRanges);
 
 /// The packet number spaces' receive journals on a logical path.
-pub struct PathReceiveJournals<I>(pub(in crate::v1) PacketNumberSpaces<ReceiveJournals<I>>);
+pub struct PathReceiveJournals<I>(
+    pub(in crate::v1) PacketNumberSpaces<ReceiveJournals<I>>,
+    // 0-RTT and 1-RTT share this maximum, independent of retained ACK ranges.
+    Option<PacketNumber>,
+);
 
 mod number {
     #[derive(nitori_driver::id::Numbered)]
@@ -41,6 +46,16 @@ mod number {
 }
 
 impl<I> PathReceiveJournals<I> {
+    /// Whether this successfully processed application packet is the
+    /// highest-numbered non-probing one so far (RFC 9000 §9.3).
+    pub(in crate::v1) fn record_non_probing(&mut self, number: PacketNumber) -> bool {
+        if self.1.is_some_and(|largest| number <= largest) {
+            return false;
+        }
+        self.1 = Some(number);
+        true
+    }
+
     /// The receive journal of each packet number space, for a test that
     /// stands in for packet arrivals the test's links cannot carry. Only
     /// tests use it: it bypasses the journals' invariants.
@@ -125,17 +140,20 @@ where
         if let Some(journals) = &mut read {
             journals.limit(args.state.max_ack_ranges);
         }
-        Self(live_spaces(
-            is_initial_path,
-            &initial.0,
-            handshake,
-            |space| match space {
-                PacketNumberSpaceKind::Initial => read.take().unwrap_or_default(),
-                PacketNumberSpaceKind::Handshake | PacketNumberSpaceKind::ApplicationData => {
-                    ReceiveJournals::new()
-                }
-            },
-        ))
+        Self(
+            live_spaces(
+                is_initial_path,
+                &initial.0,
+                handshake,
+                |space| match space {
+                    PacketNumberSpaceKind::Initial => read.take().unwrap_or_default(),
+                    PacketNumberSpaceKind::Handshake | PacketNumberSpaceKind::ApplicationData => {
+                        ReceiveJournals::new()
+                    }
+                },
+            ),
+            None,
+        )
     }
 }
 
