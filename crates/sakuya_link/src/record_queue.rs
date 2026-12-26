@@ -239,20 +239,19 @@ impl<M, const BLOCK_SIZE: usize> BlockRecordQueue<M, BLOCK_SIZE> {
     /// a record of `len` bytes that keeps `attached_bytes` allocated outside
     /// the queue is pushed: the overhead of the record, and the size of a new
     /// block when the newest one has no room for it. It does not look at the
-    /// byte capacity.
+    /// byte capacity. Growth above `usize::MAX` is reported as `usize::MAX`.
     #[must_use]
     pub fn growth_for(&self, len: usize, attached_bytes: usize) -> usize {
-        let block = match self.blocks.back() {
-            Some(block) if block.room() >= len => 0,
-            _ => len.max(BLOCK_SIZE),
-        };
-        block.saturating_add(Self::overhead(attached_bytes))
+        Self::block_growth(self.blocks.back(), len)
+            .saturating_add(size_of::<BlockEntry<M>>())
+            .saturating_add(attached_bytes)
     }
 
-    /// The fixed memory of a record that keeps `attached_bytes` allocated
-    /// outside the queue.
-    fn overhead(attached_bytes: usize) -> usize {
-        size_of::<BlockEntry<M>>().saturating_add(attached_bytes)
+    fn block_growth(last: Option<&Block>, len: usize) -> usize {
+        match last {
+            Some(block) if block.room() >= len => 0,
+            _ => len.max(BLOCK_SIZE),
+        }
     }
 
     /// Copies `bytes` in as the newest record, with `meta`, as
@@ -271,21 +270,27 @@ impl<M, const BLOCK_SIZE: usize> BlockRecordQueue<M, BLOCK_SIZE> {
         attached_bytes: usize,
     ) -> Result<(), RecordQueueFullError<M>> {
         let len = bytes.len();
-        let growth = self.growth_for(len, attached_bytes);
-        // what is held passes the capacity only after a `prepend` the
-        // caller did not keep within it; nothing more fits then
-        if growth > self.byte_capacity.saturating_sub(self.held_bytes) {
+        let Some(overhead) = size_of::<BlockEntry<M>>().checked_add(attached_bytes) else {
+            return Err(RecordQueueFullError::new(meta));
+        };
+        let last = self.blocks.back_mut();
+        let size = Self::block_growth(last.as_deref(), len);
+        let Some(held) = self
+            .held_bytes
+            .checked_add(size)
+            .and_then(|n| n.checked_add(overhead))
+        else {
+            return Err(RecordQueueFullError::new(meta));
+        };
+        if held > self.byte_capacity {
             return Err(RecordQueueFullError::new(meta));
         }
-        let overhead = Self::overhead(attached_bytes);
-        let last = self.blocks.back_mut().filter(|block| block.room() >= len);
-        if let Some(block) = last {
+        if let Some(block) = last.filter(|_| size == 0) {
             // The block was counted in full when it was allocated.
             block.data.extend_from_slice(bytes);
             block.overhead += overhead;
             block.records += 1;
         } else {
-            let size = len.max(BLOCK_SIZE);
             // Not zeroed: the records are written in order, and nothing
             // past the last one is read.
             let mut data = Vec::with_capacity(size);
@@ -298,7 +303,7 @@ impl<M, const BLOCK_SIZE: usize> BlockRecordQueue<M, BLOCK_SIZE> {
                 records: 1,
             });
         }
-        self.held_bytes += growth;
+        self.held_bytes = held;
         self.records.push_back(BlockEntry { meta, len });
         Ok(())
     }

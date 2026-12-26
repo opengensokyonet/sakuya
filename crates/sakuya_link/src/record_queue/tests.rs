@@ -241,6 +241,22 @@ fn what_records_attach_counts_until_their_block_is_freed() {
 }
 
 #[test]
+fn the_block_queue_distinguishes_overflow_from_an_exact_fit_at_maximum_capacity() {
+    let mut queue = BlockRecordQueue::<u32, 64>::new(usize::MAX);
+    let exact = usize::MAX - 64 - ENTRY;
+    for attached in [usize::MAX, exact + 1] {
+        let refused = queue.push_with_attached(1, &[], attached).unwrap_err();
+        assert_eq!(refused.into_meta(), 1);
+        assert_eq!((queue.len(), queue.held_bytes()), (0, 0));
+    }
+    queue.push_with_attached(2, &[], exact).unwrap();
+    assert_eq!(queue.held_bytes(), usize::MAX);
+    assert!(queue.push(3, &[]).is_err());
+    assert_eq!(queue.discard_front(), Some(2));
+    assert_eq!((queue.len(), queue.held_bytes()), (0, 0));
+}
+
+#[test]
 fn the_block_queue_never_holds_past_its_capacity() {
     // Records of every length up to a little over a block, pushed until
     // full and then taken out in turns: the blocks allocated and the
