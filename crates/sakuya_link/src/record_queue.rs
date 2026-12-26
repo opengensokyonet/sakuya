@@ -168,8 +168,8 @@ pub trait RecordQueue {
 ///
 /// [`pop_front`](RecordQueue::pop_front) copies the record out of its block.
 ///
-/// `BLOCK_SIZE` is a power of two and not zero, which is checked when the
-/// queue is built. The byte capacity is a value given at construction; it is
+/// `BLOCK_SIZE` is a power of two, not zero and at most `isize::MAX`, the most
+/// bytes one allocation can have, which is checked when the queue is built. The byte capacity is a value given at construction; it is
 /// not rounded to blocks.
 pub struct BlockRecordQueue<M, const BLOCK_SIZE: usize = 16384> {
     blocks: VecDeque<Block>,
@@ -211,14 +211,25 @@ impl<M, const BLOCK_SIZE: usize> BlockRecordQueue<M, BLOCK_SIZE> {
     /// An empty queue that holds at most `byte_capacity` bytes: its blocks
     /// and the overhead of their records.
     ///
-    /// Building a queue whose `BLOCK_SIZE` is not a power of two, or is zero,
-    /// is a compile-time error.
+    /// Building a queue whose `BLOCK_SIZE` is not a power of two, is zero, or
+    /// is above `isize::MAX` is a compile-time error:
+    ///
+    /// ```compile_fail,E0080
+    /// use sakuya_link::record_queue::BlockRecordQueue;
+    ///
+    /// const TOO_LARGE: usize = isize::MAX as usize + 1;
+    /// let queue = BlockRecordQueue::<(), TOO_LARGE>::new(usize::MAX);
+    /// ```
     #[must_use]
     pub fn new(byte_capacity: usize) -> Self {
         const {
             assert!(
                 BLOCK_SIZE.is_power_of_two(),
                 "BLOCK_SIZE must be a power of two and not zero"
+            );
+            assert!(
+                BLOCK_SIZE <= isize::MAX as usize,
+                "BLOCK_SIZE must be at most isize::MAX"
             );
         }
         Self {
