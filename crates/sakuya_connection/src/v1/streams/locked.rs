@@ -933,8 +933,8 @@ where
         set_state::part_made(&self.events, id, end, trigger);
     }
 
-    /// The state of `end` before a change, read only when the events are
-    /// recorded; called under the part's lock.
+    /// The state of `end` before a change ([`set_state::state_before`]);
+    /// called under the part's lock.
     #[inline(always)]
     fn state_before<X: PartState>(&self, end: &X) -> Option<X::State> {
         set_state::state_before(&self.events, end)

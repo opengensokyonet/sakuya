@@ -1622,13 +1622,14 @@ where
 
     /// Append to the stream with `append`, which gives its result and what it
     /// appended: the data moves from the application to the transport, given
-    /// through `events`.
+    /// through `events`, whose receiver may panic and is asked for nothing
+    /// before `append` ran.
     fn appending<R, E: SharedEvents>(
         &mut self,
         events: &E,
         append: impl FnOnce(&mut Self) -> (R, Option<WriteReport>),
     ) -> R {
-        let offset = recorded(events).map(|_| self.sender.written_end());
+        let offset = E::ENABLED.then(|| self.sender.written_end());
         let (result, report) = append(self);
         if let Some(offset) = offset
             && let Some(report) = report
@@ -1842,14 +1843,13 @@ where
 
     /// Change the part with `change`, which may commit a close: then the
     /// stream's end moves from the application to the transport, given
-    /// through `events`.
+    /// through `events`, which are asked for nothing before `change` ran.
     fn closing<R, E: SharedEvents>(
         &mut self,
         events: &E,
         change: impl FnOnce(&mut Self) -> R,
     ) -> R {
-        let was_open =
-            recorded(events).map(|_| matches!(self.sender.end_state(), SendEndState::Open));
+        let was_open = E::ENABLED.then(|| matches!(self.sender.end_state(), SendEndState::Open));
         let result = change(self);
         if was_open == Some(true)
             && let SendEndState::Closed { final_size, .. } = self.sender.end_state()
@@ -2139,16 +2139,19 @@ pub(super) fn part_made<E: SharedEvents, X: PartState>(
     }
 }
 
-/// The state of `end` before a change, read only when the events are
-/// recorded.
+/// The state of `end` before a change, read only when events of type `E` can
+/// be recorded. Their receiver is not asked whether they are: it may panic,
+/// and the change may be to give back what nobody else holds.
 #[inline(always)]
-pub(super) fn state_before<E: SharedEvents, X: PartState>(events: &E, end: &X) -> Option<X::State> {
-    recorded(events).map(|_| end.state())
+pub(super) fn state_before<E: SharedEvents, X: PartState>(_: &E, end: &X) -> Option<X::State> {
+    E::ENABLED.then(|| end.state())
 }
 
 /// After a change of the part `end` of `id`, on the action of `trigger`:
 /// its state change, if its state differs from `before`, what
-/// [`state_before`] read.
+/// [`state_before`] read. Otherwise, and with no `before`, `events` are asked
+/// for nothing: their receiver may panic, and storage just lent is given back
+/// as that unwinds, which would ask it again.
 #[inline(always)]
 pub(super) fn state_after<E: SharedEvents, X: PartState>(
     events: &E,
@@ -2157,11 +2160,11 @@ pub(super) fn state_after<E: SharedEvents, X: PartState>(
     end: &X,
     trigger: EventInitiator,
 ) {
-    if let Some(events) = recorded(events)
-        && let Some(old) = before
-    {
+    if let Some(old) = before {
         let new = end.state();
-        if new != old {
+        if new != old
+            && let Some(events) = recorded(events)
+        {
             events.stream_state(id, X::change(Some(old), Some(new)), trigger);
         }
     }

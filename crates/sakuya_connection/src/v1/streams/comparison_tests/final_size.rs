@@ -229,7 +229,7 @@ impl<S: ComparedSet> Harness<S> {
     }
 
     /// Have the set write what `stream` has into a packet.
-    fn send(&self, stream: u32) -> Vec<Read> {
+    pub(super) fn send(&self, stream: u32) -> Vec<Read> {
         let key = StreamIntentKey::Stream(StreamId::from(v(stream)));
         let frames = self.drive(|set, publish| written_through(set, publish, key, 100, true));
         assert!(!frames.is_empty(), "nothing to send");

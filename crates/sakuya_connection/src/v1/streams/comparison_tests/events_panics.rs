@@ -1,8 +1,9 @@
 //! The host's receiver of the stream events panics, on both sets: in a frame
 //! that creates a stream, those who wait to accept one are woken all the
 //! same, with no lock of the set held; in a reclaim, the parts stay where the
-//! driver's panic finds who waits on them; as a loan is given back, those who
-//! wait to write are woken; and in an accept, the waker it lets go is dropped
+//! driver's panic finds who waits on them; as a loan is given back, what was
+//! put there is sent, a close that waited for it ends the stream, and those
+//! who wait are woken; and in an accept, the waker it lets go is dropped
 //! under no lock.
 
 use core::{
@@ -24,8 +25,9 @@ use sakuya_wire_v1::stream_id::StreamId;
 use super::{
     super::{
         frame_release_tests::{Intake, Ticket},
-        locked::LockedStreamSet,
+        locked::{LockedStreamSet, tests::Read},
         owned::OwnedStreamSet,
+        send::StreamIntentKey,
     },
     ComparedSet, Lender,
     final_size::{Harness, PEER_UNI, Reader, Writer, on_both_sets, v},
@@ -37,8 +39,9 @@ use crate::{
         application_handles::{
             layer_call::LayerCall,
             stream::{
-                AccountedEnd as _, IsReadingEnded as _, RemoteFinalSize as _, RemoteTermination,
-                StreamWrite as _, lending::StreamWriteLent as _,
+                AccountedEnd as _, CloseStream as _, IsReadingEnded as _, LocalFinalSize as _,
+                RemoteFinalSize as _, RemoteTermination, StreamWrite,
+                lending::StreamWriteLent as _,
             },
         },
         events::{
@@ -56,6 +59,9 @@ on_both_sets!(
     a_stop_of_the_peer_wakes_who_waits_to_accept,
     a_reclaim_leaves_who_waits_to_the_drivers_panic,
     giving_a_loan_back_wakes_who_waits_to_write,
+    a_view_dropped_gives_its_loan_back_wherever_the_receiver_panics,
+    a_write_gives_the_loan_before_back_wherever_the_receiver_panics,
+    a_view_unwound_past_gives_its_loan_back,
     a_waker_an_accept_lets_go_is_dropped_outside_the_locks,
 );
 
@@ -68,6 +74,8 @@ enum PanicsAt {
     Reclaimed,
     /// Data moving from the application to the transport.
     Appended,
+    /// Every question whether the events are recorded, after so many.
+    Asked(usize),
 }
 
 std::thread_local! {
@@ -81,6 +89,12 @@ impl SharedEvents for PanickingEvents {
     const ENABLED: bool = true;
 
     fn enabled(&self) -> bool {
+        if let Some(PanicsAt::Asked(before)) = PANICS_AT.get() {
+            let left = before.checked_sub(1);
+            PANICS_AT.set(Some(PanicsAt::Asked(
+                left.expect("the events' receiver panics"),
+            )));
+        }
         true
     }
 
@@ -269,4 +283,103 @@ fn giving_a_loan_back_wakes_who_waits_to_write<S: ComparedSet>() {
     // with no panic of the driver, as for what the application ends
     waiting.assert_woken("to write");
     assert!(matches!(write(&mut other), Poll::Ready(Ok(_))));
+}
+
+/// A view holds one byte in storage lent to it, and a close of the stream
+/// waits for that. The view writes `more` bytes, if any, before it is
+/// dropped, either of which gives the storage back. The receiver panics at
+/// each question of it in turn and at every one after: the byte and the FIN
+/// are sent all the same.
+fn the_loan_comes_back_wherever_the_receiver_panics<S: ComparedSet>(more: usize) {
+    let options = SendOptions::new(Urgency::default(), AnyActiveLinkPath);
+    let write = |view: &mut <Writer<S> as StreamWrite>::WriteView<'_>, len| {
+        let mut idle = Context::from_waker(Waker::noop());
+        <Writer<S>>::poll_write(view, &mut idle, &mut Bytes::from(vec![7; len]))
+    };
+    for asked in 0.. {
+        let harness = Harness::<S>::new();
+        let (mut writer, stream) = harness.writer();
+        let mut closing = writer.clone();
+        let size = Task::new(&harness);
+        let mut view = writer.write_view(&options);
+        assert!(matches!(write(&mut view, 1), Poll::Ready(Ok(_))));
+        closing.close().expect("the stream is open");
+        assert!(closing.poll_final_size(&mut size.cx()).is_pending());
+
+        PANICS_AT.set(Some(PanicsAt::Asked(asked)));
+        let unwound = catch_unwind(AssertUnwindSafe(|| {
+            if more > 0 {
+                // the stream was closed: it takes nothing more
+                let _ = write(&mut view, more);
+            }
+            drop(view);
+        }));
+        PANICS_AT.set(None);
+
+        size.assert_woken("for the final size");
+        assert!(matches!(
+            closing.poll_final_size(&mut size.cx()),
+            Poll::Ready(Ok(end)) if end == v(1)
+        ));
+        let stream_id = StreamId::from(v(stream));
+        let published = harness.published();
+        assert!(
+            published.contains(&StreamIntentKey::Stream(stream_id)),
+            "after {asked} questions only {published:?} is to be sent"
+        );
+        let whole = Read::Stream {
+            stream: stream_id,
+            offset: v(0),
+            len: 1,
+            fin: true,
+        };
+        assert_eq!(harness.send(stream), [whole]);
+        if unwound.is_ok() {
+            assert!(asked > 0, "the receiver is asked");
+            return;
+        }
+    }
+}
+
+fn a_view_dropped_gives_its_loan_back_wherever_the_receiver_panics<S: ComparedSet>() {
+    the_loan_comes_back_wherever_the_receiver_panics::<S>(0);
+}
+
+/// More bytes than a view takes room for are written behind what it holds.
+fn a_write_gives_the_loan_before_back_wherever_the_receiver_panics<S: ComparedSet>() {
+    the_loan_comes_back_wherever_the_receiver_panics::<S>(2000);
+}
+
+/// The view is made, written through and dropped where the receiver panics,
+/// so that a panic in the first write would drop it as that unwinds. What the
+/// write was granted beyond its byte is there for another stream again.
+fn a_view_unwound_past_gives_its_loan_back<S: ComparedSet>() {
+    let options = SendOptions::new(Urgency::default(), AnyActiveLinkPath);
+    for asked in 0.. {
+        let harness = Harness::<S>::with_credit(100, 200);
+        let (mut writer, stream) = harness.writer();
+        let (mut other, _) = harness.writer();
+        let write = |writer: &mut Writer<S>, len| {
+            let mut idle = Context::from_waker(Waker::noop());
+            let mut input = Bytes::from(vec![7; len]);
+            <Writer<S>>::poll_write(&mut writer.write_view(&options), &mut idle, &mut input)
+        };
+
+        PANICS_AT.set(Some(PanicsAt::Asked(asked)));
+        let unwound = catch_unwind(AssertUnwindSafe(|| write(&mut writer, 1)));
+        PANICS_AT.set(None);
+
+        assert!(matches!(
+            harness.send(stream)[..],
+            [Read::Stream { len: 1, .. }]
+        ));
+        assert!(matches!(
+            write(&mut other, 99),
+            Poll::Ready(Ok(report)) if report.new_bytes == v(99)
+        ));
+        if unwound.is_ok() {
+            assert!(asked > 0, "the receiver is asked");
+            return;
+        }
+    }
 }

@@ -185,9 +185,9 @@ where
             drop(end);
             wakes.settle(&shared.send_buffer_budget, &shared.connection_send);
         };
-        // The publisher may panic too, and then nobody else is left to wake
-        // who waits.
-        let mut finish = |changed: Locked<'a, 'w, Lc, K, Rs, P>| {
+        // The publisher and the events' receiver may panic too, and then
+        // nobody else is left to wake who waits.
+        let mut finish = |changed: Locked<'a, 'w, Lc, K, Rs, P>, before| {
             let mut changed = OnPanic::new(changed, let_go);
             let (end, wakes) = changed.held();
             end.after_change(wakes);
@@ -199,18 +199,19 @@ where
             shared.state_after(id, before, &**end, EventInitiator::Local);
             (id, changed.disarm())
         };
-        // The input of a write is the application's code, which may panic.
-        // What the change did before stays: an earlier write of the same
-        // view is in the stream then, and is to be sent. What the write had
-        // reserved is given back, for those who wait.
+        // The input of a write is the application's code, which may panic, and
+        // so may the events' receiver, which is left alone then. What the
+        // change did before stays: an earlier write of the same view is in
+        // the stream then, and is to be sent. What the write had reserved is
+        // given back, for those who wait.
         let mut changed = OnPanic::new((end, wakes), |changed| {
-            let (_, changed) = finish(changed);
+            let (_, changed) = finish(changed, None);
             let_go(changed);
         });
         let (end, wakes) = changed.held();
         let result = change(end, wakes);
         let changed = changed.disarm();
-        let (id, (end, _)) = finish(changed);
+        let (id, (end, _)) = finish(changed, before);
         drop(end);
         Ok((result, id))
     }

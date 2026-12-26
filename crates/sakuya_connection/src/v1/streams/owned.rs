@@ -451,7 +451,20 @@ where
             Find::Held,
             publish,
             EventInitiator::Local,
-            |end, events, _, _, wakes| change(end, events, wakes),
+            |end, events, publish, _, wakes| {
+                // The input of a write and the events' receiver may panic:
+                // what the change did before stays, and is to be sent.
+                let mut changed = OnPanic::new((end, publish, wakes), |(end, publish, wakes)| {
+                    end.after_change(wakes);
+                    if !wakes.only_lent {
+                        end.sync_intents(publish);
+                    }
+                });
+                let (end, _, wakes) = changed.held();
+                let result = change(end, events, wakes);
+                changed.disarm();
+                result
+            },
         )
         .ok_or_else(|| held_part_gone(id))
     }
