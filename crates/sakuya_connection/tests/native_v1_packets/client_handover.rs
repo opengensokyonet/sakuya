@@ -203,10 +203,43 @@ fn a_client_sends_the_initial_packets_it_sealed_before_its_first_handshake_packe
     assert!(outer.poll(&mut client).is_pending());
     assert!(common::take_sent().is_empty());
 
+    let recovery = LogicalPath::<ClientChoices, Parts>::below(
+        SoleLogicalPath,
+        KeyAddress::below::<LinkPath<ClientChoices, Parts>, _, _>(
+            link.clone(),
+            KeyAddress::child::<Recovery<ClientChoices, Parts>, _>(()),
+        ),
+    );
+    let in_flight = |client: &mut ConnectionDriver<ClientDriver>| {
+        client
+            .operate(&recovery, |view| {
+                ViewField::<LinkPathCongestionState<Duration>>::field(&view).bytes_in_flight()
+            })
+            .unwrap()
+            .unwrap()
+    };
+    assert_eq!(in_flight(&mut client), 3 * MIN_DATAGRAM_SIZE);
+
+    // Accept the short ACK. The next fill adds the first Handshake packet
+    // while both Initial probes are back in the batch.
     advance_to(ms(1060));
+    common::watch_next_held_batch();
+    common::plan_sends([common::SendOutcome::Hold(usize::MAX)]);
     common::release_held_send();
     assert!(outer.poll(&mut client).is_pending());
     assert_eq!(common::take_batch_sizes(), [3]);
+    let held = common::take_held_batch();
+    let [_, _, coalesced] = held.as_slice() else {
+        panic!("expected two probes and the coalesced ACKs");
+    };
+    // Only the Handshake ACK carries the padding to the datagram floor.
+    let (_, initial_len) = open_client_initial(coalesced, &client_keys);
+    let handshake_len = coalesced.len() - initial_len;
+    assert_eq!(in_flight(&mut client), handshake_len);
+
+    common::release_held_send();
+    assert!(outer.poll(&mut client).is_pending());
+    assert_eq!(in_flight(&mut client), handshake_len);
     assert!(common::take_given_up().is_empty());
     let sent = common::take_sent();
     let [(_, ack), (_, first), (_, second), (_, coalesced)] = sent.as_slice() else {

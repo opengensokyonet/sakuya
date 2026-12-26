@@ -455,12 +455,20 @@ with_send_path_pos! {
         })
     }
 
-    /// The call leaves its batch waiting, with the link or with itself: until
-    /// it takes them back, the recovery layers keep what the datagrams count.
+    /// Leave the batch's charges with their recovery layers while the call
+    /// waits or retires the Initial space.
     fn hold_charges(&mut self, batch: &mut DatagramBatchOf<T, P, S>) {
         self.accept_columns(|list_pat![_, _, _, mut recoveries, _, _, _, _, link]| {
             for (_, list_pat![congestion, loss, _]) in recoveries.iter_mut() {
                 loss.1.hold(&link, batch.take_charges(congestion.1));
+            }
+        });
+    }
+
+    fn restore_charges(&mut self, batch: &mut DatagramBatchOf<T, P, S>) {
+        self.accept_columns(|list_pat![_, _, _, mut recoveries, _, _, _, _, link]| {
+            for (_, list_pat![congestion, loss, _]) in recoveries.iter_mut() {
+                batch.put_back_charges(congestion.1, &link, &mut loss.1);
             }
         });
     }
@@ -765,11 +773,7 @@ with_send_path_pos! {
     }
 
     fn take_back_charges(&mut self, batch: &mut DatagramBatchOf<T, P, S>) {
-        self.accept_columns(|list_pat![_, _, _, mut recoveries, _, _, _, _, link]| {
-            for (_, list_pat![congestion, loss, _]) in recoveries.iter_mut() {
-                batch.put_back_charges(congestion.1, &link, &mut loss.1);
-            }
-        });
+        self.restore_charges(batch);
     }
 
     fn give_up(
@@ -1177,7 +1181,7 @@ batch_impl! {
         } = fill;
         let challenge_due = self.validation_due(|v| v.is_some_and(PathValidation::is_due));
         let mut staged = challenge_due.then(PathValidationOf::<T>::for_challenge_write);
-        let result = self.fill_fields(|list_pat![
+        let mut result = self.fill_fields(|list_pat![
             at,
             over,
             mut sending,
@@ -1517,6 +1521,24 @@ batch_impl! {
                     v.commit_staged_challenge(challenge);
                 }
             });
+        }
+        if let Poll::Ready(PlannedDatagram::Fill(Some(remainder))) = &mut result
+            && remainder.effects.discard_initial
+        {
+            // The first client Handshake packet retires Initial during this
+            // fill. Let retirement see the whole batch, including any probes
+            // taken back after a partial receipt. Only the other spaces'
+            // charges come back for the rest of the fill.
+            self.hold_charges(batch);
+            // Consume the notices once, leaving only the stop decision for
+            // the outer planning loop.
+            let report = ReportRemainder::<T> {
+                at: remainder.at,
+                max_ack_delay: remainder.max_ack_delay,
+                effects: core::mem::take(&mut remainder.effects),
+            };
+            remainder.effects.blocked = self.report(report);
+            self.restore_charges(batch);
         }
         result
     }
