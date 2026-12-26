@@ -15,6 +15,7 @@ use nitori_sync::{SharedState as _, Synchronization as _};
 use sakuya_connection::v1::{
     input::LogicalPathDatagramReceiver, stateless_reset::StatelessResetSignal,
 };
+use sakuya_connection_version_negotiation::{FullyDeployedVersions, FullyDeployedVersionsError};
 use sakuya_datagram_routing_v1::route::{
     acceptance::{
         InitialAcceptance, InitialDatagramReceiver, InitialReceiverFactory, PreparedReceiver,
@@ -144,7 +145,7 @@ struct DomainState<E: EndpointChoices> {
     close_waiters: Vec<Arc<StopNotice>>,
     incoming_waiters: Vec<Arc<closing::IncomingWaiter>>,
     next_declaration_generation: BindingGeneration,
-    declarations: HashMap<BindingRegistration, Arc<BindingDeclarations>, HashBuilderOf<E>>,
+    declarations: HashMap<BindingRegistration, Arc<RegisteredBinding>, HashBuilderOf<E>>,
 }
 
 /// A distinct generation for each driver, even when the host adds a
@@ -362,7 +363,7 @@ impl<E: EndpointChoices> Domain<E> {
     pub(crate) fn declare(
         &self,
         registration: BindingRegistration,
-        declarations: BindingDeclarations,
+        declarations: RegisteredBinding,
     ) {
         let declarations = Arc::new(declarations);
         self.shared.with(|state| {
@@ -520,6 +521,23 @@ impl ReceiveAccounts {
     }
 }
 
+/// An explicit deployment takes precedence even over a binding's own offer.
+enum ServerVersions {
+    FromOffer(FullyDeployedVersions),
+    Explicit {
+        offered: Vec<Version>,
+        deployed: FullyDeployedVersions,
+    },
+}
+
+/// The binding snapshot retained by an incoming attempt.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct RegisteredBinding {
+    pub(crate) transport_validated: bool,
+    offered_versions: Option<Vec<Version>>,
+    fully_deployed: FullyDeployedVersions,
+}
+
 /// The receiver factory inputs shared across a routing domain.
 #[doc(hidden)]
 pub struct Births<E: EndpointChoices> {
@@ -529,10 +547,7 @@ pub struct Births<E: EndpointChoices> {
     receive_queue_byte_capacity: usize,
     /// What every receiver of the domain accounts what arrives for it in.
     accounts: Arc<ReceiveAccounts>,
-    /// Server-level offered versions fallback.
-    offered_versions: Vec<Version>,
-    /// Server-level fully deployed versions fallback.
-    fully_deployed_versions: Option<Vec<Version>>,
+    versions: ServerVersions,
     /// Shared domain state containing per-binding declarations.
     shared: SharedStateOf<E, DomainState<E>>,
 }
@@ -545,7 +560,7 @@ mod publication {
         pub(crate) receiver: ConnectionDatagramReceiver<E>,
         pub(crate) datagram: DatagramOf<E>,
         pub(crate) initial: RecognizedInitial<LocalOf<E>>,
-        pub(crate) declarations: Option<Arc<BindingDeclarations>>,
+        pub(crate) declarations: Option<Arc<RegisteredBinding>>,
     }
 }
 
@@ -558,23 +573,50 @@ impl<E: EndpointChoices> Births<E> {
         unclaimed_byte_capacity: usize,
         offered_versions: Vec<Version>,
         fully_deployed_versions: Option<Vec<Version>>,
-    ) -> Self {
-        Self {
+    ) -> Result<Self, FullyDeployedVersionsError> {
+        let versions = match fully_deployed_versions {
+            Some(deployed) => ServerVersions::Explicit {
+                offered: offered_versions,
+                deployed: FullyDeployedVersions::new(deployed)?,
+            },
+            None => ServerVersions::FromOffer(FullyDeployedVersions::new(offered_versions)?),
+        };
+        Ok(Self {
             closed: Arc::new(AtomicBool::new(false)),
             receive_queue_byte_capacity,
             accounts: Arc::new(ReceiveAccounts::new(
                 incoming_byte_capacity,
                 unclaimed_byte_capacity,
             )),
-            offered_versions,
-            fully_deployed_versions,
+            versions,
             shared: SynchronizationOf::<E>::share(DomainState {
                 close_waiters: Vec::new(),
                 incoming_waiters: Vec::new(),
                 next_declaration_generation: BindingGeneration::default(),
                 declarations: HashMap::with_hasher(HashBuilderOf::<E>::default()),
             }),
-        }
+        })
+    }
+
+    /// Resolve the deployment once while registering the binding.
+    pub(crate) fn binding_declarations(
+        &self,
+        declarations: BindingDeclarations,
+    ) -> Result<RegisteredBinding, FullyDeployedVersionsError> {
+        let fully_deployed = match declarations.fully_deployed_versions {
+            Some(versions) => FullyDeployedVersions::new(versions)?,
+            None => match (&self.versions, &declarations.offered_versions) {
+                (ServerVersions::FromOffer(_), Some(offer)) => {
+                    FullyDeployedVersions::new(offer.clone())?
+                }
+                _ => self.fully_deployed_versions(None).clone(),
+            },
+        };
+        Ok(RegisteredBinding {
+            transport_validated: declarations.transport_validated,
+            offered_versions: declarations.offered_versions,
+            fully_deployed,
+        })
     }
 
     fn shared(&self) -> &SharedStateOf<E, DomainState<E>> {
@@ -583,37 +625,40 @@ impl<E: EndpointChoices> Births<E> {
 
     /// Snapshot exactly this live generation before preparing a receiver
     /// or queuing a reply. Never hold the domain borrow across either.
-    pub(crate) fn declarations(
-        &self,
-        id: &BindingRegistration,
-    ) -> Option<Arc<BindingDeclarations>> {
+    pub(crate) fn declarations(&self, id: &BindingRegistration) -> Option<Arc<RegisteredBinding>> {
         self.shared
             .with(|state| state.declarations.get(id).cloned())
     }
 
     pub(crate) fn offered_versions<'a>(
         &'a self,
-        binding: Option<&'a BindingDeclarations>,
+        binding: Option<&'a RegisteredBinding>,
     ) -> &'a [Version] {
         binding
             .and_then(|d| d.offered_versions.as_deref())
-            .unwrap_or(&self.offered_versions)
+            .unwrap_or(match &self.versions {
+                ServerVersions::FromOffer(offer) => offer.as_slice(),
+                ServerVersions::Explicit { offered, .. } => offered,
+            })
     }
 
-    /// Binding deployment, server deployment, binding offer, server offer.
     pub(crate) fn fully_deployed_versions<'a>(
         &'a self,
-        binding: Option<&'a BindingDeclarations>,
-    ) -> &'a [Version] {
-        binding
-            .and_then(|d| d.fully_deployed_versions.as_deref())
-            .or(self.fully_deployed_versions.as_deref())
-            .unwrap_or_else(|| self.offered_versions(binding))
+        binding: Option<&'a RegisteredBinding>,
+    ) -> &'a FullyDeployedVersions {
+        match binding {
+            Some(binding) => &binding.fully_deployed,
+            None => match &self.versions {
+                ServerVersions::FromOffer(deployed) | ServerVersions::Explicit { deployed, .. } => {
+                    deployed
+                }
+            },
+        }
     }
 
     pub(crate) fn initial_route_versions(
         &self,
-        binding: Option<&BindingDeclarations>,
+        binding: Option<&RegisteredBinding>,
         initial_version: Version,
     ) -> SmallVec<[Version; 2]> {
         let recognizer = E::VersionRecognizer::default();
@@ -627,7 +672,7 @@ impl<E: EndpointChoices> Births<E> {
         for &version in self
             .offered_versions(binding)
             .iter()
-            .chain(self.fully_deployed_versions(binding))
+            .chain(self.fully_deployed_versions(binding).as_slice())
         {
             push_recognized(version);
         }
@@ -730,7 +775,7 @@ impl<E: EndpointChoices> InitialReceiverFactory<CopiedPayload, LinkOf<E>, RouteI
 #[doc(hidden)]
 pub struct PreparedBirth<E: EndpointChoices> {
     receiver: ConnectionDatagramReceiver<E>,
-    declarations: Arc<BindingDeclarations>,
+    declarations: Arc<RegisteredBinding>,
 }
 
 impl<E: EndpointChoices> InitialDatagramReceiver<CopiedPayload, LinkOf<E>, RouteIndexOf<E>>

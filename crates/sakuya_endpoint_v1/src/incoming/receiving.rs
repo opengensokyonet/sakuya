@@ -147,6 +147,7 @@ impl<E: EndpointChoices, S: AcceptingServerRole<E>, P> PrereadInput<E, S, P> {
             .domain
             .births
             .fully_deployed_versions(self.route.declarations.as_deref())
+            .as_slice()
     }
 
     /// The current Initial window and limits used to process this flight.

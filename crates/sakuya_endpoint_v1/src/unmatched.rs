@@ -49,8 +49,9 @@ pub struct RoutingConfig {
     pub incoming_byte_capacity: usize,
     /// Versions to offer when a binding has no offer of its own.
     pub offered_versions: Vec<Version>,
-    /// Versions deployed on every interface. If absent, use the effective
-    /// version offer on the binding.
+    /// Default server Available Versions (RFC 9368 §3). A binding's deployment
+    /// overrides this list. If both are absent, use the binding's effective offer.
+    /// An explicit empty list advertises no available versions.
     pub fully_deployed_versions: Option<Vec<Version>>,
 }
 

@@ -24,6 +24,7 @@ use sakuya_connection::{
         },
     },
 };
+use sakuya_connection_version_negotiation::FullyDeployedVersionsError;
 use sakuya_packet_protection_v1::version::VersionProtection;
 use sakuya_recovery_v1::loss::{GranularityBelowClockError, LossThresholds};
 use sakuya_wire::version::Version;
@@ -612,22 +613,6 @@ pub(crate) fn check_offered_versions<R: VersionRecognizer>(
     Ok(())
 }
 
-/// Checks `fully_deployed_versions`: rejects `Version::NEGOTIATION` and
-/// reserved versions (`0x?a?a?a?a`), without requiring versions to be
-/// recognized by the local endpoint.
-pub(crate) fn check_fully_deployed_versions(
-    versions: &[Version],
-) -> Result<(), FullyDeployedVersionsError> {
-    for &version in versions {
-        ensure!(version != Version::NEGOTIATION, DeployedNegotiationSnafu);
-        ensure!(
-            !is_reserved_version(version),
-            DeployedReservedSnafu { version }
-        );
-    }
-    Ok(())
-}
-
 /// Which role's configuration failed a check.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum EndpointRole {
@@ -664,21 +649,6 @@ pub enum InvalidEndpointConfigError {
     },
 }
 
-/// A list of fully deployed versions containing invalid entries.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Snafu)]
-#[snafu(visibility(pub(crate)))]
-pub enum FullyDeployedVersionsError {
-    /// The list contains the Version Negotiation sentinel `0x00000000`.
-    #[snafu(display("version 0x00000000 is the Version Negotiation sentinel"))]
-    DeployedNegotiation,
-    /// The list holds a reserved version (`0x?a?a?a?a`).
-    #[snafu(display("version {:#010x} is reserved", version.get()))]
-    DeployedReserved {
-        /// The version.
-        version: Version,
-    },
-}
-
 /// A list of versions to offer in Version Negotiation packets that does not
 /// hold only versions the endpoint accepts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Snafu)]
@@ -712,7 +682,8 @@ pub struct BindingDeclarations {
     /// `None` uses the routing domain's offer.
     pub offered_versions: Option<Vec<Version>>,
     /// All QUIC versions known to be fully deployed on this binding
-    /// ([RFC 9368 §4]); `None` falls back to the domain's
-    /// `fully_deployed_versions`, then to `offered_versions`.
+    /// (RFC 9368 §3). An empty list is sent as given. `None` falls back to
+    /// the domain's `fully_deployed_versions`, then to the binding's effective
+    /// `offered_versions`.
     pub fully_deployed_versions: Option<Vec<Version>>,
 }

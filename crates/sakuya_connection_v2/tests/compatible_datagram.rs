@@ -14,7 +14,7 @@ use sakuya_connection_datagram::{DatagramConnectionArgs, application::Datagrams 
 use sakuya_connection_v2::{
     CompatibleV1V2ClientArgs, CompatibleV1V2Part, CompatibleV1V2ServerArgs,
 };
-use sakuya_connection_version_negotiation::VnConnectionArgs;
+use sakuya_connection_version_negotiation::{FullyDeployedVersions, VnConnectionArgs};
 use sakuya_packet_protection_v2::V1OrV2;
 use sakuya_wire::parts::List;
 
@@ -82,7 +82,16 @@ fn compatible_v1_to_v2_works_with_datagram_extension() {
     let server_driver = <CompatibleDatagramServer as ConnectionComposition>::connection(
         common::test_common::TestClock,
         nitori_hetero::list![
-            VnConnectionArgs::server(s_base, V1OrV2::V1, server_args),
+            VnConnectionArgs::server(
+                s_base,
+                V1OrV2::V1,
+                server_args,
+                FullyDeployedVersions::new(vec![
+                    sakuya_wire_v2::VERSION,
+                    sakuya_wire_v1::header::VERSION
+                ])
+                .unwrap()
+            ),
             DatagramConnectionArgs::default(),
         ],
         SoleLogicalPath,

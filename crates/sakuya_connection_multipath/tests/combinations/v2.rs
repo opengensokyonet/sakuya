@@ -11,7 +11,7 @@
 use sakuya_connection::v1::{self, streams::locked::LockedStreamSetFamily};
 use sakuya_connection_multipath as multipath;
 use sakuya_connection_v2::{OnlyV2, OnlyV2ClientArgs, OnlyV2Part, OnlyV2ServerArgs};
-use sakuya_connection_version_negotiation::VnConnectionArgs;
+use sakuya_connection_version_negotiation::{FullyDeployedVersions, VnConnectionArgs};
 use sakuya_packet_protection_v2::V2;
 use sakuya_wire::parts::List;
 use sakuya_wire_v1::{connection_id::ConnectionId, encryption_level::EncryptionLevel, role::Role};
@@ -80,7 +80,12 @@ fn client_head(
 fn server_head(
     base: v1::ConnectionArgs<ServerChoices, Parts, Version>,
 ) -> VnConnectionArgs<ServerChoices, Parts, OnlyV2> {
-    VnConnectionArgs::server(base, V2, OnlyV2ServerArgs)
+    VnConnectionArgs::server(
+        base,
+        V2,
+        OnlyV2ServerArgs,
+        FullyDeployedVersions::new(vec![V2_VERSION]).unwrap(),
+    )
 }
 
 /// The argument list: those of the version and of multipath, and those of

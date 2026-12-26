@@ -3,7 +3,7 @@
 //!   `v1::Part`: UDP loopback handshakes + streams.
 //! - Zero-RTT compatible `v1 -> v2` and `v2 -> v1` negotiation over UDP loopback,
 //!   including distinct `offered_versions`, `RoutingConfig::fully_deployed_versions`,
-//!   `BindingDeclarations::fully_deployed_versions`, and `with_apply_fully_deployed`.
+//!   and `BindingDeclarations::fully_deployed_versions`.
 
 use super::*;
 
@@ -40,16 +40,17 @@ fn check_first_flight(log: &ObservedEventsLog, original: Version, chosen: Versio
     );
 }
 
-fn apply_deployed(args: &mut CompatibleV1V2ServerArgs, deployed: &[Version]) {
-    *args = CompatibleV1V2ServerArgs::with_fully_deployed(
-        args.acceptable().to_vec(),
-        deployed.to_vec(),
-    )
-    .expect("deployed versions are valid");
+#[test]
+fn only_v2_server_and_client_handshake_and_exchange_streams_over_udp() {
+    only_v2_handshake_with_binding_deployment(vec![V1_VERSION, V2_VERSION, V1_VERSION]);
 }
 
 #[test]
-fn only_v2_server_and_client_handshake_and_exchange_streams_over_udp() {
+fn only_v2_advertises_an_explicitly_empty_binding_deployment_without_prior_vn() {
+    only_v2_handshake_with_binding_deployment(vec![]);
+}
+
+fn only_v2_handshake_with_binding_deployment(deployed: Vec<Version>) {
     run(async {
         let s_log = ObservedEventsLog::new_handle();
         let c_log = ObservedEventsLog::new_handle();
@@ -71,7 +72,14 @@ fn only_v2_server_and_client_handshake_and_exchange_streams_over_udp() {
         s_cfg.routing.offered_versions = vec![V2_VERSION];
         assert_eq!(s_cfg.routing.offered_versions, vec![V2_VERSION]);
 
-        let server = spawn_server::<UdpV2, ServerOnlyV2>(s_cfg, BindingDeclarations::default());
+        s_cfg.routing.fully_deployed_versions = Some(vec![V2_VERSION]);
+        let server = spawn_server::<UdpV2, ServerOnlyV2>(
+            s_cfg,
+            BindingDeclarations {
+                fully_deployed_versions: Some(deployed.clone()),
+                ..Default::default()
+            },
+        );
         let mut incoming = server.attempts;
 
         let c_cfg = Configured::new(
@@ -147,6 +155,7 @@ fn only_v2_server_and_client_handshake_and_exchange_streams_over_udp() {
             );
             let client_remote_vi = c.remote_vi.last().unwrap().as_ref().unwrap();
             assert_eq!(client_remote_vi.chosen_version(), V2_VERSION);
+            assert_eq!(client_remote_vi.available_versions(), deployed.as_slice());
             assert_eq!(
                 client_versions(&c.versions),
                 [(vec![V2_VERSION], V2_VERSION)]
@@ -190,7 +199,6 @@ fn compatible_v1_to_v2_upgrades_zero_rtt_and_reflects_binding_fully_deployed_ver
                     CompatibleV1V2ServerArgs::new(vec![V1OrV2::V2, V1OrV2::V1]).unwrap(),
                 )
                 .with_route_versions([V2_VERSION, V1_VERSION])
-                .with_apply_fully_deployed(apply_deployed)
             ],
             aead_tokens(),
             TestRetryPolicy::Never,
@@ -472,6 +480,7 @@ fn compatible_v2_to_v1_downgrades_zero_rtt_and_exchanges_streams() {
             TestRetryPolicy::Never,
         );
         s_cfg.routing.offered_versions = vec![V2_VERSION, V1_VERSION];
+        s_cfg.routing.fully_deployed_versions = Some(vec![V1_VERSION]);
 
         let server = spawn_server::<UdpV1V2, ServerCompat>(s_cfg, BindingDeclarations::default());
         let mut incoming = server.attempts;

@@ -31,6 +31,7 @@ pub(super) fn spawn_vn_pair<CH, SH, VS>(
     client_args: VS::ClientArgs,
     original_server: VS::Version,
     server_args: VS::ServerArgs,
+    fully_deployed: vn::FullyDeployedVersions,
 ) -> Handshake<CH, SH>
 where
     VS: VersionSuite,
@@ -48,6 +49,7 @@ where
         client_args,
         original_server,
         server_args,
+        fully_deployed,
         client_configuration,
         <[Bytes]>::to_vec,
     )
@@ -59,6 +61,7 @@ pub(super) fn spawn_vn_pair_with_flight<CH, SH, VS>(
     client_args: VS::ClientArgs,
     original_server: VS::Version,
     server_args: VS::ServerArgs,
+    fully_deployed: vn::FullyDeployedVersions,
     make_client: impl FnOnce(&crate::common::TlsClock) -> ClientConfiguration,
     deliver: impl FnOnce(&[Bytes]) -> Vec<Bytes>,
 ) -> Handshake<CH, SH>
@@ -114,6 +117,7 @@ where
             s_base,
             original_server,
             server_args,
+            fully_deployed,
         )],
         SoleLogicalPath,
         test_common::TestLink(server_link.clone()),

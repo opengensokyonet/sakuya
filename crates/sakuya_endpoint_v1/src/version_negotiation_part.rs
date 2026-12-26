@@ -1,5 +1,8 @@
 //! Compatible Version Negotiation ([RFC 9368]) as an endpoint root part.
 //!
+//! Server handshakes advertise the incoming binding's effective deployment.
+//! The suite's server arguments control which version is selected.
+//!
 //! [RFC 9368]: https://www.rfc-editor.org/rfc/rfc9368.html
 
 use core::{fmt, marker::PhantomData};
@@ -73,10 +76,6 @@ impl<VS> EndpointMarker for VersionNegotiationPart<VS> {
     type Connection = VnPart<VS>;
 }
 
-/// Hook invoked during server connection construction with the binding's
-/// effective `fully_deployed_versions`.
-pub type ApplyFullyDeployedHook<VS> = fn(&mut <VS as VersionSuite>::ServerArgs, &[Version]);
-
 /// Server-side endpoint configuration for [`VersionNegotiationPart<VS>`].
 pub struct VersionNegotiationServerConfig<
     T: connection::Choices,
@@ -90,9 +89,6 @@ pub struct VersionNegotiationServerConfig<
     /// Wire versions registered for local CID routes in addition to those
     /// inferred by the endpoint on acceptance.
     pub route_versions: SmallVec<[Version; 2]>,
-    /// Optional hook invoked during connection construction with the binding's
-    /// effective `fully_deployed_versions`.
-    pub apply_fully_deployed: Option<ApplyFullyDeployedHook<VS>>,
 }
 
 impl<T: connection::Choices, L: LogicalPathKeys, VS: VersionSuite>
@@ -100,26 +96,19 @@ impl<T: connection::Choices, L: LogicalPathKeys, VS: VersionSuite>
 {
     /// Creates a server configuration from `connection` and `server_args` with
     /// empty `route_versions` (inferred from the endpoint and binding on
-    /// acceptance) and no `apply_fully_deployed` hook.
+    /// acceptance). Available Versions always come from the binding's
+    /// effective deployment (RFC 9368 §3).
     pub fn new(connection: ConnectionConfig<T, L>, server_args: VS::ServerArgs) -> Self {
         Self {
             connection,
             server_args,
             route_versions: SmallVec::new(),
-            apply_fully_deployed: None,
         }
     }
 
     /// Sets the `route_versions` registered for local connection IDs.
     pub fn with_route_versions(mut self, versions: impl IntoIterator<Item = Version>) -> Self {
         self.route_versions = versions.into_iter().collect();
-        self
-    }
-
-    /// Sets the `apply_fully_deployed` hook invoked with the binding's
-    /// effective `fully_deployed_versions`.
-    pub fn with_apply_fully_deployed(mut self, hook: ApplyFullyDeployedHook<VS>) -> Self {
-        self.apply_fully_deployed = Some(hook);
         self
     }
 }
@@ -137,7 +126,6 @@ where
             connection: self.connection.clone(),
             server_args: self.server_args.clone(),
             route_versions: self.route_versions.clone(),
-            apply_fully_deployed: self.apply_fully_deployed,
         }
     }
 }
@@ -167,10 +155,6 @@ where
             .field("connection", &self.connection)
             .field("server_args", &self.server_args)
             .field("route_versions", &self.route_versions)
-            .field(
-                "has_apply_fully_deployed",
-                &self.apply_fully_deployed.is_some(),
-            )
             .finish()
     }
 }
@@ -304,24 +288,18 @@ where
         L: LogicalPathKeys,
         VS::Version: VersionProtection<T::Crypto>,
     {
-        // invariant: the root part takes the connection facts once.
-        let core = facts
-            .core
-            .take()
-            .expect("version negotiation takes the facts once");
-        // Invariant: the sealed server role only constructs incoming facts.
-        // Admission already established the version for this connection.
-        let original = facts
-            .incoming_version()
-            .expect("server connections start from admitted input");
-        let mut server_args = config.server_args;
-        if let (Some(apply), Some(deployed)) =
-            (config.apply_fully_deployed, facts.fully_deployed_versions())
-        {
-            apply(&mut server_args, deployed);
-        }
+        // Invariant: the sealed server role supplies incoming facts, and
+        // only the root part takes the one-time inputs.
+        let (Some(core), Some(incoming)) = (facts.core.take(), facts.incoming_start()) else {
+            unreachable!("the server root takes admitted inputs once");
+        };
         let base = build_v1_connection_args(config.connection, core);
-        VnConnectionArgs::server(base, original, server_args)
+        VnConnectionArgs::server(
+            base,
+            incoming.original,
+            config.server_args,
+            incoming.fully_deployed.clone(),
+        )
     }
 }
 

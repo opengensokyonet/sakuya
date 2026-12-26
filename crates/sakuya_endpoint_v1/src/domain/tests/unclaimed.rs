@@ -98,13 +98,16 @@ impl Routing {
         declarations: BindingDeclarations,
         receive_capacity: usize,
     ) -> (Self, Queue) {
-        let births = Arc::new(Births::<RoutingChoices>::new(
-            receive_capacity,
-            64 << 10,
-            64 << 10,
-            vec![VERSION],
-            None,
-        ));
+        let births = Arc::new(
+            Births::<RoutingChoices>::new(
+                receive_capacity,
+                64 << 10,
+                64 << 10,
+                vec![VERSION],
+                None,
+            )
+            .unwrap(),
+        );
         let queues = queued::<RoutingChoices>(NonZeroUsize::MIN);
         let domain = Domain::new(
             EndpointConfig {
@@ -145,7 +148,10 @@ impl Routing {
             domain.closed_flag(),
         ));
         let link = shared.admit_connected(member).unwrap();
-        domain.declare(registration, declarations);
+        domain.declare(
+            registration,
+            domain.births.binding_declarations(declarations).unwrap(),
+        );
         let driver = BindingDriver::new(shared, Arc::clone(&domain), Arc::clone(&domain))
             .registered(|domain, registration| domain.release_binding(registration));
         Self {
@@ -388,11 +394,15 @@ fn a_birth_keeps_its_declaration_and_a_late_decline_still_rechecks_existing_entr
     let declined = born.receiver.lock().box_front().expect("first offer");
     drop(routing.driver.take().unwrap());
     assert!(domain.births.declarations(&registration).is_none());
-    assert_eq!(born.declarations.as_deref(), Some(&original));
+    assert_eq!(
+        born.declarations.as_deref(),
+        Some(&domain.births.binding_declarations(original).unwrap())
+    );
     assert_eq!(
         domain
             .births
-            .fully_deployed_versions(born.declarations.as_deref()),
+            .fully_deployed_versions(born.declarations.as_deref())
+            .as_slice(),
         &[sakuya_wire_v2::VERSION, VERSION]
     );
 

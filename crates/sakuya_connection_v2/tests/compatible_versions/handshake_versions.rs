@@ -1,4 +1,5 @@
 use sakuya_connection_v2::{CompatibleV1V2, CompatibleV1V2ClientArgs, CompatibleV1V2ServerArgs};
+use sakuya_connection_version_negotiation::FullyDeployedVersions;
 use sakuya_packet_protection_v2::{V1OrV2, V1OrV2Recognizer};
 use sakuya_wire_v1::{
     header::{V1, VERSION as V1_VERSION},
@@ -17,9 +18,13 @@ use crate::{CompatibleClientHost, CompatibleProtocol, CompatibleServerHost, comp
 /// and one of both versions moves the connection to v2.
 #[test]
 fn default_client_connects_to_v1_servers_and_moves_to_v2_with_others() {
-    for (server_versions, version) in [
-        (vec![V1OrV2::V1], V1_VERSION),
-        (vec![V1OrV2::V2, V1OrV2::V1], V2_VERSION),
+    for (server_versions, deployed, version) in [
+        (vec![V1OrV2::V1], vec![V1_VERSION], V1_VERSION),
+        (
+            vec![V1OrV2::V2, V1OrV2::V1],
+            vec![V2_VERSION, V1_VERSION],
+            V2_VERSION,
+        ),
     ] {
         let client_args = CompatibleV1V2ClientArgs::default();
         let original = client_args.original();
@@ -31,6 +36,7 @@ fn default_client_connects_to_v1_servers_and_moves_to_v2_with_others() {
             client_args,
             original,
             CompatibleV1V2ServerArgs::new(server_versions).unwrap(),
+            FullyDeployedVersions::new(deployed).unwrap(),
         );
         assert!(
             inspect_datagram(&c2s[0], V1OrV2Recognizer)
@@ -75,6 +81,7 @@ fn compatible_v1_to_v2_upgrades_without_extra_rtt_and_exchanges_streams() {
         client_args,
         V1OrV2::V1,
         server_args,
+        FullyDeployedVersions::new(vec![V2_VERSION, V1_VERSION]).unwrap(),
     );
 
     let first_headers = inspect_datagram(&first_flight[0], V1OrV2Recognizer);
@@ -238,11 +245,13 @@ fn the_first_v1_crypto_fragment_locks_v1_before_server_hello_is_complete() {
     let client_args =
         CompatibleV1V2ClientArgs::new(V1OrV2::V1, vec![V1OrV2::V1, V1OrV2::V2]).unwrap();
     let server_args = CompatibleV1V2ServerArgs::new(vec![V1OrV2::V1]).unwrap();
-    let VnPair { mut client, .. } = spawn_vn_pair::<
-        CompatibleClientHost,
-        CompatibleServerHost,
-        CompatibleV1V2,
-    >(client_args, V1OrV2::V1, server_args);
+    let VnPair { mut client, .. } =
+        spawn_vn_pair::<CompatibleClientHost, CompatibleServerHost, CompatibleV1V2>(
+            client_args,
+            V1OrV2::V1,
+            server_args,
+            FullyDeployedVersions::new(vec![V1_VERSION]).unwrap(),
+        );
     assert_eq!(
         client_initial_versions(&mut client),
         [V1OrV2::V1, V1OrV2::V2]
@@ -276,6 +285,7 @@ fn compatible_v1_to_v2_client_handles_server_v1_initial_ack_before_v2_initial() 
         client_args,
         V1OrV2::V1,
         server_args,
+        FullyDeployedVersions::new(vec![V2_VERSION, V1_VERSION]).unwrap(),
         common::client_configuration_with_large_hello,
         |flight| {
             assert!(flight.len() > 1, "the ClientHello spans datagrams");
@@ -357,6 +367,7 @@ fn compatible_v2_to_v1_downgrades_gracefully_and_exchanges_streams() {
         client_args,
         V1OrV2::V2,
         server_args,
+        FullyDeployedVersions::new(vec![V1_VERSION]).unwrap(),
     );
 
     let first_headers = inspect_datagram(&first_flight[0], V1OrV2Recognizer);

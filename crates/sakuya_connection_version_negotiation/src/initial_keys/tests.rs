@@ -188,6 +188,7 @@ impl VersionSuite for DummyTwoSuite {
         _: &(),
         original: TwoVersions,
         _: Option<&VersionInformation>,
+        _: &crate::FullyDeployedVersions,
     ) -> Result<ServerNegotiation<TwoVersions>, VersionNegotiationError> {
         Ok(ServerNegotiation {
             negotiated: original,

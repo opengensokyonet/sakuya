@@ -55,8 +55,9 @@ impl VersionSuite for Suite {
         args: &Self::ServerArgs,
         original: V1,
         peer_info: Option<&VersionInformation>,
+        fully_deployed: &vn::FullyDeployedVersions,
     ) -> Result<vn::ServerNegotiation<V1>, Self::Error> {
-        OnlyV1::negotiate_server(args, original, peer_info)
+        OnlyV1::negotiate_server(args, original, peer_info, fully_deployed)
     }
 
     fn validate_client(

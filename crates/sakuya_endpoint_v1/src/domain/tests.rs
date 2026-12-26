@@ -259,18 +259,31 @@ fn deployed_versions_fall_back_to_server_deployment_then_the_effective_offer() {
         ..Default::default()
     };
     let v2 = sakuya_wire_v2::VERSION;
-    let births = Births::<TestChoices>::new(0, 0, 0, vec![v2, VERSION], None);
-    assert_eq!(births.fully_deployed_versions(Some(&binding)), &[VERSION]);
-    assert_eq!(births.fully_deployed_versions(None), &[v2, VERSION]);
-
-    let births = Births::<TestChoices>::new(0, 0, 0, vec![VERSION], Some(vec![v2]));
-    assert_eq!(births.fully_deployed_versions(Some(&binding)), &[v2]);
-    let explicit = BindingDeclarations {
-        fully_deployed_versions: Some(vec![VERSION, v2]),
-        ..binding
-    };
+    let births = Births::<TestChoices>::new(0, 0, 0, vec![v2, VERSION], None).unwrap();
+    let registered = births.binding_declarations(binding.clone()).unwrap();
     assert_eq!(
-        births.fully_deployed_versions(Some(&explicit)),
+        births.fully_deployed_versions(Some(&registered)).as_slice(),
+        &[VERSION]
+    );
+    assert_eq!(
+        births.fully_deployed_versions(None).as_slice(),
+        &[v2, VERSION]
+    );
+
+    let births = Births::<TestChoices>::new(0, 0, 0, vec![VERSION], Some(vec![v2])).unwrap();
+    let registered = births.binding_declarations(binding.clone()).unwrap();
+    assert_eq!(
+        births.fully_deployed_versions(Some(&registered)).as_slice(),
+        &[v2]
+    );
+    let explicit = births
+        .binding_declarations(BindingDeclarations {
+            fully_deployed_versions: Some(vec![VERSION, v2]),
+            ..binding
+        })
+        .unwrap();
+    assert_eq!(
+        births.fully_deployed_versions(Some(&explicit)).as_slice(),
         &[VERSION, v2]
     );
 }
@@ -532,6 +545,12 @@ fn a_reset_no_connection_reads_is_still_received() {
 
 /// An endpoint without roles, for the tests of its bindings.
 fn bare_endpoint() -> Endpoint<TestChoices> {
+    endpoint_with_routing(RoutingConfig::default()).unwrap()
+}
+
+fn endpoint_with_routing(
+    routing: RoutingConfig,
+) -> Result<Endpoint<TestChoices>, crate::config::InvalidEndpointConfigError> {
     Endpoint::<TestChoices>::new(
         EndpointConfig {
             clock: ZeroClock,
@@ -547,10 +566,45 @@ fn bare_endpoint() -> Endpoint<TestChoices> {
             ),
             recognizer: ConnectionIdLengths::new([ConnectionIdLength::try_from(8).unwrap()]),
         },
-        RoutingConfig::default(),
+        routing,
         (),
     )
-    .unwrap()
+}
+
+#[test]
+fn invalid_deployments_are_reported_at_endpoint_and_binding_creation() {
+    use crate::{config::InvalidEndpointConfigError, endpoint::AddBindingError};
+
+    let reserved = Version::new(0x1a2a_3a4a);
+    for (version, expected) in [
+        (
+            Version::NEGOTIATION,
+            FullyDeployedVersionsError::DeployedNegotiation,
+        ),
+        (
+            reserved,
+            FullyDeployedVersionsError::DeployedReserved { version: reserved },
+        ),
+    ] {
+        let routing = RoutingConfig {
+            fully_deployed_versions: Some(vec![VERSION, version]),
+            ..Default::default()
+        };
+        assert!(matches!(
+            endpoint_with_routing(routing),
+            Err(InvalidEndpointConfigError::FullyDeployedVersions { source }) if source == expected
+        ));
+
+        let endpoint = bare_endpoint();
+        let binding = BindingDeclarations {
+            fully_deployed_versions: Some(vec![VERSION, version]),
+            ..Default::default()
+        };
+        assert!(matches!(
+            endpoint.add_accepting_binding(MemoryBinding::new(), binding),
+            Err(AddBindingError::FullyDeployedVersions { source }) if source == expected
+        ));
+    }
 }
 
 #[test]

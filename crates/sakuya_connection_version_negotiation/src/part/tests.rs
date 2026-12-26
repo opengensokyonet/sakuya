@@ -102,7 +102,13 @@ fn server_splits_initial_versions_from_handshake_and_path_receiver() {
         max_datagrams_per_send: NonZeroUsize::MIN,
         immediate_close_policy: common::TestImmediateClosePolicy,
     };
-    let args = VnConnectionArgs::<Mine, Parts, OnlyV1>::server(base, V1, OnlyV1ServerArgs);
+    let deployed = FullyDeployedVersions::new(vec![VERSION]).unwrap();
+    let args = VnConnectionArgs::<Mine, Parts, OnlyV1>::server(
+        base,
+        V1,
+        OnlyV1ServerArgs,
+        deployed.clone(),
+    );
     let (starts, _) = <Parts as PartStarts<Mine, Parts>>::split_inputs(list![args]);
     let nodes = <Parts as PartStarts<Mine, Parts>>::split_starts(starts);
     let list_pat![root] = nodes.root;
@@ -124,7 +130,8 @@ fn server_splits_initial_versions_from_handshake_and_path_receiver() {
         VnNegotiationArgs::Server {
             original: V1,
             args: OnlyV1ServerArgs,
-        }
+            fully_deployed,
+        } if fully_deployed == &deployed
     ));
     drop(open);
     let mut parameters = TransportParameters::<Vec<u8>, Parts>::new();
@@ -135,7 +142,7 @@ fn server_splits_initial_versions_from_handshake_and_path_receiver() {
         ),
         Err(VersionExchangeError::WrongRole)
     ));
-    let reply = OnlyV1::negotiate_server(&OnlyV1ServerArgs, V1, None)
+    let reply = OnlyV1::negotiate_server(&OnlyV1ServerArgs, V1, None, &deployed)
         .unwrap()
         .local_info;
     <Negotiation<OnlyV1> as VersionExchange<Mine, Parts>>::server_local(

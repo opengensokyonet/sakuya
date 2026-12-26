@@ -14,7 +14,7 @@ use sakuya_connection_multipath::application::ReadPathStatuses as _;
 use sakuya_connection_v2::{
     CompatibleV1V2, CompatibleV1V2ClientArgs, CompatibleV1V2Part, CompatibleV1V2ServerArgs,
 };
-use sakuya_connection_version_negotiation::VnConnectionArgs;
+use sakuya_connection_version_negotiation::{FullyDeployedVersions, VnConnectionArgs};
 use sakuya_packet_protection_v2::{V1OrV2, V1OrV2Recognizer};
 use sakuya_wire::parts::List;
 use sakuya_wire_v1::{
@@ -90,7 +90,12 @@ fn server_head(
 ) -> VnConnectionArgs<ServerChoices, Parts, CompatibleV1V2> {
     let args = CompatibleV1V2ServerArgs::new(vec![V1OrV2::V2, V1OrV2::V1])
         .expect("the versions are not empty");
-    VnConnectionArgs::server(base, V1OrV2::V1, args)
+    VnConnectionArgs::server(
+        base,
+        V1OrV2::V1,
+        args,
+        FullyDeployedVersions::new(vec![V2_VERSION, V1_VERSION]).unwrap(),
+    )
 }
 
 /// The argument list: those of the version and of multipath, and those of

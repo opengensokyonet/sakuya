@@ -4,6 +4,7 @@ use alloc::sync::Arc;
 use core::fmt;
 
 use nitori_hetero::sum::Alternative;
+use sakuya_connection_version_negotiation::FullyDeployedVersionsError;
 use sakuya_datagram_routing_v1::claim::queue::MAX_QUEUE_BYTE_CAPACITY;
 #[cfg(feature = "passthrough_experiment")]
 use sakuya_datagram_routing_v1::route::index::RouteIndex as _;
@@ -14,9 +15,9 @@ use crate::{
     binding::{Accepting, BindingDriver, ConnectOnly, driving::AcceptMode, shared::BindingShared},
     choices::{EndpointChoices, LinkOf, LocalOf},
     config::{
-        BindingDeclarations, EndpointConfig, FullyDeployedVersionsError,
-        FullyDeployedVersionsSnafu, InvalidEndpointConfigError, OfferedVersionsError,
-        OfferedVersionsSnafu, check_fully_deployed_versions, check_offered_versions,
+        BindingDeclarations, EndpointConfig, FullyDeployedVersionsSnafu,
+        InvalidEndpointConfigError, OfferedVersionsError, OfferedVersionsSnafu,
+        check_offered_versions,
     },
     domain::{Births, Domain},
     dropped_input::DroppedInputCounts,
@@ -66,16 +67,16 @@ impl<E: EndpointChoices> Endpoint<E> {
         let recognizer = E::VersionRecognizer::default();
         check_offered_versions(&recognizer, &settings.offered_versions)
             .context(OfferedVersionsSnafu)?;
-        if let Some(versions) = &settings.fully_deployed_versions {
-            check_fully_deployed_versions(versions).context(FullyDeployedVersionsSnafu)?;
-        }
-        let births = Arc::new(Births::<E>::new(
-            receive_area_capacity(settings.receive_queue_byte_capacity),
-            settings.incoming_byte_capacity,
-            settings.unclaimed_byte_capacity,
-            settings.offered_versions,
-            settings.fully_deployed_versions,
-        ));
+        let births = Arc::new(
+            Births::<E>::new(
+                receive_area_capacity(settings.receive_queue_byte_capacity),
+                settings.incoming_byte_capacity,
+                settings.unclaimed_byte_capacity,
+                settings.offered_versions,
+                settings.fully_deployed_versions,
+            )
+            .context(FullyDeployedVersionsSnafu)?,
+        );
         Ok(Self {
             domain: Domain::new(config, births, recognizer, receiver),
         })
@@ -137,8 +138,8 @@ impl<E: EndpointChoices> Endpoint<E> {
     ///
     /// # Errors
     ///
-    /// [`AddBindingError`] when the declarations offer versions they should
-    /// not, or once the endpoint has been closed.
+    /// [`AddBindingError`] for invalid offered or fully deployed versions,
+    /// or once the endpoint has been closed.
     #[expect(clippy::type_complexity, reason = "the driver's type names its parts")]
     pub fn add_accepting_binding<B, I>(
         &self,
@@ -160,8 +161,8 @@ impl<E: EndpointChoices> Endpoint<E> {
     ///
     /// # Errors
     ///
-    /// [`AddBindingError`] when the declarations offer versions they should
-    /// not, or once the endpoint has been closed.
+    /// [`AddBindingError`] for invalid offered or fully deployed versions,
+    /// or once the endpoint has been closed.
     #[expect(clippy::type_complexity, reason = "the driver's type names its parts")]
     pub fn add_connect_only_binding<B, I>(
         &self,
@@ -201,9 +202,11 @@ impl<E: EndpointChoices> Endpoint<E> {
             check_offered_versions(&E::VersionRecognizer::default(), offered)
                 .context(BindingOfferedVersionsSnafu)?;
         }
-        if let Some(deployed) = &declarations.fully_deployed_versions {
-            check_fully_deployed_versions(deployed).context(BindingFullyDeployedVersionsSnafu)?;
-        }
+        let declarations = self
+            .domain
+            .births
+            .binding_declarations(declarations)
+            .context(BindingFullyDeployedVersionsSnafu)?;
         let registration = self.domain.next_registration(binding.id().clone());
         let shared = Arc::new(BindingShared::registered::<I>(
             binding,

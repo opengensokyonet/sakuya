@@ -10,11 +10,13 @@ use sakuya_connection::{
     v1::{advancing::version_resumption_scope, confirmation::HandshakeConfirmation},
 };
 use sakuya_connection_v2::{CompatibleV1V2ClientArgs, CompatibleV1V2ServerArgs};
-use sakuya_connection_version_negotiation::VnConnectionArgs;
+use sakuya_connection_version_negotiation::{FullyDeployedVersions, VnConnectionArgs};
 use sakuya_packet_protection_v2::{V1OrV2, V1OrV2Recognizer};
 use sakuya_stream_v1::connection::LayerEnd;
 use sakuya_wire_v1::{
-    encryption_level::EncryptionLevel, header::VERSION as V1_VERSION, role::Role,
+    encryption_level::EncryptionLevel,
+    header::{LongHeaderVersion as _, VERSION as V1_VERSION},
+    role::Role,
 };
 use sakuya_wire_v2::VERSION as V2_VERSION;
 
@@ -68,6 +70,14 @@ fn start_compatible_server(
 ) -> Endpoint<ServerDriverQ> {
     let server_link = link();
     let (server_routing, server_receiver) = Routing::new(&[cid(&CLIENT_DCID), cid(&SERVER_CID)]);
+    let deployed = FullyDeployedVersions::new(
+        server_args
+            .acceptable()
+            .iter()
+            .map(|version| version.version())
+            .collect(),
+    )
+    .unwrap();
     let s_base = server_base_args::<ServerChoices, CompatibleProtocol, V1OrV2>(
         first_flight,
         server_receiver,
@@ -78,7 +88,12 @@ fn start_compatible_server(
     );
     let driver = <CompatibleServerHost as ConnectionComposition>::connection(
         test_common::TestClock,
-        nitori_hetero::list![VnConnectionArgs::server(s_base, original, server_args)],
+        nitori_hetero::list![VnConnectionArgs::server(
+            s_base,
+            original,
+            server_args,
+            deployed
+        )],
         SoleLogicalPath,
         test_common::TestLink(server_link.clone()),
     );

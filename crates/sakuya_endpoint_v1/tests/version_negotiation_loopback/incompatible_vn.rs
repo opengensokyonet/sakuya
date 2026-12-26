@@ -139,11 +139,7 @@ fn incompatible_vn_reconnect_succeeds_detects_downgrade_and_allows_rfc9368_secti
             list![
                 VersionNegotiationServerConfig::new(
                     base_v1_config!(None),
-                    CompatibleV1V2ServerArgs::with_fully_deployed(
-                        vec![V1OrV2::V1],
-                        vec![V2_VERSION, V1_VERSION],
-                    )
-                    .unwrap(),
+                    CompatibleV1V2ServerArgs::new(vec![V1OrV2::V1]).unwrap(),
                 )
                 .with_route_versions([V2_VERSION, V1_VERSION])
             ],

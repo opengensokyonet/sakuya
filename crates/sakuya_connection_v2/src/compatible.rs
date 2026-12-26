@@ -7,13 +7,13 @@
 use sakuya_packet_protection_v2::V1OrV2;
 use sakuya_wire::version::Version;
 use sakuya_wire_v1::header::LongHeaderVersion as _;
-use sakuya_wire_version_negotiation::{VersionInformation, VersionInformationError};
+use sakuya_wire_version_negotiation::VersionInformation;
 use smallvec::SmallVec;
-use snafu::{ResultExt, Snafu, ensure};
+use snafu::{Snafu, ensure};
 
 use sakuya_connection_version_negotiation::{
-    ServerNegotiation, SuiteVersionMissingError, VersionNegotiationError, VersionSuite,
-    check_available_versions,
+    FullyDeployedVersions, ServerNegotiation, SuiteVersionMissingError, VersionNegotiationError,
+    VersionSuite, check_available_versions,
 };
 
 /// Errors constructing [`CompatibleV1V2ClientArgs`] or [`CompatibleV1V2ServerArgs`].
@@ -33,12 +33,6 @@ pub enum CompatibleV1V2ArgsError {
     OriginalMissingFromAcceptable {
         /// The missing original version.
         original: V1OrV2,
-    },
-    /// The server's `fully_deployed` list contains `0x00000000`.
-    #[snafu(display("fully_deployed version list is invalid"))]
-    InvalidFullyDeployed {
-        /// The broken version rule.
-        source: VersionInformationError,
     },
 }
 
@@ -168,55 +162,32 @@ impl CompatibleV1V2ClientArgs {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CompatibleV1V2ServerArgs {
     acceptable: Vec<V1OrV2>,
-    fully_deployed: Vec<Version>,
 }
 
 impl Default for CompatibleV1V2ServerArgs {
     fn default() -> Self {
         Self {
             acceptable: vec![V1OrV2::V2, V1OrV2::V1],
-            fully_deployed: vec![V1OrV2::V2.version(), V1OrV2::V1.version()],
         }
     }
 }
 
 impl CompatibleV1V2ServerArgs {
-    /// Constructs server arguments with `acceptable` in preference order and
-    /// `fully_deployed` derived from `acceptable`.
+    /// Constructs server arguments with `acceptable` in preference order.
+    ///
+    /// It chooses the version only. The server's Available Versions are the
+    /// fully deployed versions the connection is started with, which an
+    /// endpoint takes from its configuration and by default are those it
+    /// offers. A client detects a downgrade only from a version listed there
+    /// (RFC 9368 §4, §5).
     pub fn new(acceptable: Vec<V1OrV2>) -> Result<Self, CompatibleV1V2ArgsError> {
         validate_acceptable(&acceptable)?;
-        let fully_deployed = acceptable.iter().map(|v| v.version()).collect();
-        Ok(Self {
-            acceptable,
-            fully_deployed,
-        })
-    }
-
-    /// Constructs server arguments with an explicit `fully_deployed` list for
-    /// `version_information.available_versions`.
-    pub fn with_fully_deployed(
-        acceptable: Vec<V1OrV2>,
-        fully_deployed: Vec<Version>,
-    ) -> Result<Self, CompatibleV1V2ArgsError> {
-        validate_acceptable(&acceptable)?;
-        // Reuse VersionInformation::new to validate no entry is Version::NEGOTIATION.
-        VersionInformation::new(acceptable[0].version(), fully_deployed.clone())
-            .context(InvalidFullyDeployedSnafu)?;
-        Ok(Self {
-            acceptable,
-            fully_deployed,
-        })
+        Ok(Self { acceptable })
     }
 
     /// The server's ordered compatible versions.
     pub fn acceptable(&self) -> &[V1OrV2] {
         &self.acceptable
-    }
-
-    /// The full deployed version list advertised in the server's
-    /// `version_information.available_versions`.
-    pub fn fully_deployed(&self) -> &[Version] {
-        &self.fully_deployed
     }
 }
 
@@ -327,9 +298,23 @@ impl VersionSuite for CompatibleV1V2 {
         args: &Self::ServerArgs,
         original: V1OrV2,
         peer_info: Option<&VersionInformation>,
+        fully_deployed: &FullyDeployedVersions,
     ) -> Result<ServerNegotiation<V1OrV2>, VersionNegotiationError> {
-        let Some(vi) = peer_info else {
-            // Pure RFC 9000 v1 client omits version_information; v2 clients MUST send it (RFC 9369 §4).
+        let negotiated = if let Some(vi) = peer_info {
+            let chosen = vi.chosen_version();
+            if chosen != original.version() {
+                return Err(VersionNegotiationError::ClientChosenVersionMismatch {
+                    original: original.version(),
+                    chosen,
+                });
+            }
+            select_server_compatible_version(&args.acceptable, vi.available_versions()).ok_or(
+                VersionNegotiationError::NoCompatibleVersion {
+                    original: original.version(),
+                },
+            )?
+        } else {
+            // Pure RFC 9000 v1 clients can omit version_information (RFC 9369 §4).
             if original == V1OrV2::V2 {
                 return Err(VersionNegotiationError::ClientVersionInformationMissing {
                     original: original.version(),
@@ -340,36 +325,14 @@ impl VersionSuite for CompatibleV1V2 {
                     original: original.version(),
                 });
             }
-            return Ok(ServerNegotiation {
-                negotiated: V1OrV2::V1,
-                local_info: Some(
-                    VersionInformation::new(V1OrV2::V1.version(), args.fully_deployed.clone())
-                        .expect("server fully_deployed versions are validated non-zero"),
-                ),
-            });
-        };
-
-        let chosen = vi.chosen_version();
-        if chosen != original.version() {
-            return Err(VersionNegotiationError::ClientChosenVersionMismatch {
-                original: original.version(),
-                chosen,
-            });
-        }
-
-        let Some(negotiated) =
-            select_server_compatible_version(&args.acceptable, vi.available_versions())
-        else {
-            return Err(VersionNegotiationError::NoCompatibleVersion {
-                original: original.version(),
-            });
+            V1OrV2::V1
         };
 
         Ok(ServerNegotiation {
             negotiated,
             local_info: Some(
-                VersionInformation::new(negotiated.version(), args.fully_deployed.clone())
-                    .expect("server fully_deployed versions are validated non-zero"),
+                VersionInformation::new(negotiated.version(), fully_deployed.as_slice().to_vec())
+                    .expect("v1, v2 and the validated deployment contain no zero version"),
             ),
         })
     }
@@ -413,14 +376,6 @@ mod tests {
             CompatibleV1V2ServerArgs::new(vec![]).unwrap_err(),
             CompatibleV1V2ArgsError::EmptyAcceptable
         );
-        assert!(matches!(
-            CompatibleV1V2ServerArgs::with_fully_deployed(
-                vec![V1OrV2::V2],
-                vec![Version::NEGOTIATION],
-            )
-            .unwrap_err(),
-            CompatibleV1V2ArgsError::InvalidFullyDeployed { .. }
-        ));
     }
 
     /// QUIC v2 preferred over v1.
@@ -473,20 +428,26 @@ mod tests {
         let client_vi = CompatibleV1V2::local_client(&client_args).unwrap();
         client_vi.validate_for_sender(Role::Client).unwrap();
 
+        let deployed = FullyDeployedVersions::new(vec![]).unwrap();
         let neg =
-            CompatibleV1V2::negotiate_server(&server_args, V1OrV2::V1, Some(&client_vi)).unwrap();
+            CompatibleV1V2::negotiate_server(&server_args, V1OrV2::V1, Some(&client_vi), &deployed)
+                .unwrap();
         assert_eq!(neg.negotiated, V1OrV2::V2);
         let server_vi = neg.local_info.unwrap();
+        assert!(server_vi.available_versions().is_empty());
         assert_eq!(server_vi.chosen_version(), V1OrV2::V2.version());
         CompatibleV1V2::validate_client(&client_args, V1OrV2::V1, V1OrV2::V2, Some(&server_vi))
             .unwrap();
 
         // Pure RFC 9000 v1 client without version_information.
-        let bare = CompatibleV1V2::negotiate_server(&server_args, V1OrV2::V1, None).unwrap();
+        let bare =
+            CompatibleV1V2::negotiate_server(&server_args, V1OrV2::V1, None, &deployed).unwrap();
         assert_eq!(bare.negotiated, V1OrV2::V1);
+        assert!(bare.local_info.unwrap().available_versions().is_empty());
 
         // Bare v2 client MUST be rejected (RFC 9369 §4).
-        let err = CompatibleV1V2::negotiate_server(&server_args, V1OrV2::V2, None).unwrap_err();
+        let err = CompatibleV1V2::negotiate_server(&server_args, V1OrV2::V2, None, &deployed)
+            .unwrap_err();
         assert_eq!(err.code(), VERSION_NEGOTIATION_ERROR);
     }
 

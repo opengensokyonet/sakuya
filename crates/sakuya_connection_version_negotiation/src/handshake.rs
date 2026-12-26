@@ -181,7 +181,12 @@ where
         fields: &mut impl HandshakeInputs<T, P>,
         peer: &TransportParameterSlots<P>,
     ) -> Result<Self::Response, VersionExchangeError<ConnectionErrorOf<P>>> {
-        let VnNegotiationArgs::Server { args, .. } = self.0.as_ref() else {
+        let VnNegotiationArgs::Server {
+            args,
+            fully_deployed,
+            ..
+        } = self.0.as_ref()
+        else {
             return Err(VersionExchangeError::WrongRole);
         };
         let info = Lookup::<Option<VersionInformation>, VersionInformationIndex<P, VS>>::get(peer);
@@ -190,7 +195,7 @@ where
             .as_ref()
             .map_or(Ok(()), |info| info.validate_for_sender(Role::Client))
             .map_err(|error| VS::Error::from(VersionNegotiationError::from(error)))
-            .and_then(|()| VS::negotiate_server(args, original, info.as_ref()));
+            .and_then(|()| VS::negotiate_server(args, original, info.as_ref(), fully_deployed));
         let ServerNegotiation {
             negotiated,
             local_info,

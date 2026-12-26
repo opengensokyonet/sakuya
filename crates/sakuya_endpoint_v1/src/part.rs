@@ -35,6 +35,7 @@ use sakuya_connection::{
         link::LinkFacts,
     },
 };
+use sakuya_connection_version_negotiation::FullyDeployedVersions;
 use sakuya_packet_protection_v1::version::VersionProtection;
 use sakuya_recovery_v1::loss::LossThresholds;
 use sakuya_wire::version::Version;
@@ -264,11 +265,11 @@ pub struct ConnectionFacts<T: v1::Choices, V: VersionProtection<T::Crypto> = V1>
     incoming: Option<IncomingStart<V>>,
 }
 
-struct IncomingStart<V> {
-    original: V,
+pub(crate) struct IncomingStart<V> {
+    pub(crate) original: V,
     client_scid: ConnectionId,
     original_destination_connection_id: Option<ConnectionId>,
-    fully_deployed: Vec<Version>,
+    pub(crate) fully_deployed: FullyDeployedVersions,
 }
 
 /// The facts of a connection that the root part takes.
@@ -295,7 +296,7 @@ impl<T: v1::Choices, V: VersionProtection<T::Crypto>> ConnectionFacts<T, V> {
         first_link_id: &LinkIdOf<T>,
         client_scid: ConnectionId,
         original: V,
-        fully_deployed: Vec<Version>,
+        fully_deployed: FullyDeployedVersions,
     ) -> Self {
         let incoming = IncomingStart {
             original,
@@ -385,10 +386,10 @@ impl<T: v1::Choices, V: VersionProtection<T::Crypto>> ConnectionFacts<T, V> {
         self.incoming.as_ref().map(|_| self.client_initial_version)
     }
 
-    /// The tag retained from admission, even if the set of versions a new
-    /// recognizer accepts has changed in the meantime.
-    pub(crate) fn incoming_version(&self) -> Option<V> {
-        self.incoming.as_ref().map(|start| start.original)
+    /// The version tag and binding deployment retained at admission, even
+    /// if the binding stops or a new recognizer accepts different versions.
+    pub(crate) fn incoming_start(&self) -> Option<&IncomingStart<V>> {
+        self.incoming.as_ref()
     }
 
     /// The effective `fully_deployed_versions` of the binding on which an

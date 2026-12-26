@@ -1,6 +1,8 @@
 use sakuya_connection::{connection_driver::ConnectionComposition, share::SoleLogicalPath};
 use sakuya_connection_v2::{CompatibleV1V2, CompatibleV1V2ClientArgs, CompatibleV1V2ServerArgs};
-use sakuya_connection_version_negotiation::{VersionSuite, VnConnectionArgs};
+use sakuya_connection_version_negotiation::{
+    FullyDeployedVersions, VersionSuite, VnConnectionArgs,
+};
 use sakuya_packet_protection_v2::{V1OrV2, V1OrV2Recognizer, V2};
 use sakuya_wire_v1::{
     encryption_level::EncryptionLevel, header::VERSION as V1_VERSION, role::Role,
@@ -34,6 +36,7 @@ fn server_retains_dual_initial_keys_until_v2_handshake_then_discards_both() {
         client_args,
         V1OrV2::V1,
         server_args,
+        FullyDeployedVersions::new(vec![V2_VERSION, V1_VERSION]).unwrap(),
     );
 
     // Hold the server's V2 reply while triggering two client V1 Initial PTO retransmissions.
@@ -206,7 +209,12 @@ fn retry_uses_original_version_keys_and_drops_wrong_version_tag() {
     let s_args = CompatibleV1V2ServerArgs::new(vec![V1OrV2::V2, V1OrV2::V1]).unwrap();
     let server_driver = <CompatibleServerHost as ConnectionComposition>::connection(
         test_common::TestClock,
-        nitori_hetero::list![VnConnectionArgs::server(s_base, V1OrV2::V1, s_args)],
+        nitori_hetero::list![VnConnectionArgs::server(
+            s_base,
+            V1OrV2::V1,
+            s_args,
+            FullyDeployedVersions::new(vec![V2_VERSION, V1_VERSION]).unwrap()
+        )],
         SoleLogicalPath,
         test_common::TestLink(server_link.clone()),
     );
@@ -243,6 +251,7 @@ fn wrong_version_handshake_packet_is_dropped_before_aead_and_handshake_finishes(
         client_args,
         V1OrV2::V1,
         server_args,
+        FullyDeployedVersions::new(vec![V2_VERSION, V1_VERSION]).unwrap(),
     );
 
     // Server already installed V2 Handshake receive keys; inject a V1 Handshake packet to server.
@@ -315,11 +324,7 @@ fn rfc9368_downgrade_check_pure_v1_exemption_and_second_vn_drop() {
         .unwrap()
         .reacting_to_version_negotiation(vec![V2_VERSION, V1_VERSION])
         .unwrap();
-    let s_args = CompatibleV1V2ServerArgs::with_fully_deployed(
-        vec![V1OrV2::V1],
-        vec![V2_VERSION, V1_VERSION],
-    )
-    .unwrap();
+    let s_args = CompatibleV1V2ServerArgs::new(vec![V1OrV2::V1]).unwrap();
     let VnPair {
         mut client,
         mut server,
@@ -328,6 +333,7 @@ fn rfc9368_downgrade_check_pure_v1_exemption_and_second_vn_drop() {
         c_args,
         V1OrV2::V1,
         s_args,
+        FullyDeployedVersions::new(vec![V2_VERSION, V1_VERSION]).unwrap(),
     );
     let mut s2c = Vec::new();
     let mut closed = false;
@@ -358,6 +364,7 @@ fn rfc9368_downgrade_check_pure_v1_exemption_and_second_vn_drop() {
         c_args,
         V1OrV2::V1,
         s_args,
+        FullyDeployedVersions::new(vec![V2_VERSION, V1_VERSION]).unwrap(),
     );
     let vn_pkt = build_version_negotiation(cid(&CLIENT_CID), cid(&CLIENT_DCID), &[V2_VERSION]);
     client.deliver(vn_pkt);
@@ -395,6 +402,7 @@ fn a_client_narrowed_to_v1_by_a_forged_vn_finds_the_downgrade() {
         c_args,
         V1OrV2::V1,
         CompatibleV1V2ServerArgs::default(),
+        FullyDeployedVersions::new(vec![V2_VERSION, V1_VERSION]).unwrap(),
     );
     let mut s2c = Vec::new();
     let mut reason = None;

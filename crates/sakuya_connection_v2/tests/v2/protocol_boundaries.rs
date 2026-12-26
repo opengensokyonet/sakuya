@@ -1,7 +1,8 @@
 use sakuya_connection::{connection_driver::ConnectionComposition, share::SoleLogicalPath};
 use sakuya_connection_v2::{OnlyV2, OnlyV2ClientArgs, OnlyV2ServerArgs};
 use sakuya_connection_version_negotiation::{
-    ServerNegotiation, VersionNegotiationError, VersionSuite, VnConnectionArgs,
+    FullyDeployedVersions, ServerNegotiation, VersionNegotiationError, VersionSuite,
+    VnConnectionArgs,
 };
 use sakuya_packet_protection_v2::V2;
 use sakuya_wire_v1::{
@@ -96,7 +97,12 @@ fn retry_uses_original_version_keys_and_drops_wrong_version_tag() {
     );
     let server_driver = <OnlyV2ServerHost as ConnectionComposition>::connection(
         test_common::TestClock,
-        nitori_hetero::list![VnConnectionArgs::server(s_base, V2, None)],
+        nitori_hetero::list![VnConnectionArgs::server(
+            s_base,
+            V2,
+            None,
+            FullyDeployedVersions::new(vec![V2_VERSION]).unwrap()
+        )],
         SoleLogicalPath,
         test_common::TestLink(server_link.clone()),
     );
@@ -165,8 +171,10 @@ impl VersionSuite for FaultyV2 {
         fault: &Option<ServerFault>,
         original: V2,
         peer_info: Option<&VersionInformation>,
+        fully_deployed: &FullyDeployedVersions,
     ) -> Result<ServerNegotiation<V2>, VersionNegotiationError> {
-        let mut negotiation = OnlyV2::negotiate_server(&OnlyV2ServerArgs, original, peer_info)?;
+        let mut negotiation =
+            OnlyV2::negotiate_server(&OnlyV2ServerArgs, original, peer_info, fully_deployed)?;
         match fault {
             None => {}
             Some(ServerFault::OmitVersionInformation) => negotiation.local_info = None,
@@ -227,7 +235,12 @@ fn only_v2_and_server_validate_version_information_errors() {
             );
             let server_driver = <OnlyV2ServerHost as ConnectionComposition>::connection(
                 test_common::TestClock,
-                nitori_hetero::list![VnConnectionArgs::server(s_base, V2, $s_args)],
+                nitori_hetero::list![VnConnectionArgs::server(
+                    s_base,
+                    V2,
+                    $s_args,
+                    FullyDeployedVersions::new(vec![V2_VERSION]).unwrap()
+                )],
                 SoleLogicalPath,
                 test_common::TestLink(server_link.clone()),
             );

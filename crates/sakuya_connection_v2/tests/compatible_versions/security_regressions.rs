@@ -18,7 +18,7 @@ use sakuya_connection::{
 };
 use sakuya_connection_handshake::first_flight::read_first_flight_for;
 use sakuya_connection_v2::{CompatibleV1V2ClientArgs, CompatibleV1V2ServerArgs};
-use sakuya_connection_version_negotiation::VnConnectionArgs;
+use sakuya_connection_version_negotiation::{FullyDeployedVersions, VnConnectionArgs};
 use sakuya_link::MIN_DATAGRAM_SIZE;
 use sakuya_packet_protection_v1::{initial::INITIAL_AEAD, version::VersionProtection as _};
 use sakuya_packet_protection_v2::{V1OrV2, V1OrV2Recognizer};
@@ -266,7 +266,12 @@ fn client_locks_negotiated_initial_keys_after_server_hello_against_forged_v2_ini
     let s_args = CompatibleV1V2ServerArgs::new(vec![V1OrV2::V1]).unwrap();
     let server_driver = <CompatibleServerHost as ConnectionComposition>::connection(
         common::test_common::TestClock,
-        nitori_hetero::list![VnConnectionArgs::server(s_base, V1OrV2::V1, s_args)],
+        nitori_hetero::list![VnConnectionArgs::server(
+            s_base,
+            V1OrV2::V1,
+            s_args,
+            FullyDeployedVersions::new(vec![sakuya_wire_v1::header::VERSION]).unwrap()
+        )],
         SoleLogicalPath,
         common::test_common::TestLink(server_link.clone()),
     );

@@ -297,7 +297,7 @@ fn start<E: EndpointChoices, S: AcceptingServerRole<E>, H: StartSource<E, S>>(
     for &version in births
         .offered_versions(declarations)
         .iter()
-        .chain(births.fully_deployed_versions(declarations))
+        .chain(births.fully_deployed_versions(declarations).as_slice())
     {
         if recognizer.recognize(version).is_some() {
             push_version(version);
@@ -417,7 +417,7 @@ fn start<E: EndpointChoices, S: AcceptingServerRole<E>, H: StartSource<E, S>>(
             domain
                 .births
                 .fully_deployed_versions(declarations.as_deref())
-                .to_vec(),
+                .clone(),
         ),
         link,
     ))

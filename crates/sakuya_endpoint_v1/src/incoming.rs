@@ -95,8 +95,8 @@ use sakuya_wire_v1::{
 
 use crate::{
     choices::{ConnectionDatagramReceiver, DatagramOf, EndpointChoices, LinkOf, PeerOf},
-    config::{BindingDeclarations, ServerConnectionConfig},
-    domain::Domain,
+    config::ServerConnectionConfig,
+    domain::{Domain, RegisteredBinding},
     endpoint::EndpointClosedError,
     part::ConnectionPartsOf,
     passthrough::{PassthroughHandoff, PassthroughReceiver},
@@ -161,7 +161,7 @@ struct RegisteredRoute<E: EndpointChoices, Tk> {
     version: AdmittedVersion<E>,
     client_dcid: ConnectionId,
     client_scid: ConnectionId,
-    declarations: Option<Arc<BindingDeclarations>>,
+    declarations: Option<Arc<RegisteredBinding>>,
     tokens: Arc<Tk>,
 }
 

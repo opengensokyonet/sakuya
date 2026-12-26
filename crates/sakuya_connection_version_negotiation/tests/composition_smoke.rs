@@ -542,7 +542,12 @@ fn part_only_v1_with_six_tail_extensions_compiles_and_resolves_second_error_slot
     let _server = <SixExtServer as ConnectionComposition>::connection(
         TestClock,
         nitori_hetero::list![
-            VnConnectionArgs::server(server_base, V1, OnlyV1ServerArgs),
+            VnConnectionArgs::server(
+                server_base,
+                V1,
+                OnlyV1ServerArgs,
+                vn::FullyDeployedVersions::new(vec![V1.version()]).unwrap()
+            ),
             (),
             (),
             (),

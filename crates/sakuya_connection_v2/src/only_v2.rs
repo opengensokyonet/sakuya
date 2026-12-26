@@ -9,8 +9,8 @@ use sakuya_wire_version_negotiation::VersionInformation;
 use smallvec::{SmallVec, smallvec};
 
 use sakuya_connection_version_negotiation::{
-    ServerNegotiation, SuiteVersionMissingError, VersionNegotiationError, VersionSuite,
-    check_available_versions,
+    FullyDeployedVersions, ServerNegotiation, SuiteVersionMissingError, VersionNegotiationError,
+    VersionSuite, check_available_versions,
 };
 
 /// Client arguments for [`OnlyV2`].
@@ -83,9 +83,9 @@ pub struct OnlyV2ServerArgs;
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct OnlyV2;
 
-fn v2_version_information() -> VersionInformation {
-    let v2 = V2.version();
-    VersionInformation::new(v2, vec![v2]).expect("QUIC v2 version is non-zero")
+fn v2_version_information(available: Vec<Version>) -> VersionInformation {
+    // Both callers supply only v2 or the validated server deployment.
+    VersionInformation::new(V2.version(), available).expect("all versions are non-zero")
 }
 
 impl VersionSuite for OnlyV2 {
@@ -108,13 +108,14 @@ impl VersionSuite for OnlyV2 {
     }
 
     fn local_client(_: &Self::ClientArgs) -> Option<VersionInformation> {
-        Some(v2_version_information())
+        Some(v2_version_information(vec![V2.version()]))
     }
 
     fn negotiate_server(
         _: &Self::ServerArgs,
         original: V2,
         peer_info: Option<&VersionInformation>,
+        fully_deployed: &FullyDeployedVersions,
     ) -> Result<ServerNegotiation<V2>, VersionNegotiationError> {
         let Some(vi) = peer_info else {
             return Err(VersionNegotiationError::ClientVersionInformationMissing {
@@ -130,7 +131,7 @@ impl VersionSuite for OnlyV2 {
         }
         Ok(ServerNegotiation {
             negotiated: V2,
-            local_info: Some(v2_version_information()),
+            local_info: Some(v2_version_information(fully_deployed.as_slice().to_vec())),
         })
     }
 
@@ -179,16 +180,20 @@ mod tests {
         let client_vi = OnlyV2::local_client(&OnlyV2ClientArgs::new()).unwrap();
         client_vi.validate_for_sender(Role::Client).unwrap();
 
-        let neg = OnlyV2::negotiate_server(&OnlyV2ServerArgs, V2, Some(&client_vi)).unwrap();
+        let deployed = FullyDeployedVersions::new(vec![V1_WIRE]).unwrap();
+        let neg =
+            OnlyV2::negotiate_server(&OnlyV2ServerArgs, V2, Some(&client_vi), &deployed).unwrap();
         assert_eq!(neg.negotiated, V2);
         let server_vi = neg.local_info.unwrap();
+        assert_eq!(server_vi.available_versions(), &[V1_WIRE]);
 
         OnlyV2::validate_client(&OnlyV2ClientArgs::new(), V2, V2, Some(&server_vi)).unwrap();
     }
 
     #[test]
     fn only_v2_rejects_missing_version_information_on_either_side() {
-        let err = OnlyV2::negotiate_server(&OnlyV2ServerArgs, V2, None).unwrap_err();
+        let deployed = FullyDeployedVersions::new(vec![V1_WIRE]).unwrap();
+        let err = OnlyV2::negotiate_server(&OnlyV2ServerArgs, V2, None, &deployed).unwrap_err();
         assert_eq!(err.code(), VERSION_NEGOTIATION_ERROR);
         assert!(matches!(
             err,
@@ -206,7 +211,9 @@ mod tests {
     #[test]
     fn only_v2_rejects_mismatched_chosen_version() {
         let wrong_chosen = VersionInformation::new(V1_WIRE, vec![V2.version(), V1_WIRE]).unwrap();
-        let err = OnlyV2::negotiate_server(&OnlyV2ServerArgs, V2, Some(&wrong_chosen)).unwrap_err();
+        let deployed = FullyDeployedVersions::new(vec![V1_WIRE]).unwrap();
+        let err = OnlyV2::negotiate_server(&OnlyV2ServerArgs, V2, Some(&wrong_chosen), &deployed)
+            .unwrap_err();
         assert_eq!(err.code(), VERSION_NEGOTIATION_ERROR);
 
         let err = OnlyV2::validate_client(&OnlyV2ClientArgs::new(), V2, V2, Some(&wrong_chosen))

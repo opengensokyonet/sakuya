@@ -165,6 +165,7 @@ impl<E: EndpointChoices, Tk: AddressTokens<PeerOf<E>>> ReadyInput<E, Tk> {
             .domain
             .births
             .fully_deployed_versions(self.route.declarations.as_deref())
+            .as_slice()
     }
 
     /// Raises the first path's datagram receive area to at least `byte_capacity`

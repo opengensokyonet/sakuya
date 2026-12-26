@@ -2,13 +2,16 @@
 //! ([`VersionNegotiationError`]), and the single-version [`OnlyV1`] suite.
 
 use core::{error::Error, fmt::Debug};
+use std::sync::Arc;
 
 use bytes::Bytes;
 use sakuya_connection::v1::close::TransportClose;
 use sakuya_var_int::VarInt;
 use sakuya_wire::version::Version;
 use sakuya_wire_v1::{
-    header::{LongHeaderVersion, V1, VERSION as V1_VERSION, VersionRecognizer},
+    header::{
+        LongHeaderVersion, V1, VERSION as V1_VERSION, VersionRecognizer, is_reserved_version,
+    },
     parameters::ParameterSpace as _,
     transport_error::TransportErrorCode,
     transport_parameters::TransportParameterSpace,
@@ -17,7 +20,50 @@ use sakuya_wire_version_negotiation::{
     ClientChosenVersionMissingError, VERSION_NEGOTIATION_ERROR, VersionInformation,
 };
 use smallvec::{SmallVec, smallvec};
-use snafu::Snafu;
+use snafu::{Snafu, ensure};
+
+/// The server's Available Versions (RFC 9368 §3). The list can be empty
+/// and need not contain the version selected for a particular connection.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FullyDeployedVersions(Arc<[Version]>);
+
+impl FullyDeployedVersions {
+    /// Preserves order and duplicates, including versions unknown to this instance.
+    ///
+    /// # Errors
+    ///
+    /// Rejects the Version Negotiation sentinel and reserved versions.
+    pub fn new(versions: Vec<Version>) -> Result<Self, FullyDeployedVersionsError> {
+        for &version in &versions {
+            ensure!(version != Version::NEGOTIATION, DeployedNegotiationSnafu);
+            ensure!(
+                !is_reserved_version(version),
+                DeployedReservedSnafu { version }
+            );
+        }
+        Ok(Self(versions.into()))
+    }
+
+    /// Returns the versions in their configured order.
+    pub fn as_slice(&self) -> &[Version] {
+        &self.0
+    }
+}
+
+/// A list of fully deployed versions containing invalid entries.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Snafu)]
+#[snafu(visibility(pub(crate)))]
+pub enum FullyDeployedVersionsError {
+    /// The list contains the Version Negotiation sentinel `0x00000000`.
+    #[snafu(display("version 0x00000000 is the Version Negotiation sentinel"))]
+    DeployedNegotiation,
+    /// The list holds a reserved version (`0x?a?a?a?a`).
+    #[snafu(display("version {:#010x} is reserved", version.get()))]
+    DeployedReserved {
+        /// The version.
+        version: Version,
+    },
+}
 
 /// Outcome of a server's version negotiation check during the handshake.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -202,7 +248,8 @@ pub trait VersionSuite: Sized + 'static {
     fn local_client(args: &Self::ClientArgs) -> Option<VersionInformation>;
 
     /// Selects the negotiated version on the server from the client's
-    /// `original` Initial version and validated `peer_info`.
+    /// `original` Initial version and validated `peer_info`. Use `fully_deployed`
+    /// unchanged for the server's Available Versions, independently of selection.
     ///
     /// When `peer_info` is `Some`, the caller has already verified
     /// `validate_for_sender(Role::Client)`.
@@ -210,6 +257,7 @@ pub trait VersionSuite: Sized + 'static {
         args: &Self::ServerArgs,
         original: Self::Version,
         peer_info: Option<&VersionInformation>,
+        fully_deployed: &FullyDeployedVersions,
     ) -> Result<ServerNegotiation<Self::Version>, Self::Error>;
 
     /// Validates the negotiated version and server `version_information` on the
@@ -381,6 +429,7 @@ impl VersionSuite for OnlyV1 {
         _: &Self::ServerArgs,
         original: V1,
         peer_info: Option<&VersionInformation>,
+        fully_deployed: &FullyDeployedVersions,
     ) -> Result<ServerNegotiation<V1>, VersionNegotiationError> {
         if let Some(vi) = peer_info {
             let chosen = vi.chosen_version();
@@ -399,8 +448,8 @@ impl VersionSuite for OnlyV1 {
         Ok(ServerNegotiation {
             negotiated: V1,
             local_info: Some(
-                VersionInformation::new(V1_VERSION, vec![V1_VERSION])
-                    .expect("QUIC v1 version is non-zero"),
+                VersionInformation::new(V1_VERSION, fully_deployed.as_slice().to_vec())
+                    .expect("v1 and the validated deployment contain no zero version"),
             ),
         })
     }
@@ -442,8 +491,43 @@ mod tests {
     const V2_WIRE: Version = Version::new(0x6b33_43cf);
 
     #[test]
+    fn fully_deployed_versions_allow_an_empty_list() {
+        assert!(
+            FullyDeployedVersions::new(vec![])
+                .unwrap()
+                .as_slice()
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn fully_deployed_versions_preserve_order_and_duplicates() {
+        let versions = vec![V2_WIRE, V1_VERSION, V2_WIRE];
+        let deployed = FullyDeployedVersions::new(versions.clone()).unwrap();
+        assert_eq!(deployed.as_slice(), versions.as_slice());
+    }
+
+    #[test]
+    fn fully_deployed_versions_reject_the_negotiation_sentinel() {
+        assert_eq!(
+            FullyDeployedVersions::new(vec![V1_VERSION, Version::NEGOTIATION]).unwrap_err(),
+            FullyDeployedVersionsError::DeployedNegotiation
+        );
+    }
+
+    #[test]
+    fn fully_deployed_versions_reject_reserved_versions() {
+        let version = Version::new(0x1a2a_3a4a);
+        assert_eq!(
+            FullyDeployedVersions::new(vec![V1_VERSION, version]).unwrap_err(),
+            FullyDeployedVersionsError::DeployedReserved { version }
+        );
+    }
+
+    #[test]
     fn only_v1_server_accepts_client_with_and_without_version_information() {
-        let bare = OnlyV1::negotiate_server(&OnlyV1ServerArgs, V1, None).unwrap();
+        let deployed = FullyDeployedVersions::new(vec![V1_VERSION]).unwrap();
+        let bare = OnlyV1::negotiate_server(&OnlyV1ServerArgs, V1, None, &deployed).unwrap();
         assert_eq!(bare.negotiated, V1);
         assert_eq!(
             bare.local_info,
@@ -452,14 +536,19 @@ mod tests {
 
         let vi = VersionInformation::new(V1_VERSION, vec![V2_WIRE, V1_VERSION]).unwrap();
         vi.validate_for_sender(Role::Client).unwrap();
-        let with_vi = OnlyV1::negotiate_server(&OnlyV1ServerArgs, V1, Some(&vi)).unwrap();
+        let deployed = FullyDeployedVersions::new(vec![V2_WIRE]).unwrap();
+        let with_vi =
+            OnlyV1::negotiate_server(&OnlyV1ServerArgs, V1, Some(&vi), &deployed).unwrap();
         assert_eq!(with_vi.negotiated, V1);
+        assert_eq!(with_vi.local_info.unwrap().available_versions(), &[V2_WIRE]);
     }
 
     #[test]
     fn only_v1_server_rejects_mismatched_chosen_version() {
         let vi = VersionInformation::new(V2_WIRE, vec![V2_WIRE, V1_VERSION]).unwrap();
-        let err = OnlyV1::negotiate_server(&OnlyV1ServerArgs, V1, Some(&vi)).unwrap_err();
+        let deployed = FullyDeployedVersions::new(vec![]).unwrap();
+        let err =
+            OnlyV1::negotiate_server(&OnlyV1ServerArgs, V1, Some(&vi), &deployed).unwrap_err();
         assert_eq!(err.code(), VERSION_NEGOTIATION_ERROR);
         assert!(matches!(
             err,

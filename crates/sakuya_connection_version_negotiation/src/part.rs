@@ -67,7 +67,10 @@ use sakuya_wire_v1::{
 use sakuya_wire_version_negotiation::{ReadVersionInformationError, VersionInformation};
 use smallvec::SmallVec;
 
-use crate::{initial_keys::NegotiatedInitialKeys, suite::VersionSuite};
+use crate::{
+    initial_keys::NegotiatedInitialKeys,
+    suite::{FullyDeployedVersions, VersionSuite},
+};
 
 #[cfg(test)]
 mod tests;
@@ -385,6 +388,8 @@ pub enum VnNegotiationArgs<VS: VersionSuite> {
         original: VS::Version,
         /// Server version negotiation policy arguments.
         args: VS::ServerArgs,
+        /// Available Versions advertised by the server (RFC 9368 §3).
+        fully_deployed: FullyDeployedVersions,
     },
 }
 
@@ -420,13 +425,18 @@ where
         base: ConnectionArgs<T, P, VS::Version>,
         original: VS::Version,
         args: VS::ServerArgs,
+        fully_deployed: FullyDeployedVersions,
     ) -> Self
     where
         T::Side: ServerSide,
     {
         Self {
             base,
-            negotiation: VnNegotiationArgs::Server { original, args },
+            negotiation: VnNegotiationArgs::Server {
+                original,
+                args,
+                fully_deployed,
+            },
         }
     }
 }
