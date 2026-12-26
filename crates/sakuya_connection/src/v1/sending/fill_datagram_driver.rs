@@ -101,6 +101,16 @@ pub struct FilledDatagram<T: Choices> {
     charged: bool,
 }
 
+impl<T: Choices> FilledDatagram<T> {
+    /// A datagram can answer probes in several spaces but costs one permit.
+    /// Sealing already spent it if the datagram went past the window.
+    pub(in crate::v1) fn needs_probe_permit_charge(&self, pings: &PendingProbePings) -> bool {
+        self.result.size.is_some()
+            && !(self.datagram.probe && self.charged)
+            && ack_eliciting_spaces(self.result.ack_eliciting).any(|space| pings.pending(space) > 0)
+    }
+}
+
 pub struct PreparedDatagram<T: Choices> {
     start: DatagramStart<T>,
     scid: sakuya_wire_v1::connection_id::ConnectionId,
@@ -405,6 +415,14 @@ impl<T: Choices> DatagramIdentity<T> {
         )
     }
 }
+
+fn ack_eliciting_spaces(ack_eliciting: [bool; 3]) -> impl Iterator<Item = PacketNumberSpaceKind> {
+    PacketNumberSpaceKind::ALL
+        .into_iter()
+        .zip(ack_eliciting)
+        .filter_map(|(space, ack)| ack.then_some(space))
+}
+
 /// Take the probe pings the datagram answered off the pending ones. Nothing
 /// is published: the sender plans again before it waits.
 fn answer_probe_pings(
@@ -413,10 +431,7 @@ fn answer_probe_pings(
     pings: &mut PendingProbePings,
 ) {
     let _ = pings.sealed(
-        PacketNumberSpaceKind::ALL
-            .into_iter()
-            .zip(ack_eliciting)
-            .filter_map(|(s, ack)| ack.then_some(s)),
+        ack_eliciting_spaces(ack_eliciting),
         writes.0.contains(FrameWriteEvent::OneRttPing),
     );
 }

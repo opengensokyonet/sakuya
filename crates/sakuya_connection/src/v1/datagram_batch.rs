@@ -1298,8 +1298,8 @@ where
             sealed: packet.sealed,
             in_flight: packet.in_flight.map(&mut charge),
         });
-        // a permit is used only by a datagram that needed it to go past the
-        // window
+        // Charge the permit here for a datagram going past the window.
+        // The sender accounts for probes that fit inside it.
         let probe = self.probe && self.state.in_flight > 0;
         self.congestion
             .on_datagram_sealed(self.controller, self.state.in_flight, probe);

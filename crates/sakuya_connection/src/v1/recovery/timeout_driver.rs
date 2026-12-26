@@ -337,7 +337,7 @@ where
             && facts.limits.supports_minimum()
             && let PtoAction::Probe { datagrams, spaces } = access.on_pto_expired(&expiry)
         {
-            state.grant_probe_permits(datagrams);
+            state.ensure_probe_permits(datagrams);
             probe = Some(ProbePlan {
                 at,
                 spaces: spaces.with(expiry.expired_space),

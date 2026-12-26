@@ -388,7 +388,7 @@ fn discarding_the_handshake_keys_retires_the_space_once_and_the_probe_timeout_re
             bytes: 3 * MIN_DATAGRAM_SIZE,
             handshake: Some(1),
             application_data: 2,
-            permits: 4,
+            permits: 2,
             backoff: 2,
             deadline: Some(ms(222)),
         }
@@ -399,7 +399,7 @@ fn discarding_the_handshake_keys_retires_the_space_once_and_the_probe_timeout_re
         bytes: 2 * MIN_DATAGRAM_SIZE,
         handshake: None,
         application_data: 2,
-        permits: 4,
+        permits: 2,
         backoff: 0,
         deadline: Some(ms(195)), // 140 + 30 ms PTO + 25 ms max_ack_delay
     };
@@ -415,7 +415,7 @@ fn discarding_the_handshake_keys_retires_the_space_once_and_the_probe_timeout_re
     assert_eq!(after_pto.bytes, 2 * MIN_DATAGRAM_SIZE);
     assert_eq!(after_pto.handshake, None);
     assert_eq!(after_pto.application_data, 2);
-    assert_eq!(after_pto.permits, 6);
+    assert_eq!(after_pto.permits, 2);
     client.assert_application_content_was_handed_back(first, last, ms(140));
 
     let recorded = events::recorded(Role::Client);
@@ -466,12 +466,12 @@ fn a_late_poll_expires_the_probe_timeout_once_and_counts_the_next_from_then() {
     client.poll_at(ms(559));
     assert_eq!(client.flight().backoff, 1);
     client.poll_at(ms(560));
-    assert_eq!(client.flight().permits, 4);
+    assert_eq!(client.flight().permits, 2);
     assert_eq!(client.flight().backoff, 2);
 }
 
 #[test]
-fn the_probe_timeout_backs_off_and_grants_probe_permits() {
+fn the_probe_timeout_backs_off_without_accumulating_unused_permits() {
     let mut client = Client::new(ms(333));
     client.poll_at(ms(0));
     client.record(Initial, ms(10));
@@ -494,7 +494,7 @@ fn the_probe_timeout_backs_off_and_grants_probe_permits() {
     let second = client.flight();
     assert_eq!(second.bytes, MIN_DATAGRAM_SIZE);
     assert_eq!(second.backoff, 2);
-    assert_eq!(second.permits, 4);
+    assert_eq!(second.permits, 2);
 }
 
 #[test]
@@ -624,7 +624,7 @@ fn the_client_probes_until_the_server_acknowledges_a_handshake_packet() {
     let second = client.flight();
     assert_eq!(second.bytes, 0);
     assert_eq!(second.backoff, 3);
-    assert_eq!(second.permits, 4);
+    assert_eq!(second.permits, 2);
 
     assert_eq!(client.record(Handshake, ms(735)), PacketNumber::ZERO);
     acknowledge_handshake_packet(&mut client, ms(745));

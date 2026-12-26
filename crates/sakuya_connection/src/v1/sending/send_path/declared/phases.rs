@@ -1455,6 +1455,14 @@ batch_impl! {
                 let Some(filled) = filled else {
                     return Poll::Ready(PlannedDatagram::Fill(None));
                 };
+                // The report retires the pending probes. Charge their permit
+                // before measuring the next datagram, even inside the window.
+                if let Some(current) = recovery.as_mut()
+                    && current.state.flight.probe_permits() > 0
+                    && filled.needs_probe_permit_charge(probe_pings)
+                {
+                    current.state.flight.use_probe_permit();
+                }
                 let remainder = report_in_place(
                     filled,
                     ReportColumns {

@@ -13,6 +13,7 @@ use sakuya_link::EcnMarking;
 use sakuya_recovery_v1::{
     loss_detection::InFlightCharge,
     packet_number_space::PacketNumberSpaceKind::{self, ApplicationData, Initial},
+    pto::ProbeCount,
     send_journals::{PacketSendAttempt, SendJournals},
 };
 use sakuya_var_int::codec::read_var_int;
@@ -164,6 +165,62 @@ fn each_of_two_probe_timeouts_gathers_a_ping_and_sends_it_in_exactly_two_datagra
 }
 
 #[test]
+fn probes_inside_the_window_leave_no_permits_for_later_crypto() {
+    let mut server = Server::new(
+        AddressValidation::Validated,
+        MIN_DATAGRAM_SIZE,
+        Some(initial(0, PING)),
+    );
+    assert!(server.poll(ms(5)).is_pending());
+    assert_eq!(common::take_sent().len(), 1, "the Initial ACK");
+    record_ping(&mut server, Initial, ms(6));
+    assert_eq!(flight(&mut server), 1200);
+    assert_eq!(deadline(&mut server), ms(1005));
+
+    assert!(server.poll(ms(1005)).is_pending());
+    assert_eq!(common::take_sent().len(), 2);
+    assert_eq!(flight(&mut server), 3600);
+    let limits = strategy::observed_limits(0).unwrap();
+    assert_eq!(limits.congestion_window_left, 8400);
+    assert!(limits.pacing_allowance >= 8400);
+    assert_eq!(limits.probe_permits, 0);
+
+    server.write_crypto(Bytes::from_static(&[0x42; 11_400]));
+    assert!(server.poll(ms(1006)).is_pending());
+    assert_eq!(flight(&mut server), 12_000);
+    assert_eq!(common::take_sent().len(), 7);
+
+    // The next timeout counts from the last CRYPTO packet. Both probes
+    // can pass the full window, even with more CRYPTO waiting.
+    assert_eq!(deadline(&mut server), ms(3004));
+    assert!(server.poll(ms(3004)).is_pending());
+    assert_eq!(common::take_sent().len(), 2);
+    assert_eq!(flight(&mut server), 14_400);
+    assert_eq!(strategy::observed_limits(0).unwrap().probe_permits, 0);
+}
+
+#[test]
+fn entering_recovery_sends_one_datagram_past_the_reduced_window() {
+    let mut server = Server::new(
+        AddressValidation::Validated,
+        MIN_DATAGRAM_SIZE,
+        Some(initial(0, &[0])),
+    );
+    server.write_crypto(Bytes::from_static(&[0x42; 60_000]));
+    assert!(server.poll(ms(5)).is_pending());
+    assert_eq!(common::take_sent().len(), 10);
+    assert_eq!(flight(&mut server), 12_000);
+
+    // Acknowledging packet 3 declares packet 0 lost. The eight remaining
+    // packets already exceed NewReno's reduced window of 6000 bytes.
+    server.receive(ms(45), initial(1, &[0x02, 3, 0, 0, 0]));
+    assert!(congestion::take().contains(&Observed::Lost));
+    assert_eq!(common::take_sent().len(), 1);
+    assert_eq!(flight(&mut server), 10_800);
+    assert_eq!(strategy::observed_limits(0).unwrap().probe_permits, 0);
+}
+
+#[test]
 fn a_probe_datagram_whose_crypto_frame_leaves_no_room_for_a_ping_is_one_of_the_two() {
     let mut server = Server::new(
         AddressValidation::Validated,
@@ -192,6 +249,7 @@ fn a_probe_datagram_whose_crypto_frame_leaves_no_room_for_a_ping_is_one_of_the_t
     };
     assert_eq!(rest.offset().get().get(), start.data().len() as u64);
     assert_eq!(rest.data().len() + start.data().len(), 1500);
+    assert_eq!(strategy::observed_limits(0).unwrap().probe_permits, 0);
     assert!(
         padding
             .iter()
@@ -515,6 +573,24 @@ fn a_component_wakes_an_idle_sender_and_repeated_requests_seal_one_ping() {
     assert!(!ping_pending(&mut server));
     assert!(server.poll(ms(15)).is_pending());
     assert!(common::take_sent().is_empty());
+}
+
+#[test]
+fn a_requested_ping_inside_the_window_leaves_the_recovery_permit_available() {
+    let mut server = before_confirmation();
+    server
+        .driver
+        .operate(&recovery(&server.link), |mut view| {
+            ViewField::<LinkPathCongestionState<Duration>>::field_mut(&mut view)
+                .grant_probe_permits(ProbeCount::One);
+        })
+        .unwrap()
+        .unwrap();
+    request_ping(&mut server);
+    assert!(server.poll(ms(14)).is_pending());
+    assert_eq!(common::take_sent().len(), 1);
+    assert!(!ping_pending(&mut server));
+    assert_eq!(strategy::observed_limits(0).unwrap().probe_permits, 1);
 }
 
 #[test]

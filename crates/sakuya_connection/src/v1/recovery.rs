@@ -338,16 +338,22 @@ impl<I: Copy> LinkPathCongestionState<I> {
         self.probe_permits
     }
 
-    /// `count` more datagrams may be sent past the window: at an expiry of
-    /// the probe timeout, or when the controller asks to send before its
-    /// window comes down (RFC 9002 §7.3.2).
+    /// Each timeout replaces the pending probes. Keep enough permits for
+    /// this set without accumulating unused permits across expiries.
+    pub(in crate::v1) fn ensure_probe_permits(&mut self, count: ProbeCount) {
+        let count = u8::try_from(count.get()).unwrap_or(u8::MAX);
+        self.probe_permits = self.probe_permits.max(count);
+    }
+
+    /// Allow `count` more datagrams past the window, as requested by the
+    /// controller on entering recovery (RFC 9002 §7.3.2).
     pub fn grant_probe_permits(&mut self, count: ProbeCount) {
         let count = u8::try_from(count.get()).unwrap_or(u8::MAX);
         self.probe_permits = self.probe_permits.saturating_add(count);
     }
 
-    /// Use one permit for a datagram sent past the window; `false` when
-    /// there is none.
+    /// Use one permit for a datagram sent past the window or completing a
+    /// pending probe. Returns `false` when there is none.
     pub fn use_probe_permit(&mut self) -> bool {
         let Some(left) = self.probe_permits.checked_sub(1) else {
             return false;
