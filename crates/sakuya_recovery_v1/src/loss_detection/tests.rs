@@ -196,6 +196,18 @@ fn a_packet_is_not_lost_before_the_loss_delay_ends() {
 }
 
 #[test]
+fn a_maximum_loss_delay_keeps_the_outstanding_packet_until_a_future_deadline() {
+    let mut state = state_with(3);
+    drained(state.take_acknowledged(&(pn(2)..=pn(2))));
+    drained(state.take_acknowledged(&(pn(0)..=pn(0))));
+    // Packet 1 was sent at 10 ms, so adding Duration::MAX would overflow.
+    let lost = drained(state.detect_lost(ms(30), pn(2), Duration::MAX, threshold()));
+    assert!(lost.is_empty());
+    assert_eq!(numbers(state.outstanding()), [1]);
+    assert!(state.loss_time().is_some_and(|at| at > ms(30)));
+}
+
+#[test]
 fn only_packets_below_the_largest_acknowledged_number_can_be_lost() {
     let mut state = state_with(4);
     // packets 2 and 3 are old enough but not below the largest acknowledged 2

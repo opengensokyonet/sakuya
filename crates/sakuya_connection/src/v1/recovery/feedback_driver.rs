@@ -119,21 +119,22 @@ where
 }
 
 /// How long the record of a packet declared lost is kept for a late
-/// acknowledgment: three probe timeouts of its space, without backoff.
+/// acknowledgment: three probe timeouts of its space without backoff,
+/// capped at 100 years.
 pub(in crate::v1) fn lost_record_retention(
     estimate: &RttEstimate,
     thresholds: &RecoveryThresholds,
     peer: RecoveryPeerLimits,
     space: PacketNumberSpaceKind,
 ) -> Duration {
-    probe_timeout(
+    let pto = probe_timeout(
         estimate,
         thresholds.0.granularity(),
         space,
         peer.max_ack_delay.unwrap_or(DEFAULT_MAX_ACK_DELAY),
         0,
-    )
-    .saturating_mul(3)
+    );
+    crate::clock::retention_for_three_ptos(pto)
 }
 
 /// Declare sent packets lost because the recovery layer that watched them is
@@ -232,6 +233,22 @@ where
 mod tests {
     use super::*;
     use sakuya_recovery_v1::send_journals::{DequeSendJournals, PacketSendAttempt};
+
+    #[test]
+    fn the_maximum_initial_rtt_still_allows_a_future_retention_deadline() {
+        let thresholds = RecoveryThresholds(
+            sakuya_recovery_v1::loss::LossThresholds::recommended(Duration::from_millis(1))
+                .unwrap(),
+        );
+        let retention = lost_record_retention(
+            &RttEstimate::initial(Duration::MAX),
+            &thresholds,
+            RecoveryPeerLimits::default(),
+            PacketNumberSpaceKind::Initial,
+        );
+        let now = Duration::from_secs(2);
+        assert!(now + retention > now);
+    }
 
     #[test]
     fn ending_records_release_the_journal_before_returning_non_clone_summaries() {

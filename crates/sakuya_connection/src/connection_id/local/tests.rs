@@ -214,6 +214,22 @@ fn a_retired_one_is_replaced_and_deregistered_after_three_probe_timeouts() {
 }
 
 #[test]
+fn retiring_with_the_maximum_probe_timeout_schedules_deregistration() {
+    let (mut strategy, mut issuer) = confirmed(8);
+    assert_eq!(written(&mut strategy), [1, 2, 3]);
+    let now = Duration::from_secs(1);
+    let other = ConnectionId::new(&[2; 8]).unwrap();
+    local(&mut strategy)
+        .on_retired_by_peer(&mut issuer, 1, &other, now, Duration::MAX)
+        .unwrap();
+    let deadline = local(&mut strategy).next_deadline().unwrap();
+    assert!(deadline > now);
+    assert!(strategy.is_registered(1));
+    local(&mut strategy).on_deadline(&mut issuer, deadline);
+    assert!(!strategy.is_registered(1));
+}
+
+#[test]
 fn retiring_what_was_never_sent_or_its_own_destination_is_a_violation() {
     let (mut strategy, mut issuer) = confirmed(8);
     assert_eq!(written(&mut strategy), [1, 2, 3]);

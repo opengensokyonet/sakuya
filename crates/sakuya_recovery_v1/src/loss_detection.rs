@@ -64,6 +64,10 @@ use crate::{
 /// the storage of the queues does not double for the one packet beyond it.
 const MAX_NON_ACK_ELICITING_OUTSTANDING: usize = 8000;
 
+// A century (365 days per year) outlasts a connection and leaves room to
+// add the delay to a typical send instant even if the delay saturates.
+const LONGEST_LOSS_DELAY: Duration = Duration::from_secs(3_153_600_000);
+
 /// A packet the link accepted, neither acknowledged nor declared lost yet.
 ///
 /// `I` is the type of instants, `S` the congestion controller's
@@ -303,8 +307,8 @@ impl<I: Ord + Copy + Add<Duration, Output = I>, S, Ls> LossDetectionState<I, S, 
 
     /// Detect losses at `now`: `largest_acked` is the largest acknowledged
     /// packet number of the space, `delay` the [`loss_delay`] of this link
-    /// path. The lost packets are the batch, oldest first; the loss time is
-    /// set from what is left.
+    /// path, capped at 100 years for deadline arithmetic. The batch lists
+    /// lost packets oldest first. The remaining packets set the loss time.
     ///
     /// [`loss_delay`]: crate::loss::loss_delay
     pub fn detect_lost(
@@ -314,6 +318,7 @@ impl<I: Ord + Copy + Add<Duration, Output = I>, S, Ls> LossDetectionState<I, S, 
         delay: Duration,
         packet_threshold: PacketThreshold,
     ) -> LostBatch<'_, I, S, Ls> {
+        let delay = delay.min(LONGEST_LOSS_DELAY);
         self.loss_time = None;
         let largest_acked_seq = self.largest_acked_seq;
         let lost = |p: &Outstanding<I, S>| {

@@ -3,8 +3,18 @@
 //! Only the driver reads the clock: once at the start of each poll. That
 //! instant is the "now" of everything the poll does; components keep
 //! deadlines in their state and are handed the instant as an argument.
+use core::time::Duration;
+
 pub use nitori_clock::MonotonicClock;
 use sakuya_link::{Link, LinkId};
+
+/// How long lost packets and retired connection IDs remain available.
+pub(crate) fn retention_for_three_ptos(pto: Duration) -> Duration {
+    // A century (365 days per year) outlasts a connection and leaves room
+    // to add the interval to a typical instant even if three PTOs saturate.
+    const LONGEST_RETENTION: Duration = Duration::from_secs(3_153_600_000);
+    pto.saturating_mul(3).min(LONGEST_RETENTION)
+}
 
 /// The choices of a composition that belong to no part: the types every
 /// part uses.

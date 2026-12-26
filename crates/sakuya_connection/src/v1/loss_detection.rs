@@ -120,7 +120,7 @@ where
         facts.peer_max_ack_delay.unwrap_or(DEFAULT_MAX_ACK_DELAY),
         0,
     );
-    let retain_until = facts.now + pto.saturating_mul(3);
+    let retain_until = facts.now + crate::clock::retention_for_three_ptos(pto);
     let persistent = establishes_persistent_congestion(
         lost.packets().map(|p| LostPacket {
             seq: p.seq,
@@ -331,6 +331,32 @@ mod tests {
             },
             rtt_sampled: false,
         }
+    }
+
+    #[test]
+    fn an_empty_loss_batch_has_a_future_retention_deadline_at_maximum_granularity() {
+        use sakuya_recovery_v1::loss::{PacketThreshold, RECOMMENDED_TIME_THRESHOLD};
+
+        let mut facts = test_facts(ms(2000));
+        facts.thresholds = LossThresholds::new(
+            PacketThreshold::RECOMMENDED,
+            RECOMMENDED_TIME_THRESHOLD,
+            Duration::MAX,
+            ms(1),
+        )
+        .unwrap();
+        let mut detection = LossDetectionState::new();
+        let batch = declare_lost(
+            PacketNumberSpaceKind::Initial,
+            detection.take_all(),
+            None,
+            &mut LinkPathCongestionState::new(),
+            &mut SpyController::default(),
+            &facts,
+            |_| {},
+        );
+        assert!(batch.numbers.is_empty());
+        assert!(batch.retain_until > facts.now);
     }
 
     #[test]

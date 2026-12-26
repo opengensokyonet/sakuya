@@ -396,9 +396,9 @@ enum Disclosure {
 /// It issues only once the handshake is confirmed, up to the smaller of the
 /// peer's limit and [`DEFAULT_ACTIVE_LIMIT`](Self::DEFAULT_ACTIVE_LIMIT),
 /// and issues one more whenever the peer retires one. A connection ID the
-/// peer retired stays registered for three probe timeouts, so that packets
-/// already sent with it still reach the connection, then its registration
-/// is dropped. While [`REGISTERED_LIMIT`](Self::REGISTERED_LIMIT) are
+/// peer retired stays registered for three probe timeouts (up to 100 years)
+/// so that packets already sent with it still reach the connection. Its
+/// registration then expires. While [`REGISTERED_LIMIT`](Self::REGISTERED_LIMIT) are
 /// registered, those the peer retired included, it issues no more until
 /// registrations are dropped, however fast the peer retires. It never sends
 /// Retire Prior To and does not rotate. With a zero-length local connection
@@ -621,7 +621,7 @@ where
             return Err(RetiredByPeerViolationError::RetiresItsPacketsDestination { sequence });
         }
         if entry.deregister_at.is_none() {
-            entry.deregister_at = Some(now + pto.saturating_mul(3));
+            entry.deregister_at = Some(now + crate::clock::retention_for_three_ptos(pto));
             self.top_up(issuer);
             return Ok(true);
         }
