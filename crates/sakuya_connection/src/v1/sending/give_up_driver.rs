@@ -120,6 +120,7 @@ where
     let unaccepted = give_up_records(
         &mut fields.journals.spaces,
         datagrams,
+        now,
         retain_until,
         fields.rejection.is_rejected(),
         |space, summaries| {

@@ -37,6 +37,39 @@ fn a_refused_initial_ack_is_tried_once_per_pause() {
 }
 
 #[test]
+fn repeated_refusals_keep_only_initial_acks_still_open_to_late_acknowledgment() {
+    let mut server = Server::new(&[], initial(0, PING), ms(5));
+    common::refuse_every_send();
+    assert_eq!(refused_in_one_poll(&mut server), 1);
+    for retry in 1..=320 {
+        advance_to(ms(5) + PAUSE * retry);
+        assert_eq!(refused_in_one_poll(&mut server), 1, "retry {retry}");
+    }
+
+    // Read the journal directly: processing an ACK would itself prune it.
+    let kept = server
+        .driver
+        .operate(&Path::at(SoleLogicalPath), |mut view| {
+            let journals =
+                ViewField::<PathSendJournalsOf<ServerChoices, Parts>>::field_mut(&mut view)
+                    .journals_mut();
+            journals
+                .get_mut(Initial)
+                .unwrap()
+                .take_acknowledged(&(PacketNumber::ZERO..=PacketNumber::new(320).unwrap()))
+                .map(|record| record.number.get())
+                .collect::<Vec<_>>()
+        })
+        .unwrap()
+        .unwrap();
+    // Three Initial PTOs are 2997 ms. At 25 ms per attempt, number 200
+    // is 3000 ms old and number 201 is only 2975 ms old.
+    assert!(kept.len() <= 120, "{} records retained", kept.len());
+    assert_eq!(kept.first(), Some(&201));
+    assert_eq!(kept.last(), Some(&320));
+}
+
+#[test]
 fn a_refused_ack_due_by_the_second_packet_is_tried_once_per_pause() {
     let mut server = quiet_server();
     common::refuse_every_send();
