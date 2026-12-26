@@ -593,7 +593,11 @@ where
             if let Some(key_phase) = key.key_phase {
                 data.u64("key_phase", key_phase);
             }
-            data.str("trigger", key_trigger(key));
+            // A discarded update may carry its generation alone. Its
+            // initiator is unknown, so omit the optional trigger (§6.2).
+            if key.trigger.is_some() || key.key_phase.unwrap_or(0) == 0 {
+                data.str("trigger", key_trigger(key));
+            }
         });
     }
 

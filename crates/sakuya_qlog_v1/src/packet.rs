@@ -110,8 +110,8 @@ fn write_retry_header(packet: &[u8], header: &mut ObjectWriter<'_>) {
     });
 }
 
-/// Writes the frames of `payload`; a frame that cannot be read is written
-/// as an unknown one with the bytes from it to the end, and ends the list.
+/// Stops at the first unreadable frame. Only a complete type can identify
+/// the remaining bytes as an UnknownFrame (quic-events §8.13.22).
 fn write_frames<L: QlogParts>(payload: &[u8], frames: &mut ArrayWriter<'_>) {
     let mut runs = Frames::new(payload, PhantomData::<L::Connection>);
     while let Some(run) = runs.next() {
@@ -120,12 +120,12 @@ fn write_frames<L: QlogParts>(payload: &[u8], frames: &mut ArrayWriter<'_>) {
             Err(_) => {
                 let mut rest = &payload[runs.offset()..];
                 let length = rest.len() as u64;
+                let Ok(frame_type) = read_var_int(&mut rest) else {
+                    break;
+                };
                 frames.object(|frame| {
                     frame.str("frame_type", "unknown");
-                    // a frame type that does not read leaves the field out
-                    if let Ok(frame_type) = read_var_int(&mut rest) {
-                        frame.u64("frame_type_bytes", frame_type.get());
-                    }
+                    frame.u64("frame_type_bytes", frame_type.get());
                     frame.object("raw", |raw| {
                         raw.u64("length", length);
                     });

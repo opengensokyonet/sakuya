@@ -147,3 +147,88 @@ fn a_retry_packet_is_written_as_received_without_its_token() {
         "{log}"
     );
 }
+
+#[test]
+fn discarded_keys_report_only_known_triggers() {
+    use sakuya_connection::v1::events::{EventInitiator, KeyChange};
+    let dir = env::temp_dir().join(format!("sakuya_qlog_keys_{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let config = QlogConfig {
+        dir: Some(dir.clone()),
+        clock: Some(ZeroClock),
+    };
+    let start = EventsStart {
+        role: Role::Client,
+        original_destination_connection_id: ConnectionId::try_from([0xaa].as_slice()).unwrap(),
+    };
+    let mut writer =
+        <QlogWriter<List![Part], ZeroClock> as ConnectionEvents<Duration>>::new(&config, &start);
+    let mut key = KeyChange::new(EncryptionLevel::OneRtt, Role::Server);
+    key.key_phase = Some(0);
+    writer.key_discarded(Duration::ZERO, key);
+    for (generation, trigger) in [(1, EventInitiator::Remote), (2, EventInitiator::Local)] {
+        key.key_phase = Some(generation);
+        writer.key_updated(
+            Duration::ZERO,
+            KeyChange {
+                trigger: Some(trigger),
+                ..key
+            },
+        );
+        writer.key_discarded(Duration::ZERO, key);
+    }
+    drop(writer);
+    let log = fs::read_to_string(dir.join("aa_client.sqlog")).unwrap();
+    fs::remove_dir_all(dir).unwrap();
+    let mut events = log.lines().filter(|line| line.contains("quic:key_"));
+    for (name, generation, trigger) in [
+        ("discarded", 0, Some("tls")),
+        ("updated", 1, Some("remote_update")),
+        ("discarded", 1, None),
+        ("updated", 2, Some("local_update")),
+        ("discarded", 2, None),
+    ] {
+        let event = events.next().unwrap();
+        assert!(event.contains(&format!("quic:key_{name}")));
+        assert!(event.contains(&format!(r#""key_phase":{generation}"#)));
+        match trigger {
+            Some(value) => assert!(event.contains(&format!(r#""trigger":"{value}""#))),
+            None => assert!(!event.contains("\"trigger\""), "{event}"),
+        }
+    }
+    assert!(events.next().is_none());
+}
+
+#[test]
+fn incomplete_frame_type_keeps_the_prefix_and_packet_lengths() {
+    let dir = env::temp_dir().join(format!("sakuya_qlog_prefix_{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let config = QlogConfig {
+        dir: Some(dir.clone()),
+        clock: Some(ZeroClock),
+    };
+    let start = EventsStart {
+        role: Role::Client,
+        original_destination_connection_id: ConnectionId::try_from([0xab].as_slice()).unwrap(),
+    };
+    let mut writer =
+        <QlogWriter<List![Part], ZeroClock> as ConnectionEvents<Duration>>::new(&config, &start);
+    writer.packet_received(
+        Duration::ZERO,
+        &PlainPacket {
+            level: EncryptionLevel::OneRtt,
+            number: 1,
+            bytes: &[0x40, 1, 1, 0x40],
+            header_len: 2,
+            wire_len: 20,
+            pmtu_probe: false,
+        },
+    );
+    drop(writer);
+    let log = fs::read_to_string(dir.join("ab_client.sqlog")).unwrap();
+    fs::remove_dir_all(dir).unwrap();
+    assert!(
+        log.contains(r#""frames":[{"frame_type":"ping"}],"raw":{"length":20,"payload_length":2}"#),
+        "{log}"
+    );
+}
