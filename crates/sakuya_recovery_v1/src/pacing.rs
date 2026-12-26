@@ -217,6 +217,10 @@ pub const RECOMMENDED_PACING_GAIN: Ratio = Ratio::literal(5, 4);
 /// The burst limit of [`TokenBucketPacer`] in datagrams, by default.
 pub const DEFAULT_MAX_BURST_DATAGRAMS: NonZeroUsize = NonZeroUsize::new(256).unwrap();
 
+// As in Bbr::init_pacing_rate, a zero RTT counts as the shortest positive
+// Duration. Even the fastest path earns tokens only as time advances.
+const LEAST_RTT: Duration = Duration::from_nanos(1);
+
 /// The constants of [`TokenBucketPacer`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TokenBucketPacerConfig {
@@ -335,7 +339,7 @@ pub enum TokenBucketPacerConfigError {
 
 /// A pacer that refills a bucket of bytes at `gain × window /
 /// smoothed_rtt` (RFC 9002 §7.7), up to a burst limit that follows the
-/// rate.
+/// rate. A zero smoothed RTT counts as one nanosecond.
 ///
 /// The bucket is full at the first refill. A refill that earns less than a
 /// byte keeps the time it covered for the next one. Charging more than the
@@ -401,12 +405,15 @@ where
     }
 
     fn refill(&mut self, at: I, input: PacingInput) -> bool {
+        let input = PacingInput {
+            smoothed_rtt: input.smoothed_rtt.max(LEAST_RTT),
+            ..input
+        };
         // The later datagrams of a batch: no time passed, and the bucket
-        // holds no more than its limit already. A zero RTT fills it at once.
+        // holds no more than its limit already.
         if let Some(last) = &self.refilled
             && at <= last.at
             && last.input == input
-            && !input.smoothed_rtt.is_zero()
         {
             return false;
         }

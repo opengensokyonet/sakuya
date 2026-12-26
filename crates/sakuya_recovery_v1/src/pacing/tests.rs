@@ -135,17 +135,48 @@ fn the_burst_holds_a_datagram_without_an_initial_window() {
 }
 
 #[test]
-fn a_zero_rtt_does_not_hold_anything_back() {
+fn a_zero_rtt_earns_nothing_at_the_same_instant() {
     let mut pacer = pacer();
     let instant = PacingInput {
         smoothed_rtt: Duration::ZERO,
         ..input()
     };
     pacer.refill(ms(0), instant);
+    assert_eq!(pacer.allowance(), 307_200);
     pacer.on_charged(1_000_000);
-    pacer.refill(ms(0), instant);
-    assert_eq!(pacer.allowance(), 256 * 1200);
+    assert!(!pacer.refill(ms(0), instant));
+    assert_eq!(pacer.allowance(), 0);
+    assert_eq!(pacer.next_release(), Some(Duration::from_nanos(1)));
+    pacer.refill(ms(1), instant);
+    assert_eq!(pacer.allowance(), 307_200);
     assert_eq!(pacer.next_release(), None);
+}
+
+#[test]
+fn a_zero_rtt_keeps_the_burst_limit() {
+    let config = TokenBucketPacerConfig::new(
+        ms(1),
+        InitialWindow::RECOMMENDED,
+        NonZeroUsize::new(10).unwrap(),
+        Ratio::literal(5, 4),
+    )
+    .unwrap();
+    let mut pacer = TokenBucketPacer::new(config);
+    let instant = PacingInput {
+        window: 24_000,
+        smoothed_rtt: Duration::ZERO,
+        ..input()
+    };
+    for _ in 0..10 {
+        pacer.refill(ms(5), instant);
+        assert!(pacer.allowance() >= 1200);
+        pacer.on_charged(1200);
+    }
+    pacer.refill(ms(5), instant);
+    assert_eq!(pacer.allowance(), 0);
+    assert_eq!(pacer.next_release(), Some(ms(5) + Duration::from_nanos(1)));
+    pacer.refill(ms(5) + Duration::from_nanos(1), instant);
+    assert_eq!(pacer.allowance(), 12_000);
 }
 
 #[test]
