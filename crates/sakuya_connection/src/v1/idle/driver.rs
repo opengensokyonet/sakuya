@@ -16,6 +16,7 @@ use nitori_driver::{
 };
 use nitori_driver_timer::TimerTable;
 use nitori_hetero::list::List0;
+use sakuya_packet_protection_v1::version::VersionProtection;
 use sakuya_recovery_v1::rtt::{RttEstimate, RttEstimator};
 use sakuya_stream_v1::connection::CloseReason;
 use sakuya_wire::parts::Lookup;
@@ -31,10 +32,11 @@ use crate::{
     error::ConnectionErrorsOf,
     kind::{self, ConnectionPriority, ConnectionRequest},
     part::{BaseTransportParameterPosition, DriverPart},
+    protocol::{ProtocolList, VersionOf},
     share::LogicalPathKeys,
     start::{OpenStartOf, PartStarts},
     v1::{
-        Choices, CloseCauseOf, DriverConnectionArgs, Part,
+        BaseConnectionStart, Choices, CloseCauseOf, DriverConnectionArgs, Part,
         close::CloseReasonRecord,
         close_request::DatagramAcceptance,
         component_events::CloseReasonWritten,
@@ -218,18 +220,25 @@ impl<T, P, L, Layout> Build<DriverPart<Part, T, P, Layout>, L, kind::Open<T, P>>
     for IdleTimeout<InstantOf<T>>
 where
     T: Choices,
-    P: LogicalPathKeys + PartStarts<T, P> + 'static,
+    P: LogicalPathKeys + ProtocolList + BaseConnectionStart<T, P> + 'static,
+    VersionOf<P>: VersionProtection<T::Crypto>,
     L: PartList<L>,
     DriverPart<Part, T, P, Layout>:
         nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
 {
     fn build<I: Pos>(
-        _: &mut OpenStartOf<T, P>,
+        start: &mut OpenStartOf<T, P>,
         args: &DriverConnectionArgs<T, P>,
         _: &ArgsOf<L>,
         _: View<'_, List0, I>,
     ) -> Self {
-        Self::new(max_idle_timeout(&args.common.transport_parameters))
+        let mut idle = Self::new(max_idle_timeout(&args.common.transport_parameters));
+        if let Some(at) = P::open_start_mut(start).last_processed_at.take() {
+            // Starting the first recovery sets the initial PTO and arms
+            // the timer through IdleDeadlineChanged before the first poll.
+            let _ = idle.packet_processed(at);
+        }
+        idle
     }
 }
 

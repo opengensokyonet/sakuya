@@ -14,12 +14,12 @@ use core::time::Duration;
 /// advertised when only one does, and none when neither does; before the
 /// peer's is known, this side's own. It is never shorter than three probe
 /// timeouts, so that several probes can expire before the connection
-/// ends. The timer restarts when a packet from the peer is processed, and
-/// when an ack-eliciting packet is sent if none was sent since the last
-/// packet processed. It starts at the first of these: before it, the
-/// connection has nothing to be idle from and there is no deadline. A server
-/// that never receives a packet it can open has none, and stays until the
-/// host ends it.
+/// ends. Successfully processing a peer packet restarts the timer at its
+/// arrival time. The first ack-eliciting send after that, or the first
+/// such send before any receive, also restarts it. A server that read the
+/// first flight before starting inherits the latest arrival time of the
+/// Initial packets it successfully processed. Until the first such receive
+/// or send there is no deadline.
 ///
 /// `I` is the instant of the connection's clock.
 #[derive(Debug, Clone, PartialEq, Eq)]

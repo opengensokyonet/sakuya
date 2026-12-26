@@ -517,6 +517,7 @@ where
         .as_mut()
         .expect("the ACK obligation is there until the connection is made");
     owe_ack(obligation, number, at, ecn, &packet_facts, run_below);
+    state.start.last_processed_at = state.start.last_processed_at.max(Some(at));
     Ok(())
 }
 

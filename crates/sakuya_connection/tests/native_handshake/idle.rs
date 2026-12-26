@@ -219,6 +219,64 @@ macro_rules! retain_server {
     };
 }
 
+fn assert_initial_idle_expiry(first_flight: ServerFirstFlight) {
+    with_native_drivers_with_idle_timeouts(
+        first_flight,
+        1,
+        Some([30_000, 30_000]),
+        |_, _, _, _, server, _, _, outer| {
+            let retained = retain_server!(server);
+            let deadline = ms(30_000);
+            common::plan_sends([common::SendOutcome::Hold(usize::MAX)]);
+            common::watch_next_held_batch();
+            assert!(outer.poll(server).is_pending());
+            assert!(!common::take_held_batch().is_empty());
+            assert_eq!(
+                idle_timer(server),
+                IdleTimer {
+                    armed: Some(deadline),
+                    deadline: Some(deadline),
+                    period: ms(30_000),
+                }
+            );
+            advance_to(deadline - Duration::from_nanos(1));
+            assert!(outer.poll(server).is_pending());
+            assert!(retained.closed().is_none());
+            advance_to(deadline);
+            assert!(outer.poll(server).is_ready());
+            assert!(matches!(retained.closed(), Some(CloseReason::IdleTimeout)));
+            assert!(common::take_sent().is_empty(), "idle expiry is silent");
+        },
+    );
+}
+
+#[test]
+fn initial_idle_timeout_is_the_same_with_and_without_reading_the_first_flight() {
+    assert_initial_idle_expiry(ServerFirstFlight::Datagrams);
+    assert_initial_idle_expiry(ServerFirstFlight::Read);
+}
+
+#[test]
+fn initial_idle_timeout_includes_the_wait_after_reading_the_client_hello() {
+    assert_initial_idle_expiry(ServerFirstFlight::ReadThenWait(ms(5_000)));
+}
+
+#[test]
+fn initial_idle_timeout_already_elapsed_when_the_server_starts() {
+    with_native_drivers_with_idle_timeouts(
+        ServerFirstFlight::ReadThenWait(ms(30_001)),
+        1,
+        Some([30_000, 30_000]),
+        |_, _, _, _, server, _, _, outer| {
+            let retained = retain_server!(server);
+            assert_eq!(idle_timer(server).armed, Some(ms(30_000)));
+            assert!(outer.poll(server).is_ready());
+            assert!(matches!(retained.closed(), Some(CloseReason::IdleTimeout)));
+            assert!(common::take_sent().is_empty(), "idle expiry is silent");
+        },
+    );
+}
+
 fn ping_payload() -> Vec<u8> {
     use sakuya_wire_v1::frame::ping::{PingFrame, codec::write_ping_frame};
 

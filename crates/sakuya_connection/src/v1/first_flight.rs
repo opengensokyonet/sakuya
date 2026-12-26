@@ -19,8 +19,9 @@
 //!
 //! Before the root is built, each node gets its own start. The initial
 //! send side gets the peer's handshake connection ID, the first link
-//! entry gets the received byte count, and the initial logical path
-//! gets the remaining [`FirstFlightStart`].
+//! entry gets the received byte count, the open node gets the latest
+//! arrival of a successfully processed Initial for its idle timer, and
+//! the initial logical path gets the remaining [`FirstFlightStart`].
 //!
 //! [`read_initial_with_for`] is the reading outside the connection. It takes
 //! datagrams from the registered receiver one by one and receives
@@ -501,13 +502,15 @@ impl InitialPacketLayout {
 /// and the first link entry takes the received byte count. The initial
 /// logical path receives this value with the unread datagrams, held
 /// inputs, Initial receive journals, ACK obligation and packets to report.
-/// Later paths start without it.
+/// Later paths start without it. The connection's idle timeout starts from
+/// the arrival of the last packet read.
 pub struct FirstFlightStart<T: Choices, V: VersionProtection<T::Crypto> = V1> {
     datagrams: Vec<DatagramOf<T::Link>>,
     dcid_len: ConnectionIdLength,
     held: Vec<HeldInputOf<T, V>>,
     journals: Option<ReceiveJournals<InstantOf<T>>>,
     ack: Option<AckObligationOf<T>>,
+    pub(super) last_processed_at: Option<InstantOf<T>>,
     received_bytes: usize,
     handshake_connection_id: Option<ConnectionId>,
     /// The attempt the first datagram belongs to, whether or not a packet of
@@ -545,6 +548,7 @@ impl<T: Choices, V: VersionProtection<T::Crypto>> FirstFlightStart<T, V> {
             held: Vec::new(),
             journals: None,
             ack: None,
+            last_processed_at: None,
             received_bytes: 0,
             handshake_connection_id: None,
             attempt: None,

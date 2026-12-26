@@ -10,6 +10,7 @@ use sakuya_wire_v1::{connection_id::ConnectionId, header::V1};
 use smallvec::SmallVec;
 
 use crate::{
+    clock::InstantOf,
     connection_id::local::ConnectionIdIssuer,
     protocol::{InitialKeysOf, Protocol, ProtocolList, ProtocolOf, VersionOf},
     share::LogicalPathKeys,
@@ -58,6 +59,7 @@ pub struct OpenStart<T: Choices> {
     /// The CRYPTO receiver with what was read before accepting.
     pub crypto_receiver: Option<CryptoReceiver<CryptoReceiveBufferOf<T>>>,
     pub(crate) handshake_cancellation: HandshakeCancellationStart,
+    pub(super) last_processed_at: Option<InstantOf<T>>,
     /// Where a server's first ClientHello is, for the handshake owner.
     pub first_message: FirstMessage,
 }
@@ -171,6 +173,7 @@ impl<T: Choices, P: LogicalPathKeys, V: VersionProtection<T::Crypto>> Connection
                 local_connection_id_issuer,
                 crypto_receiver,
                 handshake_cancellation: HandshakeCancellationStart::new(),
+                last_processed_at: path.last_processed_at.take(),
                 first_message,
             },
             initial_path: InitialPathStart {

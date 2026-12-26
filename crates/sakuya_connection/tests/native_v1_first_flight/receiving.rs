@@ -468,7 +468,8 @@ fn a_server_started_after_prereading_keeps_the_read_state() {
         [(EncryptionLevel::Initial, 0), (EncryptionLevel::Initial, 1)]
     );
     assert!(crypto_bytes(&mut driver).is_empty());
-    assert_eq!(idle_deadline(&mut driver), None);
+    // It counts from the last Initial packet read, which came at 2 ms.
+    assert_eq!(idle_deadline(&mut driver), Some(ms(30_002)));
     assert_initial_ack_and_credit(&mut driver, &link, size, &keys.server_initial, 0..=1);
 
     // The journal suppresses a retransmission of the same packet number.

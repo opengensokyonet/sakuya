@@ -257,6 +257,7 @@ fn with_native_handshake_drivers(
 
 enum ServerFirstFlight {
     Read,
+    ReadThenWait(std::time::Duration),
     Datagrams,
 }
 
@@ -462,7 +463,7 @@ fn native_drivers(
         .into_iter()
         .map(|(_, payload)| arrived(payload, &server_link));
     let first_flight = match server_first_flight {
-        ServerFirstFlight::Read => {
+        ServerFirstFlight::Read | ServerFirstFlight::ReadThenWait(_) => {
             let mut read = FirstFlightReadState::<ServerChoices>::new(
                 &AwsLcBackend,
                 &client_dcid,
@@ -480,6 +481,9 @@ fn native_drivers(
                 )),
                 Poll::Ready(Ok(()))
             ));
+            if let ServerFirstFlight::ReadThenWait(delay) = server_first_flight {
+                advance_to(common::now() + delay);
+            }
             FirstFlight::Read(read)
         }
         ServerFirstFlight::Datagrams => FirstFlight::Datagrams(datagrams.collect()),
@@ -501,7 +505,7 @@ fn native_drivers(
     let (server_start, server_args) = server_args.into_driver_inputs();
     assert_eq!(
         matches!(server_start.open.first_message, FirstMessage::Read(_)),
-        matches!(server_first_flight, ServerFirstFlight::Read),
+        !matches!(server_first_flight, ServerFirstFlight::Datagrams),
     );
     let server = sakuya_test_support::driving::Direct::new(
         ConnectionDriver::<ServerDriver>::start(
