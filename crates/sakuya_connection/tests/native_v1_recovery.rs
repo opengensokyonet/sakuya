@@ -353,6 +353,146 @@ impl Client {
     }
 }
 
+fn send_first_application_packets(client: &mut Client, at: Duration) {
+    for number in 0..4 {
+        assert_eq!(client.record(ApplicationData, at).get(), number);
+    }
+}
+
+fn window_after_ack_of_one_through_three(client: &mut Client) -> usize {
+    use sakuya_connection::{
+        dispatch::{DispatchFacts, ReceivedProtection},
+        v1::receive::process_driver::ReceivePacketPhases,
+    };
+    use sakuya_test_support::connection_driver::ReceiveBatch;
+    use sakuya_var_int::{VarInt, VarIntField};
+    use sakuya_wire::parts::inject;
+    use sakuya_wire_v1::frame::{FrameRun, ack::AckFrame};
+
+    let at = ms(20);
+    advance_to(at);
+    let over = &client.link;
+    let facts = DispatchFacts::new(
+        ReceivedProtection::OneRtt { key_generation: 0 },
+        cid(&CLIENT_CID),
+        at,
+        over.clone(),
+    );
+    let frame = AckFrame::from_packet_ranges(
+        [PacketNumber::new(1).unwrap()..=PacketNumber::new(3).unwrap()],
+        VarIntField::shortest(VarInt::ZERO),
+        None,
+    )
+    .unwrap();
+    client
+        .driver
+        .run_scoped::<Path, ReceiveBatch, _>(&Path::at(SoleLogicalPath), |mut phases| {
+            phases.dispatch_frame(over, inject(FrameRun::Ack(frame)), &facts, false)
+        })
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert!(events::recorded(Role::Client).iter().any(|event| matches!(
+        event,
+        events::Recorded::Lost {
+            space: ApplicationData,
+            number: 0,
+            ..
+        }
+    )));
+    assert_eq!(client.flight().bytes, 0);
+    events::last_recovery_metrics(Role::Client)
+        .unwrap()
+        .congestion_window
+}
+
+#[test]
+fn losing_the_first_application_packet_sent_after_confirmation_reduces_the_window() {
+    let mut client = Client::new(ms(10));
+    client.poll_at(ms(0));
+    client.report_confirmation(ms(10));
+    send_first_application_packets(&mut client, ms(15));
+
+    assert_eq!(window_after_ack_of_one_through_three(&mut client), 8400);
+    assert_eq!(client.flight().permits, 1);
+}
+
+#[test]
+fn confirmation_does_not_make_an_earlier_application_loss_count_for_congestion() {
+    let mut client = Client::new(ms(10));
+    client.poll_at(ms(0));
+    send_first_application_packets(&mut client, ms(10));
+    client.report_confirmation(ms(15));
+
+    assert_eq!(window_after_ack_of_one_through_three(&mut client), 15600);
+    assert_eq!(client.flight().permits, 0);
+}
+
+#[test]
+fn a_new_recovery_layer_after_confirmation_counts_the_first_application_loss() {
+    use nitori_driver::request::NodeRequest;
+    use sakuya_connection::{
+        kind::{ConnectionRequest, LinkPathRequest, LinkPathStart, RecoveryStart, SendSide},
+        role::{ActiveLinkPath, LinkPathInitialRole},
+    };
+
+    let mut client = Client::new(ms(10));
+    client.poll_at(ms(0));
+    client.report_confirmation(ms(10));
+    client.poll_at(ms(11));
+
+    // Switch addresses before sending any application data. Retire the old
+    // recovery so the ACK reports only the new layer's window.
+    let side = SendSide::<ClientChoices, Parts>::at(SoleLogicalPath);
+    client
+        .driver
+        .operate(&side, |view| {
+            ViewField::<ActiveLinkPath<TestLinkId>>::into_field(view).set(None);
+        })
+        .unwrap()
+        .unwrap();
+    let old = Path::below(
+        SoleLogicalPath,
+        KeyAddress::child::<LinkNode, _>(client.link.clone()),
+    );
+    client.link = fixtures::link_to("192.0.2.1:4433".parse().unwrap());
+    let new = Path::below(
+        SoleLogicalPath,
+        KeyAddress::child::<LinkNode, _>(client.link.clone()),
+    );
+    let root = KeyAddress::<Root, Root>::here();
+    client
+        .driver
+        .run_scoped::<Root, EnqueueInitialPath, _>(&root, |list_pat![paths, links]| {
+            paths.push(NodeRequest::new(
+                root.clone(),
+                ConnectionRequest::AddLinkPath {
+                    path: SoleLogicalPath,
+                    link: client.link.clone(),
+                    start: LinkPathStart {
+                        link: TestLink(client.link.clone()),
+                        role: LinkPathInitialRole::Active,
+                        peer_switched_local_id: false,
+                        amplification_prepayment: 0,
+                        validation: None,
+                        peer_address_may_change: false,
+                    },
+                },
+            ));
+            links.push(NodeRequest::new(
+                new,
+                LinkPathRequest::AddRecovery(RecoveryStart::default()),
+            ));
+            links.push(NodeRequest::new(old, LinkPathRequest::EndRecovery));
+        })
+        .unwrap()
+        .unwrap();
+    send_first_application_packets(&mut client, ms(15));
+
+    assert_eq!(window_after_ack_of_one_through_three(&mut client), 8400);
+    assert_eq!(client.flight().permits, 1);
+}
+
 #[test]
 fn discarding_the_handshake_keys_retires_the_space_once_and_the_probe_timeout_restarts() {
     let mut client = Client::new(ms(10));

@@ -186,9 +186,10 @@ pub(crate) trait EachCongestionPart<K, Id, P> {
 /// What the protocol defines for a link path's congestion control, beside
 /// the controller: the bytes in flight, and how many of them came along when
 /// the state moved to the link path, the permits to send datagrams past the
-/// window, whether sending is limited by the application, the arrival of the
-/// first RTT sample, the maximum datagram size the controller was last told
-/// of, and the size of the datagram size probe sent that awaits its result.
+/// window, whether sending is limited by the application, when the first RTT
+/// sample arrived, when the peer was known to have 1-RTT keys, the maximum
+/// datagram size the controller was last told of, and the size of the
+/// datagram size probe sent that awaits its result.
 ///
 /// The controller is not in it; the methods take what the factory lends.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -204,6 +205,8 @@ pub struct LinkPathCongestionState<I> {
     probe_permits: u8,
     app_limited: bool,
     first_rtt_sample_at: Option<I>,
+    /// Handshake confirmation, or this layer's start if it was created later.
+    peer_has_keys_since: Option<I>,
     /// `None` until the link path's first datagram.
     max_datagram_size_told: Option<usize>,
     pmtu_probe_awaited: Option<usize>,
@@ -218,6 +221,7 @@ impl<I> Default for LinkPathCongestionState<I> {
             probe_permits: 0,
             app_limited: false,
             first_rtt_sample_at: None,
+            peer_has_keys_since: None,
             max_datagram_size_told: None,
             pmtu_probe_awaited: None,
         }
@@ -421,6 +425,15 @@ impl<I: Copy> LinkPathCongestionState<I> {
     /// `at`: the first one's arrival is kept.
     pub fn rtt_sampled(&mut self, at: I) {
         self.first_rtt_sample_at.get_or_insert(at);
+    }
+
+    /// From this instant the peer is known to have 1-RTT keys (RFC 9002 §7.4).
+    pub(in crate::v1) fn handshake_confirmed(&mut self, at: I) {
+        self.peer_has_keys_since.get_or_insert(at);
+    }
+
+    pub(in crate::v1) fn peer_has_keys_since(&self) -> Option<I> {
+        self.peer_has_keys_since
     }
 
     /// What is left of the window: more is in flight than the window when

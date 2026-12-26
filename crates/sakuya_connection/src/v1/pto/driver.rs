@@ -44,7 +44,10 @@ use crate::{
         link::{LinkClone, LinkFacts},
         loss_detection::driver::RecoveryLossDetection,
         recovery::timeout_driver::{ProbeExpiry, RecoveryPeerLimits},
-        recovery::{CongestionPartOf, OthersOf, RecoveryFactoryOf, RttOf, driver::RecoveryRtt},
+        recovery::{
+            CongestionPartOf, LinkPathCongestionState, OthersOf, RecoveryFactoryOf, RttOf,
+            driver::RecoveryRtt,
+        },
         send::PendingProbePings,
         spaces::{DEFAULT_MAX_ACK_DELAY, driver::PacketNumbers},
         state_choices::{StateMakerChoices, StateSide},
@@ -294,13 +297,13 @@ where
     }
 }
 
-/// Carry confirmation into the deferred PTO refresh that also sees
-/// the retirement of the Handshake packet number space.
+/// Record confirmation for loss detection and carry it into the deferred
+/// PTO refresh that also sees the retirement of the Handshake space.
 #[doc(hidden)]
 pub struct ConfirmProbeTimeout<T, P>(PhantomData<fn() -> (T, P)>);
 
 #[nitori_driver::export_needs(export)]
-impl<T: Choices, P: LogicalPathKeys + 'static> Reaction<HandshakeConfirmed>
+impl<T: Choices<Clock: 'static>, P: LogicalPathKeys + 'static> Reaction<HandshakeConfirmed>
     for ConfirmProbeTimeout<T, P>
 {
     type Needs = EachChild<
@@ -317,6 +320,8 @@ impl<T: Choices, P: LogicalPathKeys + 'static> Reaction<HandshakeConfirmed>
                     ProbeTimeout<InstantOf<T>>,
                     nitori_hetero::List![
                         Mut<ProbeTimeout<InstantOf<T>>>,
+                        Mut<LinkPathCongestionState<InstantOf<T>>>,
+                        Clock<<T as ConnectionChoices>::Clock>,
                         Defer<ProbeTimeoutInputsChanged>
                     ],
                 >,
@@ -327,10 +332,13 @@ impl<T: Choices, P: LogicalPathKeys + 'static> Reaction<HandshakeConfirmed>
         entries.for_each_mut(|_, mut paths| {
             paths.for_each_mut(|_, mut links| {
                 links.for_each_mut(|_, mut recoveries| {
-                    recoveries.for_each_mut(|_, nitori_hetero::list_pat![timeout, refresh]| {
-                        timeout.confirmation_pending = true;
-                        refresh.defer();
-                    });
+                    recoveries.for_each_mut(
+                        |_, nitori_hetero::list_pat![timeout, state, clock, refresh]| {
+                            state.handshake_confirmed(clock.now());
+                            timeout.confirmation_pending = true;
+                            refresh.defer();
+                        },
+                    );
                 });
             });
         });
@@ -479,8 +487,8 @@ type RefreshNeeds<T, P> = ::nitori_driver::nitori_hetero::List![
 #[doc(hidden)]
 pub struct StartProbeTimeoutWithNeeds<T, P, Q, K>(PhantomData<ProbeRefreshTypes<T, P, Q, K>>);
 
-// Keep the refresh and start reaction inputs equal. The macro passes the
-// literal fields to export_needs so the composition can bind the relocated loan.
+// Share the timer inputs between refresh and start. The macro passes literal
+// fields to export_needs so the composition can bind the relocated loan.
 macro_rules! probe_refresh_needs {
     ([$($field:tt)+]) => {
         type ProbeRefreshNeeds<T, P, Q, K> = ::nitori_driver::nitori_hetero::List![$($field)+];
@@ -532,7 +540,7 @@ macro_rules! probe_refresh_needs {
                         Q,
                         K,
                         <<<<I as Pos>::Inner as Pos>::Tail as Pos>::Head as Pos>::Head,
-                    >(view, *peer, path_probe);
+                    >(view, *peer, path_probe, None);
                 });
             }
         }
@@ -565,6 +573,7 @@ macro_rules! probe_refresh_needs {
                     ::nitori_driver::nitori_hetero::List![
                         ::nitori_driver::nitori_hetero::List![$($field)+],
                         Ref<RecoveryPeerLimits>,
+                        Mut<LinkPathCongestionState<InstantOf<T>>>,
                     ],
                 ],
             >;
@@ -578,14 +587,14 @@ macro_rules! probe_refresh_needs {
                             path_probe_state::<T>(&link, active, ids)
                         })
                 });
-                next.next(|::nitori_driver::nitori_hetero::list_pat![view, peer]| {
+                next.next(|::nitori_driver::nitori_hetero::list_pat![view, peer, state]| {
                     refresh_with_entry::<
                         T,
                         P,
                         Q,
                         K,
                         <<<<I as Pos>::Inner as Pos>::Tail as Pos>::Head as Pos>::Head,
-                    >(view, *peer, path_probe);
+                    >(view, *peer, path_probe, Some(state));
                 });
             }
         }
@@ -619,6 +628,7 @@ fn refresh_with_entry<T, P, Q, K, I: Pos>(
     view: View<'_, ProbeRefreshNeeds<T, P, Q, K>, I>,
     peer: RecoveryPeerLimits,
     path_probe: PathProbeState,
+    starting: Option<&mut LinkPathCongestionState<InstantOf<T>>>,
 ) where
     T: Choices<Clock: 'static, Link = K>,
     P: LogicalPathKeys + ProtocolList + 'static,
@@ -649,6 +659,13 @@ fn refresh_with_entry<T, P, Q, K, I: Pos>(
     } else {
         confirmation
     };
+    // A new layer has no sends before its start, even on a path that
+    // already existed when the handshake was confirmed.
+    if let Some(state) = starting
+        && confirmation == HandshakeConfirmation::Confirmed
+    {
+        state.handshake_confirmed(clock.now());
+    }
     refresh::<T, P>(
         list![
             timeout,

@@ -88,9 +88,10 @@ pub(super) struct DeclaredBatch<I> {
 /// until when they are kept, and whether the batch establishes persistent
 /// congestion.
 ///
-/// A loss of the Handshake or Application Data space below every packet
-/// number acknowledged in it, or before any was, does not count for
-/// congestion (RFC 9002 §7.4, MAY): the peer may not have had the keys yet.
+/// Handshake packets and Application Data sent before handshake confirmation
+/// may have reached the peer before its keys were available. Ignore their
+/// loss for congestion only below every packet number acknowledged in the
+/// space, or before any was acknowledged (RFC 9002 §7.4).
 /// Path MTU probes anywhere in the batch also leave without a signal
 /// (RFC 9000 §14.4); their sizes go to the probing policy.
 pub(super) fn declare_lost<I, S, Ls, A>(
@@ -107,10 +108,17 @@ where
     Ls: Clone,
     A: CongestionController<I, SentState = S, LossState = Ls>,
 {
+    let peer_has_keys_since = state.peer_has_keys_since();
     let ignored = |p: &Outstanding<I, S>| {
+        let may_lack_keys = match space {
+            PacketNumberSpaceKind::Initial => false,
+            PacketNumberSpaceKind::Handshake => true,
+            PacketNumberSpaceKind::ApplicationData => {
+                peer_has_keys_since.is_none_or(|at| p.sent_at < at)
+            }
+        };
         p.pmtu_probe
-            || (space != PacketNumberSpaceKind::Initial
-                && numbers.is_none_or(|n| n.loss_may_ignore_congestion(p.number)))
+            || (may_lack_keys && numbers.is_none_or(|n| n.loss_may_ignore_congestion(p.number)))
     };
     let granularity = facts.thresholds.granularity();
     let pto = probe_timeout(
@@ -236,6 +244,8 @@ mod tests {
 
     #[derive(Default)]
     struct SpyController {
+        lost: usize,
+        removed: usize,
         persistent_congestion_calls: usize,
     }
 
@@ -261,9 +271,10 @@ mod tests {
 
         fn on_lost(
             &mut self,
-            _: impl Iterator<Item = InFlightPacket<Duration, ()>>,
+            packets: impl Iterator<Item = InFlightPacket<Duration, ()>>,
             _: &CongestionContext<Duration>,
         ) {
+            self.lost += packets.count();
         }
 
         fn on_persistent_congestion(&mut self, _: &CongestionContext<Duration>) {
@@ -283,9 +294,10 @@ mod tests {
 
         fn on_removed(
             &mut self,
-            _: impl Iterator<Item = RemovedPacket<()>>,
+            packets: impl Iterator<Item = RemovedPacket<()>>,
             _: &CongestionContext<Duration>,
         ) {
+            self.removed += packets.count();
         }
 
         fn on_max_datagram_size_changed(
@@ -357,6 +369,70 @@ mod tests {
         );
         assert!(batch.numbers.is_empty());
         assert!(batch.retain_until > facts.now);
+    }
+
+    #[test]
+    fn confirmation_limits_which_early_losses_can_bound_persistent_congestion() {
+        use PacketNumberSpaceKind::{ApplicationData, Handshake};
+        use sakuya_recovery_v1::loss::loss_delay;
+
+        // Both packets precede the first ACK range. Their 350 ms span
+        // exceeds the persistent congestion duration of (50 + 40 + 25) * 3 ms.
+        for (space, confirmed_at, counted, persistent) in [
+            (ApplicationData, ms(900), 2, true),
+            (ApplicationData, ms(1000), 2, true),
+            (ApplicationData, ms(1001), 1, false),
+            (ApplicationData, ms(1351), 0, false),
+            (Handshake, ms(1000), 0, false),
+        ] {
+            let mut state = LinkPathCongestionState::new();
+            state.rtt_sampled(ms(100));
+            state.handshake_confirmed(confirmed_at);
+            let mut detection = LossDetectionState::new();
+            for (number, sent_at) in [(0, ms(1000)), (1, ms(1350))] {
+                state.add_in_flight(1200);
+                detection.accept(
+                    pn(number),
+                    sent_at,
+                    true,
+                    false,
+                    Some(InFlightCharge {
+                        bytes: 1200,
+                        app_limited: false,
+                        path_challenge_past_window: false,
+                        sent_state: (),
+                    }),
+                );
+            }
+            let mut numbers = PacketNumberSpaceState::new();
+            numbers.on_ack(pn(2), pn(2));
+            let facts = test_facts(ms(2000));
+            let lost = detection.detect_lost(
+                facts.now,
+                pn(2),
+                loss_delay(&facts.rtt, &facts.thresholds),
+                facts.thresholds.packet_threshold(),
+            );
+            let mut controller = SpyController::default();
+            let batch = declare_lost(
+                space,
+                lost,
+                Some(&numbers),
+                &mut state,
+                &mut controller,
+                &facts,
+                |_| {},
+            );
+            assert_eq!(batch.numbers, [pn(0), pn(1)]);
+            assert_eq!(batch.persistent, persistent, "{space:?} {confirmed_at:?}");
+            assert_eq!(
+                controller.persistent_congestion_calls,
+                usize::from(persistent)
+            );
+            assert_eq!(controller.lost, counted);
+            assert_eq!(controller.removed, 2 - counted);
+            assert_eq!(state.bytes_in_flight(), 0);
+        }
     }
 
     #[test]
