@@ -6,7 +6,10 @@
 //! checks them against the messages it reads. Starting the connection checks
 //! loss detection thresholds against the endpoint clock.
 
-use core::fmt;
+use core::{
+    fmt,
+    net::{SocketAddrV4, SocketAddrV6},
+};
 
 use kasen_handshake::crypto_stream::CryptoLevel;
 
@@ -87,12 +90,30 @@ pub struct ClientCryptoReceiveCapacities {
 /// Whether a server can start a connection without advertising an address.
 /// The host binds the address on the endpoint. Advertising it does not
 /// guarantee that the client will validate or use it.
+///
+/// An address of all zeros with port zero stands for a missing family
+/// (RFC 9000 §18.2). When every address given is one, there is nothing to
+/// advertise.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PreferredAddressConfig {
-    /// Omit the parameter if no separate ID can be issued.
+    /// Omit the parameter if there is no address or no separate ID can be
+    /// issued.
     BestEffort(PreferredAddressFamilies),
     /// Fail startup if the address cannot be advertised.
     Required(PreferredAddressFamilies),
+}
+
+/// Whether `addresses` is written as a value without an address of either
+/// family, which a client rejects. The flow information and scope ID of an
+/// IPv6 address are not written.
+pub(crate) fn encodes_no_address(addresses: &PreferredAddressFamilies) -> bool {
+    let no_ipv4 = |ipv4: &SocketAddrV4| ipv4.ip().is_unspecified() && ipv4.port() == 0;
+    let no_ipv6 = |ipv6: &SocketAddrV6| ipv6.ip().is_unspecified() && ipv6.port() == 0;
+    match addresses {
+        PreferredAddressFamilies::Ipv4(ipv4) => no_ipv4(ipv4),
+        PreferredAddressFamilies::Ipv6(ipv6) => no_ipv6(ipv6),
+        PreferredAddressFamilies::Both(ipv4, ipv6) => no_ipv4(ipv4) && no_ipv6(ipv6),
+    }
 }
 
 /// The configuration of one server connection, for connections of the

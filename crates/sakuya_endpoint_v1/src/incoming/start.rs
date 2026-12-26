@@ -8,7 +8,7 @@ use super::{
 use crate::{
     address_token::{AddressTokens, DatedNewTokenIssuer, NewTokenAddress},
     choices::{ReaderKind, ZeroLengthOccupancyOf},
-    config::{PreferredAddressConfig, thresholds_against_clock},
+    config::{PreferredAddressConfig, encodes_no_address, thresholds_against_clock},
     connection::{RegisterFirstLocalError, make_connection, register_first_local},
     endpoint::BindingStoppedError,
     part::{ConnectionFacts, CoreFacts, EndpointRootConfig},
@@ -163,11 +163,12 @@ impl<E: EndpointChoices, Tk: AddressTokens<PeerOf<E>>> ReadyInput<E, Tk> {
     /// # Errors
     ///
     /// [`StartIncomingError`]. A closed endpoint, a stopped original binding
-    /// driver, a timer granularity finer than the endpoint's clock and a
-    /// required address with a zero-length ID return this input, with its
-    /// registration, and `config`: the host can start it again with either
-    /// one changed, or refuse it. The attempt ends if the first connection ID
-    /// or the one for a required preferred address cannot be generated.
+    /// driver, a timer granularity finer than the endpoint's clock, and a
+    /// required address that is missing or goes with a zero-length ID return
+    /// this input, with its registration, and `config`: the host can start
+    /// it again with either one changed, or refuse it. The attempt ends if
+    /// the first connection ID or the one for a required preferred address
+    /// cannot be generated.
     #[expect(
         clippy::result_large_err,
         clippy::type_complexity,
@@ -227,11 +228,12 @@ impl<E: EndpointChoices, S: AcceptingServerRole<E>> PrereadInput<E, S, MessageRe
     /// # Errors
     ///
     /// [`StartIncomingError`]. A closed endpoint, a stopped original binding
-    /// driver, a timer granularity finer than the endpoint's clock and a
-    /// required address with a zero-length ID return this input, with its
-    /// registration, and `config`: the host can start it again with either
-    /// one changed, or refuse it. The attempt ends if the first connection ID
-    /// or the one for a required preferred address cannot be generated.
+    /// driver, a timer granularity finer than the endpoint's clock, and a
+    /// required address that is missing or goes with a zero-length ID return
+    /// this input, with its registration, and `config`: the host can start
+    /// it again with either one changed, or refuse it. The attempt ends if
+    /// the first connection ID or the one for a required preferred address
+    /// cannot be generated.
     #[expect(
         clippy::result_large_err,
         clippy::type_complexity,
@@ -306,6 +308,16 @@ fn start<E: EndpointChoices, S: AcceptingServerRole<E>, H: StartSource<E, S>>(
             return Err(StartIncomingError::RequiredAddressWithZeroLength { input, config });
         }
         (true, _) => None,
+        (false, Some(PreferredAddressConfig::Required(addresses)))
+            if encodes_no_address(&addresses) =>
+        {
+            return Err(StartIncomingError::RequiredAddressMissing { input, config });
+        }
+        (false, Some(PreferredAddressConfig::BestEffort(addresses)))
+            if encodes_no_address(&addresses) =>
+        {
+            None
+        }
         (false, configured) => configured,
     };
     let mut first_local = match register_first_local(
@@ -424,6 +436,15 @@ pub enum StartIncomingError<H, C> {
         /// The configuration.
         config: C,
     },
+    /// The configuration requires the connection to state a preferred
+    /// address, but every address it gives is all zeros with port zero,
+    /// which stands for a missing family (RFC 9000 §18.2).
+    RequiredAddressMissing {
+        /// The input, before local ID generation or registration.
+        input: H,
+        /// The configuration.
+        config: C,
+    },
     /// The handshake ID was released because the required address lacked an ID.
     PreferredAddressConnectionId {
         /// The permanent reason issuance stopped.
@@ -470,6 +491,9 @@ impl<H, C> fmt::Debug for StartIncomingError<H, C> {
             Self::RequiredAddressWithZeroLength { .. } => f
                 .debug_struct("RequiredAddressWithZeroLength")
                 .finish_non_exhaustive(),
+            Self::RequiredAddressMissing { .. } => f
+                .debug_struct("RequiredAddressMissing")
+                .finish_non_exhaustive(),
             Self::PreferredAddressConnectionId { source } => f
                 .debug_struct("PreferredAddressConnectionId")
                 .field("source", source)
@@ -500,6 +524,9 @@ impl<H, C> fmt::Display for StartIncomingError<H, C> {
             Self::RequiredAddressWithZeroLength { .. } => {
                 "a required preferred address needs a non-empty local connection ID"
             }
+            Self::RequiredAddressMissing { .. } => {
+                "a required preferred address has no address of either family"
+            }
             _ => "the server could not start normal I/O",
         })
     }
@@ -508,7 +535,9 @@ impl<H, C> fmt::Display for StartIncomingError<H, C> {
 impl<H, C> core::error::Error for StartIncomingError<H, C> {
     fn source(&self) -> Option<&(dyn core::error::Error + 'static)> {
         match self {
-            Self::RequiredAddressWithZeroLength { .. } => None,
+            Self::RequiredAddressWithZeroLength { .. } | Self::RequiredAddressMissing { .. } => {
+                None
+            }
             Self::FirstLocalConnectionId { source }
             | Self::PreferredAddressConnectionId { source } => Some(source),
             Self::EndpointClosed { source, .. } => Some(source),
