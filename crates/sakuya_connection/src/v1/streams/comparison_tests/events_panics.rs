@@ -35,6 +35,7 @@ use super::{
     super::{
         SendBufferLimit,
         frame_release_tests::{Intake, Ticket, publisher_panics},
+        lending::{LoanExchange, StorageLender},
         locked::{LockedStreamSet, tests::Read},
         owned::OwnedStreamSet,
         send::StreamIntentKey,
@@ -85,6 +86,7 @@ on_both_sets!(
     a_write_waits_for_room_where_the_receiver_panics,
     a_stream_is_reclaimed_before_the_receiver_panics_at_its_last_change,
     what_was_written_before_an_input_that_panics_is_sent,
+    a_fill_that_panics_leaves_the_previous_move_for_the_next_change,
     a_waker_an_accept_lets_go_is_dropped_outside_the_locks,
 );
 
@@ -917,4 +919,194 @@ fn unwinding_a_credit_wait_leaves_the_move_ready() {
     assert!(waiting.woken() > 0);
     assert!(write_with::<Locked>(&mut view, Waker::noop(), 2000));
     assert_eq!(APPENDED.take(), [1, 2]);
+}
+
+fn sending(old: SendStreamState, new: Option<SendStreamState>) -> StreamStateChange {
+    StreamStateChange::Sending {
+        old: Some(old),
+        new,
+    }
+}
+
+#[test]
+fn ending_during_a_fill_reports_the_previous_loan() {
+    use SendStreamState::{Ready, Send};
+
+    let harness = Harness::<Owned>::with_credit(5000, 5000);
+    let (mut writer, stream) = harness.writer();
+    let options = SendOptions::new(Urgency::default(), AnyActiveLinkPath);
+    let mut view = writer.write_view(&options);
+    APPENDED.take();
+    CHANGES.take();
+    assert!(write_with::<Owned>(&mut view, Waker::noop(), 1024));
+    let result = <Writer<Owned>>::poll_write_lent(
+        &mut view,
+        &mut Context::from_waker(Waker::noop()),
+        NonZeroUsize::MIN,
+        |lent| {
+            harness.send(stream);
+            assert!(APPENDED.take().is_empty());
+            assert!(CHANGES.take().is_empty());
+            harness.end(false);
+            lent.buffer().put_u8(7);
+            Ok::<_, ()>(())
+        },
+    );
+    assert!(matches!(
+        result,
+        Poll::Ready(Ok(nitori_io::LentOutcome::Kept(_)))
+    ));
+    drop(view);
+    assert_eq!(APPENDED.take(), [0]);
+    assert_eq!(CHANGES.take(), [sending(Ready, Some(Send))]);
+}
+
+/// Pause the write just after its direct handover, with no loan or lock
+/// left, and return the last step of the view's exchange.
+fn short_write<S: ComparedSet>(mut writer: Writer<S>) -> impl FnOnce()
+where
+    Writer<S>: StorageLender,
+{
+    let options = SendOptions::new(Urgency::default(), AnyActiveLinkPath);
+    let cx = &mut Context::from_waker(Waker::noop());
+    let wanted = NonZeroUsize::new(2).expect("two bytes");
+    let mut exchange = LoanExchange {
+        loan: &mut None,
+        deferred: None,
+    };
+    assert!(matches!(
+        writer.poll_lend(cx, &mut exchange, &options, wanted),
+        Poll::Ready(Ok(()))
+    ));
+    let loan = exchange.loan.as_mut().expect("the first loan");
+    loan.storage_mut().block_mut().put_u8(7);
+    assert!(matches!(
+        writer.poll_lend(cx, &mut exchange, &options, wanted),
+        Poll::Ready(Ok(()))
+    ));
+    let deferred = exchange.deferred.expect("the previous loan's move");
+    let mut input = Bytes::from_static(b"ab");
+    let written = writer.poll_write_after(cx, exchange.loan.take(), &options, &mut input);
+    assert!(matches!(written, Poll::Ready(Ok(report)) if report.new_bytes == v(1)));
+    assert_eq!(&input[..], b"b");
+    move || writer.finish_exchange(deferred)
+}
+
+#[test]
+fn ending_after_reclaim_reports_the_previous_loan_and_the_last_changes() {
+    use SendStreamState::{DataRecvd, DataSent, Ready};
+
+    let harness = Harness::<Owned>::with_credit(1000, 2);
+    let (mut writer, stream) = harness.writer();
+    APPENDED.take();
+    CHANGES.take();
+    let finish = short_write::<Owned>(writer.clone());
+    writer.close().expect("the stream is open");
+    harness.send_and_acknowledge(stream);
+    assert!(APPENDED.take().is_empty());
+    assert!(CHANGES.take().is_empty());
+    harness.end(false);
+    finish();
+    assert_eq!(APPENDED.take(), [0, 1, 2]);
+    assert_eq!(
+        CHANGES.take(),
+        [
+            sending(Ready, Some(DataSent)),
+            sending(DataSent, Some(DataRecvd)),
+            sending(DataRecvd, None),
+        ]
+    );
+}
+
+#[test]
+fn a_write_cannot_report_the_last_ack_before_reclaim() {
+    use SendStreamState::{DataRecvd, DataSent, Ready};
+
+    let harness = Harness::<Locked>::with_credit(1000, 2);
+    let (mut writer, stream) = harness.writer();
+    APPENDED.take();
+    CHANGES.take();
+    let finish = short_write::<Locked>(writer.clone());
+    writer.close().expect("the stream is open");
+
+    // After supplying the frame the driver holds wakes for the ACK,
+    // then again for reclaim, just after unlocking the sending part.
+    Intake::on_nested_hold(move || {
+        finish();
+        assert_eq!(APPENDED.take(), [0, 1, 2]);
+        assert_eq!(CHANGES.take(), [sending(Ready, Some(DataSent))]);
+    });
+    harness.send_and_acknowledge(stream);
+    assert_eq!(
+        CHANGES.take(),
+        [sending(DataSent, Some(DataRecvd)), sending(DataRecvd, None)]
+    );
+}
+
+fn leave_a_move_on_the_part(harness: &Harness<Locked>) -> Writer<Locked> {
+    let (mut writer, _) = harness.writer();
+    let options = SendOptions::new(Urgency::default(), AnyActiveLinkPath);
+    let mut view = writer.write_view(&options);
+    APPENDED.take();
+    assert!(write_with::<Locked>(&mut view, Waker::noop(), 1));
+    publisher_panics(|| drop(view));
+    assert!(APPENDED.take().is_empty());
+    writer
+}
+
+#[test]
+fn a_credit_wait_precedes_even_a_previous_writes_move() {
+    let harness = Harness::<Locked>::with_credit(1, 5000);
+    let mut writer = leave_a_move_on_the_part(&harness);
+    let options = SendOptions::new(Urgency::default(), AnyActiveLinkPath);
+    let mut view = writer.write_view(&options);
+    let waiting = Counted::new();
+    events_panic(PanicsAt::Appended, || {
+        write_with::<Locked>(&mut view, waiting.cx().waker(), 2000)
+    });
+    assert_eq!(APPENDED.take(), [0]);
+    assert!(harness.published().contains(&StreamIntentKey::DataBlocked));
+    assert!(waiting.kept());
+    assert_eq!(waiting.woken(), 0);
+    harness.more_data(5000);
+    assert!(waiting.woken() > 0);
+}
+
+#[test]
+fn a_write_refused_after_normal_layer_end_leaves_old_events_alone() {
+    let harness = Harness::<Locked>::with_credit(1, 5000);
+    let mut writer = leave_a_move_on_the_part(&harness);
+    harness.end(false);
+    let options = SendOptions::new(Urgency::default(), AnyActiveLinkPath);
+    let result = <Writer<Locked>>::poll_write(
+        &mut writer.write_view(&options),
+        &mut Context::from_waker(Waker::noop()),
+        &mut Bytes::from(vec![1; 2000]),
+    );
+    assert!(matches!(
+        result,
+        Poll::Ready(Err(WriteError::LayerEnded { .. }))
+    ));
+    assert!(APPENDED.take().is_empty());
+}
+
+fn a_fill_that_panics_leaves_the_previous_move_for_the_next_change<S: ComparedSet>() {
+    let harness = Harness::<S>::with_credit(5000, 5000);
+    let (mut writer, stream) = harness.writer();
+    let options = SendOptions::new(Urgency::default(), AnyActiveLinkPath);
+    APPENDED.take();
+    let unwound = catch_unwind(AssertUnwindSafe(|| {
+        let mut view = writer.write_view(&options);
+        assert!(write_with::<S>(&mut view, Waker::noop(), 1024));
+        let _ = <Writer<S>>::poll_write_lent(
+            &mut view,
+            &mut Context::from_waker(Waker::noop()),
+            NonZeroUsize::MIN,
+            |_| -> Result<(), ()> { panic!("the fill panics") },
+        );
+    }));
+    assert!(unwound.is_err());
+    assert!(APPENDED.take().is_empty());
+    harness.send(stream);
+    assert_eq!(APPENDED.take(), [0]);
 }

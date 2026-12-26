@@ -324,12 +324,23 @@ where
         >,
     ) -> Poll<Result<R, WriteError<WriteLimitReasonOf<Rs, P>, Lc>>> {
         let mut deferred = None;
+        let mut backlog = false;
         let polled = loop {
             let outcome = self.with_part(|end, wakes| {
                 let start = end.events_due().position();
                 let outcome = attempt(end, slot, cx.waker(), wakes);
-                if E::ENABLED && deferred.is_none() && waits_for_shared(&outcome) {
-                    deferred = end.events_due().defer_since(start);
+                if waits_for_shared(&outcome) {
+                    // Leave even the ready prefix until registration and
+                    // publication. Other writers must also leave our moves.
+                    wakes.goes_on = true;
+                    backlog |= start != 0;
+                    if E::ENABLED && deferred.is_none() {
+                        deferred = end.events_due().defer_since(start);
+                    }
+                } else if matches!(outcome, Err(WriteError::LayerEnded { .. })) {
+                    // A live part can hear of normal layer end before the
+                    // write. A refusal must not deliver earlier events.
+                    wakes.goes_on = true;
                 }
                 outcome
             });
@@ -347,15 +358,18 @@ where
                 Err(ended) => break Poll::Ready(Err(ended.into())),
             }
         };
-        // A refused first attempt never touched the part. Only a write
-        // that left events behind has anything to finish here.
-        if let Some(deferred) = deferred {
-            self.finish_exchange(deferred);
+        // Registration can end the write even when it queued no new event.
+        if E::ENABLED && (backlog || deferred.is_some()) {
+            self.give_after_write(deferred);
         }
         polled
     }
 
     pub(super) fn finish_exchange(&self, deferred: Deferred) {
+        self.give_after_write(Some(deferred));
+    }
+
+    fn give_after_write(&self, deferred: Option<Deferred>) {
         let mut end = self.part.lock();
         drop(deferred);
         let id = end.sender.stream_id();

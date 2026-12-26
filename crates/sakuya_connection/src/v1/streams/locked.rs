@@ -880,6 +880,7 @@ where
         });
         let (end, publish, wakes) = changed.held();
         let end = &mut **end;
+        let start = end.events_due().position();
         let mut data_sync = DataIntentSync::Refresh;
         let result = change(end, publish, &mut data_sync, wakes);
         wakes.gave_loan_back = false;
@@ -891,6 +892,13 @@ where
             part.note_done(end);
         }
         let done = !only_lent && part.is_done();
+        // A writer finishing an earlier exchange can take the part's
+        // lock while we reclaim the stream under the set's lock.
+        let deferred = if E::ENABLED && done {
+            end.events_due().defer_since(start)
+        } else {
+            None
+        };
         if !done && !wakes.goes_on {
             self.events.give(id, end.events_due());
         }
@@ -900,6 +908,7 @@ where
             let unsettled = OnPanic::new(wakes, settle);
             let reclaimed = self.reclaim_if_done(id, false, publish);
             settle(unsettled.disarm());
+            drop(deferred);
             self.give_last_events(part, id, reclaimed);
         } else {
             settle(wakes);

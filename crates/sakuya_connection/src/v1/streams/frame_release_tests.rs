@@ -278,19 +278,26 @@ impl Intake {
 }
 
 thread_local! {
+    static HELD: Cell<bool> = const { Cell::new(false) };
+    static ON_NESTED_HOLD: Cell<Option<Box<dyn FnOnce()>>> = const { Cell::new(None) };
     static ON_RELEASE: Cell<Option<Box<dyn FnOnce()>>> = const { Cell::new(None) };
 }
 
 impl Intake {
+    pub(super) fn on_nested_hold(call: impl FnOnce() + 'static) {
+        ON_NESTED_HOLD.set(Some(Box::new(call)));
+    }
+
     pub(super) fn on_release(call: impl FnOnce() + 'static) {
         ON_RELEASE.set(Some(Box::new(call)));
     }
 }
 
-pub(super) struct Hold;
+pub(super) struct Hold(bool);
 
 impl Drop for Hold {
     fn drop(&mut self) {
+        HELD.set(self.0);
         if let Some(call) = ON_RELEASE.take() {
             call();
         }
@@ -301,7 +308,11 @@ impl HoldWakes for Intake {
     type Hold = Hold;
 
     fn hold_wakes(&self) -> Hold {
-        Hold
+        let nested = HELD.replace(true);
+        if nested && let Some(call) = ON_NESTED_HOLD.take() {
+            call();
+        }
+        Hold(nested)
     }
 }
 

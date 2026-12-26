@@ -51,6 +51,15 @@ impl<E: SharedEvents> StreamEvents<E> {
         }
     }
 
+    /// The owned layer cannot be borrowed again to finish an exchange.
+    /// Its remaining events all describe changes already made.
+    pub(in crate::v1::streams) fn give_at_layer_end(&self, id: StreamId, due: &mut EventsDue) {
+        for entry in &mut due.0 {
+            entry.waiting = None;
+        }
+        self.give(id, due);
+    }
+
     /// Give only the first event, if ready.
     pub(in crate::v1::streams) fn give_first(&self, id: StreamId, due: &mut EventsDue) {
         if E::ENABLED && !due.0.is_empty() {

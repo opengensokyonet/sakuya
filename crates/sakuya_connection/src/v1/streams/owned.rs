@@ -1011,6 +1011,14 @@ where
         readers.disarm().wake();
         send_buffer_budget.wake_all();
         wake_waiting(waiting.disarm());
+
+        // A writer can still be filling a replacement loan. Even a stream
+        // already reclaimed can have its last changes behind the old loan.
+        if E::ENABLED {
+            for (&id, part) in set.senders.iter_mut().chain(&mut set.held_senders) {
+                self.events.give_at_layer_end(id, part.end.events_due());
+            }
+        }
     }
 
     fn driver_panicked_now(&mut self, end: LayerEnd<Lc>) {
