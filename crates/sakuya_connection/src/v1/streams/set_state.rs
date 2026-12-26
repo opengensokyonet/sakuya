@@ -1054,6 +1054,8 @@ where
 /// those for where the stream ends.
 pub(super) struct ReceivingEnd<Lc, K, Rs: StreamResets, P> {
     pub(super) receiver: ReceiverOf<Lc, Rs>,
+    /// As for the sender, reclaim and layer end can race to queue it.
+    pub(super) last_event_queued: bool,
     pub(super) stop: Option<Ticketed<K, P>>,
     pub(super) max_stream_data: Option<Ticketed<K, P>>,
     pub(super) max_stream_data_lost: bool,
@@ -1081,6 +1083,7 @@ where
     pub(super) fn new(receiver: ReceiverOf<Lc, Rs>) -> Self {
         Self {
             receiver,
+            last_event_queued: false,
             stop: None,
             max_stream_data: None,
             max_stream_data_lost: false,
@@ -1392,11 +1395,12 @@ pub(super) struct SetState<Lc, K, P, S, R, Ps> {
     /// connection, with their last result, until their holders give them
     /// back.
     pub(super) held_senders: BTreeMap<StreamId, S>,
-    /// Reclaimed sending parts whose last events the locked set could
-    /// not give yet. A writer need not still hold them.
-    pub(super) undelivered: BTreeMap<StreamId, S>,
     /// The receiving parts reclaimed while they were held, as the sending.
     pub(super) held_receivers: BTreeMap<StreamId, R>,
+    /// The locked set keeps each reclaimed part until its last event
+    /// has been given, even if the last application handle is gone.
+    pub(super) undelivered_senders: BTreeMap<StreamId, S>,
+    pub(super) undelivered_receivers: BTreeMap<StreamId, R>,
     /// How the layer ended, once it did.
     pub(super) end: Option<LayerEnd<Lc>>,
     /// The connection's frames about the streams' identity and its send
@@ -2337,8 +2341,9 @@ where
             senders: BTreeMap::new(),
             receivers: BTreeMap::new(),
             held_senders: BTreeMap::new(),
-            undelivered: BTreeMap::new(),
             held_receivers: BTreeMap::new(),
+            undelivered_senders: BTreeMap::new(),
+            undelivered_receivers: BTreeMap::new(),
             end: None,
             connection: ConnectionIntents::default(),
             granted_by_peer: facts.granted_by_peer,

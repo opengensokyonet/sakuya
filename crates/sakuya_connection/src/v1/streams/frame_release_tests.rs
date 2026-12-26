@@ -233,6 +233,7 @@ thread_local! {
     static PUBLISHING_PANICS: Cell<bool> = const { Cell::new(false) };
     pub(super) static PUBLISHER_CALLED_WHILE_UNWINDING: Cell<bool> = const { Cell::new(false) };
     pub(super) static WITHDRAW_PANICS: Cell<bool> = const { Cell::new(false) };
+    pub(super) static MAX_STREAMS_PANICS: Cell<bool> = const { Cell::new(false) };
     pub(super) static BEFORE_RECLAIM: Cell<Option<Box<dyn FnOnce()>>> = const { Cell::new(None) };
 }
 
@@ -332,6 +333,9 @@ impl IntentPublisher<StreamIntent<Urgency>, AnyActiveLinkPath> for Intake {
 
     fn publish_to(&mut self, intent: StreamIntent<Urgency>, _: AnyActiveLinkPath) -> Ticket {
         publishing();
+        if matches!(intent, StreamIntent::MaxStreams { .. }) {
+            assert!(!MAX_STREAMS_PANICS.take(), "publishing MAX_STREAMS panics");
+        }
         self.published
             .lock()
             .expect("not poisoned")

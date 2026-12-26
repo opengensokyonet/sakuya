@@ -116,10 +116,9 @@
 //! The events of the streams keep the same order. A part's state is read
 //! under its own lock before and after each change, and its change recorded
 //! there; that a part was made is recorded before anyone else has it. They are
-//! given under the part's lock alone. A reclaim takes the parts out of the
-//! tables under the set's lock and drops them once that lock is let go; one
-//! that records events gives each one's last state before, under the part's
-//! lock.
+//! given under the part's lock alone. The set keeps each reclaimed part
+//! until its last event is given. Whoever gets the part's lock first,
+//! the reclaimer or the driver ending the layer, queues that event.
 
 use sakuya_stream_sets::resets::StreamResets;
 use sakuya_wire_v1::frame::write::InFlightClass;
@@ -305,7 +304,7 @@ impl<Lc, K, H, Rs: StreamResets, P, E> StreamSetShare<Lc, K, H, Rs, P, E> {
         if shared.panic_end.set(end).is_err() {
             return;
         }
-        let (mut waiting, senders, receivers) = {
+        let (mut waiting, senders, receivers, pending_senders, pending_receivers) = {
             let mut set = lock(&shared.set);
             (
                 set.take_waiting(),
@@ -315,8 +314,11 @@ impl<Lc, K, H, Rs: StreamResets, P, E> StreamSetShare<Lc, K, H, Rs, P, E> {
                     .chain(set.held_receivers.values())
                     .cloned()
                     .collect::<Vec<_>>(),
+                core::mem::take(&mut set.undelivered_senders),
+                core::mem::take(&mut set.undelivered_receivers),
             )
         };
+        drop((pending_senders, pending_receivers));
         wake_all(&mut waiting);
         for sender in senders {
             let mut wakes = WriterWakes::default();
@@ -540,18 +542,22 @@ impl<Lc, K, Rs: StreamResets, P> SetStateOf<Lc, K, Rs, P> {
             return None;
         }
         let parts = (self.senders.remove(&id), self.receivers.remove(&id));
+        // Publication can panic before the caller queues either event.
         if let Some(part) = &parts.0 {
             if part.is_held() {
                 self.held_senders.insert(id, Arc::clone(part));
             }
             if E::ENABLED {
-                // The last writer may leave before the terminal change
-                // is ready. Keep the sender reachable until delivery.
-                self.undelivered.insert(id, Arc::clone(part));
+                self.undelivered_senders.insert(id, Arc::clone(part));
             }
         }
-        if let Some(part) = parts.1.as_ref().filter(|part| part.is_held()) {
-            self.held_receivers.insert(id, Arc::clone(part));
+        if let Some(part) = &parts.1 {
+            if part.is_held() {
+                self.held_receivers.insert(id, Arc::clone(part));
+            }
+            if E::ENABLED {
+                self.undelivered_receivers.insert(id, Arc::clone(part));
+            }
         }
         let reclaimed = self.ledger.reclaim(id);
         // invariant: a stream in the tables was opened and created, and is
@@ -1109,7 +1115,7 @@ where
         woken.wake();
         if done && E::ENABLED {
             if !std::thread::panicking() {
-                self.events.give(id, part.lock().events_due());
+                self.give_receiver(id, part.lock());
             }
             self.finish_reclaim(id, reclaimed);
         }
@@ -1201,10 +1207,10 @@ where
         }
         self.give_events_of_made(id, EventInitiator::Remote, made);
         if let Some(part) = &made.1 {
-            self.events.give(id, part.lock().events_due());
+            self.give_receiver(id, part.lock());
         }
         if let Some(part) = &made.0 {
-            self.events.give(id, part.lock().events_due());
+            self.give_sender(part.lock());
         }
     }
 
@@ -1236,39 +1242,71 @@ where
         }
     }
 
-    /// A normal completion may release the last events of a reclaimed
-    /// sender. Once its queue is empty, the set can let go of it.
-    fn give_sender(&self, mut end: MutexGuard<'_, SendingEnd<Lc, K, Rs, P>>) {
+    fn give_sender(&self, end: MutexGuard<'_, SendingEnd<Lc, K, Rs, P>>) {
+        let id = end.sender.stream_id();
+        self.give_part(id, end.last_event_queued, end, |set| {
+            set.undelivered_senders.remove(&id)
+        });
+    }
+
+    fn give_receiver(&self, id: StreamId, end: MutexGuard<'_, ReceivingEnd<Lc, K, Rs, P>>) {
+        self.give_part(id, end.last_event_queued, end, |set| {
+            set.undelivered_receivers.remove(&id)
+        });
+    }
+
+    /// Giving drains the ready prefix even if a callback panics. Release
+    /// just this part when that prefix included its last event.
+    fn give_part<X: PartState>(
+        &self,
+        id: StreamId,
+        last_event_queued: bool,
+        mut end: MutexGuard<'_, X>,
+        release: impl FnOnce(&mut SetStateOf<Lc, K, Rs, P>) -> Option<Arc<LockedStreamEnd<X>>>,
+    ) {
         if std::thread::panicking() || end.events_due().position() == 0 {
             return;
         }
-        let id = end.sender.stream_id();
-        self.events.give(id, end.events_due());
-        if end.last_event_queued && end.events_due().position() == 0 {
+        let mut giving = OnPanic::new(end, |mut end| {
+            if !last_event_queued || end.events_due().position() != 0 {
+                return;
+            }
             drop(end);
-            lock(&self.set).undelivered.remove(&id);
-        }
+            let _released = release(&mut lock(&self.set));
+        });
+        self.events.give(id, giving.held().events_due());
     }
 
-    /// Only the change that removed the stream queues its last states.
-    /// During unwinding leave them behind the changes that led to reclaim.
+    /// Either the reclaimer or layer end may get here first. Queue each
+    /// last state once, behind any events still held by a live exchange.
     fn finish_reclaim(&self, id: StreamId, reclaimed: Option<StreamParts<Lc, K, Rs, P>>) {
         let Some((sending, receiving)) = reclaimed else {
             return;
         };
         if let Some(part) = sending {
-            let mut end = part.lock();
-            part_reclaimed(&self.events, &mut *end);
-            end.last_event_queued = true;
-            self.give_sender(end);
+            self.finish_sender(&part);
         }
         if let Some(part) = receiving {
-            let mut end = part.lock();
-            part_reclaimed(&self.events, &mut *end);
-            if !std::thread::panicking() {
-                self.events.give(id, end.events_due());
-            }
+            self.finish_receiver(id, &part);
         }
+    }
+
+    fn finish_sender(&self, part: &SendingPart<Lc, K, Rs, P>) {
+        let mut end = part.lock();
+        if !end.last_event_queued {
+            part_reclaimed(&self.events, &mut *end);
+            end.last_event_queued = true;
+        }
+        self.give_sender(end);
+    }
+
+    fn finish_receiver(&self, id: StreamId, part: &ReceivingPart<Lc, K, Rs, P>) {
+        let mut end = part.lock();
+        if !end.last_event_queued {
+            part_reclaimed(&self.events, &mut *end);
+            end.last_event_queued = true;
+        }
+        self.give_receiver(id, end);
     }
 
     /// Change what the set's lock holds with `change`, which is given
@@ -1619,7 +1657,7 @@ where
     fn layer_ended<Ij, Kp>(&mut self, _: &mut StrategyPublisherOf<I>, end: LayerEnd<Lc>) {
         let publish = &mut self.intake;
         let _hold = publish.hold_wakes();
-        let (mut waiting, senders, receivers, mut undelivered) = {
+        let (mut waiting, mut senders, receivers, pending_senders, pending_receivers) = {
             let mut set = lock(&self.shared.set);
             let Some(waiting) = set.layer_ended(end.clone(), publish) else {
                 return;
@@ -1632,35 +1670,40 @@ where
                     .chain(set.held_receivers.values())
                     .cloned()
                     .collect::<Vec<_>>(),
-                core::mem::take(&mut set.undelivered),
+                core::mem::take(&mut set.undelivered_senders),
+                core::mem::take(&mut set.undelivered_receivers),
             )
         };
         wake_all(&mut waiting);
         lock(&self.shared.connection_receive).layer_ended(publish);
-        for sender in senders {
+        // An active part whose writer is gone can have earlier events
+        // to give, but it has not been reclaimed.
+        senders.retain(|sender| {
             let mut wakes = WriterWakes::default();
-            {
+            let give = {
                 let mut part = sender.lock();
                 part.layer_ended(end.clone(), publish, &mut wakes);
-                if E::ENABLED && part.writer_gone && part.events_due().position() != 0 {
-                    undelivered.insert(part.sender.stream_id(), Arc::clone(&sender));
-                }
-            }
+                E::ENABLED && part.writer_gone && part.events_due().position() != 0
+            };
             wakes.settle(
                 &self.shared.send_buffer_budget,
                 &self.shared.connection_send,
             );
-        }
+            give
+        });
         for receiver in receivers {
             let readers = receiver.lock().layer_ended(end.clone(), publish);
             readers.wake();
         }
         self.shared.send_buffer_budget.wake_all();
-        if !std::thread::panicking() {
-            // A live exchange still owns its marker and will give its own tail.
-            for (id, part) in undelivered {
-                self.shared.events.give(id, part.lock().events_due());
-            }
+        for sender in senders {
+            self.shared.give_sender(sender.lock());
+        }
+        for part in pending_senders.into_values() {
+            self.shared.finish_sender(&part);
+        }
+        for (id, part) in pending_receivers {
+            self.shared.finish_receiver(id, &part);
         }
     }
 

@@ -1988,6 +1988,14 @@ where
     }
 }
 
+pub(in crate::v1::streams) fn receiver_retained<Lc, K, H, Rs: StreamResets, P, E>(
+    set: &LockedStreamSet<Lc, K, H, Rs, P, E>,
+    stream: u32,
+) -> impl Fn() -> bool + use<Lc, K, H, Rs, P, E> {
+    let weak = Arc::downgrade(&lock(&set.shared.set).receivers[&id(stream)]);
+    move || weak.upgrade().is_some()
+}
+
 pub(in crate::v1::streams) fn is_reclaimed<Lc, K, H, Rs: StreamResets, P, E>(
     set: &LockedStreamSet<Lc, K, H, Rs, P, E>,
     stream: u32,

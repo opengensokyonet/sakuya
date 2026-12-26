@@ -1,10 +1,15 @@
-//! A fill or a ticket withdrawal unwinds while a write holds back events.
+//! Unwinding while a write holds back events or a stream is reclaimed.
 
+use super::super::final_size::Receiving;
 use super::*;
 use crate::v1::streams::{
     StreamSet as _,
-    frame_release_tests::{BEFORE_RECLAIM, PUBLISHER_CALLED_WHILE_UNWINDING, WITHDRAW_PANICS},
-    locked::tests::{BEFORE_DROP_CHANGE, is_reclaimed, lent, sender_backlog, written_through},
+    frame_release_tests::{
+        BEFORE_RECLAIM, MAX_STREAMS_PANICS, PUBLISHER_CALLED_WHILE_UNWINDING, WITHDRAW_PANICS,
+    },
+    locked::tests::{
+        BEFORE_DROP_CHANGE, is_reclaimed, lent, receiver_retained, sender_backlog, written_through,
+    },
     send::{ResetStreamSummary, StreamSetFrameSummary, StreamSummary},
 };
 use sakuya_stream_v1::send::{SendStreamState::*, SendTerminalState};
@@ -325,6 +330,181 @@ fn locked_layer_end_does_not_release_a_live_exchange() {
             sending(DataRecvd, None),
         ]
     );
+}
+
+fn answer<S: ComparedSet>(h: &Harness<S>) -> Receiving<S> {
+    let call = LayerCall::new(h.lender.clone(), S::accept_bi());
+    let Poll::Ready(Ok((mut writer, reader))) =
+        pin!(call).poll(&mut Context::from_waker(Waker::noop()))
+    else {
+        panic!("the peer opened a stream");
+    };
+    writer.close().expect("open");
+    start();
+    h.send_and_acknowledge(PEER_BI);
+    drop(writer);
+    assert_eq!(
+        CHANGES.take(),
+        [
+            sending(Ready, Some(DataSent)),
+            sending(DataSent, Some(DataRecvd))
+        ]
+    );
+    reader
+}
+
+fn unwind_reader(reader: Receiving<Locked>) {
+    let panic = catch_unwind(AssertUnwindSafe(move || {
+        let _reader = reader;
+        panic!("the application panics");
+    }))
+    .expect_err("the reader unwound");
+    assert_eq!(
+        panic.downcast_ref::<&str>(),
+        Some(&"the application panics")
+    );
+    assert!(!RECEIVED_WHILE_UNWINDING.take());
+    assert!(CHANGES.take().is_empty());
+}
+
+fn receiver_reclaimed(old: ReceiveStreamState) -> StreamStateChange {
+    StreamStateChange::Receiving {
+        old: Some(old),
+        new: None,
+    }
+}
+
+#[test]
+fn layer_end_between_reclaim_and_the_last_events_gives_both_parts_once() {
+    use std::sync::mpsc::channel;
+
+    for unwind in [true, false] {
+        let h = Harness::<Locked>::new();
+        h.data(PEER_BI, 0, 10, true);
+        let reader = answer(&h);
+        assert!(!h.drive(|set, _| is_reclaimed(set, PEER_BI)));
+        let (reached, step) = channel();
+        let (resume, wait) = channel();
+        let reading = std::thread::spawn(move || {
+            start();
+            // Releasing the nested hold follows unlocking the set and
+            // precedes giving either part its last event.
+            Intake::on_release(move || {
+                let _ = reached.send(());
+                let _ = wait.recv();
+            });
+            if unwind {
+                unwind_reader(reader);
+            } else {
+                drop(reader);
+                assert!(CHANGES.take().is_empty());
+            }
+        });
+        step.recv().expect("reclaim released the set");
+        assert!(h.drive(|set, _| is_reclaimed(set, PEER_BI)));
+        h.end(false);
+        resume.send(()).unwrap();
+        reading.join().unwrap();
+        h.end(false);
+        assert_eq!(
+            CHANGES.take(),
+            [
+                sending(DataRecvd, None),
+                receiver_reclaimed(ReceiveStreamState::DataRecvd),
+            ]
+        );
+    }
+}
+
+#[test]
+fn layer_end_finishes_reclaim_after_publishing_max_streams_panics() {
+    let h = Harness::<Locked>::new();
+    h.data(PEER_BI, 0, 10, true);
+    let mut reader = answer(&h);
+    let task = Task::new(&h);
+    assert_eq!(read(&mut reader, &task), Some(Ok(10)));
+    MAX_STREAMS_PANICS.set(true);
+    let panic = catch_unwind(AssertUnwindSafe(|| read(&mut reader, &task)))
+        .expect_err("MAX_STREAMS was due");
+    assert_eq!(
+        panic.downcast_ref::<&str>(),
+        Some(&"publishing MAX_STREAMS panics")
+    );
+    assert!(h.drive(|set, _| is_reclaimed(set, PEER_BI)));
+    assert!(CHANGES.take().is_empty());
+    h.end(false);
+    drop(reader);
+    h.end(false);
+    assert_eq!(
+        CHANGES.take(),
+        [
+            sending(DataRecvd, None),
+            StreamStateChange::Receiving {
+                old: Some(ReceiveStreamState::DataRecvd),
+                new: Some(ReceiveStreamState::DataRead),
+            },
+            receiver_reclaimed(ReceiveStreamState::DataRead),
+        ]
+    );
+}
+
+#[test]
+fn a_panicking_reclaim_callback_leaves_no_empty_sender_behind() {
+    let h = Harness::<Locked>::new();
+    let (mut writer, stream) = h.writer();
+    writer.close().expect("open");
+    let backlog = h.drive(|set, _| sender_backlog(set, stream));
+    events_panic(PanicsAt::Reclaimed, || h.send_and_acknowledge(stream));
+    assert_eq!(backlog(), Some(0));
+    drop(writer);
+    assert_eq!(backlog(), None);
+}
+
+#[test]
+fn giving_the_last_event_releases_the_reader_even_if_the_callback_panics() {
+    for panics in [false, true] {
+        let h = Harness::<Locked>::new();
+        h.data(PEER_UNI, 0, 10, true);
+        let reader = h.accept_uni();
+        let retained = h.drive(|set, _| receiver_retained(set, PEER_UNI));
+        if panics {
+            events_panic(PanicsAt::Reclaimed, || drop(reader));
+        } else {
+            drop(reader);
+        }
+        assert!(h.drive(|set, _| is_reclaimed(set, PEER_UNI)));
+        assert!(!retained());
+    }
+}
+
+#[test]
+fn layer_end_reports_the_last_locked_reader_that_unwound() {
+    let h = Harness::<Locked>::new();
+    h.data(PEER_UNI, 0, 10, true);
+    let reader = h.accept_uni();
+    start();
+    unwind_reader(reader);
+    assert!(h.drive(|set, _| is_reclaimed(set, PEER_UNI)));
+    h.end(false);
+    h.end(false);
+    assert_eq!(
+        CHANGES.take(),
+        [receiver_reclaimed(ReceiveStreamState::DataRecvd)]
+    );
+}
+
+#[test]
+fn a_driver_panic_releases_the_undelivered_answer() {
+    let h = Harness::<Locked>::new();
+    h.data(PEER_BI, 0, 10, true);
+    let backlog = h.drive(|set, _| sender_backlog(set, PEER_BI));
+    let retained = h.drive(|set, _| receiver_retained(set, PEER_BI));
+    unwind_reader(answer(&h));
+    assert_eq!(backlog(), Some(1));
+    h.end(true);
+    assert_eq!(backlog(), None);
+    assert!(!retained());
+    assert!(CHANGES.take().is_empty());
 }
 
 on_both_sets!(
