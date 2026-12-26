@@ -22,7 +22,7 @@ fn abandoning_wakes_the_other_readers_and_drops_what_was_not_read() {
     assert!(
         second
             .access()
-            .poll_read_chunk(&mut cx, NonZeroUsize::MAX)
+            .poll_read_chunk(&mut None, &mut cx, NonZeroUsize::MAX)
             .is_pending()
     );
     first.abort_reading(code(7));
@@ -37,7 +37,7 @@ fn abandoning_wakes_the_other_readers_and_drops_what_was_not_read() {
         .expect("taken");
     for reader in [&first, &second] {
         assert!(matches!(
-            reader.access().poll_read_chunk(&mut cx, NonZeroUsize::MAX),
+            reader.access().poll_read_chunk(&mut None, &mut cx, NonZeroUsize::MAX),
             Poll::Ready(Err(ReadError::Abandoned { code: read })) if read == code(7)
         ));
     }
@@ -52,9 +52,11 @@ fn abandoning_after_the_layers_end_does_nothing() {
     lent(&mut set).layer_ended(&mut publish, LayerEnd::ZeroRttRejected);
     reader.abort_reading(code(7));
     assert!(matches!(
-        reader
-            .access()
-            .poll_read_chunk(&mut Context::from_waker(Waker::noop()), NonZeroUsize::MAX),
+        reader.access().poll_read_chunk(
+            &mut None,
+            &mut Context::from_waker(Waker::noop()),
+            NonZeroUsize::MAX
+        ),
         Poll::Ready(Err(ReadError::LayerEnded { .. }))
     ));
 }

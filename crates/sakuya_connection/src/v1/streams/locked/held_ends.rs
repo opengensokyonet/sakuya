@@ -43,7 +43,8 @@ use crate::{
             lending::LoanOf,
             send::StreamIntent,
             set_state::{
-                ChunkOf, MarkerOf, ReadErrorOf, ReceiveTerminationReasonOf, WriteLimitReasonOf,
+                ChunkOf, MarkerOf, ReadErrorOf, ReceiveTerminationReasonOf, WaitSlot,
+                WriteLimitReasonOf,
             },
         },
     },
@@ -124,10 +125,13 @@ where
         options: &MarkerOf<P>,
     ) -> Poll<Result<WriteReport, WriteError<WriteLimitReasonOf<Rs, P>, Lc>>> {
         match self.shared.held_sending(id) {
-            Some(part) => self
-                .shared
-                .sending_access(&part)
-                .poll_write_after(cx, back, options, input),
+            Some(part) => self.shared.sending_access(&part).poll_write_after(
+                &mut Some(WaitSlot::BORROWED),
+                cx,
+                back,
+                options,
+                input,
+            ),
             None => Poll::Ready(Err(held_part_gone(id).into())),
         }
     }
@@ -142,10 +146,13 @@ where
         wanted: NonZeroUsize,
     ) -> Poll<Result<(), WriteError<WriteLimitReasonOf<Rs, P>, Lc>>> {
         match self.shared.held_sending(id) {
-            Some(part) => self
-                .shared
-                .sending_access(&part)
-                .poll_lend(cx, loan, options, wanted),
+            Some(part) => self.shared.sending_access(&part).poll_lend(
+                &mut Some(WaitSlot::BORROWED),
+                cx,
+                loan,
+                options,
+                wanted,
+            ),
             None => Poll::Ready(Err(held_part_gone(id).into())),
         }
     }
@@ -268,10 +275,11 @@ where
         destination: &mut O,
     ) -> Poll<Result<usize, ReadErrorOf<Lc, Rs>>> {
         match self.shared.held_receiving(id) {
-            Some(part) => self
-                .shared
-                .receiving_access(&part, id)
-                .poll_read_into(cx, destination),
+            Some(part) => self.shared.receiving_access(&part, id).poll_read_into(
+                &mut Some(WaitSlot::BORROWED),
+                cx,
+                destination,
+            ),
             None => Poll::Ready(Err(held_part_gone(id).into())),
         }
     }
@@ -284,10 +292,11 @@ where
         maximum: NonZeroUsize,
     ) -> Poll<Result<Option<ChunkOf>, ReadErrorOf<Lc, Rs>>> {
         match self.shared.held_receiving(id) {
-            Some(part) => self
-                .shared
-                .receiving_access(&part, id)
-                .poll_read_chunk(cx, maximum),
+            Some(part) => self.shared.receiving_access(&part, id).poll_read_chunk(
+                &mut Some(WaitSlot::BORROWED),
+                cx,
+                maximum,
+            ),
             None => Poll::Ready(Err(held_part_gone(id).into())),
         }
     }

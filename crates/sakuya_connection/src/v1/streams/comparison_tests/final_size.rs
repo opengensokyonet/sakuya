@@ -128,8 +128,13 @@ pub(super) struct Harness<S> {
 
 impl<S: ComparedSet> Harness<S> {
     pub(super) fn new() -> Self {
+        Self::with_limits(1000, SendBufferLimit::default())
+    }
+
+    /// With `credit` bytes for all the streams together, on both sides.
+    pub(super) fn with_limits(credit: u32, limit: SendBufferLimit) -> Self {
         let flow = FlowControlParameters {
-            initial_max_data: InitialMaxData::new(v(1000)),
+            initial_max_data: InitialMaxData::new(v(credit)),
             initial_max_stream_data_bidi_local: InitialMaxStreamDataBidiLocal::new(v(100)),
             initial_max_stream_data_bidi_remote: InitialMaxStreamDataBidiRemote::new(v(100)),
             initial_max_stream_data_uni: InitialMaxStreamDataUni::new(v(100)),
@@ -148,7 +153,7 @@ impl<S: ComparedSet> Harness<S> {
         };
         let intake = Intake::default();
         let lent = Lent {
-            set: S::made(facts, SendBufferLimit::default(), &intake),
+            set: S::made(facts, limit, &intake),
             publish: publisher(),
             end: None,
         };
@@ -194,11 +199,16 @@ impl<S: ComparedSet> Harness<S> {
     }
 
     /// The peer raises its limits of `stream` and of the connection.
-    fn more_credit(&self, stream: u32) {
+    pub(super) fn more_credit(&self, stream: u32) {
         let frame = MaxStreamDataFrame::new(field(stream), VarIntField::shortest(v(500)));
         self.drive(|set, publish| set.on_max_stream_data(publish, frame))
             .expect("a stream of this side");
-        let frame = MaxDataFrame::new(VarIntField::shortest(v(5000)));
+        self.more_data(5000);
+    }
+
+    /// The peer raises its limit of the connection.
+    pub(super) fn more_data(&self, limit: u32) {
+        let frame = MaxDataFrame::new(VarIntField::shortest(v(limit)));
         self.drive(|set, publish| set.on_max_data(publish, frame))
             .expect("a higher limit");
     }
@@ -212,7 +222,7 @@ impl<S: ComparedSet> Harness<S> {
     }
 
     /// [`send`](Self::send), and the peer acknowledges it.
-    fn send_and_acknowledge(&self, stream: u32) {
+    pub(super) fn send_and_acknowledge(&self, stream: u32) {
         for frame in self.send(stream) {
             let Read::Stream {
                 stream,
@@ -297,28 +307,28 @@ impl Wake for Wakes {
     }
 }
 
-struct Task {
+pub(super) struct Task {
     wakes: Arc<Wakes>,
     waker: Waker,
 }
 
 impl Task {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         let wakes = Arc::new(Wakes::default());
         let waker = Waker::from(Arc::clone(&wakes));
         Self { wakes, waker }
     }
 
-    fn cx(&self) -> Context<'_> {
+    pub(super) fn cx(&self) -> Context<'_> {
         Context::from_waker(&self.waker)
     }
 
-    fn woken(&self) -> usize {
+    pub(super) fn woken(&self) -> usize {
         self.wakes.0.load(Ordering::SeqCst)
     }
 
     /// Whether something else keeps the waker.
-    fn kept(&self) -> bool {
+    pub(super) fn kept(&self) -> bool {
         // the task's own two
         Arc::strong_count(&self.wakes) > 2
     }
@@ -367,7 +377,7 @@ fn accounted<R: AccountedEnd<CloseCause = ()>>(reader: &R) -> VarInt {
 
 /// One read of at most 64 bytes: the bytes it gave, zero at the end of the
 /// stream, or `None` while it waits.
-fn read<R>(reader: &mut R, task: &Task) -> Option<usize>
+pub(super) fn read<R>(reader: &mut R, task: &Task) -> Option<usize>
 where
     R: nitori_io::Read<Error: core::fmt::Debug> + nitori_call::Receiver<Family = R> + Unpin,
 {

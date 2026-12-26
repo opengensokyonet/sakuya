@@ -1,6 +1,6 @@
 use super::*;
-use core::sync::atomic::AtomicUsize;
-use sakuya_test_support::measure::TwoTableTask;
+use alloc::{sync::Arc, task::Wake};
+use core::sync::atomic::{AtomicUsize, Ordering};
 use sakuya_var_int::VarInt;
 
 /// Counts how often it is woken.
@@ -23,32 +23,18 @@ impl Wake for GivesBack {
     }
 }
 
-/// The result of a write ends the waits made with the waker it was polled
-/// with, though they keep a copy that names another table.
+/// A writer let go is withdrawn before anyone is woken: what the woken do wakes
+/// it no more.
 #[test]
-fn a_shared_wait_is_found_by_the_waker_it_was_made_with() {
-    let budget = SharedSendBufferBudget::new(None);
-    let waker = TwoTableTask::default().waker();
-    let wait = SharedWait::new(WriteWait::Admission, &waker, |waker| {
-        budget.register_waker(waker)
-    });
-    assert!(wait.is_of(&waker));
-    assert!(!wait.is_of(&TwoTableTask::default().waker()));
-}
-
-/// A wait let go is withdrawn before anyone is woken: what the woken do wakes
-/// its writer no more.
-#[test]
-fn a_wait_let_go_is_withdrawn_before_anyone_is_woken() {
+fn a_writer_let_go_is_withdrawn_before_anyone_is_woken() {
     let budget = SharedSendBufferBudget::new(None);
     let writer = Arc::new(Wakes::default());
-    let wait = SharedWait::new(
-        WriteWait::Admission,
-        &Waker::from(Arc::clone(&writer)),
-        |waker| budget.register_waker(waker),
-    );
+    let waker = Waker::from(Arc::clone(&writer));
     let mut wakes = WriterWakes::default();
-    wakes.release_shared([wait]);
+    wakes.let_go_writers([WaitingWriter {
+        shared: Some(budget.register_waker(&waker)),
+        waker,
+    }]);
     let mut woken = PartWaiters::new();
     woken.push(Waker::from(Arc::new(GivesBack(budget.clone()))));
     wakes.wake(&mut woken);
@@ -57,4 +43,5 @@ fn a_wait_let_go_is_withdrawn_before_anyone_is_woken() {
         &AtomicConnectionSendFlowController::new(VarInt::ZERO),
     );
     assert_eq!(writer.0.load(Ordering::SeqCst), 0);
+    assert_eq!(Arc::strong_count(&writer), 1);
 }

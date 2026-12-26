@@ -45,7 +45,8 @@ use crate::{
             lending::LoanOf,
             send::StreamIntent,
             set_state::{
-                ChunkOf, MarkerOf, ReadErrorOf, ReceiveTerminationReasonOf, WriteLimitReasonOf,
+                ChunkOf, MarkerOf, ReadErrorOf, ReceiveTerminationReasonOf, WaitSlot,
+                WriteLimitReasonOf,
             },
         },
     },
@@ -121,7 +122,8 @@ where
         StrategyPublisherOf<I>: StrategyPublisherForTicket<StreamIntent<P>, Ij, Kp>,
     {
         let publish = &mut placed::<_, P, Ij>(publish);
-        self.poll_write_through(publish, id, cx, back, input, options)
+        let slot = &mut Some(WaitSlot::BORROWED);
+        self.poll_write_through(publish, id, slot, cx, back, input, options)
     }
 
     fn poll_lend<Ij, Kp>(
@@ -137,7 +139,8 @@ where
         StrategyPublisherOf<I>: StrategyPublisherForTicket<StreamIntent<P>, Ij, Kp>,
     {
         let publish = &mut placed::<_, P, Ij>(publish);
-        self.poll_lend_through(publish, id, cx, loan, options, wanted)
+        let slot = &mut Some(WaitSlot::BORROWED);
+        self.poll_lend_through(publish, id, slot, cx, loan, options, wanted)
     }
 
     fn give_loan_back<Ij, Kp>(
@@ -241,7 +244,9 @@ where
     where
         StrategyPublisherOf<I>: StrategyPublisherForTicket<StreamIntent<P>, Ij, Kp>,
     {
-        self.poll_read_into_through(&mut placed::<_, P, Ij>(publish), id, cx, destination)
+        let publish = &mut placed::<_, P, Ij>(publish);
+        let slot = &mut Some(WaitSlot::BORROWED);
+        self.poll_read_into_through(publish, id, slot, cx, destination)
     }
 
     fn poll_read_chunk<Ij, Kp>(
@@ -254,7 +259,9 @@ where
     where
         StrategyPublisherOf<I>: StrategyPublisherForTicket<StreamIntent<P>, Ij, Kp>,
     {
-        self.poll_read_chunk_through(&mut placed::<_, P, Ij>(publish), id, cx, maximum)
+        let publish = &mut placed::<_, P, Ij>(publish);
+        let slot = &mut Some(WaitSlot::BORROWED);
+        self.poll_read_chunk_through(publish, id, slot, cx, maximum)
     }
 
     fn stop<Ij, Kp>(

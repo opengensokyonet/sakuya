@@ -38,6 +38,7 @@ where
             stream_id: self.stream_id,
             shared: Arc::clone(&self.shared),
             holder: self.holder.take().map(C::from),
+            write_slot: self.write_slot.take(),
             final_size_wait: self.final_size_wait.take(),
         }
     }
@@ -132,6 +133,7 @@ where
             stream_id: self.stream_id,
             shared: Arc::clone(&self.shared),
             holder: self.holder.take().map(C::from),
+            read_slot: self.read_slot.take(),
             reset_wait: self.reset_wait.take(),
             final_size_wait: self.final_size_wait.take(),
             accounted_wait: self.accounted_wait.take(),

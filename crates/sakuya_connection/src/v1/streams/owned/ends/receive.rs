@@ -23,9 +23,13 @@ use sakuya_stream_v1::{
 use sakuya_var_int::VarInt;
 use sakuya_wire_v1::{application_error::ApplicationErrorCode, stream_id::StreamId};
 
-use super::super::{
-    ChunkOf, IntentPublisher, OnPanic, OwnedStreamSet, PlacedPublisher, ReadErrorOf, ReaderWakes,
-    SharedEvents, StrategyPublisherForTicket, StreamIntent, held_part_gone, placed,
+use super::{
+    super::{
+        ChunkOf, IntentPublisher, OnPanic, OwnedStreamSet, PlacedPublisher, ReadErrorOf,
+        ReaderWakes, SharedEvents, StrategyPublisherForTicket, StreamIntent, WaitSlot,
+        held_part_gone, placed,
+    },
+    LetGo,
 };
 use crate::v1::application_handles::{
     capabilities::ConnectionCloseCause,
@@ -159,8 +163,9 @@ where
 /// `Ij` is where the stream intents are in the composition's sum of intents,
 /// `Ro` this side's role, and `H` how the part is held: alone, until
 /// [`IntoShared`] makes a reader that can be cloned. Dropping the last one
-/// gives the reading up, which borrows the layer too: it is not dropped while
-/// the connection is borrowed (see
+/// gives the reading up, and dropping another withdraws the read that waits
+/// through it. Both borrow the layer too: a reader is not dropped while the
+/// connection is borrowed (see
 /// [`layer_call`](crate::v1::application_handles::layer_call)).
 ///
 /// The entry says how far the shares go: one in an [`Rc`](alloc::rc::Rc)
@@ -191,13 +196,15 @@ pub struct LentStreamReceive<A, Ij, Ro, H: StreamHolder = Exclusive> {
     stream_id: StreamId,
     /// `None` only once it was let go or moved on.
     holder: Option<H>,
+    /// Where the set keeps this handle's last pending read.
+    read_slot: Option<WaitSlot>,
     /// Registration of this handle's last pending [`ResetReceived`] poll.
     reset_wait: Option<WakerRegistration>,
     /// Registration of this handle's last pending [`RemoteFinalSize`] poll.
     final_size_wait: Option<WakerRegistration>,
     /// Registration of this handle's last pending [`AccountedEnd`] poll.
     accounted_wait: Option<WakerRegistration>,
-    give_back: fn(&A, StreamId),
+    let_go: fn(&A, StreamId, LetGo),
     places: PhantomData<fn() -> (Ij, Ro)>,
 }
 
@@ -216,13 +223,18 @@ impl<A, Ij, Ro> LentStreamReceive<A, Ij, Ro> {
             lender,
             stream_id,
             holder: Some(Exclusive::default()),
+            read_slot: None,
             reset_wait: None,
             final_size_wait: None,
             accounted_wait: None,
-            // once the layer ended there is nothing to give back to
-            give_back: |lender, id| {
-                let _ = lender.with(|set, publish| {
-                    set.reclaim_reader_through(&mut placed::<_, P, Ij>(publish), id);
+            // once the layer ended there is nothing to give back to, and
+            // nobody waits
+            let_go: |lender, id, what| {
+                let _ = lender.with(|set, publish| match what {
+                    LetGo::Part => {
+                        set.reclaim_reader_through(&mut placed::<_, P, Ij>(publish), id);
+                    }
+                    LetGo::Wait(slot) => set.withdraw_reader(id, slot),
                 });
             },
             places: PhantomData,
@@ -238,12 +250,26 @@ impl<A, Ij, Ro, H: StreamHolder> LentStreamReceive<A, Ij, Ro, H> {
         P: Clone + PartialEq + Default + SendUrgency,
         E: SharedEvents,
     {
-        if let Some(holder) = &self.holder
-            && !holder.zero_rtt()
-            && set.held_received_zero_rtt(self.stream_id)
-        {
-            holder.note_zero_rtt();
-        }
+        note_zero_rtt(&self.holder, set, self.stream_id);
+    }
+}
+
+/// Keep with `holder`, which holds the receiving part of `id`, whether the
+/// stream had data in a 0-RTT packet.
+fn note_zero_rtt<H: StreamHolder, Lc, K, Rs, P, E>(
+    holder: &Option<H>,
+    set: &OwnedStreamSet<Lc, K, Rs, P, E>,
+    id: StreamId,
+) where
+    Rs: StreamResets,
+    P: Clone + PartialEq + Default + SendUrgency,
+    E: SharedEvents,
+{
+    if let Some(holder) = holder
+        && !holder.zero_rtt()
+        && set.held_received_zero_rtt(id)
+    {
+        holder.note_zero_rtt();
     }
 }
 
@@ -269,6 +295,29 @@ where
         self.lender.with(|set, publish| {
             self.keep_zero_rtt(set);
             op(set, &mut placed::<_, P, Ij>(publish), self.stream_id)
+        })
+    }
+
+    /// As [`with_set`](Self::with_set) for a read, with the slot it waits in.
+    fn with_read_slot<R>(
+        &mut self,
+        op: impl FnOnce(
+            &mut OwnedStreamSet<Lc, K, Rs, P, E>,
+            &mut PlacedPublisher<'_, A::Publisher, StreamIntent<P>, Ij>,
+            StreamId,
+            &mut Option<WaitSlot>,
+        ) -> R,
+    ) -> Result<R, LayerEndedError<Lc>> {
+        let Self {
+            lender,
+            stream_id,
+            holder,
+            read_slot,
+            ..
+        } = self;
+        lender.with(|set, publish| {
+            note_zero_rtt(holder, set, *stream_id);
+            op(set, &mut placed::<_, P, Ij>(publish), *stream_id, read_slot)
         })
     }
 }
@@ -321,10 +370,11 @@ impl<A, Ij, Ro> LentStreamReceive<A, Ij, Ro> {
             lender: self.lender.clone(),
             stream_id: self.stream_id,
             holder: self.holder.take().map(H::from),
+            read_slot: self.read_slot.take(),
             reset_wait: self.reset_wait.take(),
             final_size_wait: self.final_size_wait.take(),
             accounted_wait: self.accounted_wait.take(),
-            give_back: self.give_back,
+            let_go: self.let_go,
             places: PhantomData,
         }
     }
@@ -363,10 +413,11 @@ impl<A: Clone, Ij, Ro, H: StreamHolder + Clone> Clone for LentStreamReceive<A, I
             lender: self.lender.clone(),
             stream_id: self.stream_id,
             holder: self.holder.clone(),
+            read_slot: None,
             reset_wait: None,
             final_size_wait: None,
             accounted_wait: None,
-            give_back: self.give_back,
+            let_go: self.let_go,
             places: PhantomData,
         }
     }
@@ -378,15 +429,17 @@ impl<A, Ij, Ro, H: StreamHolder> IsExclusive for LentStreamReceive<A, Ij, Ro, H>
     }
 }
 
-/// The last holder has the set hear that the application no longer holds the
-/// receiving part.
+/// A handle dropped withdraws its waits, and the last holder has the set hear
+/// that the application no longer holds the receiving part.
 impl<A, Ij, Ro, H: StreamHolder> Drop for LentStreamReceive<A, Ij, Ro, H> {
     fn drop(&mut self) {
         drop(self.reset_wait.take());
         drop(self.final_size_wait.take());
         drop(self.accounted_wait.take());
         if self.holder.take().is_some_and(H::let_go) {
-            (self.give_back)(&self.lender, self.stream_id);
+            (self.let_go)(&self.lender, self.stream_id, LetGo::Part);
+        } else if let Some(slot) = self.read_slot {
+            (self.let_go)(&self.lender, self.stream_id, LetGo::Wait(slot));
         }
     }
 }
@@ -426,7 +479,9 @@ where
     {
         host.get_pin_mut()
             .get_mut()
-            .with_set(|set, publish, id| set.poll_read_into_through(publish, id, cx, destination))
+            .with_read_slot(|set, publish, id, slot| {
+                set.poll_read_into_through(publish, id, slot, cx, destination)
+            })
             .unwrap_or_else(|ended| Poll::Ready(Err(ended.into())))
             .map_ok(|count| {
                 NonZeroUsize::new(count).map(|count| ReadSegment {
@@ -458,7 +513,9 @@ where
     {
         host.get_pin_mut()
             .get_mut()
-            .with_set(|set, publish, id| set.poll_read_chunk_through(publish, id, cx, maximum))
+            .with_read_slot(|set, publish, id, slot| {
+                set.poll_read_chunk_through(publish, id, slot, cx, maximum)
+            })
             .unwrap_or_else(|ended| Poll::Ready(Err(ended.into())))
             .map_ok(|chunk| {
                 chunk.map(|chunk| ChunkSegment {
@@ -540,12 +597,7 @@ where
         } = self;
         let polled = lender
             .with(|set, _| {
-                if let Some(holder) = holder
-                    && !holder.zero_rtt()
-                    && set.held_received_zero_rtt(*stream_id)
-                {
-                    holder.note_zero_rtt();
-                }
+                note_zero_rtt(holder, set, *stream_id);
                 set.poll_held_reset_received(*stream_id, reset_wait, cx.waker())
             })
             .unwrap_or_else(|ended| Poll::Ready(ended.into()));

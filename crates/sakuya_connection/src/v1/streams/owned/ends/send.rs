@@ -25,9 +25,12 @@ use sakuya_stream_v1::{
 use sakuya_var_int::VarInt;
 use sakuya_wire_v1::{application_error::ApplicationErrorCode, stream_id::StreamId};
 
-use super::super::{
-    IntentPublisher, MarkerOf, OwnedStreamSet, SharedEvents, StrategyPublisherForTicket,
-    StreamIntent, WriteLimitReasonOf, placed,
+use super::{
+    super::{
+        IntentPublisher, MarkerOf, OwnedStreamSet, SharedEvents, StrategyPublisherForTicket,
+        StreamIntent, WaitSlot, WriteLimitReasonOf, placed,
+    },
+    LetGo,
 };
 use crate::v1::application_handles::{
     capabilities::ConnectionCloseCause,
@@ -159,9 +162,10 @@ where
 ///
 /// `Ij` is where the stream intents are in the composition's sum of intents,
 /// and `H` how the part is held: alone, until [`IntoShared`] makes a share
-/// that can be cloned. Dropping the last one gives the stream up, which
-/// borrows the layer too: it is not dropped while the connection is borrowed
-/// (see [`layer_call`](crate::v1::application_handles::layer_call)).
+/// that can be cloned. Dropping the last one gives the stream up, and dropping
+/// another withdraws the write that waits through it. Both borrow the layer
+/// too: a share is not dropped while the connection is borrowed (see
+/// [`layer_call`](crate::v1::application_handles::layer_call)).
 ///
 /// The entry says how far the shares go: one in an [`Rc`](alloc::rc::Rc)
 /// stays on its thread, and so do they.
@@ -191,9 +195,11 @@ pub struct LentStreamSend<A, Ij, H: StreamHolder = Exclusive> {
     stream_id: StreamId,
     /// `None` only once it was let go or moved on.
     holder: Option<H>,
+    /// Where the set keeps this handle's last pending write.
+    write_slot: Option<WaitSlot>,
     /// Registration of this handle's last pending [`LocalFinalSize`] poll.
     final_size_wait: Option<WakerRegistration>,
-    give_back: fn(&A, StreamId),
+    let_go: fn(&A, StreamId, LetGo),
     places: PhantomData<fn() -> Ij>,
 }
 
@@ -212,11 +218,16 @@ impl<A, Ij> LentStreamSend<A, Ij> {
             lender,
             stream_id,
             holder: Some(Exclusive::default()),
+            write_slot: None,
             final_size_wait: None,
-            // once the layer ended there is nothing to give back to
-            give_back: |lender, id| {
-                let _ = lender.with(|set, publish| {
-                    set.reclaim_writer_through(&mut placed::<_, P, Ij>(publish), id);
+            // once the layer ended there is nothing to give back to, and
+            // nobody waits
+            let_go: |lender, id, what| {
+                let _ = lender.with(|set, publish| match what {
+                    LetGo::Part => {
+                        set.reclaim_writer_through(&mut placed::<_, P, Ij>(publish), id);
+                    }
+                    LetGo::Wait(slot) => set.withdraw_writer(id, slot),
                 });
             },
             places: PhantomData,
@@ -238,8 +249,9 @@ impl<A, Ij> LentStreamSend<A, Ij> {
             lender: self.lender.clone(),
             stream_id: self.stream_id,
             holder: self.holder.take().map(H::from),
+            write_slot: self.write_slot.take(),
             final_size_wait: self.final_size_wait.take(),
-            give_back: self.give_back,
+            let_go: self.let_go,
             places: PhantomData,
         }
     }
@@ -278,8 +290,9 @@ impl<A: Clone, Ij, H: StreamHolder + Clone> Clone for LentStreamSend<A, Ij, H> {
             lender: self.lender.clone(),
             stream_id: self.stream_id,
             holder: self.holder.clone(),
+            write_slot: None,
             final_size_wait: None,
-            give_back: self.give_back,
+            let_go: self.let_go,
             places: PhantomData,
         }
     }
@@ -291,13 +304,15 @@ impl<A, Ij, H: StreamHolder> IsExclusive for LentStreamSend<A, Ij, H> {
     }
 }
 
-/// The last holder has the set hear that the application no longer holds the
-/// sending part.
+/// A handle dropped withdraws its waits, and the last holder has the set hear
+/// that the application no longer holds the sending part.
 impl<A, Ij, H: StreamHolder> Drop for LentStreamSend<A, Ij, H> {
     fn drop(&mut self) {
         drop(self.final_size_wait.take());
         if self.holder.take().is_some_and(H::let_go) {
-            (self.give_back)(&self.lender, self.stream_id);
+            (self.let_go)(&self.lender, self.stream_id, LetGo::Part);
+        } else if let Some(slot) = self.write_slot {
+            (self.let_go)(&self.lender, self.stream_id, LetGo::Wait(slot));
         }
     }
 }
@@ -505,7 +520,8 @@ where
         self.lender
             .with(|set, publish| {
                 let publish = &mut placed::<_, P, Ij>(publish);
-                set.poll_lend_through(publish, id, cx, loan, options, wanted)
+                let slot = &mut self.write_slot;
+                set.poll_lend_through(publish, id, slot, cx, loan, options, wanted)
             })
             .unwrap_or_else(|ended| Poll::Ready(Err(ended.into())))
     }
@@ -521,7 +537,8 @@ where
         self.lender
             .with(|set, publish| {
                 let publish = &mut placed::<_, P, Ij>(publish);
-                set.poll_write_through(publish, id, cx, back, input, options)
+                let slot = &mut self.write_slot;
+                set.poll_write_through(publish, id, slot, cx, back, input, options)
             })
             .unwrap_or_else(|ended| Poll::Ready(Err(ended.into())))
     }

@@ -1469,7 +1469,10 @@ fn a_write_registers_nothing_once_its_stream_ended() {
             .expect("open");
         let (wakes, waker) = counting();
         for wait in [WriteWait::ConnectionCredit, WriteWait::Admission] {
-            assert!(matches!(set.wait_for_shared(held, wait, &waker), Ok(false)));
+            assert!(matches!(
+                set.wait_for_shared(held, wait, &mut None, &waker),
+                Ok(false)
+            ));
         }
         drop(waker);
         assert_eq!(Arc::strong_count(&wakes), 1, "no waker is kept");
@@ -1518,44 +1521,29 @@ fn grant(set: &mut TestSet, watched: &mut Watched) {
     }
 }
 
-/// Several writers of one stream wait at once, each with its own task: what
-/// is granted wakes each of them.
+/// A write of nothing says nothing of the one that waits, which stays; the
+/// result of a write ends the wait without waking anyone.
 #[test]
-fn every_writer_of_a_stream_that_waits_for_shared_credit_is_woken() {
-    for (mut set, mut watched) in exhausted_sets() {
-        let held = open(&mut set, &mut watched);
-        let (first, first_waker) = counting();
-        let (second, second_waker) = counting();
-        assert!(write(&mut set, &mut watched, held, 10, &first_waker).is_pending());
-        assert!(write(&mut set, &mut watched, held, 10, &second_waker).is_pending());
-        grant(&mut set, &mut watched);
-        assert_eq!(first.0.load(Ordering::Relaxed), 1);
-        assert_eq!(second.0.load(Ordering::Relaxed), 1);
-    }
-}
-
-/// Two writers of one task wait with one waker. Room comes back, and one of
-/// them takes some of it before the waiting writes are woken: its result
-/// ends the registration they share, so the task is woken for the other.
-#[test]
-fn a_result_wakes_the_other_write_of_its_task() {
+fn a_write_of_nothing_leaves_the_wait() {
     let mut set = client_set_with_budget(10_000, 10_000, fixed(100));
     let mut watched = Watched::new();
     let held = open(&mut set, &mut watched);
     assert_eq!(set.send_buffer_budget.reserve_up_to(v(100)), v(100));
     let (wakes, waker) = counting();
     assert!(write(&mut set, &mut watched, held, 10, &waker).is_pending());
-    // nothing was taken: the other write waits as before
+    drop(waker);
+    let kept = Arc::strong_count(&wakes);
     assert_eq!(
-        write(&mut set, &mut watched, held, 0, &waker),
+        write(&mut set, &mut watched, held, 0, Waker::noop()),
         Poll::Ready(0)
     );
-    assert_eq!(wakes.0.load(Ordering::Relaxed), 0);
+    assert_eq!(Arc::strong_count(&wakes), kept);
     let used = set.send_buffer_budget.used();
     assert!(set.send_buffer_budget.release_without_wake(used));
     assert_eq!(
-        write(&mut set, &mut watched, held, 10, &waker),
+        write(&mut set, &mut watched, held, 10, Waker::noop()),
         Poll::Ready(10)
     );
-    assert_eq!(wakes.0.load(Ordering::Relaxed), 1);
+    assert_eq!(Arc::strong_count(&wakes), 1, "no waker is kept");
+    assert_eq!(wakes.0.load(Ordering::Relaxed), 0);
 }

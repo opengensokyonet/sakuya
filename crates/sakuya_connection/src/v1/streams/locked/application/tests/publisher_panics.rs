@@ -67,25 +67,18 @@ fn a_panic_after_a_write_still_wakes_who_waits_for_the_budget() {
     assert!(every_lock_is_free(&layer.shared));
 }
 
-/// The last reader gives the stream up: the wakers its share's clones left
-/// are dropped with no lock held, also when publishing STOP_SENDING panics.
+/// The last reader gives the stream up: the waker it waited with is dropped
+/// with no lock held, also when publishing STOP_SENDING panics.
 #[test]
 fn a_panic_as_the_last_reader_gives_up_drops_wakers_outside_the_locks() {
     let (_set, layer, intake, _publish) = client(100, 1000);
     let (_writer, reader) = layer.try_open_bi().expect("a stream");
-    let reader = IntoShared::<SyncShare>::into_shared(reader);
-    let other = reader.clone();
+    let mut reader = IntoShared::<SyncShare>::into_shared(reader);
     let (seen, waker) = probe(&layer);
-    assert!(
-        other
-            .clone()
-            .access()
-            .poll_read_chunk(&mut Context::from_waker(&waker), NonZeroUsize::MAX)
-            .is_pending()
-    );
+    let read = pin!(reader.read_chunk_unpin(NonZeroUsize::MAX));
+    assert!(read.poll(&mut Context::from_waker(&waker)).is_pending());
     drop(waker);
-    drop(other);
-    // the waker the share keeps looks at what is seen too
+    // the waker the part keeps looks at what is seen too
     assert_eq!(Arc::strong_count(&seen), 2);
     intake.panics.store(true, Ordering::Relaxed);
     assert!(catch_unwind(AssertUnwindSafe(|| drop(reader))).is_err());

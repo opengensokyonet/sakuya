@@ -54,10 +54,11 @@ impl Bed {
     /// Read into room for `room` bytes; how many came.
     fn read(&mut self, room: usize) -> usize {
         let mut into = Vec::new().limit(room);
-        let read = self
-            .reader
-            .access()
-            .poll_read_into(&mut Context::from_waker(Waker::noop()), &mut into);
+        let read = self.reader.access().poll_read_into(
+            &mut None,
+            &mut Context::from_waker(Waker::noop()),
+            &mut into,
+        );
         let Poll::Ready(Ok(count)) = read else {
             panic!("there is data");
         };
@@ -199,6 +200,7 @@ fn a_small_block_is_a_small_read() {
     let bed = Bed::new(4000, 1000);
     let chunk = |maximum| {
         let chunk = bed.reader.access().poll_read_chunk(
+            &mut None,
             &mut Context::from_waker(Waker::noop()),
             NonZeroUsize::new(maximum).expect("some"),
         );

@@ -19,13 +19,21 @@ use sakuya_wire_v1::stream_id::{Directionality, StreamId};
 pub use self::{receive::LentStreamReceive, send::LentStreamSend};
 use super::{
     OwnedStreamSet, SharedEvents, StrategyPublisherForTicket, StreamIntent, StreamWaiter,
-    StreamWaiterToken, TryOpenStreamError, placed,
+    StreamWaiterToken, TryOpenStreamError, WaitSlot, placed,
 };
 use crate::v1::application_handles::{
     layer_call::{LayerLender, LayerOperation},
     stream::StreamWriter,
     stream_layer::ApplicationStreams,
 };
+
+/// What a handle has the set let go of as it is dropped (`LetGo`).
+enum LetGo {
+    /// The part: it was the last handle.
+    Part,
+    /// The wait of the handle, in this slot.
+    Wait(WaitSlot),
+}
 
 /// The writer and the reader of a bidirectional stream.
 type BothEnds<A, Ij, Ro> = (

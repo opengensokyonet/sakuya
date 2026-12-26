@@ -95,7 +95,7 @@ use super::{
     },
     set_state::{
         ChunkOf, ConnectionIntents, ConnectionReceive, DataIntentSync, MarkerOf, OnPanic, PartDone,
-        ReadErrorOf, ReaderWakes, ReceivingEnd, SendingEnd, SetState, WriteLimitReasonOf,
+        ReadErrorOf, ReaderWakes, ReceivingEnd, SendingEnd, SetState, WaitSlot, WriteLimitReasonOf,
         WriterWakes, max_data_frame, new_receiving_end, new_sending_end, part_made, part_reclaimed,
         read_block, read_count, state_after, state_before, wake_waiting,
     },
@@ -1072,12 +1072,31 @@ where
 
     // ---- the application's operations ----
 
-    /// The write of the holder of `id` that keeps `waker` waits for `wait`,
+    /// The writer of `slot`, one of the holders of the sending part of `id`,
+    /// is dropped and waits no more. Nothing once the part was given back.
+    pub(in crate::v1::streams::owned) fn withdraw_writer(&mut self, id: StreamId, slot: WaitSlot) {
+        let mut wakes = WriterWakes::default();
+        if let Ok(end) = self.held_sending(id) {
+            end.writer_stops_waiting(Some(slot), &mut wakes);
+        }
+        wakes.settle(&self.send_buffer_budget, &self.connection_send);
+    }
+
+    /// The reader of `slot`, one of the holders of the receiving part of `id`,
+    /// is dropped and waits no more. Nothing once the part was given back.
+    pub(in crate::v1::streams::owned) fn withdraw_reader(&mut self, id: StreamId, slot: WaitSlot) {
+        if let Ok(end) = self.held_receiving(id) {
+            drop(end.reader_stops_waiting(Some(slot)));
+        }
+    }
+
+    /// The writer of `slot`, which holds `id`, waits for `wait` with `waker`,
     /// as [`SendingEnd::wait_for_shared`].
     fn wait_for_shared(
         &mut self,
         id: StreamId,
         wait: WriteWait,
+        slot: &mut Option<WaitSlot>,
         waker: &Waker,
     ) -> Result<bool, LayerEndedError<Lc>> {
         self.panicked()?;
@@ -1086,19 +1105,22 @@ where
             .ok_or_else(|| held_part_gone(id))?;
         let budget = &self.send_buffer_budget;
         let mut wakes = WriterWakes::default();
-        let waits = end.wait_for_shared(wait, waker, &self.connection_send, budget, &mut wakes);
-        wakes.settle(budget, &self.connection_send);
+        let connection = &self.connection_send;
+        let waits = end.wait_for_shared(wait, slot, waker, connection, budget, &mut wakes);
+        wakes.settle(budget, connection);
         Ok(waits)
     }
 
-    /// Writes from `input` into the held part of `id`; `back`, a loan of
-    /// [`poll_lend_through`](Self::poll_lend_through), is given back first.
+    /// Writes from `input` into the held part of `id`, waiting in `slot`;
+    /// `back`, a loan of [`poll_lend_through`](Self::poll_lend_through), is
+    /// given back first.
     #[allow(clippy::too_many_arguments)] // the write's own, and the publisher
     #[allow(clippy::type_complexity)] // the write's result
     fn poll_write_through<H, B: Buf + ?Sized>(
         &mut self,
         publish: &mut H,
         id: StreamId,
+        slot: &mut Option<WaitSlot>,
         cx: &mut Context<'_>,
         mut back: Option<LoanOf>,
         input: &mut B,
@@ -1107,14 +1129,16 @@ where
     where
         H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K>,
     {
-        self.poll_admitted(publish, id, cx, |end, events, waker, wakes| {
+        self.poll_admitted(publish, id, slot, cx, |end, events, slot, waker, wakes| {
             if let Some(loan) = back.take() {
                 end.give_loan_back(events, loan, marker, wakes);
             }
-            Ok(match end.write_from(events, input, marker, waker, wakes)? {
-                WriteOutcome::Written(report) => Ok(report),
-                WriteOutcome::Wait(wait) => Err(wait),
-            })
+            Ok(
+                match end.write_from(events, input, marker, slot, waker, wakes)? {
+                    WriteOutcome::Written(report) => Ok(report),
+                    WriteOutcome::Wait(wait) => Err(wait),
+                },
+            )
         })
     }
 
@@ -1127,6 +1151,7 @@ where
         &mut self,
         publish: &mut H,
         id: StreamId,
+        slot: &mut Option<WaitSlot>,
         cx: &mut Context<'_>,
         loan: &mut Option<LoanOf>,
         marker: &MarkerOf<P>,
@@ -1135,8 +1160,8 @@ where
     where
         H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K>,
     {
-        self.poll_admitted(publish, id, cx, |end, events, waker, wakes| {
-            end.lend_into(events, loan, marker, wanted, waker, wakes)
+        self.poll_admitted(publish, id, slot, cx, |end, events, slot, waker, wakes| {
+            end.lend_into(events, loan, marker, wanted, slot, waker, wakes)
         })
     }
 
@@ -1157,18 +1182,20 @@ where
         });
     }
 
-    /// Has `attempt` make a write into the held part of `id`, with the waker
-    /// to keep if it waits, until it is admitted, fails, or has to wait for
+    /// Has `attempt` make a write into the held part of `id`, with the slot of
+    /// its writer and the waker to keep there if it waits, until it is admitted, fails, or has to wait for
     /// what is not there.
     #[allow(clippy::type_complexity)] // the write's result
     fn poll_admitted<H, R>(
         &mut self,
         publish: &mut H,
         id: StreamId,
+        slot: &mut Option<WaitSlot>,
         cx: &mut Context<'_>,
         mut attempt: impl FnMut(
             &mut SendingEnd<Lc, K, Rs, P>,
             &E,
+            &mut Option<WaitSlot>,
             &Waker,
             &mut WriterWakes,
         ) -> Result<
@@ -1181,7 +1208,7 @@ where
     {
         loop {
             let outcome = match self.change_held_sending(id, publish, |end, events, wakes| {
-                attempt(end, events, cx.waker(), wakes)
+                attempt(end, events, slot, cx.waker(), wakes)
             }) {
                 Ok(outcome) => outcome,
                 Err(ended) => return Poll::Ready(Err(ended.into())),
@@ -1193,7 +1220,7 @@ where
                 Ok(Err(WriteWait::Admission)) => {
                     // registered before looking again, so that room made in
                     // between wakes it
-                    match self.wait_for_shared(id, WriteWait::Admission, cx.waker()) {
+                    match self.wait_for_shared(id, WriteWait::Admission, slot, cx.waker()) {
                         Ok(true) => {}
                         Ok(false) => continue,
                         Err(ended) => return Poll::Ready(Err(ended.into())),
@@ -1210,7 +1237,7 @@ where
             }
             // registered before looking again, so that credit given back
             // in between wakes it
-            match self.wait_for_shared(id, WriteWait::ConnectionCredit, cx.waker()) {
+            match self.wait_for_shared(id, WriteWait::ConnectionCredit, slot, cx.waker()) {
                 Ok(true) => {}
                 Ok(false) => continue,
                 Err(ended) => return Poll::Ready(Err(ended.into())),
@@ -1231,12 +1258,13 @@ where
     }
 
     /// Read the held part of `id` with `read`, which gives what the receiving
-    /// part gives; keep the waker of `cx` when it has to wait
+    /// part gives; keep the waker of `cx` in `slot` when it has to wait
     /// ([`ReceivingEnd::poll_read_with`]).
     fn poll_held_read<H, R>(
         &mut self,
         publish: &mut H,
         id: StreamId,
+        slot: &mut Option<WaitSlot>,
         cx: &mut Context<'_>,
         read: impl FnOnce(
             &mut ReceivingEnd<Lc, K, Rs, P>,
@@ -1247,7 +1275,7 @@ where
     {
         let mut readers = OnPanic::new(ReaderWakes::default(), ReaderWakes::wake);
         let result = self.change_held_receiving(id, publish, |end, events, _| {
-            end.poll_read_with(id, events, cx.waker(), readers.held(), read)
+            end.poll_read_with(id, events, slot, cx.waker(), readers.held(), read)
         });
         readers.disarm().wake();
         result.unwrap_or_else(|ended| Poll::Ready(Err(ended.into())))
@@ -1257,13 +1285,16 @@ where
         &mut self,
         publish: &mut H,
         id: StreamId,
+        slot: &mut Option<WaitSlot>,
         cx: &mut Context<'_>,
         destination: &mut O,
     ) -> Poll<Result<usize, ReadErrorOf<Lc, Rs>>>
     where
         H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K>,
     {
-        let read = self.poll_held_read(publish, id, cx, |end| end.receiver.read_into(destination));
+        let read = self.poll_held_read(publish, id, slot, cx, |end| {
+            end.receiver.read_into(destination)
+        });
         read_count(read)
     }
 
@@ -1271,13 +1302,16 @@ where
         &mut self,
         publish: &mut H,
         id: StreamId,
+        slot: &mut Option<WaitSlot>,
         cx: &mut Context<'_>,
         maximum: NonZeroUsize,
     ) -> Poll<Result<Option<ChunkOf>, ReadErrorOf<Lc, Rs>>>
     where
         H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K>,
     {
-        let read = self.poll_held_read(publish, id, cx, |end| end.receiver.read_chunk(maximum));
+        let read = self.poll_held_read(publish, id, slot, cx, |end| {
+            end.receiver.read_chunk(maximum)
+        });
         read_block(read)
     }
 

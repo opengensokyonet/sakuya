@@ -101,7 +101,10 @@ mod final_size;
 use final_size::KeptEndWaits;
 mod part_waiters;
 pub(super) use part_waiters::{OnPanic, ReaderWakes, WriterWakes, wake_waiting};
-use part_waiters::{PartWaiters, SharedWait, keep_part_waiter};
+use part_waiters::{PartWaiters, WaitingWriter};
+mod wait_slots;
+pub(super) use wait_slots::WaitSlot;
+use wait_slots::WaitSlots;
 
 /// The marker of the data of the default set: the send parameters `P` to
 /// any active link path, the one destination of this set.
@@ -326,9 +329,7 @@ impl<Lc, K, Rs: StreamResets, P> SendingEnd<Lc, K, Rs, P> {
     /// Have the writers that wait woken, through `wakes`: what they wait for
     /// may have come. They wait for nothing any more.
     pub(super) fn wake_writers(&mut self, wakes: &mut WriterWakes) {
-        // each has its waker among the writer's too
-        wakes.release_shared(self.shared_waits.drain(..));
-        wakes.wake(&mut self.writer);
+        wakes.wake_writers(&mut self.writers);
         wakes.wake_registered(self.acknowledgment_waits.take());
     }
 
@@ -356,7 +357,7 @@ impl<Lc, K, Rs: StreamResets, P> ReceivingEnd<Lc, K, Rs, P> {
     /// the caller once it let the part's lock go. They wait for nothing any
     /// more.
     pub(super) fn take_readers(&mut self) -> ReaderWakes {
-        ReaderWakes::from_parts(core::mem::take(&mut self.reader), self.reset_waits.take())
+        ReaderWakes::taken_from(&mut self.readers, self.reset_waits.take())
     }
 
     /// The wakers to wake after a peer frame for this part: always any reader
@@ -370,7 +371,7 @@ impl<Lc, K, Rs: StreamResets, P> ReceivingEnd<Lc, K, Rs, P> {
             .is_some()
             .then(|| self.reset_waits.take())
             .flatten();
-        let mut wakes = ReaderWakes::from_parts(core::mem::take(&mut self.reader), reset_waits);
+        let mut wakes = ReaderWakes::taken_from(&mut self.readers, reset_waits);
         self.take_changed_end_waits(&mut wakes);
         wakes
     }
@@ -415,15 +416,15 @@ impl EndFrameDelivery {
 /// since, as a reset at a reliable size may lower its size, has its frame
 /// due again.
 ///
-/// The waker of the writer is woken when what it waits for may have come:
-/// room for its writes, or the end of the stream's sending. A write held
-/// back by what the streams share, the connection's credit or the send
-/// buffer budget, keeps it too, and is woken for those by the registration
-/// in `shared_waits`. The registrations live here and not with the write, so
-/// that they go with the stream's sending: a peer that never grants credit
-/// but ends stream after stream leaves none behind. The registration of a
-/// write the application drops stays until a write of the same task has a
-/// result, another write waits after it was woken, or the sending ends.
+/// The writers that wait are woken when what they wait for may have come:
+/// room for their writes, or the end of the stream's sending. One held back by
+/// what the streams share, the connection's credit or the send buffer budget,
+/// is woken for that by a registration there, which it keeps beside its
+/// waker. The registrations live here and not with the writer, so that they go
+/// with the stream's sending: a peer that never grants credit but ends stream
+/// after stream leaves none behind. Each handle has one wait at most
+/// ([`WaitSlots`]): that of a write the application drops stays until the
+/// handle writes again or is dropped, or the wait ends.
 pub(super) struct SendingEnd<Lc, K, Rs: StreamResets, P> {
     pub(super) sender: SenderOf<Lc, Rs, P>,
     pub(super) data: Option<Ticketed<K, P>>,
@@ -432,7 +433,7 @@ pub(super) struct SendingEnd<Lc, K, Rs: StreamResets, P> {
     pub(super) fin: EndFrameDelivery,
     pub(super) reset_written: Option<Rs::Local>,
     pub(super) reset_frame: EndFrameDelivery,
-    pub(super) writer: PartWaiters,
+    pub(super) writers: WaitSlots<WaitingWriter>,
     /// Who waits for the stream, or its reliable part, to be acknowledged,
     /// each until its registration is dropped; made with the first of them.
     acknowledgment_waits: Option<WakerRegistry>,
@@ -442,7 +443,6 @@ pub(super) struct SendingEnd<Lc, K, Rs: StreamResets, P> {
     /// The waker of the borrowed half of a held stream that waits for it, at
     /// most one.
     borrowed_final_size_wait: PartWaiters,
-    shared_waits: Vec<SharedWait>,
     /// Whether the writers were woken for the end of the stream's sending.
     end_told: bool,
     pub(super) budget_wake_pending: bool,
@@ -473,11 +473,10 @@ where
             fin: EndFrameDelivery::NotSent,
             reset_written: None,
             reset_frame: EndFrameDelivery::NotSent,
-            writer: PartWaiters::new(),
+            writers: WaitSlots::new(),
             acknowledgment_waits: None,
             final_size_waits: None,
             borrowed_final_size_wait: PartWaiters::new(),
-            shared_waits: Vec::new(),
             end_told: false,
             budget_wake_pending: false,
             lent_budget: 0,
@@ -1017,7 +1016,7 @@ pub(super) struct ReceivingEnd<Lc, K, Rs: StreamResets, P> {
     pub(super) stop: Option<Ticketed<K, P>>,
     pub(super) max_stream_data: Option<Ticketed<K, P>>,
     pub(super) max_stream_data_lost: bool,
-    pub(super) reader: PartWaiters,
+    pub(super) readers: WaitSlots<Waker>,
     /// Who waits for the peer's reset or a read failure without reading, each
     /// until its registration is dropped; made with the first of them.
     reset_waits: Option<WakerRegistry>,
@@ -1043,7 +1042,7 @@ where
             stop: None,
             max_stream_data: None,
             max_stream_data_lost: false,
-            reader: PartWaiters::new(),
+            readers: WaitSlots::new(),
             reset_waits: None,
             reported_end: VarInt::ZERO,
             end_waits: None,
@@ -1567,19 +1566,21 @@ where
 {
     /// One try of a write of `input` with `marker`: the data it took moves
     /// from the application to the transport, given through `events`.
-    /// Held back by the stream's limit or its policy, it keeps `waker`, for
-    /// the MAX_STREAM_DATA, the STOP_SENDING, the end of the stream through
-    /// another share or the layer's end that wakes it; held back by the
-    /// connection's credit or the send buffer budget, it keeps it too, and
-    /// whoever writes registers it for those
+    /// Held back by the stream's limit or its policy, it keeps `waker` in
+    /// `slot`, its handle's, for the MAX_STREAM_DATA, the STOP_SENDING, the
+    /// end of the stream through another share or the layer's end that wakes
+    /// it; held back by the connection's credit or the send buffer budget, it
+    /// keeps it too, and whoever writes registers it for those
     /// ([`wait_for_shared`](Self::wait_for_shared)). Once the write took data
-    /// or failed, the registrations made with `waker` end, through `wakes`.
+    /// or failed, its handle waits no more
+    /// ([`writer_stops_waiting`](Self::writer_stops_waiting)).
     #[allow(clippy::type_complexity)] // the write's result
     pub(super) fn write_from<B: Buf + ?Sized, E: SharedEvents>(
         &mut self,
         events: &E,
         input: &mut B,
         marker: &MarkerOf<P>,
+        slot: &mut Option<WaitSlot>,
         waker: &Waker,
         wakes: &mut WriterWakes,
     ) -> Result<WriteOutcome, WriteError<WriteLimitReasonOf<Rs, P>, Lc>> {
@@ -1592,10 +1593,10 @@ where
             (outcome, report)
         });
         match &outcome {
-            Ok(WriteOutcome::Wait(_)) => keep_part_waiter(&mut self.writer, waker),
+            Ok(WriteOutcome::Wait(wait)) => self.writer_waits(*wait, slot, waker, wakes),
             // took nothing, and says nothing of a write that waits
             Ok(WriteOutcome::Written(report)) if report.new_bytes == VarInt::ZERO => {}
-            Ok(WriteOutcome::Written(_)) | Err(_) => self.write_had_result(waker, wakes),
+            Ok(WriteOutcome::Written(_)) | Err(_) => self.writer_stops_waiting(*slot, wakes),
         }
         outcome
     }
@@ -1629,10 +1630,42 @@ where
         result
     }
 
-    /// One of the writes that wait with `waker` has a result: the
-    /// registrations made with it end, through `wakes`.
-    fn write_had_result(&mut self, waker: &Waker, wakes: &mut WriterWakes) {
-        wakes.end_shared(self.shared_waits.extract_if(.., |kept| kept.is_of(waker)));
+    /// The writer of `slot` waits for `wait`, with `waker`; what was in the
+    /// slot is dropped through `wakes`. If it waits for what the streams
+    /// share, an earlier registration for that stays until
+    /// [`wait_for_shared`](Self::wait_for_shared) replaces it.
+    fn writer_waits(
+        &mut self,
+        wait: WriteWait,
+        slot: &mut Option<WaitSlot>,
+        waker: &Waker,
+        wakes: &mut WriterWakes,
+    ) {
+        let shared = match wait {
+            WriteWait::ConnectionCredit | WriteWait::Admission => self
+                .writers
+                .get_mut(*slot)
+                .and_then(|kept| kept.shared.take()),
+            _ => None,
+        };
+        let waker = waker.clone();
+        wakes.let_go_writers(self.writers.keep(slot, WaitingWriter { waker, shared }));
+    }
+
+    /// Have a writer wait with `waker`, whatever the state of the stream.
+    #[cfg(test)]
+    pub(super) fn keep_writer(&mut self, waker: Waker) {
+        let writer = WaitingWriter {
+            waker,
+            shared: None,
+        };
+        assert!(self.writers.keep(&mut None, writer).is_none());
+    }
+
+    /// The writer of `slot`, if it has one, has a result, or is dropped: it
+    /// waits no more, and what it left is dropped through `wakes`.
+    pub(super) fn writer_stops_waiting(&mut self, slot: Option<WaitSlot>, wakes: &mut WriterWakes) {
+        wakes.let_go_writers(self.writers.withdraw(slot));
     }
 
     /// One try to lend storage for a write of `wanted` bytes, which waits as
@@ -1641,17 +1674,18 @@ where
     fn lend_from(
         &mut self,
         wanted: NonZeroUsize,
+        slot: &mut Option<WaitSlot>,
         waker: &Waker,
         wakes: &mut WriterWakes,
     ) -> Result<LendOutcome<LoanOf>, WriteError<WriteLimitReasonOf<Rs, P>, Lc>> {
         let outcome = self.sender.lend(wanted);
         match &outcome {
-            Ok(LendOutcome::Wait(_)) => keep_part_waiter(&mut self.writer, waker),
+            Ok(LendOutcome::Wait(wait)) => self.writer_waits(*wait, slot, waker, wakes),
             Ok(LendOutcome::Lent(loan)) => {
                 self.lent_budget = self.lent_budget.saturating_add(loan_budget(loan));
-                self.write_had_result(waker, wakes);
+                self.writer_stops_waiting(*slot, wakes);
             }
-            Err(_) => self.write_had_result(waker, wakes),
+            Err(_) => self.writer_stops_waiting(*slot, wakes),
         }
         outcome
     }
@@ -1661,6 +1695,7 @@ where
     /// before, is given back first, what was put there appended with `marker`
     /// ([`give_loan_back`](Self::give_loan_back)). It is empty when nothing is
     /// lent.
+    #[allow(clippy::too_many_arguments)] // the write's own, and its handle's slot
     #[allow(clippy::type_complexity)] // the write's result
     pub(super) fn lend_into<E: SharedEvents>(
         &mut self,
@@ -1668,6 +1703,7 @@ where
         loan: &mut Option<LoanOf>,
         marker: &MarkerOf<P>,
         wanted: NonZeroUsize,
+        slot: &mut Option<WaitSlot>,
         waker: &Waker,
         wakes: &mut WriterWakes,
     ) -> Result<Result<(), WriteWait>, WriteError<WriteLimitReasonOf<Rs, P>, Lc>> {
@@ -1676,7 +1712,7 @@ where
         if let Some(back) = back {
             self.give_loan_back(events, back, marker, wakes);
         }
-        Ok(match self.lend_from(wanted, waker, wakes)? {
+        Ok(match self.lend_from(wanted, slot, waker, wakes)? {
             LendOutcome::Lent(lent) => {
                 *loan = Some(lent);
                 wakes.only_lent = only_lends;
@@ -1709,7 +1745,7 @@ where
                 let report = part.sender.append_loan(loan, marker);
                 // taken out before the events' receiver, which may panic,
                 // hears of what was appended
-                if !part.writer.is_empty() || part.sender.end_state() != before {
+                if !part.writers.is_empty() || part.sender.end_state() != before {
                     part.wake_writers(wakes);
                 }
                 ((), report)
@@ -1717,15 +1753,16 @@ where
         });
     }
 
-    /// The write that keeps `waker` waits for `wait`, which the streams of
-    /// the connection share: register it with `connection` or `budget`, and
-    /// keep the registration until the write has a result, or the stream's
-    /// sending ends; the one it replaces is dropped through `wakes`. Returns
-    /// `false`, registering nothing, once writing ended: the write is to be
-    /// tried again, and fails.
+    /// The writer of `slot` waits for `wait`, which the streams of the
+    /// connection share: register `waker` with `connection` or `budget`, and
+    /// keep the registration in the slot; the one it replaces, whatever that
+    /// was for, is dropped through `wakes`. Returns `false`, registering
+    /// nothing, once writing ended: the write is to be tried again, and
+    /// fails.
     pub(super) fn wait_for_shared(
         &mut self,
         wait: WriteWait,
+        slot: &mut Option<WaitSlot>,
         waker: &Waker,
         connection: &AtomicConnectionSendFlowController,
         budget: &SharedSendBufferBudget,
@@ -1734,23 +1771,23 @@ where
         if self.writing_ended() {
             return false;
         }
-        let wait = match wait {
-            WriteWait::ConnectionCredit => {
-                SharedWait::new(wait, waker, |waker| connection.register_credit_waker(waker))
-            }
-            WriteWait::Admission => {
-                SharedWait::new(wait, waker, |waker| budget.register_waker(waker))
-            }
-            _ => return true,
-        };
-        keep_part_waiter(&mut self.writer, waker);
         // registered again before the last registration is dropped, so that
         // the writer is registered throughout
-        wakes.release_shared(
-            self.shared_waits
-                .extract_if(.., |kept| kept.is_replaced_by(&wait)),
-        );
-        self.shared_waits.push(wait);
+        let registration = match wait {
+            WriteWait::ConnectionCredit => connection.register_credit_waker(waker),
+            WriteWait::Admission => budget.register_waker(waker),
+            _ => return true,
+        };
+        if let Some(kept) = self.writers.get_mut(*slot) {
+            wakes.release_shared(kept.shared.replace(registration));
+        } else {
+            // it was woken since the write was tried
+            let wait = WaitingWriter {
+                waker: waker.clone(),
+                shared: Some(registration),
+            };
+            wakes.let_go_writers(self.writers.keep(slot, wait));
+        }
         true
     }
 
@@ -1894,8 +1931,7 @@ where
     pub(super) fn give_up(&mut self, wakes: &mut WriterWakes) {
         self.sender.on_writer_abandoned();
         self.sync_budget();
-        wakes.release_shared(self.shared_waits.drain(..));
-        wakes.let_go(&mut self.writer);
+        wakes.let_go_writers(self.writers.take());
         wakes.let_go(&mut self.borrowed_final_size_wait);
     }
 }
@@ -1905,22 +1941,25 @@ where
     P: Clone + PartialEq,
 {
     /// Read with `read`, which gives what the receiving part of `stream_id`
-    /// gives; keep `waker` when it has to wait, for the STREAM or
-    /// RESET_STREAM frame, or the layer's end, that wakes it.
+    /// gives; keep `waker` in `slot`, its handle's, when it has to wait, for
+    /// the STREAM or RESET_STREAM frame, or the layer's end, that wakes it. A
+    /// read that has a result empties the slot, but for one into no room.
     ///
     /// The data read moves from the transport to the application, given
     /// through `events`; so does the peer's reset the first time a read
     /// gives it, as it leaves the part in a state that keeps it.
     ///
     /// Whom a read that did not have to wait has to wake
-    /// ([`readers_woken_by_read`](Self::readers_woken_by_read)) is put into
-    /// `readers`, which comes empty, for the caller to wake once it let the
-    /// part's lock go. It is there also when `read` panics, and before the
-    /// events' receiver, which is the host's and may panic, is called.
+    /// ([`readers_woken_by_read`](Self::readers_woken_by_read)), and the waker
+    /// that was in the slot, are put into `readers`, which comes empty, for
+    /// the caller to wake and drop once it let the part's lock go. Whom to wake
+    /// is there also when `read` panics, and before the events' receiver, which
+    /// is the host's and may panic, is called.
     pub(super) fn poll_read_with<E: SharedEvents, R>(
         &mut self,
         stream_id: StreamId,
         events: &E,
+        slot: &mut Option<WaitSlot>,
         waker: &Waker,
         readers: &mut ReaderWakes,
         read: impl FnOnce(&mut Self) -> Result<ReadOutcome<R>, ReadErrorOf<Lc, Rs>>,
@@ -1969,11 +2008,24 @@ where
         }
         match result {
             Ok(ReadOutcome::Wait) => {
-                keep_part_waiter(&mut self.reader, waker);
+                readers.let_go(self.readers.keep(slot, waker.clone()));
                 Poll::Pending
             }
-            other => Poll::Ready(other),
+            // took nothing, and says nothing of a read that waits
+            Ok(ReadOutcome::NoProgress) => Poll::Ready(result),
+            other => {
+                readers.let_go(self.reader_stops_waiting(*slot));
+                Poll::Ready(other)
+            }
         }
+    }
+
+    /// The reader of `slot`, if it has one, has a result, or is dropped: it
+    /// waits no more. Its waker, to be dropped once the part's lock is let
+    /// go.
+    #[must_use = "a waker is dropped under no lock of the set"]
+    pub(super) fn reader_stops_waiting(&mut self, slot: Option<WaitSlot>) -> Option<Waker> {
+        self.readers.withdraw(slot)
     }
 
     /// The peer's reset, or the failure that ended reading
@@ -2000,7 +2052,7 @@ where
     /// byte the peer owed before its reset, or the last before a local limit.
     /// No frame wakes who waits for that.
     fn readers_woken_by_read(&mut self) -> ReaderWakes {
-        if (!self.reader.is_empty() || self.reset_waits.is_some())
+        if (!self.readers.is_empty() || self.reset_waits.is_some())
             && self.receiver.reset_received().is_some()
         {
             self.take_readers()

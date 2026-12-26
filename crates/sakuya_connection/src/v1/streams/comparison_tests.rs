@@ -25,6 +25,7 @@
 
 mod events_panics;
 mod final_size;
+mod handle_waits;
 mod peer;
 mod publisher_panics;
 mod steps;
@@ -138,6 +139,7 @@ trait ComparedSet:
         Place,
         role::Client,
         SendStream: LocalFinalSize<CloseCause = ()>
+                        + StreamWrite<Parameters = Urgency, Destination = AnyActiveLinkPath>
                         + IntoShared<LocalShare, Shared: ComparedWriter>,
         ReceiveStream: RemoteFinalSize<CloseCause = ()>
                            + AccountedEnd

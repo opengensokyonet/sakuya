@@ -118,7 +118,11 @@ fn waiting_reader(layer: &Layer) -> (Arc<Seen>, Reader, TestWriter<NoEvents>) {
     assert!(
         reader
             .access()
-            .poll_read_chunk(&mut Context::from_waker(&waker), NonZeroUsize::MAX)
+            .poll_read_chunk(
+                &mut None,
+                &mut Context::from_waker(&waker),
+                NonZeroUsize::MAX,
+            )
             .is_pending()
     );
     (seen, reader, writer)
@@ -257,7 +261,7 @@ fn the_fate_of_a_reset_frame_wakes_outside_the_locks() {
     super::super::super::tests::written(&mut set, key, 100, false);
     let (seen, waker) = probe(&layer);
     // the reset woke whoever waited; one that waits all the same
-    writer.share.part.lock().writer.push(waker);
+    writer.share.part.lock().keep_writer(waker);
     let summary = StreamSetFrameSummary::ResetStream(ResetStreamSummary {
         stream_id: id(0),
         final_size: v(0),
@@ -317,9 +321,9 @@ fn a_stream_of_the_peer_wakes_who_accepts_outside_the_locks() {
     seen.assert_woken_outside();
 }
 
-/// The application's own operations wake others that wait on the stream:
-/// the end of the sending, and a result that ends a registration two writes
-/// of a task share.
+/// The application's own operations wake those that wait on the stream as the
+/// sending ends, and drop the wakers a handle no longer waits with: polled
+/// again with another, and after a result.
 #[test]
 fn the_applications_operations_wake_outside_the_locks() {
     for (_set, layer, _publish, _full) in exhausted_sets() {
@@ -334,13 +338,86 @@ fn the_applications_operations_wake_outside_the_locks() {
     let mut writer = open_writer(&layer);
     let budget = &layer.shared.send_buffer_budget;
     assert_eq!(budget.reserve_up_to(v(100)), v(100));
-    let (seen, waker) = probe(&layer);
     let mut input = Bytes::from(vec![1; 10]);
-    assert!(poll_write(&mut writer, &mut input, &waker).is_pending());
+    let mut waits = |writer: &mut _| {
+        let (seen, waker) = probe(&layer);
+        assert!(poll_write(writer, &mut input, &waker).is_pending());
+        seen
+    };
+    let let_go = |seen: Arc<Seen>, how| {
+        seen.assert_outside();
+        assert_eq!(Arc::strong_count(&seen), 1, "no waker is kept: {how}");
+    };
+    let first = waits(&mut writer);
+    let second = waits(&mut writer);
+    let_go(first, "polled again");
     assert!(budget.release_without_wake(budget.used()));
-    assert_eq!(poll_write(&mut writer, &mut input, &waker), Poll::Ready(10));
-    drop(waker);
-    seen.assert_woken_outside();
+    assert_eq!(
+        poll_write(&mut writer, &mut input, Waker::noop()),
+        Poll::Ready(10)
+    );
+    let_go(second, "a result");
+}
+
+/// Room comes back, and one of two writers of a stream takes some of it before
+/// those that wait are woken: only its own wait ends, and nobody is woken twice.
+#[test]
+fn a_result_leaves_the_other_writers_of_the_stream_waiting() {
+    let (_set, layer, _intake, _publish) = client_with_budget(10_000, 10_000, fixed(5000));
+    let (writer, _reader) = layer.try_open_bi().expect("a stream");
+    let mut first = IntoShared::<SyncShare>::into_shared(writer)
+        .with_send_options(Urgency::default(), AnyActiveLinkPath);
+    let mut second = first.clone();
+    let budget = &layer.shared.send_buffer_budget;
+    while budget.reserve_up_to(v(5000)) != v(0) {}
+    let write = |writer: &mut _, waker: &Waker| {
+        // long enough to be taken without lent storage, which wakes the
+        // others as it is given back
+        poll_write(writer, &mut Bytes::from(vec![1; 2000]), waker)
+    };
+    let (first_wakes, first_waker) = counting();
+    let (second_wakes, second_waker) = counting();
+    assert!(write(&mut first, &first_waker).is_pending());
+    assert!(write(&mut second, &second_waker).is_pending());
+    drop((first_waker, second_waker));
+
+    assert!(budget.release_without_wake(budget.used()));
+    assert_eq!(write(&mut first, Waker::noop()), Poll::Ready(2000));
+    assert_eq!(Arc::strong_count(&first_wakes), 1, "no waker is kept");
+    assert!(Arc::strong_count(&second_wakes) > 1, "it waits still");
+    assert_eq!(second_wakes.count(), 0);
+    budget.wake_all();
+    assert_eq!((first_wakes.count(), second_wakes.count()), (0, 1));
+}
+
+/// A handle dropped while another holds the stream drops its waker outside the
+/// locks.
+#[test]
+fn a_handle_of_several_drops_its_waker_outside_the_locks() {
+    for (_set, layer, _publish, _full) in exhausted_sets() {
+        let (writer, reader) = layer.try_open_bi().expect("a stream");
+        let writer = IntoShared::<SyncShare>::into_shared(writer);
+        let reader = IntoShared::<SyncShare>::into_shared(reader);
+        let mut waiting = writer
+            .clone()
+            .with_send_options(Urgency::default(), AnyActiveLinkPath);
+        let (seen, waker) = probe(&layer);
+        let mut input = Bytes::from(vec![1; 10]);
+        assert!(poll_write(&mut waiting, &mut input, &waker).is_pending());
+        drop(waker);
+        drop(waiting);
+        seen.assert_outside();
+        assert_eq!(Arc::strong_count(&seen), 1, "no waker of the write");
+
+        let mut waiting = reader.clone();
+        let (seen, waker) = probe(&layer);
+        let read = pin!(waiting.read_chunk_unpin(NonZeroUsize::MAX));
+        assert!(read.poll(&mut Context::from_waker(&waker)).is_pending());
+        drop(waker);
+        drop(waiting);
+        seen.assert_outside();
+        assert_eq!(Arc::strong_count(&seen), 1, "no waker of the read");
+    }
 }
 
 /// What a stream took of the connection's credit or of the send buffers and
@@ -498,7 +575,8 @@ fn a_write_the_driver_panics_for_before_it_waits_keeps_no_waker() {
         );
         lent(&mut set).driver_panicked(idle_end());
         let (wakes, waker) = counting();
-        assert!(!writer.share.access().wait_for_shared(wait, &waker));
+        let access = writer.share.access();
+        assert!(!access.wait_for_shared(wait, &mut None, &waker));
         drop(waker);
         assert_eq!(Arc::strong_count(&wakes), 1, "no waker is kept");
     }
@@ -547,8 +625,7 @@ fn a_reclaimed_part_is_dropped_outside_the_locks() {
     let part = lock(&set.shared.set).senders.get(&id(0)).cloned();
     part.expect("the reader is still there")
         .lock()
-        .writer
-        .push(waker);
+        .keep_writer(waker);
 
     lent(&mut set)
         .on_reset_stream(

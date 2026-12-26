@@ -381,10 +381,16 @@ fn block_on<F: Future>(future: F) -> F::Output {
     }
 }
 
-type Writer = StreamWriter<LockedStreamSendShare<(), Ticket, Rfc9000StreamResets, Urgency, Intake>>;
+type Writer<C = Exclusive> = StreamWriter<
+    LockedStreamSendShare<(), Ticket, Rfc9000StreamResets, Urgency, Intake, NoEvents, C>,
+>;
 
 /// Write `input` once through `writer`.
-fn poll_write(writer: &mut Writer, input: &mut Bytes, waker: &Waker) -> Poll<usize> {
+fn poll_write<C: StreamHolder>(
+    writer: &mut Writer<C>,
+    input: &mut Bytes,
+    waker: &Waker,
+) -> Poll<usize> {
     let mut cx = Context::from_waker(waker);
     match Pin::new(writer).poll_write(&mut cx, input, &()) {
         Poll::Ready(Ok(taken)) => Poll::Ready(taken.map_or(0, |taken| taken.count.get())),
@@ -513,7 +519,7 @@ fn every_holder_that_waits_is_woken() {
         assert!(
             reader
                 .access()
-                .poll_read_chunk(&mut cx, maximum)
+                .poll_read_chunk(&mut None, &mut cx, maximum)
                 .is_pending()
         );
     }
@@ -537,7 +543,7 @@ fn a_read_without_data_waits_for_a_stream_frame() {
     assert!(
         reader
             .access()
-            .poll_read_chunk(&mut cx, maximum)
+            .poll_read_chunk(&mut None, &mut cx, maximum)
             .is_pending()
     );
     lent(&mut set)
@@ -550,7 +556,7 @@ fn a_read_without_data_waits_for_a_stream_frame() {
     assert_eq!(wakes.count(), 1);
     intake.published();
     let mut read = 0;
-    while let Poll::Ready(chunk) = reader.access().poll_read_chunk(&mut cx, maximum) {
+    while let Poll::Ready(chunk) = reader.access().poll_read_chunk(&mut None, &mut cx, maximum) {
         read += chunk.expect("read").expect("data").len();
     }
     assert_eq!(read, 900);
@@ -579,7 +585,7 @@ fn every_wait_ends_with_the_same_end_of_the_layer() {
     assert!(
         reader
             .access()
-            .poll_read_chunk(&mut cx, maximum)
+            .poll_read_chunk(&mut None, &mut cx, maximum)
             .is_pending()
     );
     assert!(poll_once(open.as_mut(), &waker).is_pending());
@@ -601,7 +607,7 @@ fn every_wait_ends_with_the_same_end_of_the_layer() {
         Poll::Ready(Err(WriteError::LayerEnded { source })) if source == expected
     ));
     assert!(matches!(
-        reader.access().poll_read_chunk(&mut cx, maximum),
+        reader.access().poll_read_chunk(&mut None, &mut cx, maximum),
         Poll::Ready(Err(ReadError::LayerEnded { source })) if source == expected
     ));
     assert!(matches!(
@@ -821,7 +827,7 @@ fn the_drivers_panic_ends_every_wait_and_changes_no_stream() {
     assert!(
         reader
             .access()
-            .poll_read_chunk(&mut cx, maximum)
+            .poll_read_chunk(&mut None, &mut cx, maximum)
             .is_pending()
     );
     assert!(poll_once(open.as_mut(), &waker).is_pending());
@@ -850,7 +856,7 @@ fn the_drivers_panic_ends_every_wait_and_changes_no_stream() {
         ));
     }
     assert!(matches!(
-        reader.access().poll_read_chunk(&mut cx, maximum),
+        reader.access().poll_read_chunk(&mut None, &mut cx, maximum),
         Poll::Ready(Err(ReadError::LayerEnded { source })) if source == expected
     ));
     assert!(matches!(
@@ -1424,7 +1430,6 @@ mod send_buffer_limit;
 mod sharing;
 mod small_reads;
 mod stop_sending;
-mod told_apart;
 mod views;
 mod wakes;
 
@@ -1721,6 +1726,7 @@ fn every_writer_of_a_stream_that_waits_for_connection_credit_is_woken() {
                 .share
                 .access()
                 .poll_write_after(
+                    &mut None,
                     &mut Context::from_waker(waker),
                     None,
                     &SendOptions::default(),
