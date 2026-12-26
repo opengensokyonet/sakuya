@@ -101,6 +101,7 @@ on_both_sets!(
     a_drivers_panic_ends_every_wait,
     a_reclaimed_stream_still_answers,
     the_borrowed_halves_keep_their_waits_in_the_stream,
+    an_answer_to_a_borrowed_half_ends_its_wait,
     the_layers_end_ends_the_waits_of_borrowed_halves,
     the_borrowed_halves_of_a_reclaimed_stream_still_answer_and_wait,
 );
@@ -816,6 +817,46 @@ where
     harness.drive(|set, publish| set.reclaim_writer::<_, _>(publish, sending));
     assert_eq!(abandoned.woken(), 0);
     assert!(!abandoned.kept());
+}
+
+/// Asked again for something that is there already, a borrowed half has its
+/// answer and waits no more.
+fn an_answer_to_a_borrowed_half_ends_its_wait<S>()
+where
+    S: ComparedSet + HeldEnds<(), TestTypes, Rfc9000StreamResets, SendParameters = Urgency>,
+{
+    let harness = Harness::<S>::new();
+    harness.data(PEER_UNI, 0, 10, false);
+    let accepted = harness.drive(|set, _| {
+        set.poll_accept_held(
+            Directionality::Unidirectional,
+            StreamWaiter::new(&mut None, Waker::noop()),
+        )
+    });
+    let Poll::Ready(Ok(receiving)) = accepted else {
+        panic!("the peer opened a stream");
+    };
+    let further = |task: &Task, offset| {
+        harness.drive(|set, _| set.poll_accounted_beyond(receiving, &mut task.cx(), v(offset)))
+    };
+    let remote = |task: &Task, known| {
+        harness.drive(|set, _| set.poll_remote_final_size(receiving, &mut task.cx(), known))
+    };
+
+    let [beyond, changed, asks] = core::array::from_fn(|_| Task::new());
+    assert!(further(&beyond, 10).is_pending());
+    assert!(matches!(further(&asks, 9), Poll::Ready(Ok(end)) if end == v(10)));
+    assert!(!beyond.kept());
+    // the FIN is behind a gap: the data in it may still come
+    harness.data(PEER_UNI, 20, 10, true);
+    assert_eq!(beyond.woken(), 0);
+
+    assert!(remote(&changed, Some(fin(30))).is_pending());
+    assert!(matches!(remote(&asks, None), Poll::Ready(Ok(answer)) if answer == fin(30)));
+    assert!(!changed.kept());
+    harness.end(false);
+    assert_eq!(changed.woken(), 0);
+    assert!(!asks.kept());
 }
 
 /// The end of the layer wakes the waits the streams keep for borrowed halves.

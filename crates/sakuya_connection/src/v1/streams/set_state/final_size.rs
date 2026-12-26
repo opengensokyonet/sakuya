@@ -123,9 +123,9 @@ impl<Lc, K, Rs: StreamResets, P> ReceivingEnd<Lc, K, Rs, P> {
     }
 
     /// [`poll_remote_final_size`](Self::poll_remote_final_size) for a holder
-    /// that keeps no registration: the part keeps `waker`, until the next
-    /// such poll or until it is given up. Also returns the one kept before,
-    /// for the caller to drop once it let the part go.
+    /// that keeps no registration: the part keeps `waker` while there is no
+    /// answer, until the next such poll or until it is given up. Also returns
+    /// the one kept before, for the caller to drop once it let the part go.
     pub(in crate::v1::streams) fn poll_borrowed_remote_final_size(
         &mut self,
         waker: &Waker,
@@ -134,10 +134,17 @@ impl<Lc, K, Rs: StreamResets, P> ReceivingEnd<Lc, K, Rs, P> {
         Poll<Result<RemoteTermination, LayerEndedError<Lc>>>,
         PartWaiters,
     ) {
-        match self.remote_termination_beyond(known) {
-            ControlFlow::Break(answer) => (Poll::Ready(answer), PartWaiters::new()),
-            ControlFlow::Continue(waits) => (Poll::Pending, keep_only(&mut waits.borrowed, waker)),
-        }
+        let kept = self.end_waits.as_mut();
+        let kept = kept.and_then(|waits| waits.termination.as_mut());
+        let earlier = kept.map_or_default(|waits| core::mem::take(&mut waits.borrowed));
+        let polled = match self.remote_termination_beyond(known) {
+            ControlFlow::Break(answer) => Poll::Ready(answer),
+            ControlFlow::Continue(waits) => {
+                waits.borrowed.push(waker.clone());
+                Poll::Pending
+            }
+        };
+        (polled, earlier)
     }
 
     /// The accounted end, while the layer has not ended.
@@ -191,10 +198,17 @@ impl<Lc, K, Rs: StreamResets, P> ReceivingEnd<Lc, K, Rs, P> {
         waker: &Waker,
         offset: VarInt,
     ) -> (Poll<Result<VarInt, LayerEndedError<Lc>>>, PartWaiters) {
-        match self.accounted_beyond(offset) {
-            ControlFlow::Break(answer) => (Poll::Ready(answer), PartWaiters::new()),
-            ControlFlow::Continue(waits) => (Poll::Pending, keep_only(&mut waits.borrowed, waker)),
-        }
+        let kept = self.end_waits.as_mut();
+        let kept = kept.and_then(|waits| waits.accounted.as_mut());
+        let earlier = kept.map_or_default(|waits| core::mem::take(&mut waits.borrowed));
+        let polled = match self.accounted_beyond(offset) {
+            ControlFlow::Break(answer) => Poll::Ready(answer),
+            ControlFlow::Continue(waits) => {
+                waits.borrowed.push(waker.clone());
+                Poll::Pending
+            }
+        };
+        (polled, earlier)
     }
 
     /// Move into `wakes` those whose wait a frame of the peer may have ended.
@@ -269,20 +283,22 @@ where
     }
 
     /// [`poll_local_final_size`](Self::poll_local_final_size) for a holder
-    /// that keeps no registration: the part keeps `waker`, until the next
-    /// such poll or until it is given up. Also returns the one kept before,
-    /// for the caller to drop once it let the part go.
+    /// that keeps no registration: the part keeps `waker` while there is no
+    /// answer, until the next such poll or until it is given up. Also returns
+    /// the one kept before, for the caller to drop once it let the part go.
     pub(in crate::v1::streams) fn poll_borrowed_local_final_size(
         &mut self,
         waker: &Waker,
     ) -> (Poll<Result<VarInt, LayerEndedError<Lc>>>, PartWaiters) {
-        match self.local_final_size() {
-            Some(answer) => (Poll::Ready(answer), PartWaiters::new()),
+        let earlier = core::mem::take(&mut self.borrowed_final_size_wait);
+        let polled = match self.local_final_size() {
+            Some(answer) => Poll::Ready(answer),
             None => {
-                let earlier = keep_only(&mut self.borrowed_final_size_wait, waker);
-                (Poll::Pending, earlier)
+                self.borrowed_final_size_wait.push(waker.clone());
+                Poll::Pending
             }
-        }
+        };
+        (polled, earlier)
     }
 
     /// The final size once the end is committed, or the layer's end; `None`
@@ -313,9 +329,4 @@ impl<Lc, K, Rs: StreamResets, P> SendingEnd<Lc, K, Rs, P> {
         wakes.wake_registered(self.final_size_waits.take());
         wakes.wake(&mut self.borrowed_final_size_wait);
     }
-}
-
-/// Keep `waker` alone in `kept`, and give what was there.
-fn keep_only(kept: &mut PartWaiters, waker: &Waker) -> PartWaiters {
-    core::mem::replace(kept, PartWaiters::from_iter([waker.clone()]))
 }
