@@ -460,8 +460,8 @@ pub(super) struct SendingEnd<Lc, K, Rs: StreamResets, P> {
     /// The waker of the borrowed half of a held stream that waits for it, at
     /// most one.
     borrowed_final_size_wait: PartWaiters,
-    /// Whether the writers were woken for the end of the stream's sending.
-    end_told: bool,
+    /// The end of the stream's sending the writers were woken for.
+    end_told: EndTold,
     pub(super) budget_wake_pending: bool,
     /// What the storage lent holds of the send buffer budget, as
     /// [`loan_budget`] counts it.
@@ -476,6 +476,17 @@ pub(super) fn waits_for_shared<R, X>(attempt: &Result<Result<R, WriteWait>, X>) 
         attempt,
         Ok(Err(WriteWait::ConnectionCredit | WriteWait::Admission))
     )
+}
+
+/// What the writers of a stream were woken for of the end of its sending, each
+/// more than the one before.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum EndTold {
+    Nothing,
+    /// No write takes data any more: the stream was closed, or the layer ended.
+    NoMoreWrites,
+    /// The stream was reset.
+    Reset,
 }
 
 /// What `loan` holds of the send buffer budget until it is given back: the
@@ -505,7 +516,7 @@ where
             acknowledgment_waits: None,
             final_size_waits: None,
             borrowed_final_size_wait: PartWaiters::new(),
-            end_told: false,
+            end_told: EndTold::Nothing,
             budget_wake_pending: false,
             lent_budget: 0,
             events_due: EventsDue::new(),
@@ -544,11 +555,13 @@ where
     /// due: note in `wakes` whether it gave budget back, and once writing
     /// ended, have the writes that wait woken, as they get nothing any more
     /// and are to hear of it; once, as those that wait for the
-    /// acknowledgments stay.
+    /// acknowledgments stay. A reset is told anew after a close, whoever
+    /// resets the stream: it is what they get now.
     pub(super) fn after_change(&mut self, wakes: &mut WriterWakes) {
         wakes.budget_released |= self.take_budget_wake();
-        if !self.end_told && self.writing_ended() {
-            self.end_told = true;
+        let end = self.end_to_tell();
+        if end > self.end_told {
+            self.end_told = end;
             self.wake_writers(wakes);
         }
         self.wake_final_size_waits(wakes);
@@ -747,13 +760,14 @@ where
             // invariant: the length was measured against the room
             debug_assert!(written, "the data was measured against the room");
             if written {
+                if fin {
+                    // before the termination policy hears of the data
+                    self.fin_exposed();
+                }
                 let exposed = self.sender.expose_usage_through(end);
                 // invariant: the data was written into the stream and selected
                 // from it, within its final size
                 debug_assert!(exposed.is_ok(), "selected data is exposed: {exposed:?}");
-                if fin {
-                    self.fin_exposed();
-                }
             } else {
                 // the data waits again, as if its frame were lost
                 let _ = self.sender.on_data_lost(selected.offset..end);
@@ -767,17 +781,6 @@ where
                 (supplied, _) => return supplied,
             }
         }
-    }
-
-    /// A frame with the FIN was written: its final size is first exposed if
-    /// it was not yet, and the FIN is in flight.
-    pub(super) fn fin_exposed(&mut self) {
-        if let Some(prepared) = self.sender.prepare_end_frame()
-            && matches!(*prepared, StreamEndFrame::Fin(_))
-        {
-            prepared.expose();
-        }
-        self.fin = EndFrameDelivery::Sent;
     }
 
     /// Write the reset frame of the reset in effect into `packet`, its final
@@ -1828,6 +1831,17 @@ where
             wakes.let_go_writers(self.writers.keep(slot, wait));
         }
         true
+    }
+
+    /// What the writers are to hear of the end of the stream's sending.
+    fn end_to_tell(&self) -> EndTold {
+        if matches!(self.sender.end_state(), SendEndState::Reset { .. }) {
+            EndTold::Reset
+        } else if self.writing_ended() {
+            EndTold::NoMoreWrites
+        } else {
+            EndTold::Nothing
+        }
     }
 
     /// Whether no write can take data any more, whatever the peer grants.

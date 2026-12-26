@@ -7,7 +7,7 @@ use core::ops::Range;
 
 use sakuya_stream_sets::resets::StreamResets;
 use sakuya_stream_v1::{
-    send::{SendEndState, SendTerminalState, local_reset::LocalResetTarget},
+    send::{SendEndState, SendTerminalState, StreamEndFrame, local_reset::LocalResetTarget},
     send_options::urgency::SendUrgency,
 };
 use sakuya_var_int::VarInt;
@@ -22,6 +22,7 @@ struct Word {
     pending: u64,
 }
 
+#[derive(Default)]
 pub(super) struct FinData {
     words: Vec<Word>,
     remaining: usize,
@@ -30,6 +31,22 @@ pub(super) struct FinData {
 impl FinData {
     pub(super) fn charge(&self) -> usize {
         self.words.capacity().saturating_mul(size_of::<Word>())
+    }
+
+    /// The `len` bytes at `offset`, behind all that is recorded, are
+    /// outstanding.
+    fn push(&mut self, offset: VarInt, len: usize) {
+        self.words.reserve_exact(len.div_ceil(64));
+        for at in (0..len).step_by(64) {
+            // Every group starts below the stream's final size.
+            let start = VarInt::try_from(offset.get() + at as u64)
+                .expect("an outstanding byte has a stream offset");
+            self.words.push(Word {
+                start,
+                pending: u64::MAX >> (64 - (len - at).min(64)),
+            });
+        }
+        self.remaining += len;
     }
 
     /// No ACK splits or allocates a record. Overlapping reports clear
@@ -54,46 +71,104 @@ impl FinData {
     }
 }
 
+/// What was outstanding before a change that may reset the stream, which few
+/// do: with no gap in it, as is usual, it takes no storage until then.
+enum Outstanding {
+    /// All from here to the final size.
+    Tail(Range<VarInt>),
+    Pieces(FinData),
+}
+
+impl Outstanding {
+    /// Of a stream closed at `final_size`, whose buffer retains `bytes` bytes
+    /// in `pieces`.
+    fn of<'d, I: Iterator<Item = (VarInt, &'d [u8])>>(
+        pieces: impl Fn() -> I,
+        bytes: usize,
+        final_size: VarInt,
+    ) -> Self {
+        let start = pieces().next().map_or(final_size, |(offset, _)| offset);
+        if final_size.get() - start.get() == bytes as u64 {
+            return Self::Tail(start..final_size);
+        }
+        let words = pieces().map(|(_, piece)| piece.len().div_ceil(64)).sum();
+        let mut data = FinData {
+            words: Vec::with_capacity(words),
+            remaining: 0,
+        };
+        for (offset, piece) in pieces() {
+            data.push(offset, piece.len());
+        }
+        Self::Pieces(data)
+    }
+}
+
+impl From<Outstanding> for FinData {
+    fn from(outstanding: Outstanding) -> Self {
+        match outstanding {
+            Outstanding::Tail(range) => {
+                let mut data = Self::default();
+                // invariant: the bytes are in a buffer, which counts them in
+                // a `usize`
+                data.push(range.start, (range.end.get() - range.start.get()) as usize);
+                data
+            }
+            Outstanding::Pieces(data) => data,
+        }
+    }
+}
+
 impl<Lc, K, Rs: StreamResets, P> SendingEnd<Lc, K, Rs, P>
 where
     P: Clone + PartialEq + Default + SendUrgency,
 {
-    /// Take the buffer's outstanding offsets before the first reset can
-    /// discard them. Later targets can only lower the reliable size.
+    /// Change the sender with `change`, which may reset the stream: when its
+    /// FIN was sent before, what is outstanding then is kept, as the buffer
+    /// discards it. Later targets can only lower the reliable size.
     pub(in crate::v1::streams) fn with_possible_reset<R>(
         &mut self,
         change: impl FnOnce(&mut SenderOf<Lc, Rs, P>) -> R,
     ) -> R {
-        let snapshot = (self.fin != EndFrameDelivery::NotSent
-            && matches!(self.sender.end_state(), SendEndState::Closed { .. })
-            && self.sends())
-        .then(|| {
-            let buffer = &self.sender.composition().buffer;
-            let count = buffer
-                .retained()
-                .map(|(_, data)| data.len().div_ceil(64))
-                .sum();
-            let mut words = Vec::with_capacity(count);
-            for (offset, data) in buffer.retained() {
-                for (i, chunk) in data.chunks(64).enumerate() {
-                    // Every chunk starts below the stream's final size.
-                    let start = VarInt::try_from(offset.get() + (i * 64) as u64)
-                        .expect("a retained byte has a stream offset");
-                    words.push(Word {
-                        start,
-                        pending: u64::MAX >> (64 - chunk.len()),
-                    });
+        self.with_reset_after_fin(self.fin != EndFrameDelivery::NotSent, change)
+    }
+
+    /// A frame with the FIN was written: its final size is first exposed if
+    /// it was not yet, and the FIN is in flight. The termination policy hears
+    /// of the first exposure and may reset the stream then, which comes after
+    /// the FIN.
+    pub(in crate::v1::streams) fn fin_exposed(&mut self) {
+        if self.fin == EndFrameDelivery::NotSent {
+            self.with_reset_after_fin(true, |sender| {
+                if let Some(prepared) = sender.prepare_end_frame()
+                    && matches!(*prepared, StreamEndFrame::Fin(_))
+                {
+                    prepared.expose();
                 }
+            });
+        }
+        self.fin = EndFrameDelivery::Sent;
+    }
+
+    fn with_reset_after_fin<R>(
+        &mut self,
+        fin_sent: bool,
+        change: impl FnOnce(&mut SenderOf<Lc, Rs, P>) -> R,
+    ) -> R {
+        let outstanding = match self.sender.end_state() {
+            SendEndState::Closed { final_size, .. } if fin_sent && self.sends() => {
+                let buffer = &self.sender.composition().buffer;
+                Some(Outstanding::of(
+                    || buffer.retained(),
+                    buffer.retained_bytes(),
+                    final_size,
+                ))
             }
-            FinData {
-                words,
-                remaining: buffer.retained_bytes(),
-            }
-        });
+            _ => None,
+        };
         let result = change(&mut self.sender);
         if let SendEndState::Reset { .. } = self.sender.end_state() {
-            if let Some(data) = snapshot {
-                self.fin_data = Some(data);
+            if let Some(outstanding) = outstanding {
+                self.fin_data = Some(outstanding.into());
             }
             // All STREAM ACKs may have arrived before a reliable reset
             // was replaced with a plain one.

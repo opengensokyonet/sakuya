@@ -18,8 +18,14 @@ use sakuya_stream_v1::{
     },
     receive_buffer::StreamReceiveBuffer,
     send::{
-        finish::ResetError, flow_control::SendFlowControlPolicy, local_reset::LocalReset,
-        termination::SendTerminationPolicy,
+        SendEndState,
+        finish::ResetError,
+        flow_control::SendFlowControlPolicy,
+        local_reset::LocalReset,
+        termination::{
+            FinalSizeRequest, SendTerminationContext, SendTerminationEvent, SendTerminationPolicy,
+            TerminationAction,
+        },
     },
     send_buffer::{SendMarker, StreamSendBuffer},
     stream_id_ledger::ReceivingPartFrameType,
@@ -71,15 +77,57 @@ impl<Lc> From<LayerEndedError<Lc>> for TestResetError<Lc> {
 }
 
 std::thread_local! {
+    /// The code the policies made on this thread reset a stream with as its
+    /// content is first sent after the close.
+    pub(crate) static SENT_AFTER_CLOSE: Cell<Option<ApplicationErrorCode>> =
+        const { Cell::new(None) };
     /// Whether making a policy panics on this thread.
     pub(crate) static MAKING_PANICS: Cell<bool> = const { Cell::new(false) };
+}
+
+/// The termination policy of the tests' kind: RFC 9000's, and a reset as
+/// content is first sent after the close, once it was given a code for it.
+#[derive(Debug)]
+pub(crate) struct TestTermination {
+    rfc_9000: ResetOnAbandonTermination,
+    pub(crate) sent_after_close: Option<ApplicationErrorCode>,
+}
+
+impl SendTerminationPolicy for TestTermination {
+    type WriteLimitReason = !;
+
+    fn on_termination_event(
+        &mut self,
+        event: SendTerminationEvent,
+        context: &SendTerminationContext,
+    ) -> TerminationAction<!> {
+        match (self.sent_after_close, &event, context.end_state) {
+            (
+                Some(error_code),
+                SendTerminationEvent::FirstExposed { .. },
+                SendEndState::Closed { final_size, .. },
+            ) => TerminationAction::Reset(LocalReset {
+                error_code,
+                final_size,
+            }),
+            _ => self.rfc_9000.on_termination_event(event, context),
+        }
+    }
+
+    fn complete_final_size(
+        &mut self,
+        request: FinalSizeRequest,
+        context: &SendTerminationContext,
+    ) -> VarInt {
+        self.rfc_9000.complete_final_size(request, context)
+    }
 }
 
 impl StreamResets for ExtensionTestResets {
     type Local = LocalReset;
     type Remote = RemoteReset;
     type OnResetStreamError = OnResetStreamError;
-    type SendTermination = ResetOnAbandonTermination;
+    type SendTermination = TestTermination;
     /// Whether the peer allows the kind's resets.
     type PeerSupport = bool;
     type ResetFrame = TestResetFrame;
@@ -89,9 +137,15 @@ impl StreamResets for ExtensionTestResets {
     fn send_termination(
         abandon_code: ApplicationErrorCode,
         destination_exhausted_code: ApplicationErrorCode,
-    ) -> ResetOnAbandonTermination {
+    ) -> TestTermination {
         assert!(!MAKING_PANICS.get(), "making the policy panics");
-        Rfc9000StreamResets::send_termination(abandon_code, destination_exhausted_code)
+        TestTermination {
+            rfc_9000: Rfc9000StreamResets::send_termination(
+                abandon_code,
+                destination_exhausted_code,
+            ),
+            sent_after_close: SENT_AFTER_CLOSE.get(),
+        }
     }
 
     fn on_reset_stream<C, Lc>(

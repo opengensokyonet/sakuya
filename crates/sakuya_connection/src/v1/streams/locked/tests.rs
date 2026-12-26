@@ -2266,6 +2266,71 @@ mod extension_resets {
         events();
     }
 
+    /// The termination policy resets the stream as the frame that ends it is
+    /// first sent. The acknowledgment of all the data and that frame settles
+    /// the reset, as if it came later (RFC 9000 §13.3), with and without a
+    /// gap in what was outstanding then.
+    #[test]
+    fn a_reset_as_the_fin_is_first_sent_is_settled_by_its_delivery() {
+        for acknowledged_before in [false, true] {
+            let mut set = extension_client_set(true);
+            let lender = ShareLender(Arc::clone(&set.shared));
+            let _streams = lender
+                .with(|set, publish| {
+                    <ExtensionSet as ApplicationStreams<_, (), role::Client>>::try_open_bi(
+                        set, publish, &lender,
+                    )
+                })
+                .expect("the layer has not ended")
+                .expect("the peer allows three");
+            let part = lock(&set.shared.set).senders[&id(0)].clone();
+            let write = |len: usize, last: bool| {
+                let mut end = part.lock();
+                let mut input = Bytes::from(vec![9; len]);
+                end.sender
+                    .write(&mut input, &options())
+                    .expect("within the limits");
+                if last {
+                    end.adapt_termination(|policy| {
+                        policy.sent_after_close = Some(ApplicationErrorCode::new(v(3)));
+                    })
+                    .expect("the stream is open");
+                    end.sender.close().expect("the stream is open");
+                }
+                end.sync_intents_after(&mut TestPublish, DataIntentSync::Refresh);
+            };
+            let send = |set: &mut _| sent_stream(lent(set), &mut publisher(), id(0), 100, true);
+            let acknowledge = |set: &mut _, data| {
+                let data = StreamSetFrameSummary::Stream(data);
+                lent(set).on_frame_delivered(&mut publisher(), data);
+            };
+
+            write(10, false);
+            let first = send(&mut set);
+            write(10, false);
+            let middle = send(&mut set);
+            if acknowledged_before {
+                acknowledge(&mut set, middle);
+            }
+            write(70, true);
+            let last = send(&mut set);
+            assert!(last.fin);
+            assert!(part.lock().reset_due().is_some());
+
+            acknowledge(&mut set, last);
+            acknowledge(&mut set, first);
+            if !acknowledged_before {
+                assert!(!part.is_done(), "ten bytes are outstanding");
+                acknowledge(&mut set, middle);
+            }
+            assert_eq!(
+                part.lock().sender.terminal_state(),
+                Some(SendTerminalState::DataRecvd)
+            );
+            events();
+        }
+    }
+
     /// The kind's reset frame names a stream as RESET_STREAM does: one of
     /// this side's not opened yet is a STREAM_STATE_ERROR.
     #[test]
