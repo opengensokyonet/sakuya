@@ -23,21 +23,22 @@
 use sakuya_wire_v1::frame::write::FlightClass;
 use std::{
     cell::RefCell,
+    marker::PhantomData,
     rc::Rc,
     sync::{Arc, Mutex, PoisonError},
 };
 
 use bytes::BytesMut;
 
-use sakuya_var_int::{VarInt, VarIntField, codec::read_var_int};
+use sakuya_var_int::{VarInt, VarIntField};
 use sakuya_wire_v1::connection_id::{ConnectionId, NonEmptyCid, StatelessResetToken};
-use sakuya_wire_v1::frame::FrameType;
+use sakuya_wire_v1::frame::{FrameRun, set::Frames};
 use sakuya_wire_v1::{
     frame::new_connection_id::NewConnectionIdFrame, transport_error::TransportErrorCode,
     transport_parameters::integer::ActiveConnectionIdLimit,
 };
 
-use nitori_hetero::sum::Sum1;
+use nitori_hetero::{List, sum::Sum1};
 use sakuya_recovery_v1::{
     packet_number_space::PacketNumberSpaceKind, send_journals::PacketSendAttempt,
 };
@@ -84,13 +85,17 @@ impl PacketWriting for CheckWriter {
     }
 
     fn frame_written(&mut self, summary: CheckSummary, _: bool, _: bool, _: bool) {
-        let mut bytes = &self.buffer[self.offset..];
-        let kind = read_var_int(&mut bytes).expect("a complete frame type");
-        assert_eq!(FrameType::of(kind), Some(FrameType::RetireConnectionId));
-        let encoded = read_var_int(&mut bytes)
-            .expect("a complete retirement sequence")
-            .get();
-        assert!(bytes.is_empty(), "trailing bytes after retirement");
+        let bytes = &self.buffer[self.offset..];
+        let mut frames = Frames::new(bytes, PhantomData::<List![sakuya_wire_v1::Part]>);
+        let run = frames
+            .next()
+            .expect("a retirement frame")
+            .expect("a valid v1 frame");
+        let FrameRun::RetireConnectionId(frame) = run.extract() else {
+            panic!("expected RETIRE_CONNECTION_ID");
+        };
+        let encoded = u64::from(frame.sequence_number().get());
+        assert!(frames.next().is_none(), "trailing bytes after retirement");
         self.offset = self.buffer.len();
         let sequence = summary.extract().extract().sequence;
         assert_eq!(
@@ -458,15 +463,20 @@ where
 {
     let mut strategy = new(connection_id(0), Some(reset_token(0)), limit(3));
     let mut script = Script::new(connection_id(0));
-    script.add(&mut strategy, &link_path, true);
+    script.add(&mut strategy, &link_path, false);
     script.accept(&mut strategy, new_connection_id(1, 0));
     let mut before = script.offer(&strategy, &link_path);
+    let waiting_before = waiting(&strategy);
     script.accept(&mut strategy, new_connection_id(1, 0));
     let mut after = script.offer(&strategy, &link_path);
     before.sort_unstable_by_key(|item| item.sequence);
     after.sort_unstable_by_key(|item| item.sequence);
     assert_eq!(before, after, "a repeated frame changed the offered IDs");
-    assert!(waiting(&strategy).is_empty(), "unrelated retirement");
+    assert_eq!(
+        waiting(&strategy),
+        waiting_before,
+        "a repeated frame changed the waiting retirements"
+    );
     // The repeated frame did not consume the last slot.
     script.accept(&mut strategy, new_connection_id(2, 0));
 }
@@ -504,7 +514,7 @@ where
     let mut registrar = RecordingResetTokenRegistrar::new();
     let mut strategy = new(connection_id(0), Some(reset_token(0)), limit(4));
     let mut script = Script::<Id>::new(connection_id(0));
-    script.add(&mut strategy, &first, true);
+    script.add(&mut strategy, &first, false);
     script.accept(&mut strategy, new_connection_id(1, 0));
     script.accept(&mut strategy, new_connection_id(2, 0));
     let used = script.send(&mut strategy, &mut registrar, &first, |_| true);
@@ -531,7 +541,7 @@ where
     // Sequence 1 arrives for the first time after the retirement line advanced.
     let mut strategy = new(connection_id(0), Some(reset_token(0)), limit(4));
     let mut script = Script::new(connection_id(0));
-    script.add(&mut strategy, &first, true);
+    script.add(&mut strategy, &first, false);
     script.accept(&mut strategy, new_connection_id(3, 3));
     script.accept(&mut strategy, new_connection_id(1, 0));
     assert!(
@@ -561,7 +571,7 @@ where
     let short = ConnectionId::new(&[0xaa; 4]).expect("four bytes fit");
     let mut strategy = new(short, Some(reset_token(0)), limit(3));
     let mut script = Script::new(short);
-    script.add(&mut strategy, &first, true);
+    script.add(&mut strategy, &first, false);
     script.add(&mut strategy, &second, true);
     script.send(&mut strategy, &mut first_registrar, &first, |_| true);
     assert!(script.offer(&strategy, &second).is_empty());
@@ -570,7 +580,7 @@ where
 
     let mut strategy = new(connection_id(0), Some(reset_token(0)), limit(4));
     let mut script = Script::<Id>::new(connection_id(0));
-    script.add(&mut strategy, &first, true);
+    script.add(&mut strategy, &first, false);
     script.accept(&mut strategy, new_connection_id(1, 0));
     script.accept(&mut strategy, new_connection_id(2, 0));
     script.accept(&mut strategy, new_connection_id(3, 0));
@@ -618,7 +628,7 @@ where
         let mut second_registrar = RecordingResetTokenRegistrar::new();
         let mut strategy = new(connection_id(0), Some(reset_token(0)), limit(2));
         let mut script = Script::<Id>::new(connection_id(0));
-        script.add(&mut strategy, &first, true);
+        script.add(&mut strategy, &first, false);
         script.accept(&mut strategy, new_connection_id(1, 0));
         let kept = script
             .send(&mut strategy, &mut first_registrar, &first, |_| true)
@@ -638,20 +648,24 @@ where
                 "connection ID {unused} is said to be bound to a link path though it was never used"
             );
         }
-        if !script
-            .offer(&strategy, &second)
-            .iter()
-            .any(|item| item.sequence == kept)
-        {
-            return;
-        }
-        assert!(
-            strategy.is_bound(kept, &second),
-            "connection ID {kept} is offered at the peer's new address and not said to be bound there"
-        );
         assert_eq!(second_registrar.count(), 0);
         let token = reset_token(u8::try_from(kept).expect("below 2"));
-        for _ in 0..2 {
+        for attempt in 0..2 {
+            if !script
+                .offer(&strategy, &second)
+                .iter()
+                .any(|item| item.sequence == kept)
+            {
+                if attempt == 0 {
+                    return;
+                }
+                // The first use can change the offer for the next datagram.
+                break;
+            }
+            assert!(
+                strategy.is_bound(kept, &second),
+                "connection ID {kept} is offered at the peer's new address and not said to be bound there"
+            );
             script.send(&mut strategy, &mut second_registrar, &second, |item| {
                 item.sequence == kept
             });
@@ -663,6 +677,13 @@ where
         assert!(first_registrar.is_registered(token));
         if retire_both {
             script.accept(&mut strategy, new_connection_id(2, 2));
+            for path in &script.paths {
+                let offered = script.offer(&strategy, path);
+                assert!(
+                    offered.iter().all(|item| item.sequence >= 2),
+                    "connection IDs below Retire Prior To 2 are still offered: {offered:?}"
+                );
+            }
             assert_eq!(first_registrar.count(), 0);
             assert_eq!(second_registrar.count(), 0);
             assert_eq!(write_waiting(&mut strategy), [0, 1]);
@@ -718,7 +739,7 @@ where
     let mut registrar = RecordingResetTokenRegistrar::new();
     let mut strategy = new(connection_id(0), Some(reset_token(0)), limit(3));
     let mut script = Script::<Id>::new(connection_id(0));
-    script.add(&mut strategy, &link_path, true);
+    script.add(&mut strategy, &link_path, false);
     script.accept(&mut strategy, new_connection_id(1, 0));
     script.accept(&mut strategy, new_connection_id(2, 0));
 
@@ -759,7 +780,7 @@ where
     let mut second_registrar = RecordingResetTokenRegistrar::new();
     let mut strategy = new(connection_id(0), Some(reset_token(0)), limit(3));
     let mut script = Script::<Id>::new(connection_id(0));
-    script.add(&mut strategy, &first, true);
+    script.add(&mut strategy, &first, false);
     script.accept(&mut strategy, new_connection_id(1, 0));
     script.accept(&mut strategy, new_connection_id(2, 0));
     let on_first = script.send(&mut strategy, &mut first_registrar, &first, |_| true);

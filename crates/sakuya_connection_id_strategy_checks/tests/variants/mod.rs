@@ -1,6 +1,7 @@
 //! Variants of the sequence map that exercise individual contract checks.
 
 use super::*;
+use bytes::BytesMut;
 use sakuya_connection::{
     connection_id::{
         NewConnectionId, OfferedConnectionId,
@@ -15,17 +16,26 @@ use sakuya_connection::{
 };
 use sakuya_recovery_v1::packet_number_space::PacketNumberSpaceKind;
 use sakuya_var_int::{VarInt, VarIntField};
-use sakuya_wire_v1::frame::{retire_connection_id::RetireConnectionIdFrame, write::InFlightClass};
+use sakuya_wire_v1::frame::{
+    retire_connection_id::RetireConnectionIdFrame,
+    write::{DelimitedFrame, FrameProperties, InFlightClass},
+};
 use strategy_checks::{RecordedResetTokenRegistration, connection_id, reset_token};
 
 #[derive(Clone, Copy, PartialEq)]
 enum Variant {
     CurrentOnly,
+    RotateOnReceipt,
+    PauseSharing,
+    StaleSharedOffer,
+    LongFrameType,
+    LongSequence,
     NoSharing,
     WrongBytes,
     FixedLength,
     LengthWhenEmpty,
     CountDuplicates,
+    RetireOnDuplicate,
     DuplicateWaiting,
     WrongFrame,
     SkipLate,
@@ -38,6 +48,7 @@ struct Strategy {
     variant: Variant,
     limit: ActiveConnectionIdLimit,
     received: usize,
+    shared_use: Option<OfferedConnectionId>,
     held: Option<RecordedResetTokenRegistration>,
 }
 
@@ -49,6 +60,7 @@ fn factory(
         variant,
         limit,
         received: 0,
+        shared_use: None,
         held: None,
     }
 }
@@ -66,7 +78,17 @@ impl Destination<u8, Instant, Registrar> for Strategy {
     fn offer(&self, path: &u8) -> Self::Offer<'_> {
         let mut offered: Vec<_> = Destination::<_, Instant, _>::offer(&self.inner, path).collect();
         match self.variant {
-            Variant::CurrentOnly => offered.truncate(1),
+            Variant::CurrentOnly => offered.retain(|item| item.sequence == 0),
+            Variant::PauseSharing if *path == 2 => {
+                offered.retain(|item| Some(*item) != self.shared_use);
+            }
+            Variant::StaleSharedOffer if *path == 2 => {
+                if let Some(shared) = self.shared_use
+                    && !self.is_bound(shared.sequence, path)
+                {
+                    offered.push(shared);
+                }
+            }
             Variant::WrongBytes if *path == 2 => {
                 if let Some(item) = offered.iter_mut().find(|o| o.sequence == 1) {
                     item.id = connection_id(0);
@@ -99,7 +121,21 @@ impl Destination<u8, Instant, Registrar> for Strategy {
                 len,
             );
         }
-        Destination::<_, Instant, _>::on_used(&mut self.inner, registrar, sequence, path, len)
+        let changed =
+            Destination::<_, Instant, _>::on_used(&mut self.inner, registrar, sequence, path, len);
+        if matches!(
+            self.variant,
+            Variant::PauseSharing | Variant::StaleSharedOffer
+        ) && *path == 2
+            && self.is_bound(sequence, &1)
+        {
+            self.shared_use = Some(OfferedConnectionId {
+                sequence,
+                id: connection_id(sequence.try_into().unwrap()),
+            });
+            return true;
+        }
+        changed
     }
 
     fn on_new_connection_id(
@@ -113,11 +149,25 @@ impl Destination<u8, Instant, Registrar> for Strategy {
         if self.variant == Variant::SkipLate && self.received == 2 && issued.sequence() == 1 {
             return Ok(false);
         }
+        if self.variant == Variant::RetireOnDuplicate && self.received == 2 {
+            return Ok(true);
+        }
+        // Use the map's retirement machinery to rotate away from 0 as soon
+        // as the first replacement arrives, even though the peer allows 0.
+        let issued = if self.variant == Variant::RotateOnReceipt && self.received == 1 {
+            assert_eq!(issued, strategy_checks::new_connection_id(1, 0));
+            strategy_checks::new_connection_id(1, 1)
+        } else {
+            issued
+        };
         let changed = Destination::<_, Instant, _>::on_new_connection_id(&mut self.inner, issued)?;
         Ok(changed && self.variant != Variant::Silent)
     }
 
     fn on_link_path_added(&mut self, path: &u8, switched: bool) -> bool {
+        if *path == 1 || self.variant == Variant::PauseSharing {
+            assert!(!switched, "the peer kept its local ID");
+        }
         Destination::<_, Instant, _>::on_link_path_added(&mut self.inner, path, switched)
     }
 
@@ -131,6 +181,7 @@ impl Destination<u8, Instant, Registrar> for Strategy {
     }
 
     fn on_link_path_ended(&mut self, path: &u8) -> bool {
+        self.shared_use = None;
         Destination::<_, Instant, _>::on_link_path_ended(&mut self.inner, path)
     }
 
@@ -142,6 +193,27 @@ impl Destination<u8, Instant, Registrar> for Strategy {
         };
         Destination::<_, Instant, _>::waiting_retirements(&self.inner)
             .flat_map(move |item| std::iter::repeat_n(item, copies))
+            .chain(
+                (self.variant == Variant::RetireOnDuplicate && self.received == 2)
+                    .then(|| RetireConnectionIdIntent::new(0)),
+            )
+    }
+}
+
+struct RetirementBytes([u8; 3]);
+
+impl FrameProperties for RetirementBytes {
+    type Class = InFlightClass;
+    const ACK_ELICITING: bool = true;
+}
+
+impl DelimitedFrame for RetirementBytes {
+    fn encoded_len(&self) -> usize {
+        self.0.len()
+    }
+
+    fn write_to(self, buffer: &mut BytesMut) {
+        buffer.extend_from_slice(&self.0);
     }
 }
 
@@ -160,6 +232,21 @@ impl FrameSource for Strategy {
         SummaryOf<W>: InjectSummary<Self::Summary, Idx>,
         P: PacketPosition,
     {
+        if matches!(self.variant, Variant::LongFrameType | Variant::LongSequence) {
+            let sequence = u8::try_from(item).unwrap();
+            let bytes = if self.variant == Variant::LongFrameType {
+                [0x40, 0x19, sequence]
+            } else {
+                [0x19, 0x40, sequence]
+            };
+            return supply_retire_connection_id_with(
+                &mut self.inner,
+                item,
+                packet,
+                |_| RetirementBytes(bytes),
+                |_| RetireConnectionIdSummary { sequence: item },
+            );
+        }
         if self.variant == Variant::WrongFrame {
             return supply_retire_connection_id_with(
                 &mut self.inner,
@@ -183,6 +270,37 @@ impl FrameSource for Strategy {
 #[test]
 fn a_strategy_can_offer_only_the_current_id() {
     strategy_checks::check_repeated_new_connection_id(factory(Variant::CurrentOnly), 1);
+}
+
+#[test]
+fn a_strategy_can_retire_the_handshake_id_before_the_duplicate() {
+    strategy_checks::check_repeated_new_connection_id(factory(Variant::RotateOnReceipt), 1);
+}
+
+#[test]
+fn a_strategy_can_temporarily_offer_only_the_unused_id_after_sharing() {
+    strategy_checks::check_change_of_peer_address_alone(factory(Variant::PauseSharing), [1, 2]);
+}
+
+#[test]
+#[should_panic(expected = "below Retire Prior To")]
+fn shared_id_stays_in_the_second_offer_after_retirement() {
+    strategy_checks::check_change_of_peer_address_alone(factory(Variant::StaleSharedOffer), [1, 2]);
+}
+
+#[test]
+#[should_panic(expected = "valid v1 frame")]
+fn non_minimal_retirement_type() {
+    strategy_checks::check_retire_prior_to_leaves_retirements_waiting(factory(
+        Variant::LongFrameType,
+    ));
+}
+
+#[test]
+fn non_minimal_retirement_sequence() {
+    strategy_checks::check_retire_prior_to_leaves_retirements_waiting(factory(
+        Variant::LongSequence,
+    ));
 }
 
 #[test]
@@ -212,6 +330,12 @@ fn reports_a_length_for_an_empty_offer() {
 #[should_panic(expected = "valid NEW_CONNECTION_ID")]
 fn duplicate_consumes_capacity() {
     strategy_checks::check_repeated_new_connection_id(factory(Variant::CountDuplicates), 1);
+}
+
+#[test]
+#[should_panic(expected = "changed the waiting retirements")]
+fn duplicate_adds_a_retirement() {
+    strategy_checks::check_repeated_new_connection_id(factory(Variant::RetireOnDuplicate), 1);
 }
 
 #[test]
