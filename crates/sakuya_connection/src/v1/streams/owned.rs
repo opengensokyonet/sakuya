@@ -1466,7 +1466,9 @@ where
     }
 
     fn on_connection_frame_lost(&mut self, summary: &StreamSetFrameSummary) {
-        self.set.set.connection_frame_lost(summary);
+        self.set
+            .set
+            .connection_frame_lost(summary, &self.set.connection_send);
         self.set.set.sync_intents(self.publish);
     }
 

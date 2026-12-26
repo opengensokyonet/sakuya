@@ -734,15 +734,13 @@ where
     /// flow-control policy currently wants one sent.
     ///
     /// The limit is the current peer stream limit, never a value of the
-    /// policy's choosing. No signal is offered after a reset, in a terminal
-    /// state or after the connection closed ([RFC 9000 §3.3]). Querying
+    /// policy's choosing. Only open input can be blocked by this limit,
+    /// even if a loan still delays the FIN ([RFC 9000 §13.3]). Querying
     /// neither consumes the intent nor counts as sending.
     ///
-    /// [RFC 9000 §3.3]: https://www.rfc-editor.org/rfc/rfc9000.html#section-3.3
+    /// [RFC 9000 §13.3]: https://www.rfc-editor.org/rfc/rfc9000.html#section-13.3
     pub fn stream_data_blocked_limit(&self) -> Option<VarInt> {
-        let allowed = !self.is_connection_closed()
-            && self.terminal_state().is_none()
-            && !matches!(self.end_state(), SendEndState::Reset { .. });
+        let allowed = !self.is_connection_closed() && matches!(self.end, EndPhase::Open);
         (allowed
             && self
                 .composition

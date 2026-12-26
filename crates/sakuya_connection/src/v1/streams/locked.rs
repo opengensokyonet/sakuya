@@ -1629,8 +1629,10 @@ where
     }
 
     fn on_connection_frame_lost(&mut self, summary: &StreamSetFrameSummary) {
-        self.shared
-            .with_set(self.publish, |set, _| set.connection_frame_lost(summary));
+        let connection_send = &self.shared.connection_send;
+        self.shared.with_set(self.publish, |set, _| {
+            set.connection_frame_lost(summary, connection_send);
+        });
     }
 
     fn on_connection_intents(&mut self, change: impl FnOnce(&mut ConnectionIntents<K, P>, &mut H)) {

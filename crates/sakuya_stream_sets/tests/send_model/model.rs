@@ -1295,10 +1295,9 @@ fn check<S: Sender, P: PolicyModel>(
             cursor += bytes.len() as u64;
         }
         assert_eq!(cursor, selectable, "retained end");
-        // RFC 9000 §3.3: no STREAM_DATA_BLOCKED after a reset or from a
-        // terminal state.
+        // Once input ends no write can be blocked by the stream limit.
         let blocked = sender.blocked_limit();
-        if s.is_reset() || s.terminal.is_some() || s.connection_closed {
+        if !matches!(s.end, ModelEnd::Open) || s.terminal.is_some() || s.connection_closed {
             assert_eq!(blocked, None);
         } else if model.policy.signals() {
             assert_eq!(blocked, s.wants_signal.then(|| v(s.limit)));

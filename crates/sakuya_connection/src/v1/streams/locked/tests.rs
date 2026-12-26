@@ -797,6 +797,9 @@ pub(in crate::v1::streams) enum Read {
         stream: StreamId,
         final_size: VarInt,
     },
+    DataBlocked {
+        limit: VarInt,
+    },
     StreamDataBlocked {
         stream: StreamId,
         limit: VarInt,
@@ -980,6 +983,9 @@ where
             FrameRun::ResetStream(frame) => Read::ResetStream {
                 stream: frame.stream_id().get(),
                 final_size: frame.final_size().get(),
+            },
+            FrameRun::DataBlocked(frame) => Read::DataBlocked {
+                limit: frame.maximum_data().get(),
             },
             FrameRun::StreamDataBlocked(frame) => Read::StreamDataBlocked {
                 stream: frame.stream_id().get(),

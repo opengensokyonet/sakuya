@@ -2,7 +2,7 @@
 
 use core::{
     cell::RefCell,
-    task::{Context, Waker},
+    task::{Context, Poll, Waker},
 };
 
 use bytes::Bytes;
@@ -12,7 +12,10 @@ use sakuya_stream_v1::{
     send_options::{SendOptions, destination::AnyActiveLinkPath, urgency::Urgency},
 };
 use sakuya_var_int::VarIntField;
-use sakuya_wire_v1::{frame::max_stream_data::MaxStreamDataFrame, stream_id::StreamId};
+use sakuya_wire_v1::{
+    application_error::ApplicationErrorCode, frame::max_stream_data::MaxStreamDataFrame,
+    stream_id::StreamId,
+};
 
 use super::{
     super::{
@@ -22,20 +25,33 @@ use super::{
             tests::{Read, written_through},
         },
         owned::OwnedStreamSet,
-        send::{StreamDataBlockedSummary, StreamIntentKey, StreamSetFrameSummary},
+        send::{
+            DataBlockedSummary, StreamDataBlockedSummary, StreamIntentKey, StreamSetFrameSummary,
+        },
     },
     ComparedSet, ComparedWriter,
-    final_size::{Harness, on_both_sets, v},
+    final_size::{Harness, Writer, on_both_sets, v, write},
 };
 use crate::{
     send_strategy::ranked::KeyIntentTicket,
+    v1::application_handles::stream::{CloseStream as _, ResetStream as _, StreamWrite as _},
     v1::events::{EventInitiator, NoPartEvents, SharedEvents, StreamDataMoved, StreamStateChange},
 };
 
 type Owned = OwnedStreamSet<(), KeyIntentTicket, Rfc9000StreamResets, Urgency, Events>;
 type Locked = LockedStreamSet<(), Ticket, Intake, Rfc9000StreamResets, Urgency, Events>;
 
-on_both_sets!(the_first_stream_data_blocked_opens_the_sending_part);
+on_both_sets!(
+    the_first_stream_data_blocked_opens_the_sending_part,
+    returned_credit_suppresses_a_lost_data_blocked,
+    returned_credit_leaves_a_queued_data_blocked,
+    a_sent_data_blocked_is_not_repeated_at_the_same_limit,
+    a_lost_data_blocked_is_sent_again_while_blocked,
+    closing_withdraws_a_queued_stream_data_blocked,
+    closing_suppresses_a_lost_stream_data_blocked,
+    resetting_suppresses_a_lost_stream_data_blocked,
+    a_lost_stream_data_blocked_is_sent_again_while_open,
+);
 
 #[derive(Clone, Default)]
 struct Events;
@@ -137,4 +153,141 @@ fn the_first_stream_data_blocked_opens_the_sending_part<S: ComparedSet>() {
         .unwrap();
     assert!(frames(&h, key, 100).is_empty());
     assert!(CHANGES.take().is_empty());
+}
+
+const CONNECTION: StreamIntentKey = StreamIntentKey::DataBlocked;
+
+fn lose_connection_signal<S: ComparedSet>(h: &Harness<S>) {
+    let summary = StreamSetFrameSummary::DataBlocked(DataBlockedSummary {
+        maximum_data: v(100),
+    });
+    h.drive(|set, publish| set.on_frame_lost(publish, summary));
+}
+
+fn send_connection_signal<S: ComparedSet>(h: &Harness<S>) {
+    assert_eq!(
+        frames(h, CONNECTION, 100),
+        [Read::DataBlocked { limit: v(100) }]
+    );
+}
+
+/// The first view holds all 100 bytes until it gives back the unused 99.
+/// The second stream still has ample stream credit.
+fn while_lent<S: ComparedSet>(
+    h: &Harness<S>,
+    action: impl FnOnce(&Harness<S>),
+) -> (Writer<S>, Writer<S>) {
+    let (mut first, _) = h.writer();
+    let (mut second, _) = h.writer();
+    let options = SendOptions::new(Urgency::default(), AnyActiveLinkPath);
+    let mut view = first.write_view(&options);
+    let result = <Writer<S>>::poll_write(
+        &mut view,
+        &mut Context::from_waker(Waker::noop()),
+        &mut Bytes::from_static(&[1]),
+    );
+    assert!(matches!(result, Poll::Ready(Ok(_))));
+    blocked_write(&mut second);
+    assert_eq!(h.published(), [CONNECTION]);
+    action(h);
+    drop(view);
+    (first, second)
+}
+
+fn returned_credit_suppresses_a_lost_data_blocked<S: ComparedSet>() {
+    let h = Harness::<S>::with_credit(100, 200);
+    let (_first, mut second) = while_lent(&h, send_connection_signal);
+    write(&mut second, 1);
+    assert!(!h.published().contains(&CONNECTION));
+    lose_connection_signal(&h);
+    assert!(!h.published().contains(&CONNECTION));
+    assert!(frames(&h, CONNECTION, 100).is_empty());
+    write(&mut second, 98);
+    blocked_write(&mut second);
+    assert!(h.published().contains(&CONNECTION));
+    send_connection_signal(&h);
+}
+
+/// The frame is only a hint, and one that waits to be sent is not looked for
+/// each time credit returns.
+fn returned_credit_leaves_a_queued_data_blocked<S: ComparedSet>() {
+    let h = Harness::<S>::with_credit(100, 200);
+    let (_first, _second) = while_lent(&h, |_| {});
+    send_connection_signal(&h);
+    lose_connection_signal(&h);
+    assert!(frames(&h, CONNECTION, 100).is_empty());
+}
+
+fn a_sent_data_blocked_is_not_repeated_at_the_same_limit<S: ComparedSet>() {
+    let h = Harness::<S>::with_credit(100, 200);
+    let (_first, mut second) = while_lent(&h, send_connection_signal);
+    write(&mut second, 99);
+    blocked_write(&mut second);
+    assert!(!h.published().contains(&CONNECTION));
+    assert!(frames(&h, CONNECTION, 100).is_empty());
+}
+
+fn a_lost_data_blocked_is_sent_again_while_blocked<S: ComparedSet>() {
+    let h = Harness::<S>::with_credit(100, 200);
+    let (_first, _second) = while_lent(&h, |h| {
+        send_connection_signal(h);
+        lose_connection_signal(h);
+        assert_eq!(h.published(), [CONNECTION]);
+        send_connection_signal(h);
+    });
+}
+
+fn send_stream_signal<S: ComparedSet>(h: &Harness<S>) {
+    assert_eq!(
+        frames(h, StreamIntentKey::StreamDataBlocked(stream()), 100),
+        [Read::StreamDataBlocked {
+            stream: stream(),
+            limit: v(0)
+        }]
+    );
+}
+
+fn closing_withdraws_a_queued_stream_data_blocked<S: ComparedSet>() {
+    let h = Harness::<S>::with_credit(100, 0);
+    let (mut writer, _) = h.writer();
+    blocked_write(&mut writer);
+    let key = StreamIntentKey::StreamDataBlocked(stream());
+    assert_eq!(h.published(), [key]);
+    writer.close().unwrap();
+    assert!(frames(&h, key, 100).is_empty());
+}
+
+fn after_end<S: ComparedSet>(end: impl FnOnce(&mut Writer<S>)) {
+    let h = Harness::<S>::with_credit(100, 0);
+    let (mut writer, _) = h.writer();
+    blocked_write(&mut writer);
+    send_stream_signal(&h);
+    end(&mut writer);
+    h.published();
+    lose_stream_signal(&h);
+    let key = StreamIntentKey::StreamDataBlocked(stream());
+    assert!(!h.published().contains(&key));
+    assert!(frames(&h, key, 100).is_empty());
+}
+
+fn closing_suppresses_a_lost_stream_data_blocked<S: ComparedSet>() {
+    after_end::<S>(|writer| writer.close().unwrap());
+}
+
+fn resetting_suppresses_a_lost_stream_data_blocked<S: ComparedSet>() {
+    after_end::<S>(|writer| writer.reset(ApplicationErrorCode::new(v(1))).unwrap());
+}
+
+fn a_lost_stream_data_blocked_is_sent_again_while_open<S: ComparedSet>() {
+    let h = Harness::<S>::with_credit(100, 0);
+    let (mut writer, _) = h.writer();
+    blocked_write(&mut writer);
+    send_stream_signal(&h);
+    h.published();
+    lose_stream_signal(&h);
+    assert_eq!(
+        h.published(),
+        [StreamIntentKey::StreamDataBlocked(stream())]
+    );
+    send_stream_signal(&h);
 }

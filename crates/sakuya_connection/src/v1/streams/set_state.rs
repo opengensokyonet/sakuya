@@ -2541,7 +2541,11 @@ where
     /// A frame of the connection's that `summary` describes was lost: what
     /// it carried is sent again as the set has it now (RFC 9000 §13.3). The
     /// frames of a stream's parts are not the set's and change nothing.
-    pub(super) fn connection_frame_lost(&mut self, summary: &StreamSetFrameSummary) {
+    pub(super) fn connection_frame_lost(
+        &mut self,
+        summary: &StreamSetFrameSummary,
+        connection_send: &AtomicConnectionSendFlowController,
+    ) {
         match summary {
             StreamSetFrameSummary::MaxStreams(summary) => {
                 let directionality = summary.directionality;
@@ -2550,9 +2554,16 @@ where
                 }
             }
             StreamSetFrameSummary::DataBlocked(summary) => {
-                self.connection
-                    .data_blocked_signal
-                    .on_lost(summary.maximum_data);
+                let limit = summary.maximum_data;
+                let signal = &mut self.connection.data_blocked_signal;
+                signal.on_lost(limit);
+                // Repeated only while the limit still holds writes back
+                // (RFC 9000 §13.3); a loan or a reset may have returned
+                // credit without a new limit. A write held back by the same
+                // limit later has a frame sent again.
+                if signal.wanted() == Some(limit) && connection_send.available() != VarInt::ZERO {
+                    *signal = DataBlockedSignal::new();
+                }
             }
             StreamSetFrameSummary::StreamsBlocked(summary) => {
                 self.ledger

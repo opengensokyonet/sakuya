@@ -356,7 +356,8 @@ impl<T: LocalResetTarget> SendFlowControlPolicy<T> for FullCeilingAdmission {
 
     fn on_flow_event(&mut self, event: StreamCreditEvent, context: &SendFlowContext<T>) {
         match event {
-            StreamCreditEvent::PeerStreamLimitIncreased { .. } => self.wants_signal = false,
+            StreamCreditEvent::PeerStreamLimitIncreased { .. }
+            | StreamCreditEvent::EndCommitted { .. } => self.wants_signal = false,
             StreamCreditEvent::StreamBlockedSignalSent { stream_data_limit } => {
                 self.signalled_limit = Some(stream_data_limit);
                 if stream_data_limit == context.peer_stream_limit {
@@ -364,7 +365,8 @@ impl<T: LocalResetTarget> SendFlowControlPolicy<T> for FullCeilingAdmission {
                 }
             }
             StreamCreditEvent::StreamBlockedSignalLost { stream_data_limit }
-                if self.signalled_limit == Some(stream_data_limit)
+                if matches!(context.end_state, SendEndState::Open)
+                    && self.signalled_limit == Some(stream_data_limit)
                     && stream_data_limit == context.peer_stream_limit =>
             {
                 self.wants_signal = true;
