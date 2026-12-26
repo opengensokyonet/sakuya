@@ -251,11 +251,13 @@ where
                 if seen != Some(PayloadSizeGeneration { strategy, peer }) {
                     return Poll::Ready(Ok(()));
                 }
-                let wake = queues.2.register(wait, cx.waker());
-                core.wake_on_datagram_room_change::<
-                    SendTypes<ChoicesOf<S>, ProtocolOf<S>>,
-                    crate::Part,
-                >(DATAGRAM_AUTH, &wake);
+                let wake = queues.2.register(wait, cx.waker(), strategy);
+                if let Some(wake) = &wake {
+                    core.wake_on_datagram_room_change::<
+                        SendTypes<ChoicesOf<S>, ProtocolOf<S>>,
+                        crate::Part,
+                    >(DATAGRAM_AUTH, wake);
+                }
                 // The peer limit cannot change during the loan, but an
                 // independent intake may have changed the strategy.
                 if core.datagram_room_generation::<
@@ -264,6 +266,9 @@ where
                 >(DATAGRAM_AUTH)
                     == strategy
                 {
+                    if wake.is_some() {
+                        queues.2.strategy_waker_given(strategy);
+                    }
                     Poll::Pending
                 } else {
                     Poll::Ready(Ok(()))

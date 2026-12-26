@@ -31,6 +31,7 @@ use crate::{
     fixtures::{Waiting, poll_now},
     hooked::Hooked,
     loopback::{self, Run, handshake},
+    panic_planner::room_wakers_given,
 };
 
 /// Run a handshake with a server that takes DATAGRAM frames of up to
@@ -252,6 +253,37 @@ fn a_dropped_wait_leaves_no_waker_and_loses_no_change() {
 
         change_ceiling(run, 1400);
         assert!(matches!(poll_now(watch.changed()), Poll::Ready(Ok(()))));
+    });
+}
+
+/// A wait polled with a new waker each time keeps the last one only, and the
+/// strategy is given one waker for all the waits until the next change.
+#[test]
+fn a_wait_polled_with_new_wakers_keeps_the_last() {
+    on_the_clients_layer(65535, |run, client| {
+        let mut watch = client.watch_datagram_payload_size(AnyActiveLinkPath);
+        assert_eq!(watch.read(), Some(1170));
+        for ceiling in [1400, 1500] {
+            let given = room_wakers_given();
+            let mut waiting = Waiting::new(watch.changed());
+            let mut other = Waiting::new(watch.changed());
+            let tasks: [_; 3] = std::array::from_fn(|_| Arc::default());
+            for task in &tasks {
+                waiting.wakes = Arc::clone(task);
+                assert!(waiting.poll().is_pending());
+                assert!(other.poll().is_pending());
+            }
+            // the last is also held by `waiting` itself, and by the layer
+            assert_eq!(tasks.each_ref().map(Arc::strong_count), [1, 1, 3]);
+            assert_eq!(room_wakers_given() - given, 1);
+
+            change_ceiling(run, ceiling);
+            assert!(waiting.wakes() > 0 && other.wakes() > 0);
+            assert_eq!(tasks.each_ref().map(Arc::strong_count), [1, 1, 2]);
+            assert!(matches!(waiting.poll(), Poll::Ready(Ok(()))));
+            drop((waiting, other));
+            assert_eq!(watch.read(), Some(1170));
+        }
     });
 }
 

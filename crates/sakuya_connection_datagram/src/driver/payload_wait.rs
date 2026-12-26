@@ -1,6 +1,7 @@
-//! A layer gives the strategy one waker for all its payload waits, and
-//! keeps the wakers of the tasks itself: a change to either source wakes
-//! them all, and a wait that is dropped takes its own back at once.
+//! A layer gives the strategy one waker for all its payload waits, once
+//! until the next change, and keeps a waker for each wait itself: a change to
+//! either source wakes them all, a wait polled again has its waker replaced,
+//! and one that is dropped takes it back at once.
 
 use std::{
     sync::Arc,
@@ -29,6 +30,9 @@ impl Wake for Waiting {
 pub(crate) struct PayloadWaiters {
     peer_generation: u64,
     waiting: Option<Arc<Waiting>>,
+    /// The generation of the strategy at which it was given the layer's
+    /// waker, which it keeps until that generation changes.
+    strategy_waker_given_at: Option<u64>,
 }
 
 impl PayloadWaiters {
@@ -43,9 +47,9 @@ impl PayloadWaiters {
         }
     }
 
-    /// Register `waker` as `registration`, before handing the shared waker
-    /// this returns to the strategy. The layer has one shared waker, so the
-    /// strategy keeps one record for all the waits.
+    /// Register `waker` as `registration`. Returns the layer's waker when the
+    /// strategy, now at `strategy_generation`, is still to be given it; say
+    /// so then ([`strategy_waker_given`](Self::strategy_waker_given)).
     ///
     /// `registration` must be empty: the caller keeps the one the wait had
     /// until it gave the connection back, as dropping it drops a waker.
@@ -53,14 +57,22 @@ impl PayloadWaiters {
         &mut self,
         registration: &mut Option<WakerRegistration>,
         waker: &Waker,
-    ) -> Waker {
+        strategy_generation: u64,
+    ) -> Option<Waker> {
         debug_assert!(
             registration.is_none(),
             "dropped under the connection's borrow"
         );
         let waiting = self.waiting.get_or_insert_with(Arc::default);
         *registration = Some(waiting.0.register(waker));
-        Waker::from(Arc::clone(waiting))
+        (self.strategy_waker_given_at != Some(strategy_generation))
+            .then(|| Waker::from(Arc::clone(waiting)))
+    }
+
+    /// The strategy was given the layer's waker, and its generation was
+    /// `strategy_generation` before and after.
+    pub(crate) fn strategy_waker_given(&mut self, strategy_generation: u64) {
+        self.strategy_waker_given_at = Some(strategy_generation);
     }
 }
 
@@ -99,23 +111,27 @@ mod tests {
         waiters: &mut PayloadWaiters,
         wait: &mut Option<WakerRegistration>,
         task: &Arc<Count>,
-    ) -> Waker {
+        strategy_generation: u64,
+    ) -> Option<Waker> {
         let replaced = wait.take();
-        let shared = waiters.register(wait, &Waker::from(Arc::clone(task)));
+        let waker = Waker::from(Arc::clone(task));
+        let shared = waiters.register(wait, &waker, strategy_generation);
         drop(replaced);
         shared
     }
 
-    /// The peer's update wakes each task that waits once; the strategy has
-    /// one waker for them all, whose wake then finds no one.
+    /// The peer's update wakes each task that waits once; the strategy is
+    /// given one waker for them all, whose wake then finds no one, and is
+    /// given it again only at another generation.
     #[test]
     fn peer_update_wakes_each_wait_once() {
         let mut waiters = PayloadWaiters::default();
         let tasks = [Arc::new(Count::default()), Arc::new(Count::default())];
         let mut waits = [None, None];
-        let wake = register(&mut waiters, &mut waits[0], &tasks[0]);
-        assert!(wake.will_wake(&register(&mut waiters, &mut waits[0], &tasks[0])));
-        assert!(wake.will_wake(&register(&mut waiters, &mut waits[1], &tasks[1])));
+        let wake = register(&mut waiters, &mut waits[0], &tasks[0], 7).expect("not given yet");
+        waiters.strategy_waker_given(7);
+        assert!(register(&mut waiters, &mut waits[0], &tasks[0], 7).is_none());
+        assert!(register(&mut waiters, &mut waits[1], &tasks[1], 7).is_none());
         let before = waiters.peer_generation();
         waiters.peer_updated();
         assert_ne!(waiters.peer_generation(), before);
@@ -123,6 +139,8 @@ mod tests {
         wake.wake();
         assert_eq!(tasks.each_ref().map(|task| task.wakes()), [1, 1]);
         assert_eq!(tasks.each_ref().map(Arc::strong_count), [1, 1]);
+        assert!(register(&mut waiters, &mut waits[0], &tasks[0], 7).is_none());
+        assert!(register(&mut waiters, &mut waits[0], &tasks[0], 8).is_some());
     }
 
     /// A wait polled by another task, and then dropped by a third: the
@@ -134,9 +152,9 @@ mod tests {
         let tasks: [_; 3] = std::array::from_fn(|_| Arc::new(Count::default()));
         let mut moved = None;
         let mut dropped = None;
-        register(&mut waiters, &mut moved, &tasks[0]);
-        register(&mut waiters, &mut moved, &tasks[1]);
-        register(&mut waiters, &mut dropped, &tasks[2]);
+        register(&mut waiters, &mut moved, &tasks[0], 0);
+        register(&mut waiters, &mut moved, &tasks[1], 0);
+        register(&mut waiters, &mut dropped, &tasks[2], 0);
         drop(dropped);
         drop(waiters);
         assert_eq!(tasks.each_ref().map(|task| task.wakes()), [0, 1, 0]);
