@@ -611,7 +611,7 @@ impl<S: SharedConnection<Composition: ConnectionAccess>> SharedEstablishedLayer<
     /// panic: one that is not lent again after a panic would panic again in
     /// that drop. Should dropping the tree panic too, that panic goes on
     /// instead, with nothing borrowed either.
-    pub(super) fn try_lend_layer_with<N, K, R>(
+    pub fn try_lend_layer_with<N, K, R>(
         &self,
         proof: N::Proof,
         kept_proof: K::Authority,

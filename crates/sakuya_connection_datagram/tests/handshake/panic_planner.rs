@@ -22,11 +22,17 @@ use sakuya_wire_v1::encryption_level::EncryptionLevel;
 
 thread_local! {
     static PANIC_BEFORE_PLAN: Cell<bool> = const { Cell::new(false) };
+    static PANIC_ON_INTENTS_CHANGED: Cell<bool> = const { Cell::new(false) };
     static ROOM_WAKERS: Cell<usize> = const { Cell::new(0) };
 }
 
 pub(super) fn panic_before_plan() {
     PANIC_BEFORE_PLAN.set(true);
+}
+
+#[allow(dead_code)]
+pub(super) fn panic_on_intents_changed() {
+    PANIC_ON_INTENTS_CHANGED.set(true);
 }
 
 /// How many wakers the strategies of this thread were given for a change of
@@ -178,6 +184,9 @@ where
     }
 
     fn intents_changed(&mut self, published: &mut Self::Publisher) -> PlanChange {
+        if PANIC_ON_INTENTS_CHANGED.replace(false) {
+            panic_any(super::loopback::InjectedPanic);
+        }
         self.0.intents_changed(published)
     }
 

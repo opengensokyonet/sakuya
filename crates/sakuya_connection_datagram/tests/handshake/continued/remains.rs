@@ -3,13 +3,11 @@
 use super::*;
 use datagram::{DatagramLayerRemains, DatagramOverflow, DatagramQueueBounds};
 use sakuya_stream_v1::connection::{CloseReason, ImmediateClose};
-use std::num::NonZeroUsize;
 
 fn pair() -> SelectedPair {
     selected_pair(crate::QueueConfig {
         receive: DatagramQueueBounds {
-            datagrams: NonZeroUsize::new(2).unwrap(),
-            bytes: 1024,
+            bytes: 2 * sakuya_connection_datagram::RECEIVE_DATAGRAM_OVERHEAD + 12,
             overflow: DatagramOverflow::RejectNew,
         },
         ..Default::default()

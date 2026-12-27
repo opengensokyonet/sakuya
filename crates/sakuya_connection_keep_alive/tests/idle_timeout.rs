@@ -20,7 +20,7 @@ use sakuya_connection::{
     prelude::*,
     v1::{self, close::LocalCloseCause, retry::ContinueOnRetry},
 };
-use sakuya_connection_keep_alive::{self as keep_alive, KeepAliveInterval, keep_alive};
+use sakuya_connection_keep_alive::{KeepAliveInterval, keep_alive};
 use sakuya_stream_v1::connection::CloseReason;
 use sakuya_wire_v1::role::Role;
 
@@ -70,10 +70,14 @@ choices!(
 
 pub(crate) type ExtensionArgs = ();
 
+fn connection_args<A>(base: A, (): ExtensionArgs) -> sakuya_wire::parts::List![A] {
+    sakuya_wire::parts::list![base]
+}
+
 pub(crate) struct ClientHost;
-sakuya_connection::composition!(impl for ClientHost: client ClientChoices, [v1::Part, keep_alive::Part]);
+sakuya_connection::composition!(impl for ClientHost: client ClientChoices, [v1::Part]);
 pub(crate) struct ServerHost;
-sakuya_connection::composition!(impl for ServerHost: server ServerChoices, [v1::Part, keep_alive::Part]);
+sakuya_connection::composition!(impl for ServerHost: server ServerChoices, [v1::Part]);
 
 const IDLE_TIMEOUT_MS: u64 = 30_000;
 
@@ -103,7 +107,7 @@ fn a_silent_connection_without_keep_alive_times_out() {
     assert_eq!(
         packets_sent(Role::Client),
         sent,
-        "the part alone sends nothing"
+        "the idle connection sends nothing"
     );
 }
 
@@ -211,4 +215,25 @@ fn close_wins_when_the_interval_is_also_due() {
         &*cause,
         LocalCloseCause::Application(common::AppClose(9))
     ));
+}
+
+#[test]
+fn a_v1_connection_lends_the_ping_capability() {
+    use nitori_driver::need::Cap;
+    use sakuya_connection::{
+        share::SoleLogicalPath,
+        v1::application_handles::{atomic_caps::PingPathCap, entry::ConnectionLoan},
+    };
+    type Ping = Cap<PingPathCap<ClientChoices, sakuya_wire::parts::List![v1::Part]>>;
+    let mut pair = Pair::new((), ());
+    pair.run_for(ms(1_000));
+    let before = packets_sent(Role::Client);
+    pair.client.lend_connection::<Ping, (), _>(|loan| {
+        let ConnectionLoan::Live(mut paths) = loan else {
+            panic!("the connection ended before the PING");
+        };
+        paths.ping(SoleLogicalPath);
+    });
+    pair.exchange();
+    assert!(packets_sent(Role::Client) > before);
 }

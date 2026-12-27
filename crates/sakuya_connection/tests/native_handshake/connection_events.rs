@@ -480,7 +480,6 @@ fn client_discards_zero_rtt_keys_on_hello_retry_request_before_server_finished()
             handshake::{ServerHandshakeConfiguration, ServerHandshakeSettings},
             identity::CertifiedKey,
             layers::PassThroughLayers,
-            peer::NoCertificateRequest,
             targets::SniTargets,
         },
     };
@@ -507,7 +506,6 @@ fn client_discards_zero_rtt_keys_on_hello_retry_request_before_server_finished()
         layers: PassThroughLayers,
         targets,
         identity: CertifiedKey::new(vec![Bytes::from(pki::leaf())], pki::key(2)).unwrap(),
-        peer: NoCertificateRequest,
         clock: Arc::clone(&clock),
         key_log: (),
         ticket_issue_failures: (),

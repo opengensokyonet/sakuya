@@ -53,8 +53,13 @@ fn a_datagram_withdrawn_wakes_the_driver_outside_the_lock() {
         |queues, _| queues.shared.end(idle()),
     ];
     for withdraw in withdrawing {
-        let (queues, mut core, _handle, mut writer) =
-            sending(1200, bounds(1, 1000, DatagramOverflow::DropOldest));
+        let (queues, mut core, _handle, mut writer) = sending(
+            1200,
+            bounds(
+                crate::SEND_DATAGRAM_OVERHEAD + 32,
+                DatagramOverflow::DropOldest,
+            ),
+        );
         let mut planner = planner(&mut core);
         let _waiting = writer
             .sync_send_unpin(Bytes::from_static(b"waiting"), ())

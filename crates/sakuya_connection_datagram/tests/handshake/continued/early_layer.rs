@@ -244,6 +244,9 @@ fn a_rejection_ends_the_watch_and_drops_what_was_sent_for_no_ticket() {
 
     let (layer, early_data) = pair.complete();
     assert_eq!(early_data, EarlyDataOutcome::Rejected);
+    assert!(
+        matches!(writer.datagram_limits(), Err(error) if matches!(error.end(), LayerEnd::ZeroRttRejected))
+    );
     assert_ne!(layer.reach().id(), pair.layer.reach().id());
     for ended in [waiting.poll(), poll_now(watch.changed())] {
         assert!(
@@ -286,4 +289,29 @@ fn a_rejection_ends_the_watch_and_drops_what_was_sent_for_no_ticket() {
         advance_to(common::now() + ms(1));
     }
     assert!(poll_datagram(&mut server.datagram_reader()).is_pending());
+}
+
+/// Existing writers see the final transport parameter on the same layer.
+#[test]
+fn an_early_writer_distinguishes_absence_from_no_payload_room() {
+    use datagram::application::DatagramFrameLimits;
+    for (remembered, announced, before, after) in [
+        (0, 0, None, None),
+        (0, 1, None, Some(0)),
+        (0, 2, None, Some(0)),
+        (0, 100, None, Some(97)),
+        (2, 100, Some(0), Some(97)),
+    ] {
+        let mut pair = EarlyClient::new(remembered, announced);
+        let writer = pair.layer.datagram_writer();
+        let limits = |peer| DatagramFrameLimits {
+            guaranteed: peer,
+            peer,
+        };
+        assert_eq!(writer.datagram_limits().unwrap(), before.map(limits));
+        let (layer, outcome) = pair.complete();
+        assert_eq!(outcome, EarlyDataOutcome::Accepted);
+        assert_eq!(layer.reach().id(), pair.layer.reach().id());
+        assert_eq!(writer.datagram_limits().unwrap(), after.map(limits));
+    }
 }

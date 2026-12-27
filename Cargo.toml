@@ -33,8 +33,6 @@ members = [
     "crates/sakuya_connection_address_discovery",
     "crates/sakuya_connection_keep_alive",
     "crates/sakuya_qlog_v1",
-    "crates/sakuya_qlog_datagram",
-    "crates/sakuya_qlog_reset_stream_at",
     "crates/sakuya_endpoint_v1",
     "crates/sakuya_udp_tokio",
     "crates/sakuya_udp_macos",
@@ -60,7 +58,7 @@ dashmap = "6.1.0"
 either = { version = "1.17.0", default-features = false }
 futures-util = { version = "0.3.32", default-features = false, features = ["alloc"] }
 hashbrown = { version = "0.17.1", default-features = false }
-kasen_handshake = { git = "https://github.com/opengensokyonet/kasen", rev = "dc94d676c89e41d339593777d73f1fe99f7817c4", default-features = false }
+kasen_handshake = { git = "https://github.com/opengensokyonet/kasen", rev = "405621b9ce249777266bd5342f65ed455f32549a", default-features = false }
 nitori_bytes = { git = "https://github.com/opengensokyonet/nitori", rev = "55b2b8a15f1091065439f6e9a94bbdaa510de357" }
 nitori_buffer = { git = "https://github.com/opengensokyonet/nitori", rev = "55b2b8a15f1091065439f6e9a94bbdaa510de357" }
 nitori_call = { git = "https://github.com/opengensokyonet/nitori", rev = "55b2b8a15f1091065439f6e9a94bbdaa510de357", default-features = false }
@@ -111,8 +109,6 @@ sakuya_connection_datagram = { path = "crates/sakuya_connection_datagram" }
 sakuya_connection_defaults = { path = "crates/sakuya_connection_defaults" }
 sakuya_connection_reset_stream_at = { path = "crates/sakuya_connection_reset_stream_at" }
 sakuya_qlog_v1 = { path = "crates/sakuya_qlog_v1" }
-sakuya_qlog_datagram = { path = "crates/sakuya_qlog_datagram" }
-sakuya_qlog_reset_stream_at = { path = "crates/sakuya_qlog_reset_stream_at" }
 sakuya_udp_tokio = { path = "crates/sakuya_udp_tokio" }
 sakuya_udp_macos = { path = "crates/sakuya_udp_macos" }
 sakuya_udp_windows = { path = "crates/sakuya_udp_windows" }

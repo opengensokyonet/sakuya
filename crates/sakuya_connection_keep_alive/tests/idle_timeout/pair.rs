@@ -13,7 +13,6 @@ use sakuya_connection::{
     },
 };
 use sakuya_test_support::driving::{self, SharedStart};
-use sakuya_wire::parts::list;
 use sakuya_wire_v1::{connection_id::ConnectionId, role::Role};
 
 use crate::{
@@ -90,7 +89,7 @@ impl Pair {
         let (client_routing, receiver) = Routing::new(&with_issued([cid(&CLIENT_CID)]));
         let started = <ClientHost as ConnectionComposition>::connection(
             TestClock,
-            list![
+            crate::connection_args(
                 args(
                     ClientOnlyStart::new(Bytes::new(), common::TestTokenSink, ContinueOnRetry),
                     AddressValidation::Validated,
@@ -101,7 +100,7 @@ impl Pair {
                     first_local(&CLIENT_CID, 0xc1),
                 ),
                 client_extension,
-            ],
+            ),
             SoleLogicalPath,
             TestLink(client_link.clone()),
         );
@@ -123,7 +122,7 @@ impl Pair {
             Routing::new(&with_issued([cid(&CLIENT_DCID), cid(&SERVER_CID)]));
         let started = <ServerHost as ConnectionComposition>::connection(
             TestClock,
-            list![
+            crate::connection_args(
                 args(
                     ServerOnlyStart::new(common::TestNewTokenIssuer),
                     AddressValidation::NotValidated,
@@ -134,7 +133,7 @@ impl Pair {
                     first_local(&SERVER_CID, 0x5e),
                 ),
                 server_extension,
-            ],
+            ),
             SoleLogicalPath,
             TestLink(server_link.clone()),
         );

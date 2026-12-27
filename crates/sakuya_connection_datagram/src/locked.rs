@@ -6,13 +6,13 @@
 //! [`DatagramTicket`]).
 //!
 //! - **Receiving.** A datagram received waits until the application reads
-//!   it; the queue holds at most so many datagrams and so many bytes of
-//!   payload ([`DatagramQueueBounds`]). When one more comes, the queue
+//!   it. The queue bounds payload bytes plus record overhead
+//!   ([`DatagramQueueBounds`]). When one more comes, the queue
 //!   drops the oldest ones or the new one, as it is configured
 //!   ([`DatagramOverflow`]), and counts what it dropped
 //!   ([`DroppedDatagrams::dropped_datagrams`](super::application::DroppedDatagrams::dropped_datagrams)). Receiving never
-//!   waits for the application (RFC 9221 §5). The bytes are counted by
-//!   payload: a datagram may keep the buffer of its whole packet.
+//!   waits for the application (RFC 9221 §5). Each payload is copied
+//!   into an allocation of its own.
 //! - **Sending.** A datagram waits in the send queue, by its key
 //!   ([`DatagramKey`]), from when it is sent until it is written into a
 //!   packet or withdrawn; the queue's bounds are counted over those
@@ -47,17 +47,18 @@
 //!
 //! Lock order: the queues' lock comes first; what the queues leave, a
 //! datagram's progress and its
-//! route are taken under it, one at a time, and publishing or withdrawing an
+//! route are taken one at a time. Publishing an
 //! intent takes the send strategy's lock under it. The DATAGRAM frame
 //! source writes under the queues' lock: it finds the payload by the key,
 //! moves the progress to sent under it, and the datagram leaves the send
 //! queue at once; an acknowledgment or a loss finds the progress by the key
-//! under it too. A ticket that holds its datagram withdraws through the
-//! progress and the route alone, and the queue counts the datagram as gone
-//! the next time it looks. The events of the datagrams are given under the
-//! queues' lock. Who waits to receive registers under it.
+//! under it too. A ticket uses a weak reference to this same lock to
+//! remove its waiting record and refund its charge before waking anyone.
+//! Strategy withdrawals and destination callbacks run without the queue
+//! lock. Events are queued in commit order and drained outside the lock.
+//! Who waits to receive registers under it.
 //!
-//! What is published and withdrawn under the queues' lock may wake the driver,
+//! Publishing or withdrawing an intent may wake the driver,
 //! which takes that lock to write a datagram: whoever does either holds the
 //! strategy's wakes
 //! ([`HoldWakes`]) until it let the lock go. The connection may still be
@@ -66,8 +67,8 @@
 //! Who waits to receive or for a datagram to be settled is woken, and its
 //! waker dropped, with all of these locks let go: a waker may run its task at
 //! once, which may use the queues or a ticket, or drop one. Until then the
-//! waiters of a datagram stay with it, and the datagram in the queues, so that
-//! they are still found if the driver panics in between.
+//! waiters stay with their datagram. Eviction keeps the removed cells
+//! in a local guard which also wakes their waiters on unwind.
 
 use alloc::{
     collections::BTreeMap,
@@ -80,6 +81,7 @@ use core::{
     task::{Context, Poll, Waker},
 };
 use sakuya_wire_v1::frame::write::InFlightClass;
+use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::sync::{Mutex, OnceLock};
 
 use bytes::Bytes;
@@ -127,6 +129,8 @@ use sakuya_connection::{
 };
 
 mod ends;
+mod events;
+use events::EventsDue;
 #[cfg(test)]
 pub(crate) mod tests;
 
@@ -153,7 +157,11 @@ pub struct LockedDatagramQueuesConfig {
 /// datagrams are given through, by default [`NoEvents`]: a datagram the
 /// send queue takes and one a read gives the application move between the
 /// application and the transport, and each one a queue drops for its bounds
-/// is dropped ([`SharedEvents`]); each is given under the queues' lock.
+/// is dropped ([`SharedEvents`]); each is given after releasing the queues' lock.
+/// A reentrant or concurrent producer leaves its events for the active
+/// observer to drain. A stalled observer can queue one event per possible
+/// record in both queues plus one, with a minimum of 1024 events. Beyond
+/// that, new diagnostic events are omitted without affecting transport.
 /// Datagrams are sent with an [`Urgency`], to the send strategy's destination `D`.
 pub struct LockedDatagramQueues<Lc, K, S: DatagramSide, H, E = NoEvents, D = AnyActiveLinkPath> {
     shared: Arc<QueuesShare<Lc, K, S, H, E, D>>,
@@ -201,7 +209,10 @@ struct QueuesShare<Lc, K, S: DatagramSide, H, E, D> {
     /// Whether the driver panicked, as the cells of the datagrams sent
     /// read it.
     panicked: Arc<DriverPanicFlag>,
-    state: Mutex<QueuesState<Lc, K, D>>,
+    /// Set under the state lock. Keeping the cause here lets a ticket
+    /// refer weakly to the queue without depending on the close cause.
+    end: OnceLock<LayerEnd<Lc>>,
+    state: Arc<Mutex<QueuesState<K, D>>>,
     /// Who waits for a datagram received: registered under the queues' lock,
     /// woken without it.
     receivers: WakerRegistry,
@@ -216,30 +227,66 @@ struct QueuesShare<Lc, K, S: DatagramSide, H, E, D> {
     intake: H,
 }
 
-struct QueuesState<Lc, K, D> {
+pub(crate) struct QueuesState<K, D, P = Urgency> {
+    events: EventsDue,
     /// The largest payload the peer takes; `None` when it takes no
     /// DATAGRAM frames.
     peer_limit: Option<usize>,
     /// The peer's `max_datagram_frame_size`, counted as a frame length.
     peer_frame_limit: usize,
     /// The datagrams waiting to be sent, by their keys: the first is the
-    /// oldest. Those withdrawn apart from the queues leave it the next
-    /// time the queue looks.
-    waiting: BTreeMap<DatagramKey, Arc<SendCell<K, D>>>,
+    /// oldest. Withdrawal and writing each remove a record immediately.
+    waiting: BTreeMap<DatagramKey, Arc<DatagramCell<K, D, P>>>,
     waiting_bytes: usize,
     /// The datagrams written into a packet whose fate is not known yet, or
     /// declared lost, so that a late acknowledgment may come, while their
     /// tickets are held: what an acknowledgment or a loss finds, and what a
     /// panic of the driver wakes the tickets of. Those settled or let go
     /// leave it each time the send queue is resolved.
-    in_flight: BTreeMap<DatagramKey, Weak<SendCell<K, D>>>,
+    in_flight: BTreeMap<DatagramKey, Weak<DatagramCell<K, D, P>>>,
     /// The key the next datagram gets.
-    next_key: DatagramKey,
-    /// How the layer ended, once it did.
-    end: Option<LayerEnd<Lc>>,
+    next_key: Option<DatagramKey>,
     /// The datagrams whose tickets name them by their keys, until they are
     /// given back.
-    tickets: BTreeMap<DatagramKey, Arc<SendCell<K, D>>>,
+    tickets: BTreeMap<DatagramKey, Arc<DatagramCell<K, D, P>>>,
+}
+
+impl<K, D, P> QueuesState<K, D, P> {
+    /// The caller holds another share until after releasing the state lock.
+    pub(crate) fn remove_waiting(&mut self, key: DatagramKey) {
+        if let Some(cell) = self.waiting.remove(&key) {
+            self.waiting_bytes -= cell.len() + super::SEND_DATAGRAM_OVERHEAD;
+        }
+    }
+}
+
+impl<K, D> QueuesState<K, D> {
+    fn give_back(
+        &mut self,
+        left: &SharedRemains<Arc<DatagramProgress>>,
+        key: DatagramKey,
+    ) -> Option<Arc<SendCell<K, D>>> {
+        self.in_flight.remove(&key);
+        left.take_ticket(key);
+        self.tickets.remove(&key)
+    }
+}
+
+/// Until a send returns its key, a panic in an event or wake must release
+/// the ticket just as a caller dropping it would. Publication still stands.
+struct PendingTicket<'a, K, D> {
+    state: &'a Mutex<QueuesState<K, D>>,
+    left: &'a SharedRemains<Arc<DatagramProgress>>,
+    key: Option<DatagramKey>,
+}
+
+impl<K, D> Drop for PendingTicket<'_, K, D> {
+    fn drop(&mut self) {
+        if let Some(key) = self.key {
+            let cell = lock(self.state).give_back(self.left, key);
+            drop(cell);
+        }
+    }
 }
 
 /// What the queues of one layer leave once it ended
@@ -318,24 +365,36 @@ where
     fn receive(&self, level: EncryptionLevel, frame: DatagramFrame<&[u8]>) {
         let bounds = self.config.receive;
         let data = frame.into_data();
-        let state = lock(&self.state);
-        if self.panic_end.get().is_some() || state.end.is_some() {
+        let mut state = lock(&self.state);
+        if self.panic_end.get().is_some() || self.end.get().is_some() {
             return;
         }
-        loop {
-            match self.left.receive(&bounds, level, data) {
-                ReceiveStep::Kept => break,
-                ReceiveStep::DroppedOldest(oldest) => {
-                    self.dropped(oldest, DatagramDropped::ReceiveQueueFull);
-                }
-                ReceiveStep::DroppedNew => {
-                    self.dropped(data.len(), DatagramDropped::ReceiveQueueFull);
-                    return;
-                }
+        let kept = loop {
+            let step = self.left.receive(&bounds, level, data);
+            let length = match step {
+                ReceiveStep::Kept => break true,
+                ReceiveStep::DroppedOldest(oldest) => oldest,
+                ReceiveStep::DroppedNew => data.len(),
+            };
+            state.events.push::<E>(DatagramEvent::Dropped {
+                length,
+                dropped: DatagramDropped::ReceiveQueueFull,
+            });
+            if matches!(step, ReceiveStep::DroppedNew) {
+                break false;
+            }
+        };
+        drop(state);
+        // A synchronous reader must see the drops before it reports a
+        // move. A panicking observer must not strand a waiting reader.
+        struct WakeReaders<'a>(&'a WakerRegistry);
+        impl Drop for WakeReaders<'_> {
+            fn drop(&mut self) {
+                self.0.wake_all();
             }
         }
-        drop(state);
-        self.receivers.wake_all();
+        let _wake = kept.then(|| WakeReaders(&self.receivers));
+        self.drain_events();
     }
 
     /// The next datagram received, or the layer's end once none is left;
@@ -349,19 +408,18 @@ where
             registration.is_none(),
             "an earlier wait is dropped once nothing is locked"
         );
-        let state = lock(&self.state);
+        let mut state = lock(&self.state);
         if let Some(datagram) = self.left.pop_received(S::metadata) {
-            if let Some(events) = self.events() {
-                let len = datagram.value.len();
-                events.give(DatagramEvent::DataMoved {
-                    length: len,
-                    from: DataLocation::Transport,
-                    to: DataLocation::Application,
-                });
-            }
+            state.events.push::<E>(DatagramEvent::DataMoved {
+                length: datagram.value.len(),
+                from: DataLocation::Transport,
+                to: DataLocation::Application,
+            });
+            drop(state);
+            self.drain_events();
             return Poll::Ready(Ok(datagram));
         }
-        match self.panic_end.get().or(state.end.as_ref()) {
+        match self.panic_end.get().or(self.end.get()) {
             Some(end) => Poll::Ready(Err(LayerEndedError::new(end.clone()))),
             None => {
                 *registration = Some(self.receivers.register(waker));
@@ -374,46 +432,40 @@ where
     /// in flight are lost, as nothing settles them after, and who waits for
     /// one received hears of it.
     fn end(&self, end: LayerEnd<Lc>) {
-        // dropped once the lock is let go, as each may be the last to hold
-        // its datagram
-        let mut lost = Vec::new();
         let _hold = self.intake.hold_wakes();
-        {
+        let mut moved = WakesIfMoved(Vec::new());
+        let waiting = {
             let mut state = lock(&self.state);
-            if state.end.is_some() {
+            if self.end.set(end).is_err() {
                 return;
             }
-            state.end = Some(end);
-            for cell in state.waiting.values() {
-                cell.withdraw(DatagramWithdrawCause::LayerEnded);
-            }
+            let waiting = core::mem::take(&mut state.waiting);
             state.waiting_bytes = 0;
-            for cell in state.in_flight.values().filter_map(Weak::upgrade) {
+            for cell in waiting.values() {
+                cell.mark_withdrawn(DatagramWithdrawCause::LayerEnded);
+                moved.0.push(Arc::clone(cell));
+            }
+            for cell in core::mem::take(&mut state.in_flight)
+                .into_values()
+                .filter_map(|weak| weak.upgrade())
+            {
                 cell.settle(false);
-                lost.push(cell);
+                moved.0.push(cell);
+            }
+            waiting
+        };
+        // One panicking policy must not strand the remaining withdrawals.
+        let mut failure = None;
+        for cell in waiting.into_values() {
+            if let Err(panic) = catch_unwind(AssertUnwindSafe(|| cell.withdraw_from_strategy())) {
+                failure.get_or_insert(panic);
             }
         }
         self.receivers.wake_all();
-        // Each leaves the queues only as its waiters are woken: a panic on the
-        // way, as one withdrawing from the strategy above, leaves the others
-        // to the notification of the driver's panic.
-        while let Some(cell) = self.pop_ended() {
-            cell.wake_if_moved();
+        drop(moved);
+        if let Some(panic) = failure {
+            resume_unwind(panic);
         }
-    }
-
-    /// Take the next datagram out of the queues of a layer that ended.
-    fn pop_ended(&self) -> Option<Arc<SendCell<K, D>>> {
-        let mut state = lock(&self.state);
-        if let Some((_, cell)) = state.waiting.pop_first() {
-            return Some(cell);
-        }
-        while let Some((_, cell)) = state.in_flight.pop_first() {
-            if let Some(cell) = cell.upgrade() {
-                return Some(cell);
-            }
-        }
-        None
     }
 
     /// Take `payload` into the send queue, publishing its intent through
@@ -438,129 +490,113 @@ where
         parameters: Urgency,
         destination: D,
     ) -> Result<DatagramKey, SendDatagramError<Lc>> {
-        self.send_cell(payload, parameters, destination, |state, cell| {
+        let mut pending = PendingTicket {
+            state: &self.state,
+            left: &self.left,
+            key: None,
+        };
+        let cell = self.send_cell(payload, parameters, destination, |state, cell| {
+            pending.key = Some(cell.key());
             self.left
                 .keep_ticket(cell.key(), Arc::clone(cell.progress().0));
             state.tickets.insert(cell.key(), Arc::clone(cell));
-        })
-        .map(|cell| cell.key())
+        })?;
+        pending.key = None;
+        Ok(cell.key())
     }
 
     /// Take `payload` into the send queue, publishing its intent through the
     /// intake, with `parameters`, to `destination`: the datagram's cell, with
-    /// the next key of the queues. `taken` is given it under the queues' lock.
+    /// the next key of the queues.
     fn send_cell(
         &self,
         payload: Bytes,
         parameters: Urgency,
         destination: D,
-        taken: impl FnOnce(&mut QueuesState<Lc, K, D>, &Arc<SendCell<K, D>>),
+        taken: impl FnOnce(&mut QueuesState<K, D>, &Arc<SendCell<K, D>>),
     ) -> Result<Arc<SendCell<K, D>>, SendDatagramError<Lc>> {
         let _hold = self.intake.hold_wakes();
         // the application's code, which may use the queues
         let current = destination.current();
-        // Dropped once the lock is let go, also when the strategy panics.
-        let mut let_go = WakesIfMoved(Vec::new());
-        let mut guard = lock(&self.state);
-        let state = &mut *guard;
-        if let Some(end) = self.panic_end.get().or(state.end.as_ref()) {
-            return Err(LayerEndedError::new(end.clone()).into());
-        }
-        let Some(limit) = state.peer_limit else {
-            return Err(SendDatagramError::NotSupportedByPeer);
-        };
         let len = payload.len();
-        if frame_len_with_length(len) > state.peer_frame_limit {
-            return Err(SendDatagramError::TooLarge { limit });
-        }
         let bounds = self.config.send;
-        if len > bounds.bytes {
-            // larger than the whole queue: no room can be made for it
-            return Err(SendDatagramError::QueueFull);
-        }
-        Self::resolve_waiting(state, &mut let_go.0);
-        // The oldest that make room stay in the queue until the new one is
-        // published. If the strategy panics, who waits on them is woken by
-        // `let_go`, and the next datagram sent takes them out.
-        let mut dropped = 0;
-        let mut waiting_bytes = state.waiting_bytes;
-        let mut waiting = state.waiting.values();
-        while waiting.len() >= bounds.datagrams.get()
-            || waiting_bytes.saturating_add(len) > bounds.bytes
-        {
-            let oldest = match bounds.overflow {
-                DatagramOverflow::DropOldest => waiting.next(),
-                DatagramOverflow::RejectNew => None,
-            };
-            let Some(oldest) = oldest else {
-                return Err(SendDatagramError::QueueFull);
-            };
-            dropped += 1;
-            waiting_bytes -= oldest.len();
-            self.dropped(oldest.len(), DatagramDropped::SendQueueFull);
-            // withdrawn by its holder meanwhile, it leaves the queue all
-            // the same
-            let_go.0.push(Arc::clone(oldest));
-            oldest.withdraw(DatagramWithdrawCause::DroppedOldest);
-        }
-        let key = state.next_key;
-        state.next_key = key.next();
-        let ticket = self
-            .intake
-            .publish_to(DatagramIntent::new(key, len, parameters), current);
-        let cell = DatagramCell::new(
-            key,
-            payload,
-            parameters,
-            ticket,
-            destination,
-            Arc::clone(&self.panicked),
-        );
-        for _ in 0..dropped {
-            // `let_go` holds it too
-            state.waiting.pop_first();
-        }
-        state.waiting_bytes = waiting_bytes + len;
-        state.waiting.insert(key, Arc::clone(&cell));
-        taken(state, &cell);
-        if let Some(events) = self.events() {
-            events.give(DatagramEvent::DataMoved {
-                length: len,
-                from: DataLocation::Application,
-                to: DataLocation::Transport,
-            });
-        }
-        drop(guard);
-        drop(let_go);
-        Ok(cell)
-    }
-
-    /// What was withdrawn apart from the queues leaves the send queue of
-    /// `state`, and what was settled or let go leaves the datagrams in
-    /// flight. A datagram that nothing else holds any more goes to `let_go`,
-    /// as who waited on it is dropped with it.
-    fn resolve_waiting(state: &mut QueuesState<Lc, K, D>, let_go: &mut Vec<Arc<SendCell<K, D>>>) {
-        state.in_flight.retain(|_, cell| {
-            let Some(cell) = cell.upgrade() else {
-                return false;
-            };
-            let awaits = cell.awaits_acknowledgment();
-            // its ticket may have gone meanwhile
-            if let Some(last) = Arc::into_inner(cell) {
-                let_go.push(Arc::new(last));
+        // Each unlocked withdrawal can change both the available budget
+        // and the next key. Check the entire admission again on return.
+        let result = catch_unwind(AssertUnwindSafe(|| {
+            loop {
+                let mut state = lock(&self.state);
+                if let Some(end) = self.panic_end.get().or(self.end.get()) {
+                    return Err(LayerEndedError::new(end.clone()).into());
+                }
+                let Some(limit) = state.peer_limit else {
+                    return Err(SendDatagramError::NotSupportedByPeer);
+                };
+                if frame_len_with_length(len) > state.peer_frame_limit {
+                    return Err(SendDatagramError::TooLarge { limit });
+                }
+                let key = state.next_key.ok_or(SendDatagramError::QueueFull)?;
+                let charge = bounds
+                    .charge(len, super::SEND_DATAGRAM_OVERHEAD)
+                    .ok_or(SendDatagramError::QueueFull)?;
+                if !bounds.fits(state.waiting_bytes, charge) {
+                    if bounds.overflow == DatagramOverflow::RejectNew {
+                        return Err(SendDatagramError::QueueFull);
+                    }
+                    // A single record fits, so there must be an older one.
+                    let (_, oldest) = state.waiting.pop_first().expect("charged waiting datagram");
+                    state.waiting_bytes -= oldest.len() + super::SEND_DATAGRAM_OVERHEAD;
+                    oldest.mark_withdrawn(DatagramWithdrawCause::DroppedOldest);
+                    let position = state.events.reserve::<E>();
+                    drop(state);
+                    let withdrawn =
+                        catch_unwind(AssertUnwindSafe(|| oldest.withdraw_from_strategy()));
+                    lock(&self.state).events.finish(
+                        position,
+                        withdrawn.is_ok().then_some(DatagramEvent::Dropped {
+                            length: oldest.len(),
+                            dropped: DatagramDropped::SendQueueFull,
+                        }),
+                    );
+                    oldest.wake_if_moved();
+                    if let Err(panic) = withdrawn {
+                        resume_unwind(panic);
+                    }
+                    continue;
+                }
+                let ticket = match catch_unwind(AssertUnwindSafe(|| {
+                    self.intake
+                        .publish_to(DatagramIntent::new(key, len, parameters), current)
+                })) {
+                    Ok(ticket) => ticket,
+                    Err(panic) => {
+                        drop(state);
+                        resume_unwind(panic);
+                    }
+                };
+                let cell = DatagramCell::new(
+                    key,
+                    payload,
+                    parameters,
+                    ticket,
+                    destination,
+                    Arc::clone(&self.panicked),
+                    Arc::downgrade(&self.state),
+                );
+                state.next_key = key.next();
+                state.waiting_bytes += charge;
+                state.waiting.insert(key, Arc::clone(&cell));
+                state.in_flight.retain(|_, cell| cell.strong_count() != 0);
+                taken(&mut state, &cell);
+                state.events.push::<E>(DatagramEvent::DataMoved {
+                    length: len,
+                    from: DataLocation::Application,
+                    to: DataLocation::Transport,
+                });
+                return Ok(cell);
             }
-            awaits
-        });
-        let mut gone = 0;
-        state.waiting.retain(|_, cell| {
-            let waiting = cell.is_waiting();
-            if !waiting {
-                gone += cell.len();
-                let_go.push(Arc::clone(cell));
-            }
-            waiting
-        });
-        state.waiting_bytes -= gone;
+        }));
+        self.drain_events();
+        result.unwrap_or_else(|panic| resume_unwind(panic))
     }
 
     /// Write the datagram of `key`, if it waits and its frame fits: it
@@ -589,8 +625,7 @@ where
             || cell.start_writing(),
         );
         if written || !cell.is_waiting() {
-            state.waiting.remove(&key);
-            state.waiting_bytes -= cell.len();
+            state.remove_waiting(key);
         }
         if written {
             state.in_flight.insert(key, Arc::downgrade(&cell));
@@ -623,17 +658,10 @@ where
     /// its destination falls back at once, through the intake.
     fn unfulfilled(&self, key: DatagramKey, cause: Unfulfilled) {
         let _hold = self.intake.hold_wakes();
-        let mut state = lock(&self.state);
-        let Some(cell) = state.waiting.get(&key).cloned() else {
-            return;
-        };
-        cell.resolve_unfulfilled(cause, &self.intake);
-        if !cell.is_waiting() {
-            state.waiting.remove(&key);
-            state.waiting_bytes -= cell.len();
+        let cell = lock(&self.state).waiting.get(&key).cloned();
+        if let Some(cell) = cell {
+            cell.resolve_unfulfilled(cause, &self.intake);
         }
-        drop(state);
-        cell.wake_if_moved();
     }
 
     /// The datagram of the held ticket `key`, taken out of the table when
@@ -641,8 +669,7 @@ where
     fn held_ticket(&self, key: DatagramKey, take: bool) -> Option<Arc<SendCell<K, D>>> {
         let mut state = lock(&self.state);
         if take {
-            self.left.take_ticket(key);
-            state.tickets.remove(&key)
+            state.give_back(&self.left, key)
         } else {
             state.tickets.get(&key).cloned()
         }
@@ -657,28 +684,12 @@ where
         }
     }
 
-    /// The handle for the events of the datagrams, when they are recorded.
-    #[inline(always)]
-    fn events(&self) -> Option<&DatagramEventSink<E>> {
-        self.events.enabled().then_some(&self.events)
-    }
-
-    /// A datagram of `length` bytes of payload was dropped as `dropped`
-    /// says; under the queues' lock.
-    fn dropped(&self, length: usize, dropped: DatagramDropped) {
-        if let Some(events) = self.events() {
-            events.give(DatagramEvent::Dropped { length, dropped });
-        }
-    }
-
-    fn limits(&self) -> DatagramFrameLimits {
+    fn limits(&self) -> Result<Option<DatagramFrameLimits>, LayerEndedError<Lc>> {
         let state = lock(&self.state);
-        let ended = self.panic_end.get().is_some() || state.end.is_some();
-        let peer = state.peer_limit.filter(|_| !ended).unwrap_or(0);
-        DatagramFrameLimits {
-            guaranteed: peer.min(super::GUARANTEED_PAYLOAD),
-            peer,
+        if let Some(end) = self.panic_end.get().or(self.end.get()) {
+            return Err(LayerEndedError::new(end.clone()));
         }
+        Ok(state.peer_limit.map(DatagramFrameLimits::from_peer))
     }
 }
 
@@ -764,28 +775,8 @@ where
         events: DatagramEventSink<E>,
         intake: H,
     ) -> Self {
-        let (peer_limit, peer_frame_limit) = peer_limits(facts.peer);
         Self {
-            shared: Arc::new(QueuesShare {
-                left: SharedRemains::new(config.receive.bytes),
-                config,
-                side: PhantomData,
-                panic_end: OnceLock::new(),
-                panicked: Arc::default(),
-                state: Mutex::new(QueuesState {
-                    peer_limit,
-                    peer_frame_limit,
-                    waiting: BTreeMap::new(),
-                    waiting_bytes: 0,
-                    in_flight: BTreeMap::new(),
-                    next_key: DatagramKey::FIRST,
-                    end: None,
-                    tickets: BTreeMap::new(),
-                }),
-                receivers: WakerRegistry::default(),
-                events,
-                intake,
-            }),
+            shared: Arc::new(QueuesShare::new(facts, config, events, intake)),
         }
     }
 
@@ -830,7 +821,7 @@ where
     /// Under the queues' lock.
     fn peer_transport_parameters_known(&mut self, peer: MaxDatagramFrameSize) {
         let mut state = lock(&self.shared.state);
-        if self.shared.panic_end.get().is_none() && state.end.is_none() {
+        if self.shared.panic_end.get().is_none() && self.shared.end.get().is_none() {
             (state.peer_limit, state.peer_frame_limit) = peer_limits(peer);
         }
     }
@@ -913,7 +904,7 @@ where
         self.shared.poll_receive(registration, waker)
     }
 
-    fn limits(&self) -> DatagramFrameLimits {
+    fn limits(&self) -> Result<Option<DatagramFrameLimits>, LayerEndedError<Lc>> {
         self.shared.limits()
     }
 
@@ -973,6 +964,36 @@ where
 }
 
 impl<Lc, K, S: DatagramSide, H, E, D> QueuesShare<Lc, K, S, H, E, D> {
+    fn new(
+        facts: DatagramQueuesFacts,
+        config: LockedDatagramQueuesConfig,
+        events: DatagramEventSink<E>,
+        intake: H,
+    ) -> Self {
+        let (peer_limit, peer_frame_limit) = peer_limits(facts.peer);
+        Self {
+            left: SharedRemains::new(config.receive.bytes),
+            config,
+            side: PhantomData,
+            panic_end: OnceLock::new(),
+            panicked: Arc::default(),
+            end: OnceLock::new(),
+            state: Arc::new(Mutex::new(QueuesState {
+                events: EventsDue::new(&config),
+                peer_limit,
+                peer_frame_limit,
+                waiting: BTreeMap::new(),
+                waiting_bytes: 0,
+                in_flight: BTreeMap::new(),
+                next_key: Some(DatagramKey::FIRST),
+                tickets: BTreeMap::new(),
+            })),
+            receivers: WakerRegistry::default(),
+            events,
+            intake,
+        }
+    }
+
     /// The driver panicked: mark the end in what the queues share with
     /// their handles and wake who waits to receive and who waits for a
     /// datagram in the send queue, or one in flight, to settle; nothing is
@@ -980,7 +1001,7 @@ impl<Lc, K, S: DatagramSide, H, E, D> QueuesShare<Lc, K, S, H, E, D> {
     fn driver_panicked(&self, end: LayerEnd<Lc>) {
         let waiting: Vec<_> = {
             let state = lock(&self.state);
-            let end = state.end.clone().unwrap_or(end);
+            let end = self.end.get().cloned().unwrap_or(end);
             if self.panic_end.set(end).is_err() {
                 return;
             }

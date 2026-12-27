@@ -305,7 +305,13 @@ fn a_wait_given_up_drops_its_waker_outside_the_borrow() {
 /// the layer is let go.
 #[test]
 fn a_datagram_dropped_for_a_new_one_wakes_its_ticket_outside_the_borrow() {
-    let entry = Entry::new(sending(1200, bounds(1, 100, DatagramOverflow::DropOldest)));
+    let entry = Entry::new(sending(
+        1200,
+        bounds(
+            crate::SEND_DATAGRAM_OVERHEAD + 32,
+            DatagramOverflow::DropOldest,
+        ),
+    ));
     let mut writer = entry.writer();
     let mut oldest = writer
         .sync_send_unpin(Bytes::from_static(b"oldest"), ())
@@ -487,7 +493,7 @@ fn what_the_queues_left_is_read_once_the_layer_ended() {
             source: SendDatagramError::LayerEnded { source }
         }) if *source.end() == idle()
     ));
-    assert_eq!(writer.datagram_limits().peer, 0);
+    assert_eq!(*writer.datagram_limits().unwrap_err().end(), idle());
 
     let mut without =
         <Queues as DatagramQueues<(), TestTypes>>::datagram_reader_after_end(&entry, None, idle());
@@ -515,4 +521,91 @@ fn a_ticket_borrows_the_layer_once_for_each_operation() {
             .expect("taken"),
     );
     assert_eq!(entry.take_borrows(), 2);
+}
+
+#[test]
+fn limits_borrow_once_even_when_the_layer_has_ended() {
+    let entry = Entry::new(sending(0, DatagramQueueBounds::default()));
+    let writer = entry.writer();
+    assert_eq!(writer.datagram_limits(), Ok(None));
+    assert_eq!(entry.take_borrows(), 1);
+    entry.end();
+    assert_eq!(writer.datagram_limits(), Err(LayerEndedError::new(idle())));
+    assert_eq!(entry.take_borrows(), 1);
+}
+
+#[test]
+fn a_panic_at_the_loan_exit_releases_the_undelivered_ticket() {
+    use super::hooked::Hooked;
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+
+    type HookedLayer = Hooked<'static, Rc<RefCell<Layer>>>;
+
+    impl LayerLender for HookedLayer {
+        type Set = Queues;
+        type Publisher = ();
+        type CloseCause = ();
+
+        fn with<R>(
+            &self,
+            op: impl FnOnce(&mut Queues, &mut ()) -> R,
+        ) -> Result<R, LayerEndedError<()>> {
+            self.with_publisher(|queues, _| op(queues, &mut ()))
+        }
+    }
+
+    impl DatagramLender for HookedLayer {
+        type Place = (In<0>, In<0>);
+        type Destination = AnyActiveLinkPath;
+        type IntentTicket = Ticket;
+        type DatagramPublisher<'p> = Publisher;
+
+        fn with_publisher<R>(
+            &self,
+            op: impl FnOnce(&mut Queues, &mut Publisher) -> R,
+        ) -> Result<R, LayerEndedError<()>> {
+            nitori_sync::SharedState::with(self, |layer| {
+                layer.borrows += 1;
+                Ok(op(layer.queues.as_mut().unwrap(), &mut layer.publisher))
+            })
+        }
+    }
+
+    let queues = sending(100, DatagramQueueBounds::default());
+    let layer = Rc::new(RefCell::new(Layer {
+        queues: Some(queues),
+        publisher: Publisher::default(),
+        borrows: 0,
+    }));
+    let entry = Hooked::new(Rc::clone(&layer));
+    let mut writer = DatagramWriter::new(LentDatagramSend::new(entry.clone()));
+    entry.after_the_next_borrow({
+        let layer = Rc::clone(&layer);
+        move || {
+            let layer = layer.borrow();
+            let queues = layer.queues.as_ref().unwrap();
+            assert!(queues.datagrams[&DatagramKey::FIRST].held);
+            assert_eq!(queues.left.ticket_count(), 1);
+            panic!("after publication")
+        }
+    });
+    let panic = catch_unwind(AssertUnwindSafe(|| {
+        writer.sync_send_unpin(Bytes::from_static(b"sent"), ())
+    }))
+    .unwrap_err();
+    assert_eq!(panic.downcast_ref::<&str>(), Some(&"after publication"));
+    entry.unhook();
+    assert_eq!(layer.borrow().borrows, 2);
+    entry
+        .with_publisher(|queues, publisher| {
+            let key = DatagramKey::FIRST;
+            assert!(!queues.datagrams[&key].held);
+            assert_eq!(queues.left.ticket_count(), 0);
+            let (written, _) = supply::<NotLast>(queues, publisher, key, 100);
+            assert_eq!(written.bytes, b"\x31\x04sent");
+            lent(queues).on_frame_delivered(DatagramSummary { key });
+            assert!(queues.datagrams.is_empty());
+            assert_eq!(queues.left.ticket_count(), 0);
+        })
+        .unwrap();
 }

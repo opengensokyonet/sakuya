@@ -137,11 +137,11 @@ pub struct OwnedDatagramQueues<Lc, K, S: DatagramSide, E = NoEvents, D = AnyActi
     receivers: WakerRegistry,
     /// One record for each datagram sent that is still kept, by its key.
     datagrams: BTreeMap<DatagramKey, OwnedDatagram<K, D>>,
-    /// How many of them wait to be sent, and their bytes of payload.
+    /// How many of them wait to be sent, and their total byte charge.
     waiting: usize,
     waiting_bytes: usize,
     /// The key the next datagram gets.
-    next_key: DatagramKey,
+    next_key: Option<DatagramKey>,
     phase: Phase<Lc>,
 }
 
@@ -199,20 +199,14 @@ impl<K, D> OwnedDatagram<K, D> {
         !self.held && !self.progress.is_waiting()
     }
 
-    /// Withdraw the datagram as `withdrawal` says, if it waits, with its
-    /// strategy's ticket through `publish`: whether it waited.
-    fn withdraw<H>(&mut self, withdrawal: Withdrawal, publish: &mut H) -> bool
-    where
-        H: IntentPublisher<DatagramIntent<Urgency>, D, Ticket = K>,
-    {
+    /// Commit the withdrawal locally. Give the strategy its ticket back
+    /// only after updating the queue and the holder's retained state.
+    fn withdraw(&mut self, withdrawal: Withdrawal) -> Option<K> {
         if !self.progress.is_waiting() {
-            return false;
+            return None;
         }
         self.progress.withdraw(withdrawal);
-        if let Some(ticket) = self.ticket.take() {
-            publish.withdraw(ticket);
-        }
-        true
+        self.ticket.take()
     }
 
     /// The intent of the datagram of `key` was not fulfilled for `cause`:
@@ -371,7 +365,7 @@ where
             datagrams: BTreeMap::new(),
             waiting: 0,
             waiting_bytes: 0,
-            next_key: DatagramKey::FIRST,
+            next_key: Some(DatagramKey::FIRST),
             phase: Phase::Running,
         }
     }
@@ -402,7 +396,7 @@ where
             return;
         };
         self.waiting -= 1;
-        self.waiting_bytes -= datagram.payload.len();
+        self.waiting_bytes -= datagram.payload.len() + super::SEND_DATAGRAM_OVERHEAD;
         self.forget_if_done(key);
     }
 
@@ -515,14 +509,12 @@ where
         if frame_len_with_length(len) > self.peer_frame_limit {
             return Err(SendDatagramError::TooLarge { limit });
         }
+        let key = self.next_key.ok_or(SendDatagramError::QueueFull)?;
         let bounds = self.config.send;
-        if len > bounds.bytes {
-            // larger than the whole queue: no room can be made for it
-            return Err(SendDatagramError::QueueFull);
-        }
-        while self.waiting >= bounds.datagrams.get()
-            || self.waiting_bytes.saturating_add(len) > bounds.bytes
-        {
+        let charge = bounds
+            .charge(len, super::SEND_DATAGRAM_OVERHEAD)
+            .ok_or(SendDatagramError::QueueFull)?;
+        while !bounds.fits(self.waiting_bytes, charge) {
             if bounds.overflow == DatagramOverflow::RejectNew {
                 return Err(SendDatagramError::QueueFull);
             }
@@ -535,41 +527,42 @@ where
                 debug_assert!(false, "{} datagrams counted as waiting", self.waiting);
                 return Err(SendDatagramError::QueueFull);
             };
-            oldest.withdraw(
-                Withdrawal::Cause(DatagramWithdrawCause::DroppedOldest),
-                publish,
-            );
+            let ticket = oldest.withdraw(Withdrawal::Cause(DatagramWithdrawCause::DroppedOldest));
             wakes.append(oldest.leave(key, &self.left));
             let dropped = oldest.payload.len();
-            self.dropped(dropped, DatagramDropped::SendQueueFull);
             self.left_waiting(key);
+            if let Some(ticket) = ticket {
+                publish.withdraw(ticket);
+            }
+            self.dropped(dropped, DatagramDropped::SendQueueFull);
         }
-        let key = self.next_key;
-        self.next_key = key.next();
         let ticket = publish.publish_to(
             DatagramIntent::new(key, len, parameters),
             destination.current(),
         );
-        let mut datagram = OwnedDatagram {
+        self.next_key = key.next();
+        let datagram = OwnedDatagram {
             payload,
             parameters,
             destination,
             ticket: Some(ticket),
             progress: ProgressState::new(),
-            held: true,
+            held: false,
         };
-        // no one waits for it yet
-        drop(datagram.leave(key, &self.left));
-        self.datagrams.insert(key, datagram);
+        let datagram = self.datagrams.entry(key).or_insert(datagram);
         self.waiting += 1;
-        self.waiting_bytes += len;
-        if let Some(events) = self.events() {
-            events.give(DatagramEvent::DataMoved {
+        self.waiting_bytes += charge;
+        if self.events.enabled() {
+            self.events.give(DatagramEvent::DataMoved {
                 length: len,
                 from: DataLocation::Application,
                 to: DataLocation::Transport,
             });
         }
+        // On a callback panic the published datagram still waits, but
+        // nobody has received a ticket to release.
+        datagram.held = true;
+        drop(datagram.leave(key, &self.left));
         Ok(key)
     }
 
@@ -599,11 +592,12 @@ where
         );
         if written {
             // the plan that wrote it consumes its intent
-            if let Some(ticket) = datagram.ticket.take() {
+            let ticket = datagram.ticket.take();
+            let _wakes = datagram.leave(key, &self.left);
+            self.left_waiting(key);
+            if let Some(ticket) = ticket {
                 publish.release_written(ticket);
             }
-            drop(datagram.leave(key, &self.left));
-            self.left_waiting(key);
         }
         supplied
     }
@@ -700,9 +694,13 @@ where
         datagram.held = false;
         self.left.take_ticket(key);
         let report = datagram.progress.withdraw_report();
-        if !panicked && datagram.withdraw(Withdrawal::Holder, publish) {
+        if !panicked && datagram.progress.is_waiting() {
+            let ticket = datagram.withdraw(Withdrawal::Holder);
             wakes.append(datagram.leave(key, &self.left));
             self.left_waiting(key);
+            if let Some(ticket) = ticket {
+                publish.withdraw(ticket);
+            }
         } else {
             self.forget_if_done(key);
         }
@@ -744,16 +742,19 @@ where
         self.phase = Phase::Ended(end);
         self.receivers.wake_all();
         for (&key, datagram) in &mut self.datagrams {
-            datagram.withdraw(
-                Withdrawal::Cause(DatagramWithdrawCause::LayerEnded),
-                publish,
-            );
+            if datagram.progress.is_waiting() {
+                self.waiting -= 1;
+                self.waiting_bytes -= datagram.payload.len() + super::SEND_DATAGRAM_OVERHEAD;
+            }
+            let ticket = datagram.withdraw(Withdrawal::Cause(DatagramWithdrawCause::LayerEnded));
             // nothing settles a packet in flight after the layer's end
             datagram.progress.settle(false);
             drop(datagram.leave(key, &self.left));
+            if let Some(ticket) = ticket {
+                publish.withdraw(ticket);
+            }
         }
-        self.waiting = 0;
-        self.waiting_bytes = 0;
+        debug_assert_eq!((self.waiting, self.waiting_bytes), (0, 0));
         self.datagrams.retain(|_, datagram| !datagram.forgotten());
     }
 
@@ -781,14 +782,10 @@ where
         }
     }
 
-    fn limits_now(&self) -> DatagramFrameLimits {
-        let peer = match self.phase {
-            Phase::Running => self.peer_limit.unwrap_or(0),
-            Phase::Ended(_) | Phase::Panicked(_) => 0,
-        };
-        DatagramFrameLimits {
-            guaranteed: peer.min(super::GUARANTEED_PAYLOAD),
-            peer,
+    fn limits_now(&self) -> Result<Option<DatagramFrameLimits>, LayerEndedError<Lc>> {
+        match &self.phase {
+            Phase::Running => Ok(self.peer_limit.map(DatagramFrameLimits::from_peer)),
+            Phase::Ended(end) | Phase::Panicked(end) => Err(LayerEndedError::new(end.clone())),
         }
     }
 }
@@ -957,7 +954,7 @@ where
         self.poll_receive_now(registration, waker)
     }
 
-    fn limits(&self) -> DatagramFrameLimits {
+    fn limits(&self) -> Result<Option<DatagramFrameLimits>, LayerEndedError<Lc>> {
         self.limits_now()
     }
 

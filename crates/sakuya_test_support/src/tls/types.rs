@@ -24,8 +24,8 @@ pub trait ServerTypesSource {
     type Target;
 }
 
-impl<B, N, K, L, S, P, Q, Z, G, O, U> ServerTypesSource
-    for ServerHandshakeConfiguration<B, N, K, L, S, P, Q, Z, G, O, U>
+impl<B, N, K, L, S, P, Z, G, O, U> ServerTypesSource
+    for ServerHandshakeConfiguration<B, N, K, L, S, P, Z, G, O, U>
 where
     B: TlsCrypto,
     L: HelloLayers,
@@ -46,8 +46,7 @@ pub trait ClientTypesSource {
     type AlertError;
 }
 
-impl<B, F, K, V, P, Z, G, U> ClientTypesSource
-    for ClientHandshakeConfiguration<B, F, K, V, P, Z, G, U>
+impl<B, F, K, V, Z, G, U> ClientTypesSource for ClientHandshakeConfiguration<B, F, K, V, Z, G, U>
 where
     B: TlsCrypto,
     V: CertificateVerifier,

@@ -6,7 +6,6 @@ use kasen_handshake::{
             ClientConnection, ClientHandshakeConfiguration, ClientHandshakeConfigurationError,
             ClientTransport, SharedClientAlertError,
         },
-        identity::ClientCertificateSelection,
         offering::Offering,
         ticket::ClientTicketStore,
     },
@@ -23,7 +22,6 @@ use kasen_handshake::{
         },
         identity::CertificateSelection,
         layers::HelloLayers,
-        peer::PeerAuthentication,
         targets::TargetSelection,
         ticket::{Issuing, TicketPolicy, TicketSlot},
     },
@@ -58,15 +56,15 @@ fn without_io<I, G, Q, F, E>(
     clippy::type_complexity,
     reason = "the result names what the function takes"
 )]
-pub async fn run_server<W, B, N, K, L, S, P, Q, Z, G, O, U>(
+pub async fn run_server<W, B, N, K, L, S, P, Z, G, O, U>(
     io: &mut impl LentAccess<Family = W>,
-    config: ServerHandshakeConfiguration<B, N, K, L, S, P, Q, Z, G, O, U>,
+    config: ServerHandshakeConfiguration<B, N, K, L, S, P, Z, G, O, U>,
 ) -> Result<
     (),
     RunHandshakeError<
         ReturnedHandshakeError<
             (),
-            ServerHandshakeConfiguration<B, N, K, L, S, P, Q, Z, G, O, U>,
+            ServerHandshakeConfiguration<B, N, K, L, S, P, Z, G, O, U>,
             ServerHandshakeConfigurationError<W::WindowError>,
         >,
         SharedServerAlertError<L, S, P>,
@@ -81,7 +79,6 @@ where
     L: HelloLayers<Error: CallsForAlert>,
     S: TargetSelection<Target: Clone + PartialEq, Error: CallsForAlert>,
     P: CertificateSelection<S::Target>,
-    Q: PeerAuthentication<S::Target, Request = !>,
     Z: Clock,
     G: KeyLog,
     O: TicketIssueFailureObserver<<<K::Issuing as Issuing>::Slot as TicketSlot>::Error>,
@@ -103,15 +100,15 @@ where
     clippy::type_complexity,
     reason = "the result names what the function takes"
 )]
-pub async fn run_client<W, B, F, K, V, P, Z, G, U>(
+pub async fn run_client<W, B, F, K, V, Z, G, U>(
     io: &mut impl LentAccess<Family = W>,
-    config: ClientHandshakeConfiguration<B, F, K, V, P, Z, G, U>,
+    config: ClientHandshakeConfiguration<B, F, K, V, Z, G, U>,
 ) -> Result<
     (),
     RunHandshakeError<
         ReturnedHandshakeError<
             (),
-            ClientHandshakeConfiguration<B, F, K, V, P, Z, G, U>,
+            ClientHandshakeConfiguration<B, F, K, V, Z, G, U>,
             ClientHandshakeConfigurationError<W::WindowError>,
         >,
         SharedClientAlertError<V>,
@@ -124,7 +121,6 @@ where
     F: Offering<B>,
     K: ClientTicketStore,
     V: CertificateVerifier<Error: CallsForAlert>,
-    P: ClientCertificateSelection<Presented = !>,
     Z: Clock,
     G: KeyLog,
     U: ProtocolConfiguration<W, <W as ClientTransport>::Error>,

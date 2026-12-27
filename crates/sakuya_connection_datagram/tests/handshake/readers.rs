@@ -4,7 +4,6 @@
 
 use std::{
     cell::{Cell, RefCell},
-    num::NonZeroUsize,
     pin::pin,
     rc::Rc,
     sync::{
@@ -258,8 +257,7 @@ fn a_datagram_dropped_for_a_new_one_wakes_its_ticket_with_the_connection_free() 
         |_| DatagramConnectionArgs {
             queues: QueueConfig {
                 send: DatagramQueueBounds {
-                    datagrams: NonZeroUsize::MIN,
-                    bytes: 1024,
+                    bytes: sakuya_connection_datagram::SEND_DATAGRAM_OVERHEAD + 16,
                     overflow: DatagramOverflow::DropOldest,
                 },
                 ..QueueConfig::default()

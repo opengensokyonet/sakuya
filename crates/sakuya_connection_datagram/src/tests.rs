@@ -240,3 +240,39 @@ fn a_lowered_max_datagram_frame_size_fails_the_check_of_accepted_0_rtt() {
         ))
     ));
 }
+
+#[test]
+fn record_and_queue_additions_cannot_overflow_even_at_maximum_capacity() {
+    let bounds = DatagramQueueBounds {
+        bytes: usize::MAX,
+        overflow: DatagramOverflow::DropOldest,
+    };
+    for overhead in [SEND_DATAGRAM_OVERHEAD, RECEIVE_DATAGRAM_OVERHEAD] {
+        let largest = usize::MAX - overhead;
+        assert_eq!(bounds.charge(largest, overhead), Some(usize::MAX));
+        assert_eq!(bounds.charge(largest + 1, overhead), None);
+        assert!(bounds.fits(largest, overhead));
+        assert!(!bounds.fits(largest + 1, overhead));
+    }
+}
+
+#[test]
+fn empty_and_short_records_fill_the_receive_budget_and_release_it_on_read() {
+    let bytes = RECEIVE_DATAGRAM_OVERHEAD * 2 + 1;
+    let bounds = DatagramQueueBounds {
+        bytes,
+        overflow: DatagramOverflow::RejectNew,
+    };
+    let queue = remains::SharedRemains::<()>::new(bytes);
+    let receive = |data: &[u8]| queue.receive(&bounds, EncryptionLevel::OneRtt, data);
+    assert_eq!(receive(b""), ReceiveStep::Kept);
+    assert_eq!(receive(b"ab"), ReceiveStep::DroppedNew);
+    assert_eq!(receive(b"a"), ReceiveStep::Kept);
+    assert_eq!(receive(b""), ReceiveStep::DroppedNew);
+    assert_eq!(queue.unread(), 2);
+    assert!(queue.pop_received(|_| ()).unwrap().value.is_empty());
+    assert_eq!(receive(b""), ReceiveStep::Kept);
+    assert_eq!(queue.pop_received(|_| ()).unwrap().value, &b"a"[..]);
+    assert!(queue.pop_received(|_| ()).unwrap().value.is_empty());
+    assert_eq!(queue.dropped(), 2);
+}

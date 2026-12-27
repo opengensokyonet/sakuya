@@ -42,11 +42,8 @@ impl DatagramSend for Sent {
         Ok(())
     }
 
-    fn datagram_limits(&self) -> DatagramFrameLimits {
-        DatagramFrameLimits {
-            guaranteed: 0,
-            peer: 0,
-        }
+    fn datagram_limits(&self) -> Result<Option<DatagramFrameLimits>, LayerEndedError<()>> {
+        Ok(None)
     }
 }
 

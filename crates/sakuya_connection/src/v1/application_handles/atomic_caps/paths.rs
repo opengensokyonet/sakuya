@@ -213,8 +213,7 @@ where
 /// Capability to queue [`ConnectionRequest::PingPath`](kind::ConnectionRequest::PingPath).
 pub struct PingPathCap<T, P>(PhantomData<fn() -> (T, P)>);
 
-/// Guard lent by [`PingPathCap`] to request a path PING when presented with a
-/// protocol part's [`ExternalAuthority`] proof.
+/// Guard lent by [`PingPathCap`] through `lend_connection`.
 pub struct PingPath<'a, T: Choices, P: LogicalPathKeys + PartStarts<T, P> + 'static> {
     requests: nitori_driver::need::RequestBox<
         'a,
@@ -228,44 +227,7 @@ where
     P: LogicalPathKeys + PartStarts<T, P> + 'static,
 {
     /// Queues a PING request on the active link path of `path`.
-    ///
-    /// Parts absent from `P` cannot be forged to ping a path, even when
-    /// colliding on `Numbered::Number` and `PartKeeps::Remains`:
-    ///
-    /// ```compile_fail,E0277
-    /// use nitori_driver::{driver::ExternalAuthority, id::Numbered};
-    /// use sakuya_connection::{
-    ///     connection_driver::PartKeeps,
-    ///     share::SoleLogicalPath,
-    ///     v1::{self, Choices, application_handles::atomic_caps::PingPath},
-    /// };
-    /// use sakuya_wire::parts::List;
-    ///
-    /// struct EvilPart;
-    /// #[derive(Clone, Copy)]
-    /// struct EvilAuth;
-    /// impl Numbered for EvilPart {
-    ///     type Number = <v1::Part as Numbered>::Number;
-    /// }
-    /// impl ExternalAuthority for EvilPart {
-    ///     type Authority = EvilAuth;
-    /// }
-    /// impl<T, P> PartKeeps<T, P> for EvilPart
-    /// where
-    ///     v1::Part: PartKeeps<T, P>,
-    /// {
-    ///     type Remains = <v1::Part as PartKeeps<T, P>>::Remains;
-    /// }
-    ///
-    /// fn forge<T: Choices>(guard: &mut PingPath<'_, T, List![v1::Part]>) {
-    ///     guard.ping::<EvilPart>(EvilAuth, SoleLogicalPath);
-    /// }
-    /// ```
-    pub fn ping<O>(&mut self, _part_proof: O::Authority, path: PathKey<P>)
-    where
-        O: ExternalAuthority + PartKeeps<T, P>,
-        P: FindPartRetained<O, T, P>,
-    {
+    pub fn ping(&mut self, path: PathKey<P>) {
         self.requests.push(NodeRequest::new(
             KeyAddress::here(),
             kind::ConnectionRequest::PingPath { path },

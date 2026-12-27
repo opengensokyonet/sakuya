@@ -1,6 +1,5 @@
 //! The reliable stream reset extension (RESET_STREAM_AT) as qlog writes it:
 //! its frame (quic-events §8.13.5) and its transport parameter (§5.3).
-#![warn(missing_docs)]
 
 use sakuya_wire_reset_stream_at::{ResetStreamAt, ResetStreamAtFrame};
 
@@ -14,7 +13,7 @@ use sakuya_qlog_v1::{
 pub struct Part;
 
 impl QlogPart for Part {
-    type Connection = sakuya_connection_reset_stream_at::Part;
+    type Connection = crate::Part;
 
     fn write_run(run: &ResetStreamAtFrame, frames: &mut ArrayWriter<'_>) {
         frames.object(|frame| {

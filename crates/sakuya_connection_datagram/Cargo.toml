@@ -7,6 +7,7 @@ license.workspace = true
 description = "The DATAGRAM extension of QUIC (RFC 9221) as a part of sakuya's connections"
 
 [features]
+qlog = ["dep:sakuya_qlog_v1"]
 test-util = []
 
 [dependencies]
@@ -17,6 +18,7 @@ nitori_driver.workspace = true
 nitori_io.workspace = true
 nitori_sync.workspace = true
 sakuya_connection.workspace = true
+sakuya_qlog_v1 = { workspace = true, optional = true }
 sakuya_link.workspace = true
 sakuya_recovery_v1.workspace = true
 sakuya_stream_sets.workspace = true

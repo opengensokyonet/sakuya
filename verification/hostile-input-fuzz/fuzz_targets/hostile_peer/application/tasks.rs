@@ -18,7 +18,7 @@ use sakuya_wire_v1::application_error::ApplicationErrorCode;
 use super::{
     super::{
         frames::stream_pattern_byte,
-        harness::{ClientComp, QUEUED_DATAGRAMS, ServerComp, SharedConn},
+        harness::{ClientComp, DATAGRAM_QUEUE_BYTES, ServerComp, SharedConn},
         memory,
         model::OpenedStreams,
     },
@@ -600,7 +600,6 @@ macro_rules! impl_role_app {
                     return;
                 }
                 // Drain queued datagrams immediately and verify queue bounds
-                // (QUEUED_DATAGRAMS items, 8192 B).
                 let mut drained = 0usize;
                 let mut drained_bytes = 0usize;
                 loop {
@@ -609,9 +608,9 @@ macro_rules! impl_role_app {
                         if let Some(payload) = got {
                             self.verify_received_datagram(&payload);
                             drained += 1;
-                            drained_bytes += payload.len();
+                            drained_bytes += payload.len() + sakuya_connection_datagram::RECEIVE_DATAGRAM_OVERHEAD;
                             assert!(
-                                drained <= QUEUED_DATAGRAMS && drained_bytes <= 8 * 1024,
+                                drained_bytes <= DATAGRAM_QUEUE_BYTES,
                                 "R6 violation: DATAGRAM receive queue exceeded configured bounds ({drained} items, {drained_bytes} B)"
                             );
                             continue;

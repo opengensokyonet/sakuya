@@ -6,7 +6,6 @@ use nitori_io::{Value, calls::SendError, prelude::*};
 use core::{
     cell::RefCell,
     future::Future,
-    num::NonZeroUsize,
     pin::pin,
     task::{Context, Poll, Waker},
 };
@@ -19,8 +18,11 @@ use sakuya_wire::parts::{In, Sum1};
 use sakuya_wire_datagram::MaxDatagramFrameSize;
 use sakuya_wire_v1::frame::NoLength;
 
+mod budget;
 mod driver_wakes;
+pub(crate) mod events;
 mod readers;
+mod reentry;
 mod released;
 mod unread;
 mod wakes;
@@ -99,16 +101,8 @@ impl<E: SharedEvents> HandleOf<E> {
     }
 }
 
-pub(crate) fn bounds(
-    datagrams: usize,
-    bytes: usize,
-    overflow: DatagramOverflow,
-) -> DatagramQueueBounds {
-    DatagramQueueBounds {
-        datagrams: NonZeroUsize::new(datagrams).expect("not zero"),
-        bytes,
-        overflow,
-    }
+pub(crate) fn bounds(bytes: usize, overflow: DatagramOverflow) -> DatagramQueueBounds {
+    DatagramQueueBounds { bytes, overflow }
 }
 
 fn queues(peer: u32, config: LockedDatagramQueuesConfig) -> (Queues, Core, Handle) {
@@ -197,7 +191,10 @@ pub(crate) fn idle() -> LayerEnd<()> {
 /// counts it; the ones kept are read in order.
 #[test]
 fn a_full_receive_queue_drops_the_new_datagram() {
-    let (mut queues, _core, handle) = receiving(bounds(2, 1000, DatagramOverflow::RejectNew));
+    let (mut queues, _core, handle) = receiving(bounds(
+        2 * crate::RECEIVE_DATAGRAM_OVERHEAD + 12,
+        DatagramOverflow::RejectNew,
+    ));
     for data in [&b"one"[..], b"two", b"three"] {
         lent(&mut queues).on_datagram_frame(EncryptionLevel::OneRtt, frame(data));
     }
@@ -211,7 +208,10 @@ fn a_full_receive_queue_drops_the_new_datagram() {
 /// A full receive queue that drops the oldest keeps the newest ones.
 #[test]
 fn a_full_receive_queue_drops_the_oldest_datagram() {
-    let (mut queues, _core, handle) = receiving(bounds(2, 1000, DatagramOverflow::DropOldest));
+    let (mut queues, _core, handle) = receiving(bounds(
+        2 * crate::RECEIVE_DATAGRAM_OVERHEAD + 12,
+        DatagramOverflow::DropOldest,
+    ));
     for data in [&b"one"[..], b"two", b"three"] {
         lent(&mut queues).on_datagram_frame(EncryptionLevel::OneRtt, frame(data));
     }
@@ -223,14 +223,20 @@ fn a_full_receive_queue_drops_the_oldest_datagram() {
 /// whole queue is dropped without dropping the others.
 #[test]
 fn the_receive_queue_is_bounded_by_bytes() {
-    let (mut queues, _core, handle) = receiving(bounds(8, 10, DatagramOverflow::DropOldest));
+    let (mut queues, _core, handle) = receiving(bounds(
+        crate::RECEIVE_DATAGRAM_OVERHEAD + 10,
+        DatagramOverflow::DropOldest,
+    ));
     lent(&mut queues).on_datagram_frame(EncryptionLevel::OneRtt, frame(b"sixsix"));
     lent(&mut queues).on_datagram_frame(EncryptionLevel::OneRtt, frame(b"fivef"));
     assert_eq!(handle.dropped_datagrams(), 1, "the first made room");
     lent(&mut queues).on_datagram_frame(EncryptionLevel::OneRtt, frame(b"eleven-byte"));
     assert_eq!(handle.dropped_datagrams(), 2);
     assert_eq!(received(&handle), [&b"fivef"[..]]);
-    let (mut queues, _core, handle) = receiving(bounds(8, 10, DatagramOverflow::RejectNew));
+    let (mut queues, _core, handle) = receiving(bounds(
+        crate::RECEIVE_DATAGRAM_OVERHEAD + 10,
+        DatagramOverflow::RejectNew,
+    ));
     lent(&mut queues).on_datagram_frame(EncryptionLevel::OneRtt, frame(b"sixsix"));
     lent(&mut queues).on_datagram_frame(EncryptionLevel::OneRtt, frame(b"fivef"));
     assert_eq!(received(&handle), [&b"sixsix"[..]]);
@@ -262,10 +268,10 @@ fn the_guaranteed_size_is_what_any_link_path_in_use_carries() {
     let (_queues, _core, _handle, writer) = sending(65535, DatagramQueueBounds::default());
     assert_eq!(
         writer.datagram_limits(),
-        DatagramFrameLimits {
+        Ok(Some(DatagramFrameLimits {
             guaranteed: 1128,
             peer: 65530
-        }
+        }))
     );
     // one of the guaranteed size, as a DATAGRAM frame with a Length field
     // in a 0-RTT packet with connection IDs of 20 bytes, fills 1200 bytes
@@ -283,10 +289,10 @@ fn the_peers_size_of_this_handshake_holds_what_is_sent_after() {
         .peer_transport_parameters_known(MaxDatagramFrameSize::new(VarInt::from_u32(1200)));
     assert_eq!(
         writer.datagram_limits(),
-        DatagramFrameLimits {
+        Ok(Some(DatagramFrameLimits {
             guaranteed: 1128,
             peer: 1197
-        }
+        }))
     );
     writer
         .sync_send_unpin(Bytes::from(vec![0; 500]), ())
@@ -303,13 +309,7 @@ fn nothing_is_sent_to_a_peer_that_did_not_announce_support() {
             source: SendDatagramError::NotSupportedByPeer
         })
     ));
-    assert_eq!(
-        writer.datagram_limits(),
-        DatagramFrameLimits {
-            guaranteed: 0,
-            peer: 0
-        }
-    );
+    assert_eq!(writer.datagram_limits(), Ok(None));
 }
 
 /// The limit is the peer's, counted with a Length field, in bytes of
@@ -319,10 +319,10 @@ fn a_datagram_over_the_peers_limit_is_too_large() {
     let (_queues, _core, _handle, mut writer) = sending(100, DatagramQueueBounds::default());
     assert_eq!(
         writer.datagram_limits(),
-        DatagramFrameLimits {
+        Ok(Some(DatagramFrameLimits {
             guaranteed: 97,
             peer: 97
-        }
+        }))
     );
     writer
         .sync_send_unpin(Bytes::from(vec![0; 97]), ())
@@ -339,8 +339,13 @@ fn a_datagram_over_the_peers_limit_is_too_large() {
 /// drops the oldest withdraws it, and its ticket says so.
 #[test]
 fn a_full_send_queue_refuses_or_drops_the_oldest() {
-    let (_queues, _core, _handle, mut writer) =
-        sending(1200, bounds(2, 1000, DatagramOverflow::RejectNew));
+    let (_queues, _core, _handle, mut writer) = sending(
+        1200,
+        bounds(
+            2 * crate::SEND_DATAGRAM_OVERHEAD + 16,
+            DatagramOverflow::RejectNew,
+        ),
+    );
     let first = writer
         .sync_send_unpin(Bytes::from_static(b"one"), ())
         .unwrap();
@@ -361,8 +366,13 @@ fn a_full_send_queue_refuses_or_drops_the_oldest() {
     assert_eq!(second.state(), DatagramState::Waiting);
     drop((second, third));
 
-    let (_queues, _core, _handle, mut writer) =
-        sending(1200, bounds(2, 1000, DatagramOverflow::DropOldest));
+    let (_queues, _core, _handle, mut writer) = sending(
+        1200,
+        bounds(
+            2 * crate::SEND_DATAGRAM_OVERHEAD + 16,
+            DatagramOverflow::DropOldest,
+        ),
+    );
     let mut first = writer
         .sync_send_unpin(Bytes::from_static(b"one"), ())
         .unwrap();
@@ -386,8 +396,13 @@ fn a_full_send_queue_refuses_or_drops_the_oldest() {
     assert_eq!(second.state(), DatagramState::Waiting);
     assert_eq!(third.state(), DatagramState::Waiting);
     // larger than the whole queue: refused, the others kept
-    let (_queues, _core, _handle, mut writer) =
-        sending(1200, bounds(4, 8, DatagramOverflow::DropOldest));
+    let (_queues, _core, _handle, mut writer) = sending(
+        1200,
+        bounds(
+            crate::SEND_DATAGRAM_OVERHEAD + 8,
+            DatagramOverflow::DropOldest,
+        ),
+    );
     let kept = writer
         .sync_send_unpin(Bytes::from_static(b"four"), ())
         .unwrap();
@@ -554,8 +569,13 @@ fn pacing_can_release_a_single_datagram_smaller_than_the_path_maximum() {
 /// only, and its queue counts it as gone once written.
 #[test]
 fn a_datagram_sent_through_the_strategy_is_written_and_acknowledged() {
-    let (mut queues, mut core, _handle, mut writer) =
-        sending(1200, bounds(1, 1000, DatagramOverflow::RejectNew));
+    let (mut queues, mut core, _handle, mut writer) = sending(
+        1200,
+        bounds(
+            crate::SEND_DATAGRAM_OVERHEAD + 32,
+            DatagramOverflow::RejectNew,
+        ),
+    );
     let mut planner = planner(&mut core);
     let mut ticket = writer
         .borrow_with_send_options(Urgency::default(), AnyActiveLinkPath)
@@ -678,8 +698,13 @@ fn a_withdrawal_racing_the_supply_takes_place_or_reports_the_datagram_consumed()
 /// carries its datagram again, with no send in between.
 #[test]
 fn an_unfulfilled_datagram_is_published_again_at_once() {
-    let (mut queues, mut core, _handle, mut writer) =
-        sending(1200, bounds(1, 1000, DatagramOverflow::RejectNew));
+    let (mut queues, mut core, _handle, mut writer) = sending(
+        1200,
+        bounds(
+            crate::SEND_DATAGRAM_OVERHEAD + 32,
+            DatagramOverflow::RejectNew,
+        ),
+    );
     let mut planner = planner(&mut core);
     let ticket = writer
         .sync_send_unpin(Bytes::from_static(b"again"), ())
@@ -784,7 +809,7 @@ fn the_drivers_panic_ends_the_waits_and_withdraws_nothing() {
     // still waits in the send queue, and the strategy still plans it
     {
         let state = lock(&queues.shared.state);
-        assert!(state.end.is_none());
+        assert!(queues.shared.end.get().is_none());
         assert_eq!(state.waiting.len(), 1);
         assert!(state.waiting.values().all(|cell| cell.is_waiting()));
     }
@@ -880,11 +905,20 @@ fn a_panic_withdrawing_a_ticket_at_layer_end_wakes_the_remaining_waiters() {
         panic.downcast_ref::<&str>().copied(),
         Some("the strategy panics while withdrawing")
     );
-    assert_eq!(wakes.count(), 0, "the second ticket was not reached");
+    assert_eq!(
+        wakes.count(),
+        1,
+        "the second withdrawal completed before unwind"
+    );
+    {
+        let state = queues.shared.state.try_lock().unwrap();
+        assert!(state.waiting.is_empty());
+        assert_eq!(state.waiting_bytes, 0);
+    }
 
     queues.shared.driver_panicked(LayerEnd::ZeroRttRejected);
 
-    assert_eq!(wakes.count(), 1, "panic cleanup wakes the remaining ticket");
+    assert_eq!(wakes.count(), 1, "panic cleanup must not wake it again");
     assert_eq!(
         settled.as_mut().poll(&mut cx),
         Poll::Ready(DatagramSettlement::Withdrawn(
@@ -976,7 +1010,10 @@ fn the_send_queue_gives_what_it_takes_and_what_it_drops() {
     let (_queues, _core, handle) = queues_with(
         1200,
         LockedDatagramQueuesConfig {
-            send: bounds(1, 1000, DatagramOverflow::DropOldest),
+            send: bounds(
+                crate::SEND_DATAGRAM_OVERHEAD + 32,
+                DatagramOverflow::DropOldest,
+            ),
             ..LockedDatagramQueuesConfig::default()
         },
         events.clone(),
@@ -1004,7 +1041,10 @@ fn the_send_queue_gives_what_it_takes_and_what_it_drops() {
     let (_queues, _core, handle) = queues_with(
         1200,
         LockedDatagramQueuesConfig {
-            send: bounds(1, 1000, DatagramOverflow::RejectNew),
+            send: bounds(
+                crate::SEND_DATAGRAM_OVERHEAD + 32,
+                DatagramOverflow::RejectNew,
+            ),
             ..LockedDatagramQueuesConfig::default()
         },
         events.clone(),
@@ -1036,7 +1076,10 @@ fn the_receive_queue_gives_what_it_drops_and_what_is_read() {
     let (mut queues, _core, handle) = queues_with(
         1200,
         LockedDatagramQueuesConfig {
-            receive: bounds(1, 10, DatagramOverflow::RejectNew),
+            receive: bounds(
+                crate::RECEIVE_DATAGRAM_OVERHEAD + 10,
+                DatagramOverflow::RejectNew,
+            ),
             ..LockedDatagramQueuesConfig::default()
         },
         events.clone(),
@@ -1061,7 +1104,10 @@ fn the_receive_queue_gives_what_it_drops_and_what_is_read() {
     let (mut queues, _core, handle) = queues_with(
         1200,
         LockedDatagramQueuesConfig {
-            receive: bounds(1, 10, DatagramOverflow::DropOldest),
+            receive: bounds(
+                crate::RECEIVE_DATAGRAM_OVERHEAD + 10,
+                DatagramOverflow::DropOldest,
+            ),
             ..LockedDatagramQueuesConfig::default()
         },
         events.clone(),
@@ -1227,10 +1273,7 @@ fn the_drivers_panic_leaves_what_was_received_and_the_peers_limit() {
     assert_eq!(lock(&queues.shared.state).peer_limit, limit);
     assert_eq!(
         lent(&mut queues).limits(),
-        DatagramFrameLimits {
-            guaranteed: 0,
-            peer: 0
-        }
+        Err(LayerEndedError::new(idle()))
     );
 }
 

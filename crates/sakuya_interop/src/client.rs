@@ -84,25 +84,29 @@ macro_rules! exchange_datagrams {
             "sakuya client: connection {}: datagram limits {limits:?}",
             $number
         );
-        let reader = $layer.datagram_reader();
-        datagrams::exchange(
-            limits.guaranteed,
-            // the ticket is dropped: the datagram goes all the same
-            |payload| match writer.clone().sync_send_unpin(payload, ()) {
-                Ok(_) => Sending::Taken,
-                Err(SendError::Receiver {
-                    source: SendDatagramError::QueueFull,
-                }) => Sending::Full,
-                Err(error) => Sending::Refused(crate::report(&error)),
-            },
-            || {
-                // a wait given up goes with its reader
-                let mut reader = reader.clone();
-                async move { Some(reader.receive_item_unpin().await.ok()??.value) }
-            },
-        )
-        .await
-        .is_ok()
+        if let Ok(Some(limits)) = limits {
+            let reader = $layer.datagram_reader();
+            datagrams::exchange(
+                limits.guaranteed,
+                // the ticket is dropped: the datagram goes all the same
+                |payload| match writer.clone().sync_send_unpin(payload, ()) {
+                    Ok(_) => Sending::Taken,
+                    Err(SendError::Receiver {
+                        source: SendDatagramError::QueueFull,
+                    }) => Sending::Full,
+                    Err(error) => Sending::Refused(crate::report(&error)),
+                },
+                || {
+                    // a wait given up goes with its reader
+                    let mut reader = reader.clone();
+                    async move { Some(reader.receive_item_unpin().await.ok()??.value) }
+                },
+            )
+            .await
+            .is_ok()
+        } else {
+            false
+        }
     }};
 }
 

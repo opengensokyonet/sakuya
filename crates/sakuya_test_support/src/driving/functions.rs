@@ -14,7 +14,6 @@ use kasen_handshake::{
         handshake::{
             ClientConnection, ClientHandshakeConfiguration, ClientTransport, SharedClientAlertError,
         },
-        identity::ClientCertificateSelection,
         offering::Offering,
         ticket::ClientTicketStore,
     },
@@ -33,7 +32,6 @@ use kasen_handshake::{
         },
         identity::CertificateSelection,
         layers::HelloLayers,
-        peer::PeerAuthentication,
         targets::TargetSelection,
         ticket::{Issuing, TicketPolicy, TicketSlot},
     },
@@ -84,8 +82,8 @@ fn ended<I, G, Q: Error + 'static, F, E>(result: Result<(), HandshakeFailure<I, 
     }
 }
 
-impl<C, B, N, K, L, S, P, Q, Z, G, O, U> TestHandshake<C>
-    for ServerHandshakeConfiguration<B, N, K, L, S, P, Q, Z, G, O, U>
+impl<C, B, N, K, L, S, P, Z, G, O, U> TestHandshake<C>
+    for ServerHandshakeConfiguration<B, N, K, L, S, P, Z, G, O, U>
 where
     C: HandshakeConnection + 'static,
     ConnectionFamily<C>: ServerConnection<B, S::Target, SharedServerAlertError<L, S, P>>
@@ -97,7 +95,6 @@ where
     L: HelloLayers<Error: CallsForAlert> + 'static,
     S: TargetSelection<Target: Clone + PartialEq, Error: CallsForAlert> + 'static,
     P: CertificateSelection<S::Target> + 'static,
-    Q: PeerAuthentication<S::Target, Request = !> + 'static,
     Z: Clock + 'static,
     G: KeyLog + 'static,
     O: TicketIssueFailureObserver<<<K::Issuing as Issuing>::Slot as TicketSlot>::Error> + 'static,
@@ -116,8 +113,7 @@ where
     }
 }
 
-impl<C, B, F, K, V, P, Z, G, U> TestHandshake<C>
-    for ClientHandshakeConfiguration<B, F, K, V, P, Z, G, U>
+impl<C, B, F, K, V, Z, G, U> TestHandshake<C> for ClientHandshakeConfiguration<B, F, K, V, Z, G, U>
 where
     C: HandshakeConnection + 'static,
     ConnectionFamily<C>: ClientConnection<B, SharedClientAlertError<V>>
@@ -127,7 +123,6 @@ where
     F: Offering<B> + 'static,
     K: ClientTicketStore + 'static,
     V: CertificateVerifier<Error: CallsForAlert> + 'static,
-    P: ClientCertificateSelection<Presented = !> + 'static,
     Z: Clock + 'static,
     G: KeyLog + 'static,
     U: ProtocolConfiguration<ConnectionFamily<C>, <ConnectionFamily<C> as ClientTransport>::Error>

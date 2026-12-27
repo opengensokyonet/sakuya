@@ -370,7 +370,7 @@ fn resumed_client_adds_datagrams_after_the_early_stream_selection() {
     // Only the ordinary server's writer has accessed a queue. Wait for the
     // ACK before borrowing the selected queues for the first time.
     let mut writer = layer.datagram_writer();
-    assert_eq!(writer.datagram_limits().peer, 1197);
+    assert_eq!(writer.datagram_limits().unwrap().unwrap().peer, 1197);
     let mut ticket = writer
         .sync_send_unpin(Bytes::from_static(b"request"), ())
         .unwrap();
@@ -389,7 +389,10 @@ fn resumed_client_adds_datagrams_after_the_early_stream_selection() {
         .with_datagrams(|queues, _| {
             let read = waiting.waker();
             assert_eq!(
-                <Queues as DatagramQueues<Cause, Strategy>>::limits(queues).peer,
+                <Queues as DatagramQueues<Cause, Strategy>>::limits(queues)
+                    .unwrap()
+                    .unwrap()
+                    .peer,
                 1297
             );
             let Poll::Ready(Ok(data)) = <Queues as DatagramQueues<Cause, Strategy>>::poll_receive(

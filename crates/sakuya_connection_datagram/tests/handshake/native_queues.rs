@@ -64,7 +64,7 @@ fn the_native_datagram_queues_follow_peer_parameters_and_layer_rebuild() {
         driver
             .operate(&layer, |view| {
                 let queues = ViewField::<NativeQueues>::into_field(view);
-                queues.limits::<Cause, QueueTypes>().peer
+                queues.limits::<Cause, QueueTypes>().unwrap().unwrap().peer
             })
             .unwrap()
     };

@@ -314,8 +314,7 @@ fn a_panic_in_the_clients_poll_settles_a_datagram_in_flight_as_lost() {
 fn what_a_layer_received_is_read_after_it_ended_and_its_drops_still_count() {
     let receive = |role| match role {
         Role::Server => DatagramQueueBounds {
-            datagrams: NonZeroUsize::new(2).expect("not zero"),
-            bytes: 1024,
+            bytes: 2 * sakuya_connection_datagram::RECEIVE_DATAGRAM_OVERHEAD + 12,
             overflow: DatagramOverflow::RejectNew,
         },
         Role::Client => DatagramQueueBounds::default(),
@@ -543,7 +542,7 @@ fn a_datagram_over_the_servers_limit_is_too_large() {
             return false;
         };
         let mut writer = client.datagram_writer();
-        let limits = writer.datagram_limits();
+        let limits = writer.datagram_limits().unwrap().unwrap();
         assert_eq!(client.datagram_payload_size(&AnyActiveLinkPath), Some(97));
         let at_limit = writer
             .sync_send_unpin(Bytes::from(vec![0; 97]), ())

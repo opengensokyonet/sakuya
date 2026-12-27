@@ -38,7 +38,7 @@ Each package has its own documentation in its `src/lib.rs`; `cargo doc --workspa
 - `crates/sakuya_connection` provides the QUIC connection tree, its transport driver and the operations an external handshake or migration policy uses. The host drives the handshake alongside the transport. It can also [choose the stream set and DATAGRAM queues as the handshake progresses](crates/sakuya_connection/src/v1/continuation.rs). Core dependencies include `nitori_driver`, `nitori_clock`, `kasen_handshake`, `sakuya_stream_sets`, `sakuya_receive_buffer_paged`, `sakuya_stream_receive_buffer_fragmented`, `sakuya_stream_v1`, `sakuya_recovery_v1`, `sakuya_packet_protection_v1`, `sakuya_datagram_routing_v1`, `sakuya_link`, `sakuya_wire`, `sakuya_wire_v1` and `sakuya_var_int`.
 - `crates/sakuya_connection_handshake` runs client and server handshakes with kasen on a connection of `sakuya_connection`. Its `connection_io` module gives kasen's handshake functions the connection, and its `first_flight` module can read a ClientHello while the server connection only receives packets.
 - `crates/sakuya_connection_migration` runs a client's optional search for a server's preferred address after handshake confirmation. It obtains a link and submits it to `sakuya_connection` for validation. The connection decides when to switch.
-- `crates/sakuya_connection_keep_alive` keeps a connection from its idle timeout: composed into a connection, it lets the host run a future that asks for a PING at an interval. It depends on `sakuya_connection` and changes nothing the peer has to know of.
+- `crates/sakuya_connection_keep_alive` provides `keep_alive`, a future the host runs alongside the connection driver to request periodic PINGs on each active path. It requires no extra protocol part.
 - `crates/sakuya_connection_defaults` supplies the host’s one-stop connection choices and extension defaults macros (`host_choices!`, `extension_choices!`). Its `datagram`, `reset_stream_at` and `multipath` features enable defaults for those extensions. The connection’s protocol list selects which extensions take part.
 - `crates/sakuya_connection_version_negotiation`: Compatible Version Negotiation (RFC 9368) as a root part of a connection composition in place of the version 1 part; it depends on `sakuya_connection`, `sakuya_wire_version_negotiation`, `sakuya_packet_protection_v1`, `sakuya_stream_sets`, `sakuya_stream_v1`, `sakuya_wire`, `sakuya_wire_v1`, `sakuya_var_int`, `kasen_handshake`, `nitori_bytes`, `nitori_call`, `nitori_driver`, `nitori_hetero` and `nitori_io`.
 - `crates/sakuya_connection_v2`: the version suites for that part, QUIC version 2 only or compatible negotiation between versions 1 and 2 (RFC 9369, RFC 9368); it depends on `sakuya_connection_version_negotiation`, `sakuya_packet_protection_v2`, `sakuya_wire_version_negotiation`, `sakuya_wire` and `sakuya_wire_v1`.
@@ -72,8 +72,8 @@ An extension has a package named `sakuya_<layer>_<extension>` in each protocol l
 
 | | wire | stream | connection | qlog |
 | --- | --- | --- | --- | --- |
-| DATAGRAM (RFC 9221) | `sakuya_wire_datagram` | — | `sakuya_connection_datagram` | `sakuya_qlog_datagram` |
-| RESET_STREAM_AT (reliable stream reset draft) | `sakuya_wire_reset_stream_at` | `sakuya_stream_reset_stream_at` | `sakuya_connection_reset_stream_at` | `sakuya_qlog_reset_stream_at` |
+| DATAGRAM (RFC 9221) | `sakuya_wire_datagram` | — | `sakuya_connection_datagram` | `sakuya_connection_datagram` with `qlog` |
+| RESET_STREAM_AT (reliable stream reset draft) | `sakuya_wire_reset_stream_at` | `sakuya_stream_reset_stream_at` | `sakuya_connection_reset_stream_at` | `sakuya_connection_reset_stream_at` with `qlog` |
 | Multipath QUIC (RFC 10069) | `sakuya_wire_multipath` | — | `sakuya_connection_multipath` | `sakuya_connection_multipath` with `qlog` |
 | Address discovery (observed address draft) | `sakuya_wire_address_discovery` | — | `sakuya_connection_address_discovery` | — |
 

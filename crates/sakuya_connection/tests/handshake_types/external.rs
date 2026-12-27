@@ -28,6 +28,7 @@ use kasen_handshake::{
         HandshakeMessage, MessageLimits, ReceivedMessageType,
         codec::read_expected_handshake_message,
     },
+    schedule::{ClientFinishedToSend, VerifiedServerFinished},
     verify::CertificateVerifier,
 };
 use nitori_call::LentAccess;
@@ -181,7 +182,9 @@ async fn run(
     one_rtt_window: OneRttWindow,
     exporter: ApplicationExporter,
 ) -> Result<!, Failure> {
-    let (offer, _) = check_configuration(io, &config).expect("the host gave every window");
+    let offer = check_configuration(io, &config)
+        .expect("the host gave every window")
+        .offer;
     let ClientHandshakeConfiguration {
         backend,
         tickets,
@@ -296,7 +299,10 @@ async fn run(
         ..
     } = awaiting.certificate_verify(&message).map_err(alert)?;
     let message = read_message(io, limits, Some(hash), ReceivedMessageType::Finished).await?;
-    let (main, secrets) = handshake
+    let VerifiedServerFinished {
+        main,
+        one_rtt: secrets,
+    } = handshake
         .server_finished(&message)
         .map_err(|source| alert(ClientAlertError::Finished { source }))?;
     let origin = TicketOrigin {
@@ -311,8 +317,11 @@ async fn run(
         application_protocol: extensions.application_protocol,
         early_data: extensions.early_data,
     };
-    let (resumption, client_finished) = main.client_finished();
-    write_message(io, client_finished.encoded()).await?;
+    let ClientFinishedToSend {
+        resumption,
+        finished,
+    } = main.client_finished();
+    write_message(io, finished.encoded()).await?;
     let minimum = limits.client_receive_window(CryptoLevel::OneRtt);
     io.with(|view| {
         view.into_pin().get_mut().interact(|quic| {

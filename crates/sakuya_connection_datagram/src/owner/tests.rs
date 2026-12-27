@@ -80,8 +80,11 @@ fn peer_updates_are_ordered_and_wait_for_the_publisher() {
     let mut owner = active(&recorder);
     let mut tickets = Tickets::default();
     let mut publisher = Publisher::default();
-    let limit =
-        |owner: &mut Owner| <Queues as DatagramQueues<(), TestTypes>>::limits(queues(owner)).peer;
+    let limit = |owner: &mut Owner| {
+        <Queues as DatagramQueues<(), TestTypes>>::limits(queues(owner))
+            .unwrap()
+            .map(|limits| limits.peer)
+    };
     let original = limit(&mut owner);
     for value in [500, 1200] {
         <Recorder as Control<(), TestTypes, ByOwner>>::peer_transport_parameters_known(
@@ -92,7 +95,7 @@ fn peer_updates_are_ordered_and_wait_for_the_publisher() {
     owner.synchronize::<TestTypes, Index>(None, &mut tickets);
     assert_eq!(limit(&mut owner), original);
     owner.synchronize::<TestTypes, Index>(Some(&mut publisher), &mut tickets);
-    assert_eq!(limit(&mut owner), 1197);
+    assert_eq!(limit(&mut owner), Some(1197));
     assert!(lock(&recorder.inbox).changes.is_empty());
     assert!(owner.take_remains().is_none());
 }

@@ -16,9 +16,7 @@ use sakuya_connection::{
 };
 use sakuya_connection_datagram::{
     DatagramConnectionArgs,
-    application::{
-        DatagramFrameLimits, DatagramSend, DatagramWriter, Datagrams, SendDatagramError,
-    },
+    application::{DatagramSend, DatagramWriter, Datagrams, SendDatagramError},
     send::{DatagramSettlement, DatagramState, DatagramWithdrawCause, WithdrawReport},
 };
 use sakuya_stream_v1::{
@@ -97,11 +95,10 @@ fn check_writer<S>(writer: &mut DatagramWriter<S>, ending: Ending, when: &str)
 where
     S: DatagramSend<Parameters: Default, Destination: From<AnyActiveLinkPath>>,
 {
-    let nothing = DatagramFrameLimits {
-        guaranteed: 0,
-        peer: 0,
-    };
-    assert_eq!(writer.datagram_limits(), nothing, "{ending:?}, {when}");
+    assert!(
+        matches!(writer.datagram_limits(), Err(error) if ending.is(error.end())),
+        "{ending:?}, {when}"
+    );
     // the second is larger than any peer takes
     for len in [4, 1 << 17] {
         let payload = Bytes::from(vec![0; len]);
@@ -147,7 +144,7 @@ fn end_as(ending: Ending, server_takes: bool) {
                 return false;
             };
             let mut writer = client.datagram_writer();
-            assert_eq!(writer.datagram_limits().peer > 0, server_takes);
+            assert_eq!(writer.datagram_limits().unwrap().is_some(), server_takes);
             let reader = client.datagram_reader();
             let mut receive = Waiting::new(async move {
                 let mut reader = reader;

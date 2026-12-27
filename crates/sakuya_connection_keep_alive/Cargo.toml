@@ -7,17 +7,17 @@ license.workspace = true
 description = "Keeping sakuya's connections from their idle timeout with a PING at an interval"
 
 [dependencies]
-bytes.workspace = true
-nitori_bytes.workspace = true
 nitori_driver.workspace = true
 sakuya_connection.workspace = true
 sakuya_stream_v1.workspace = true
-sakuya_var_int.workspace = true
-sakuya_wire.workspace = true
-sakuya_wire_v1.workspace = true
 snafu.workspace = true
 
 [dev-dependencies]
+bytes.workspace = true
+nitori_bytes.workspace = true
+sakuya_var_int.workspace = true
+sakuya_wire.workspace = true
+sakuya_wire_v1.workspace = true
 kasen_handshake.workspace = true
 nitori_call.workspace = true
 nitori_crypto_aws_lc.workspace = true

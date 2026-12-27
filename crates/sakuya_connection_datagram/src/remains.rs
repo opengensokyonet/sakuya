@@ -24,9 +24,10 @@ use crate::{
 /// datagram whose ticket names it by its key.
 struct Remains<T> {
     /// The datagrams received that the application has not read, with the
-    /// level of their packets; the queue judges their bytes, the queues their
-    /// count and what to do when full.
+    /// level of their packets.
     received: BoxedRecordQueue<EncryptionLevel>,
+    /// Total charge for unread records, including each boxed entry.
+    received_bytes: usize,
     /// How many were dropped because the receive queue was full.
     dropped: u64,
     tickets: BTreeMap<DatagramKey, T>,
@@ -43,11 +44,11 @@ impl<T> Clone for SharedRemains<T> {
 }
 
 impl<T> SharedRemains<T> {
-    /// Nothing is left yet; what is received holds `bytes` of payload at
-    /// most.
+    /// An empty receive queue holding at most `bytes` including overhead.
     pub(crate) fn new(bytes: usize) -> Self {
         Self(Arc::new(Mutex::new(Remains {
             received: BoxedRecordQueue::new(bytes),
+            received_bytes: 0,
             dropped: 0,
             tickets: BTreeMap::new(),
         })))
@@ -61,10 +62,16 @@ impl<T> SharedRemains<T> {
         level: EncryptionLevel,
         data: &[u8],
     ) -> ReceiveStep {
-        let mut remains = lock(&self.0);
-        let step = receive_step(&mut remains.received, bounds, level, data);
+        let remains = &mut *lock(&self.0);
+        let step = receive_step(
+            &mut remains.received,
+            &mut remains.received_bytes,
+            bounds,
+            level,
+            data,
+        );
         if !matches!(step, ReceiveStep::Kept) {
-            remains.dropped += 1;
+            remains.dropped = remains.dropped.saturating_add(1);
         }
         step
     }
@@ -75,7 +82,12 @@ impl<T> SharedRemains<T> {
         &self,
         metadata: impl FnOnce(EncryptionLevel) -> M,
     ) -> Option<DatagramItem<M>> {
-        let record = lock(&self.0).received.pop_front()?;
+        let record = {
+            let mut remains = lock(&self.0);
+            let record = remains.received.pop_front()?;
+            remains.received_bytes -= record.bytes.len() + super::RECEIVE_DATAGRAM_OVERHEAD;
+            record
+        };
         Some(Value {
             value: record.bytes,
             metadata: metadata(record.meta),
@@ -91,6 +103,11 @@ impl<T> SharedRemains<T> {
     /// was full.
     pub(crate) fn dropped(&self) -> u64 {
         lock(&self.0).dropped
+    }
+
+    #[cfg(test)]
+    pub(crate) fn ticket_count(&self) -> usize {
+        lock(&self.0).tickets.len()
     }
 
     /// Keep `ticket` for the held datagram of `key`.

@@ -70,6 +70,8 @@ pub mod control;
 pub mod driver;
 mod driver_part;
 mod entry;
+#[cfg(feature = "qlog")]
+pub mod qlog;
 
 extern crate self as sakuya_connection_datagram;
 
@@ -103,7 +105,6 @@ pub mod shared;
 use alloc::vec::Vec;
 use core::{
     fmt,
-    num::NonZeroUsize,
     task::{Context, Poll, Waker},
 };
 
@@ -116,7 +117,7 @@ use bytes::{Buf, Bytes};
 use nitori_bytes::SplitTo;
 use nitori_call::Receiver;
 use nitori_io::{ReceiveItem, Value};
-use sakuya_link::record_queue::{BoxedRecordQueue, RecordQueue as _};
+use sakuya_link::record_queue::{BoxedRecordQueue, Record, RecordQueue as _};
 use sakuya_stream_v1::{
     connection::{LayerEnd, LayerEndedError},
     send_options::{destination::Unfulfilled, urgency::Urgency},
@@ -611,9 +612,14 @@ pub trait DatagramQueues<Lc, I: HostSendStrategyTypes>: Sized {
         waker: &Waker,
     ) -> Poll<Result<DatagramItem<Self::Metadata>, LayerEndedError<Lc>>>;
 
-    /// What a datagram may hold: what fits any link path in use, and the
-    /// peer's limit; both 0 once the layer ended.
-    fn limits(&self) -> DatagramFrameLimits;
+    /// The guaranteed and peer payload limits from one observation of the layer.
+    /// `None` means the peer advertised no nonzero frame size. A nonzero
+    /// frame size can still give `Some` with both payload limits zero.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LayerEndedError`] once the layer ends, regardless of support.
+    fn limits(&self) -> Result<Option<DatagramFrameLimits>, LayerEndedError<Lc>>;
 
     /// How many datagrams received were dropped because the receive queue
     /// was full; it only grows.
@@ -713,17 +719,40 @@ pub enum DatagramOverflow {
     DropOldest,
 }
 
-/// The bounds of one queue of datagrams (`DatagramQueueBounds`): how many
-/// datagrams and how many bytes of payload it holds at most, and what it
-/// does when one more comes.
+/// Fixed bytes charged per waiting send. The estimate for a 64-bit host
+/// allows 96 bytes for payload handle, route, key and parameters, 96 for
+/// progress and synchronization, and 64 for shared pointers and map entries.
+/// Both queue families use this estimate. Extra storage retained by a slice
+/// of application-owned [`Bytes`] is excluded.
+pub const SEND_DATAGRAM_OVERHEAD: usize = 256;
+
+/// The entry stored by [`BoxedRecordQueue`] for one received datagram.
+/// Its boxed slice owns exactly the payload bytes, charged separately.
+pub const RECEIVE_DATAGRAM_OVERHEAD: usize = size_of::<Record<EncryptionLevel, Box<[u8]>>>();
+
+/// The byte budget and overflow policy of one datagram queue.
+/// A datagram too large to fit by itself never displaces another datagram.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct DatagramQueueBounds {
-    /// How many datagrams it holds at most.
-    pub datagrams: NonZeroUsize,
-    /// How many bytes of payload it holds at most.
+    /// Total payload bytes plus [`SEND_DATAGRAM_OVERHEAD`] per waiting send
+    /// or [`RECEIVE_DATAGRAM_OVERHEAD`] per unread datagram.
     pub bytes: usize,
-    /// What it does when one more comes.
+    /// What to do when the next datagram would exceed the budget.
     pub overflow: DatagramOverflow,
+}
+
+impl DatagramQueueBounds {
+    /// Check the record on its own before making room for it.
+    fn charge(&self, payload: usize, overhead: usize) -> Option<usize> {
+        payload
+            .checked_add(overhead)
+            .filter(|&bytes| bytes <= self.bytes)
+    }
+
+    fn fits(&self, held: usize, charge: usize) -> bool {
+        held.checked_add(charge)
+            .is_some_and(|total| total <= self.bytes)
+    }
 }
 
 /// One step of taking a datagram received into a receive queue
@@ -740,20 +769,23 @@ pub(crate) enum ReceiveStep {
 }
 
 /// Takes a datagram of `data`, which arrived in a packet of `level`, into
-/// `queue`, as `bounds` say: the queue judges the bytes, `bounds.datagrams`
-/// is kept here. Repeat until the step is not
+/// `queue`. Repeat until the step is not
 /// [`DroppedOldest`](ReceiveStep::DroppedOldest).
 pub(crate) fn receive_step(
     queue: &mut BoxedRecordQueue<EncryptionLevel>,
+    held: &mut usize,
     bounds: &DatagramQueueBounds,
     level: EncryptionLevel,
     data: &[u8],
 ) -> ReceiveStep {
-    if data.len() > bounds.bytes {
-        // larger than the whole queue: dropped, the others kept
+    let Some(charge) = bounds.charge(data.len(), RECEIVE_DATAGRAM_OVERHEAD) else {
         return ReceiveStep::DroppedNew;
-    }
-    if queue.len() < bounds.datagrams.get() && queue.push(level, data).is_ok() {
+    };
+    if bounds.fits(*held, charge) {
+        if queue.push(level, data).is_err() {
+            return ReceiveStep::DroppedNew;
+        }
+        *held += charge;
         return ReceiveStep::Kept;
     }
     match bounds.overflow {
@@ -762,17 +794,17 @@ pub(crate) fn receive_step(
                 return ReceiveStep::DroppedNew;
             };
             queue.discard_front();
+            *held -= oldest + RECEIVE_DATAGRAM_OVERHEAD;
             ReceiveStep::DroppedOldest(oldest)
         }
         DatagramOverflow::RejectNew => ReceiveStep::DroppedNew,
     }
 }
 
-/// 64 datagrams, 64 KiB of payload, and the new one refused.
+/// 64 KiB including record overhead, refusing new datagrams when full.
 impl Default for DatagramQueueBounds {
     fn default() -> Self {
         Self {
-            datagrams: NonZeroUsize::new(64).expect("not zero"),
             bytes: 64 * 1024,
             overflow: DatagramOverflow::default(),
         }

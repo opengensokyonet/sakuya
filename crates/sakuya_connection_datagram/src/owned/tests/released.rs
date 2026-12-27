@@ -79,8 +79,7 @@ fn send_all(holder: Holder, queues: &mut Queues, lengths: &[usize]) -> Vec<Step>
         .collect()
 }
 
-/// Holding the ticket or not, the datagrams take the same room, in datagrams
-/// and in bytes, the same oldest ones are dropped for it, and they are refused
+/// Holding the ticket or not, the datagrams take the same room in bytes, the same oldest ones are dropped for it, and they are refused
 /// alike.
 #[test]
 fn a_released_datagram_takes_the_same_room_and_fails_alike() {
@@ -89,19 +88,51 @@ fn a_released_datagram_takes_the_same_room_and_fails_alike() {
         (|| sending(0, DatagramQueueBounds::default()), &[1]),
         (|| sending(100, DatagramQueueBounds::default()), &[98, 97]),
         (
-            || sending(1200, bounds(2, 100, DatagramOverflow::RejectNew)),
+            || {
+                sending(
+                    1200,
+                    bounds(
+                        2 * crate::SEND_DATAGRAM_OVERHEAD + 16,
+                        DatagramOverflow::RejectNew,
+                    ),
+                )
+            },
             &[3, 0, 1],
         ),
         (
-            || sending(1200, bounds(8, 10, DatagramOverflow::RejectNew)),
+            || {
+                sending(
+                    1200,
+                    bounds(
+                        2 * crate::SEND_DATAGRAM_OVERHEAD + 10,
+                        DatagramOverflow::RejectNew,
+                    ),
+                )
+            },
             &[6, 5, 4, 11],
         ),
         (
-            || sending(1200, bounds(2, 100, DatagramOverflow::DropOldest)),
+            || {
+                sending(
+                    1200,
+                    bounds(
+                        2 * crate::SEND_DATAGRAM_OVERHEAD + 16,
+                        DatagramOverflow::DropOldest,
+                    ),
+                )
+            },
             &[3, 4, 5, 6],
         ),
         (
-            || sending(1200, bounds(8, 10, DatagramOverflow::DropOldest)),
+            || {
+                sending(
+                    1200,
+                    bounds(
+                        2 * crate::SEND_DATAGRAM_OVERHEAD + 10,
+                        DatagramOverflow::DropOldest,
+                    ),
+                )
+            },
             &[6, 4, 5, 11],
         ),
         (
@@ -129,7 +160,13 @@ fn a_released_datagram_takes_the_same_room_and_fails_alike() {
         );
     }
 
-    let mut queues = sending(1200, bounds(2, 10, DatagramOverflow::RejectNew));
+    let mut queues = sending(
+        1200,
+        bounds(
+            2 * crate::SEND_DATAGRAM_OVERHEAD + 10,
+            DatagramOverflow::RejectNew,
+        ),
+    );
     let sent = send_all(Holder::GivesBack, &mut queues, &[6, 5, 4, 0]);
     let results: Vec<_> = sent.into_iter().map(|(result, ..)| result).collect();
     assert_eq!(
@@ -141,7 +178,10 @@ fn a_released_datagram_takes_the_same_room_and_fails_alike() {
             Err(SendDatagramError::QueueFull),
         ]
     );
-    assert_eq!((queues.waiting, queues.waiting_bytes), (2, 10));
+    assert_eq!(
+        (queues.waiting, queues.waiting_bytes),
+        (2, 2 * crate::SEND_DATAGRAM_OVERHEAD + 10)
+    );
 }
 
 /// Its destination falls back when its intent is not fulfilled; with nothing
@@ -172,7 +212,10 @@ fn a_released_datagrams_destination_falls_back() {
         publications.0,
         [(key, Preferred::Primary), (key, Preferred::Backup)]
     );
-    assert_eq!((queues.waiting, queues.waiting_bytes), (1, 4));
+    assert_eq!(
+        (queues.waiting, queues.waiting_bytes),
+        (1, crate::SEND_DATAGRAM_OVERHEAD + 4)
+    );
     queues.on_intent_unfulfilled_through(&mut publications, key, Unfulfilled::Ended);
     assert_eq!(publications.0.len(), 2);
     assert_eq!(

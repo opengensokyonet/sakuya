@@ -198,7 +198,7 @@ fn write<P: PacketPosition>(
         Bytes::from_static(payload),
         packet,
         DatagramSummary {
-            key: DatagramKey::FIRST.next(),
+            key: DatagramKey::FIRST.next().unwrap(),
         },
         || start,
     );
@@ -274,7 +274,7 @@ fn the_last_frame_leaves_the_length_out() {
             .map(datagram_summary)
             .collect::<Vec<_>>(),
         [DatagramSummary {
-            key: DatagramKey::FIRST.next()
+            key: DatagramKey::FIRST.next().unwrap()
         }]
     );
 }
@@ -375,6 +375,7 @@ fn ticket_to<D>(payload: &'static [u8], destination: D) -> Recorded<D> {
         ticket,
         destination,
         Arc::default(),
+        Weak::new(),
     );
     (DatagramTicket::new(Arc::clone(&cell)), cell, withdrawn)
 }
@@ -561,4 +562,9 @@ fn dropping_every_holder_of_a_shared_ticket_leaves_the_datagram_to_be_sent() {
     check::<LocalShare>();
     check::<SendShare>();
     check::<SyncShare>();
+}
+
+#[test]
+fn the_last_datagram_key_has_no_successor() {
+    assert_eq!(DatagramKey(u64::MAX).next(), None);
 }

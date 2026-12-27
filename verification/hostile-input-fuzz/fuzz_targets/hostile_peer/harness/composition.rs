@@ -444,16 +444,15 @@ pub(super) fn make_multipath_args(enabled: bool) -> MultipathConnectionArgs {
     }
 }
 
-/// How many datagrams the endpoint queues each way.
-pub const QUEUED_DATAGRAMS: usize = 16;
+/// Byte budget for each datagram queue including record overhead.
+pub const DATAGRAM_QUEUE_BYTES: usize = 8 * 1024;
 
 pub(super) fn make_datagram_args(
     limit: Option<u16>,
 ) -> DatagramConnectionArgs<OwnedDatagramQueuesConfig> {
     let slot = limit.map(|v| MaxDatagramFrameSize::new(VarInt::from(v)));
     let bounds = DatagramQueueBounds {
-        datagrams: NonZeroUsize::new(QUEUED_DATAGRAMS).expect("non-zero"),
-        bytes: 8 * 1024,
+        bytes: DATAGRAM_QUEUE_BYTES,
         ..DatagramQueueBounds::default()
     };
     DatagramConnectionArgs {

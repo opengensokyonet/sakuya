@@ -324,7 +324,7 @@ dependencies = [
 [[package]]
 name = "kasen_handshake"
 version = "0.0.0"
-source = "git+https://github.com/opengensokyonet/kasen?rev=dc94d676c89e41d339593777d73f1fe99f7817c4#dc94d676c89e41d339593777d73f1fe99f7817c4"
+source = "git+https://github.com/opengensokyonet/kasen?rev=405621b9ce249777266bd5342f65ed455f32549a#405621b9ce249777266bd5342f65ed455f32549a"
 dependencies = [
  "bytes",
  "hashbrown 0.17.2",
@@ -917,6 +917,7 @@ dependencies = [
  "sakuya_connection_handshake",
  "sakuya_datagram_routing_v1",
  "sakuya_link",
+ "sakuya_qlog_v1",
  "sakuya_recovery_v1",
  "sakuya_stream_sets",
  "sakuya_stream_v1",
@@ -1080,6 +1081,7 @@ dependencies = [
  "sakuya_connection_handshake",
  "sakuya_datagram_routing_v1",
  "sakuya_link",
+ "sakuya_qlog_v1",
  "sakuya_recovery_v1",
  "sakuya_stream_reset_stream_at",
  "sakuya_stream_sets",
@@ -1239,8 +1241,6 @@ dependencies = [
  "sakuya_connection_reset_stream_at",
  "sakuya_datagram_routing_v1",
  "sakuya_endpoint_v1",
- "sakuya_qlog_datagram",
- "sakuya_qlog_reset_stream_at",
  "sakuya_qlog_v1",
  "sakuya_recovery_v1",
  "sakuya_stream_v1",
@@ -1308,31 +1308,6 @@ dependencies = [
  "sakuya_wire",
  "sakuya_wire_v1",
  "sakuya_wire_v2",
-]
-
-[[package]]
-name = "sakuya_qlog_datagram"
-version = "0.0.0"
-dependencies = [
- "sakuya_connection",
- "sakuya_connection_datagram",
- "sakuya_qlog_v1",
- "sakuya_var_int",
- "sakuya_wire",
- "sakuya_wire_datagram",
- "sakuya_wire_v1",
-]
-
-[[package]]
-name = "sakuya_qlog_reset_stream_at"
-version = "0.0.0"
-dependencies = [
- "sakuya_connection",
- "sakuya_connection_reset_stream_at",
- "sakuya_qlog_v1",
- "sakuya_wire",
- "sakuya_wire_reset_stream_at",
- "sakuya_wire_v1",
 ]
 
 [[package]]

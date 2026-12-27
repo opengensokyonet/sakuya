@@ -15,7 +15,6 @@ use core::{
     cell::RefCell,
     fmt::Debug,
     future::Future,
-    num::NonZeroUsize,
     pin::Pin,
     task::{Context, Poll, Waker},
 };
@@ -296,8 +295,7 @@ fn run<Q: ComparedQueues>(seed: u64, steps: u64) -> Vec<Step> {
 impl<Q: ComparedQueues> Run<Q> {
     fn new(mut random: SplitMix64) -> Self {
         let mut bounds = || DatagramQueueBounds {
-            datagrams: NonZeroUsize::new([1, 3, 8][random.below(3) as usize]).expect("not zero"),
-            bytes: [40, 100, 1000][random.below(3) as usize],
+            bytes: [40, 300, 1000][random.below(3) as usize],
             overflow: if random.below(2) == 0 {
                 DatagramOverflow::DropOldest
             } else {
@@ -423,7 +421,7 @@ impl<Q: ComparedQueues> Run<Q> {
         };
         if sent {
             self.keys.push(self.next_key);
-            self.next_key = self.next_key.next();
+            self.next_key = self.next_key.next().unwrap();
         }
         result
     }

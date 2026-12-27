@@ -13,7 +13,7 @@ use nitori_driver::{
 };
 use sakuya_connection::{
     clock::ConnectionChoices,
-    connection_driver::{ConnectionComposition, FindPartRetained},
+    connection_driver::ConnectionComposition,
     error::ConnectionErrorsOf,
     kind::{self, PathEntryKey},
     share::{LogicalPathKeys, PathKey},
@@ -32,7 +32,7 @@ use sakuya_connection::{
 };
 use sakuya_stream_v1::connection::CloseReason;
 
-use crate::{KeepAliveInterval, Part, part::KEEP_ALIVE_AUTH};
+use crate::KeepAliveInterval;
 
 type ChoicesOf<S> = <<S as SharedConnection>::Composition as ConnectionComposition>::Choices;
 type ProtocolOf<S> = <<S as SharedConnection>::Composition as ConnectionComposition>::Protocol;
@@ -41,15 +41,13 @@ type ClockNeed<T> = Clock<<T as ConnectionChoices>::Clock>;
 type PathKeyNeeds<P> = Under<DatagramAcceptance, Ref<PathEntryKey<P>>>;
 type PingNeed<T, P> = Cap<PingPathCap<T, P>>;
 
-/// A composition with the part, as [`keep_alive`] borrows it: every
-/// composition `composition!` writes with [`Part`](struct@Part) is one.
+/// A connection whose driver lends its clock, logical path keys and PING capability.
 pub trait KeepAliveAccess:
     ConnectionAccess<
         Choices: Choices<Clock: 'static>,
         Protocol: LogicalPathKeys
                       + PartStarts<Self::Choices, Self::Protocol>
                       + ConnectionErrorsOf
-                      + FindPartRetained<Part, Self::Choices, Self::Protocol>
                       + 'static,
         Driver: Lend<kind::Connection<Self::Choices, Self::Protocol>, ClockNeed<Self::Choices>>
                     + Lend<
@@ -69,7 +67,6 @@ impl<C> KeepAliveAccess for C where
             Protocol: LogicalPathKeys
                           + PartStarts<Self::Choices, Self::Protocol>
                           + ConnectionErrorsOf
-                          + FindPartRetained<Part, Self::Choices, Self::Protocol>
                           + 'static,
             Driver: Lend<
                 kind::Connection<Self::Choices, Self::Protocol>,
@@ -153,7 +150,7 @@ where
             return;
         };
         for path in paths {
-            pings.ping::<Part>(KEEP_ALIVE_AUTH, path);
+            pings.ping(path);
         }
     });
 }

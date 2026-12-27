@@ -64,6 +64,13 @@ choices!(
 
 pub(crate) type ExtensionArgs = AddressDiscoveryConnectionArgs;
 
+fn connection_args<A>(
+    base: A,
+    extension: ExtensionArgs,
+) -> sakuya_wire::parts::List![A, ExtensionArgs] {
+    sakuya_wire::parts::list![base, extension]
+}
+
 pub(crate) struct ClientHost;
 sakuya_connection::composition!(impl for ClientHost: client ClientChoices, [v1::Part, address_discovery::Part]);
 pub(crate) struct ServerHost;

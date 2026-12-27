@@ -170,7 +170,7 @@ fn a_layer_with_locked_queues_answers_for_its_writer() {
             let mut writer = server.datagram_writer();
             let mut watch = server.watch_datagram_payload_size(AnyActiveLinkPath);
             let size = watch.read().expect("the server's link path carries");
-            assert!(writer.datagram_limits().peer >= size);
+            assert!(writer.datagram_limits().unwrap().unwrap().peer >= size);
             assert_eq!(server.datagram_payload_size(&AnyActiveLinkPath), Some(size));
             assert!(poll_now(watch.changed()).is_pending());
             writer

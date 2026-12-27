@@ -6,12 +6,16 @@ publish.workspace = true
 license.workspace = true
 description = "The reliable stream reset extension of QUIC (RESET_STREAM_AT) as a part of sakuya's connections"
 
+[features]
+qlog = ["dep:sakuya_qlog_v1"]
+
 [dependencies]
 bytes.workspace = true
 nitori_bytes.workspace = true
 nitori_driver.workspace = true
 nitori_io.workspace = true
 sakuya_connection.workspace = true
+sakuya_qlog_v1 = { workspace = true, optional = true }
 sakuya_stream_sets = { workspace = true, features = ["reset_stream_at"] }
 sakuya_stream_v1.workspace = true
 sakuya_stream_reset_stream_at.workspace = true

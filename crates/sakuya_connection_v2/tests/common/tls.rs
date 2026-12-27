@@ -12,7 +12,6 @@ use kasen_handshake::{
     client::{
         ServerTarget,
         handshake::{ClientHandshakeConfiguration, ClientHandshakeSettings},
-        identity::NoClientCertificate,
         offering::PreferenceOffering,
         ticket::{ClientTicketStore, StoredTicket, TakeOnceTicketMap},
     },
@@ -107,7 +106,6 @@ pub type ClientConfiguration = ClientHandshakeConfiguration<
     PreferenceOffering<TlsSynchronization, RandomState>,
     ClientTickets,
     Verifier,
-    NoClientCertificate,
     TlsClock,
     (),
     (),
@@ -154,7 +152,6 @@ fn client_configuration_with_protocols(
         .unwrap(),
         tickets,
         verifier,
-        identity: NoClientCertificate,
         clock: Arc::clone(clock),
         key_log: (),
         target: ServerTarget::from_host_name("example.com").unwrap(),

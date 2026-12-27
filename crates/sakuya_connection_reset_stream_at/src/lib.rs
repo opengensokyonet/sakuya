@@ -51,6 +51,8 @@
 extern crate self as sakuya_connection_reset_stream_at;
 
 mod driver_part;
+#[cfg(feature = "qlog")]
+pub mod qlog;
 pub mod required_prefix;
 
 /// Declarations used by formal compositions that include reliable stream reset.

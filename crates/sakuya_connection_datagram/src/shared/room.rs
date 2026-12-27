@@ -123,13 +123,13 @@ where
                 |queues| {
                     queues
                         .limits::<CloseCauseOf<ChoicesOf<S>, ProtocolOf<S>>, SendTypes<ChoicesOf<S>, ProtocolOf<S>>>()
-                        .peer
+                        .ok().map(|limits| limits.map_or(0, |limits| limits.peer))
                 },
                 &current,
             );
             // Last in the packet, a DATAGRAM needs only its one-byte
             // type. The peer limit already counts a Length field.
-            Some(frame?.checked_sub(1)?.min(peer))
+            Some(frame?.checked_sub(1)?.min(peer?))
         })
     }
 }

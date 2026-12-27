@@ -28,7 +28,6 @@ use kasen_handshake::{
         handshake::{ServerHandshakeConfiguration, ServerHandshakeSettings},
         identity::CertifiedKey,
         layers::PassThroughLayers,
-        peer::NoCertificateRequest,
         targets::SniTargets,
         ticket::ZeroRttOnceTicketTable,
     },
@@ -178,7 +177,6 @@ type ServerConfiguration = ServerHandshakeConfiguration<
     PassThroughLayers,
     SniTargets<&'static str>,
     CertifiedKey<Ed25519SigningKey>,
-    NoCertificateRequest,
     SystemClock,
     (),
     (),
@@ -210,7 +208,6 @@ impl ServerHandshakeConfig for ServerStarts {
                 pki::key(2),
             )
             .unwrap(),
-            peer: NoCertificateRequest,
             clock: SystemClock,
             key_log: (),
             ticket_issue_failures: (),

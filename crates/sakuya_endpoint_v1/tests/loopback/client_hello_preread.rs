@@ -165,7 +165,6 @@ impl ClientHandshakeConfig for LargeClientHelloStarts {
             .unwrap(),
             tickets: Arc::clone(&self.tickets),
             verifier: pki::verifier(1),
-            identity: NoClientCertificate,
             clock: SystemClock,
             key_log: Arc::clone(&self.labels),
             target: server_name.clone(),

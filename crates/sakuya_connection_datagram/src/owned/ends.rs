@@ -89,9 +89,11 @@ where
         destination: &D,
     ) -> Result<LentDatagramTicket<A>, SendDatagramError<Lc>> {
         let mut wakes = SettledWakes::default();
-        // The ticket is made once the layer is let go: one dropped under the
-        // loan would borrow it again.
-        let (key, left) = self.lender.with_publisher(|queues, publish| {
+        // Return the ticket from the loan so `lend_queues` drops an
+        // undelivered ticket after releasing the host lock and before
+        // resuming any unwind from post-publication notification.
+        let lender = self.lender.clone();
+        self.lender.with_publisher(|queues, publish| {
             queues
                 .send_through(
                     &mut placed::<_, A::Place>(publish),
@@ -100,25 +102,18 @@ where
                     destination.clone(),
                     &mut wakes,
                 )
-                .map(|key| (key, queues.left.clone()))
-        })??;
-        Ok(LentDatagramTicket {
-            lender: self.lender.clone(),
-            key,
-            left,
-            holder: Some(Exclusive::default()),
-            give_back,
-        })
+                .map(|key| LentDatagramTicket {
+                    lender,
+                    key,
+                    left: queues.left.clone(),
+                    holder: Some(Exclusive::default()),
+                    give_back,
+                })
+        })?
     }
 
-    /// Nothing fits once the layer ended.
-    fn datagram_limits(&self) -> DatagramFrameLimits {
-        self.lender
-            .with(|queues, _| queues.limits_now())
-            .unwrap_or(DatagramFrameLimits {
-                guaranteed: 0,
-                peer: 0,
-            })
+    fn datagram_limits(&self) -> Result<Option<DatagramFrameLimits>, LayerEndedError<Lc>> {
+        self.lender.with(|queues, _| queues.limits_now())?
     }
 }
 

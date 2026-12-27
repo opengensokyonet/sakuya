@@ -113,32 +113,31 @@ type Ticket = DatagramTicket<StrategyTicket, Nowhere, Urgency>;
 
 /// Queues whose send queue holds one datagram.
 fn shared<D>(strategy: Strategy) -> Arc<SharedOf<StrategyTicket, Strategy, D>> {
-    let (peer_limit, peer_frame_limit) =
-        peer_limits(MaxDatagramFrameSize::new(VarInt::from_u32(1200)));
+    shared_with_events(strategy, NoEvents)
+}
+
+fn shared_with_events<D, E: SharedEvents>(
+    strategy: Strategy,
+    events: E,
+) -> Arc<QueuesShare<(), StrategyTicket, TestSide, Strategy, E, D>>
+where
+    E::PartEvents: PartEventSum<DatagramEvent, In<0>>,
+{
     let config = LockedDatagramQueuesConfig {
-        send: bounds(1, 1000, DatagramOverflow::DropOldest),
+        send: bounds(
+            crate::SEND_DATAGRAM_OVERHEAD + 32,
+            DatagramOverflow::DropOldest,
+        ),
         ..LockedDatagramQueuesConfig::default()
     };
-    Arc::new(QueuesShare {
-        left: SharedRemains::new(config.receive.bytes),
+    Arc::new(QueuesShare::new(
+        DatagramQueuesFacts {
+            peer: MaxDatagramFrameSize::new(VarInt::from_u32(1200)),
+        },
         config,
-        side: PhantomData,
-        panic_end: OnceLock::new(),
-        panicked: Arc::default(),
-        state: Mutex::new(QueuesState {
-            peer_limit,
-            peer_frame_limit,
-            waiting: BTreeMap::new(),
-            waiting_bytes: 0,
-            in_flight: BTreeMap::new(),
-            next_key: DatagramKey::FIRST,
-            end: None,
-            tickets: BTreeMap::new(),
-        }),
-        receivers: WakerRegistry::default(),
-        events: DatagramEventSink::new::<In<0>>(NoEvents),
-        intake: strategy,
-    })
+        DatagramEventSink::new::<In<0>>(events),
+        strategy,
+    ))
 }
 
 /// What a [`Probe`] saw.
@@ -343,12 +342,20 @@ fn a_datagram_dropped_for_one_the_strategy_panics_for_wakes_its_ticket() {
         ))
     );
 
+    {
+        let state = queues.state.try_lock().unwrap();
+        assert_eq!((state.waiting.len(), state.waiting_bytes), (0, 0));
+        assert_eq!(state.next_key, DatagramKey::FIRST.next());
+    }
     strategy.publishing_panics.store(false, Ordering::SeqCst);
     let new = queues
         .send(Bytes::from_static(b"new"), Urgency::default(), Nowhere)
         .expect("the queue goes on");
     let state = lock(&queues.state);
-    assert_eq!((state.waiting.len(), state.waiting_bytes), (1, 3));
+    assert_eq!(
+        (state.waiting.len(), state.waiting_bytes),
+        (1, crate::SEND_DATAGRAM_OVERHEAD + 3)
+    );
     drop(state);
     assert_eq!(new.state(), DatagramState::Waiting);
 }
@@ -414,8 +421,8 @@ fn the_end_of_the_layer_wakes_everyone_outside_the_locks() {
     }
 }
 
-/// The waiter of the very datagram whose withdrawal from the strategy panics
-/// was not woken yet; the notification of the driver's panic still finds it.
+/// Either eviction wakes the waiter on unwind or the subsequent driver
+/// panic notification finds it in the queue.
 #[test]
 fn a_panic_withdrawing_from_the_strategy_leaves_the_waiter_to_the_panic_notification() {
     let ending: fn(&Shared) = |queues| queues.end(idle());
@@ -486,5 +493,57 @@ fn a_wait_given_up_drops_its_waker_outside_the_locks() {
         assert_eq!(Arc::strong_count(&seen), 1, "nothing keeps the waker");
         assert_eq!(seen.wakes.load(Ordering::SeqCst), 0);
         assert_eq!(seen.under_a_lock.load(Ordering::SeqCst), 0);
+    }
+}
+
+#[test]
+fn a_strategy_panic_before_the_last_publication_keeps_the_key_and_only_reports_completed_drops() {
+    use DataLocation::{Application, Transport};
+    let moved = RecordedDatagram::Moved(3, Application, Transport);
+    for during_withdrawal in [false, true] {
+        let strategy = Strategy::default();
+        let events = Recording::default();
+        let queues = shared_with_events(strategy.clone(), events.clone());
+        let send = || queues.send(Bytes::from_static(b"abc"), Urgency::default(), Nowhere);
+        let first = send().unwrap();
+        lock(&queues.state).next_key = Some(DatagramKey::LAST);
+        let switch = if during_withdrawal {
+            &strategy.withdrawing_panics
+        } else {
+            &strategy.publishing_panics
+        };
+        switch.store(true, Ordering::SeqCst);
+        let panic = catch_unwind(AssertUnwindSafe(send)).unwrap_err();
+        let expected = if during_withdrawal {
+            "the strategy panics while withdrawing"
+        } else {
+            "the strategy panics while publishing"
+        };
+        assert_eq!(panic.downcast_ref::<&str>(), Some(&expected));
+        {
+            let state = queues.state.try_lock().unwrap();
+            assert_eq!((state.waiting.len(), state.waiting_bytes), (0, 0));
+            assert_eq!(state.next_key, Some(DatagramKey::LAST));
+            assert!(state.tickets.is_empty() && state.in_flight.is_empty());
+            assert_eq!(queues.left.ticket_count(), 0);
+        }
+        assert_eq!(
+            first.state(),
+            DatagramState::Withdrawn(DatagramWithdrawCause::DroppedOldest)
+        );
+        let mut expected = vec![moved];
+        if !during_withdrawal {
+            expected.push(RecordedDatagram::Dropped(3, DatagramDropped::SendQueueFull));
+        }
+        assert_eq!(events.taken(), expected);
+        switch.store(false, Ordering::SeqCst);
+        let last = send().unwrap();
+        let state = lock(&queues.state);
+        assert!(state.waiting.contains_key(&DatagramKey::LAST));
+        assert_eq!(state.next_key, None);
+        assert_eq!(state.waiting_bytes, crate::SEND_DATAGRAM_OVERHEAD + 3);
+        drop(state);
+        assert_eq!(last.state(), DatagramState::Waiting);
+        assert_eq!(events.taken(), [moved]);
     }
 }

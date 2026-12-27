@@ -32,7 +32,6 @@
 //! #     handshake::{ServerConnection, ServerHandshakeConfiguration, SharedServerAlertError},
 //! #     identity::CertifiedKey,
 //! #     layers::PassThroughLayers,
-//! #     peer::NoCertificateRequest,
 //! #     targets::SniTargets,
 //! # };
 //! # use nitori_crypto_aws_lc::{AwsLcBackend, Ed25519SigningKey};
@@ -42,7 +41,7 @@
 //! # type Alert = SharedServerAlertError<PassThroughLayers, Targets, Identity>;
 //! # type ServerConfiguration = ServerHandshakeConfiguration<
 //! #     AwsLcBackend, PreferenceTable, ServerTickets, PassThroughLayers, Targets, Identity,
-//! #     NoCertificateRequest, TlsClock, (), (), (),
+//! #     TlsClock, (), (), (),
 //! # >;
 //!
 //! /// Runs beside the driver, in a task of its own or in the same one.
@@ -101,7 +100,6 @@
 //! #         ClientConnection, ClientHandshakeConfiguration, ClientTransport,
 //! #         SharedClientAlertError,
 //! #     },
-//! #     identity::NoClientCertificate,
 //! #     offering::PreferenceOffering,
 //! # };
 //! # use nitori_crypto_aws_lc::AwsLcBackend;
@@ -109,7 +107,7 @@
 //! # type Alert = SharedClientAlertError<Verifier>;
 //! # type ClientConfiguration = ClientHandshakeConfiguration<
 //! #     AwsLcBackend, PreferenceOffering<TlsSynchronization, RandomState>, ClientTickets,
-//! #     Verifier, NoClientCertificate, TlsClock, (), (),
+//! #     Verifier, TlsClock, (), (),
 //! # >;
 //!
 //! /// Runs the connection and its handshake until the connection ended.

@@ -28,7 +28,7 @@ use core::{
 };
 use sakuya_wire_v1::frame::write::{DelimitedFrame, InFlightClass, ToPacketEndFrame};
 use std::sync::{
-    Arc, Mutex,
+    Arc, Mutex, Weak,
     atomic::{AtomicBool, Ordering},
 };
 
@@ -47,7 +47,7 @@ use sakuya_wire_datagram::DatagramFrame;
 
 use self::holder::{ArcCounted, Exclusive, RcCounted, TicketHolder};
 use super::frame_len_with_length;
-use crate::lock;
+use crate::{lock, locked::QueuesState};
 
 use sakuya_connection::{
     feedback::InjectSummary,
@@ -125,11 +125,12 @@ pub struct DatagramKey(u64);
 impl DatagramKey {
     /// The key of the first datagram of a layer's queues.
     pub(crate) const FIRST: Self = Self(0);
+    #[cfg(test)]
+    pub(crate) const LAST: Self = Self(u64::MAX);
 
-    /// The key of the datagram taken after this one's.
-    pub(crate) fn next(self) -> Self {
-        // invariant: no layer takes 2^64 datagrams
-        Self(self.0 + 1)
+    /// The next key, or `None` once the layer has used every key.
+    pub(crate) fn next(self) -> Option<Self> {
+        self.0.checked_add(1).map(Self)
     }
 }
 
@@ -632,8 +633,11 @@ impl DatagramProgress {
     /// Wake who waits for the datagram to be settled, if it moved since they
     /// were last woken. Called under no lock.
     fn wake_if_moved(&self) {
-        let waiters = lock(&self.state).take_waiters_if_moved();
-        drop(waiters);
+        drop(self.take_moved_waiters());
+    }
+
+    fn take_moved_waiters(&self) -> SettledWakes {
+        lock(&self.state).take_waiters_if_moved()
     }
 
     /// What withdrawing the datagram would report now, without withdrawing
@@ -753,13 +757,16 @@ pub(crate) struct DatagramCell<K, D, P> {
     progress: Arc<DatagramProgress>,
     route: Mutex<Route<K, D>>,
     panicked: Arc<DriverPanicFlag>,
+    /// Withdrawal must refund the queue even for a detached ticket.
+    queue: Weak<Mutex<QueuesState<K, D, P>>>,
 }
 
 /// Where a datagram's intent went: the strategy's ticket, while it holds
 /// one, and the destination.
 struct Route<K, D> {
     ticket: Option<K>,
-    destination: D,
+    /// Lent out while the driver consults the fallback policy.
+    destination: Option<D>,
 }
 
 impl<K, D, P> DatagramCell<K, D, P> {
@@ -774,6 +781,7 @@ impl<K, D, P> DatagramCell<K, D, P> {
         ticket: K,
         destination: D,
         panicked: Arc<DriverPanicFlag>,
+        queue: Weak<Mutex<QueuesState<K, D, P>>>,
     ) -> Arc<Self> {
         Arc::new(Self {
             key,
@@ -782,9 +790,10 @@ impl<K, D, P> DatagramCell<K, D, P> {
             progress: DatagramProgress::new(),
             route: Mutex::new(Route {
                 ticket: Some(ticket),
-                destination,
+                destination: Some(destination),
             }),
             panicked,
+            queue,
         })
     }
 
@@ -864,15 +873,29 @@ impl<K, D, P> DatagramCell<K, D, P> {
     where
         K: IntentTicketWithdraw,
     {
-        if self.panicked.is_set() {
-            return self.progress.withdraw_report();
+        self.withdraw_waiting(Withdrawal::Holder)
+    }
+
+    /// Only the caller that committed the transition takes the strategy
+    /// ticket. A concurrent holder may find the cell already withdrawn.
+    fn withdraw_waiting(&self, withdrawal: Withdrawal) -> WithdrawReport
+    where
+        K: IntentTicketWithdraw,
+    {
+        {
+            let queue = self.queue.upgrade();
+            let mut state = queue.as_deref().map(lock);
+            if self.panicked.is_set() || !self.progress.is_waiting() {
+                return self.progress.withdraw_report();
+            }
+            if let Some(state) = &mut state {
+                state.remove_waiting(self.key);
+            }
+            self.progress.withdraw(withdrawal);
         }
-        let report = self.progress.withdraw(Withdrawal::Holder);
-        self.progress.wake_if_moved();
-        if report == WithdrawReport::Withdrawn {
-            self.withdraw_from_strategy();
-        }
-        report
+        let _wake = self.progress.take_moved_waiters();
+        self.withdraw_from_strategy();
+        WithdrawReport::Withdrawn
     }
 
     /// The length of the datagram's payload.
@@ -902,22 +925,16 @@ impl<K, D, P> DatagramCell<K, D, P> {
         self.progress.settle(delivered);
     }
 
-    /// Withdraw the datagram for `cause`; then the strategy's ticket, if it
-    /// was withdrawn now, outside the progress's lock. If withdrawing that
-    /// one panics, who waits on the datagram is still kept with it.
-    pub(crate) fn withdraw(&self, cause: DatagramWithdrawCause)
-    where
-        K: IntentTicketWithdraw,
-    {
-        if self.progress.withdraw(Withdrawal::Cause(cause)) == WithdrawReport::Withdrawn {
-            self.withdraw_from_strategy();
-        }
+    /// Called under the queue lock when removing a waiting cell. The
+    /// caller withdraws the strategy ticket after releasing that lock.
+    pub(crate) fn mark_withdrawn(&self, cause: DatagramWithdrawCause) {
+        self.progress.withdraw(Withdrawal::Cause(cause));
     }
 
     /// The strategy no longer needs to keep the intent: withdraw its ticket,
     /// outside the lock. Whether the datagram is written is its progress's
     /// to tell, so what the strategy reports does not matter.
-    fn withdraw_from_strategy(&self)
+    pub(crate) fn withdraw_from_strategy(&self)
     where
         K: IntentTicketWithdraw,
     {
@@ -955,26 +972,36 @@ impl<K, D, P> DatagramCell<K, D, P> {
         if !self.progress.is_waiting() {
             return;
         }
-        let current = {
-            let mut route = lock(&self.route);
-            match route.destination.on_unfulfilled(cause) {
-                DestinationFallback::Degraded => Some(route.destination.current()),
-                DestinationFallback::Exhausted => None,
-            }
+        // The driver can lend the destination while a holder withdraws
+        // this or another cell. Run neither policy under the route lock.
+        let Some(mut destination) = lock(&self.route).destination.take() else {
+            return;
         };
-        match current {
-            Some(destination) => {
-                let ticket = publish.publish_to(self.intent(), destination);
+        let replacement =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                match destination.on_unfulfilled(cause) {
+                    DestinationFallback::Degraded if self.is_waiting() => {
+                        Some(publish.publish_to(self.intent(), destination.current()))
+                    }
+                    _ => None,
+                }
+            }));
+        lock(&self.route).destination = Some(destination);
+        match replacement {
+            Ok(Some(ticket)) => {
                 let replaced = lock(&self.route).ticket.replace(ticket);
                 drop(replaced);
-                // withdrawn while it was published again: the new intent is
-                // not needed either
-                if !self.progress.is_waiting() {
+                if !self.is_waiting() {
                     self.withdraw_from_strategy();
                 }
             }
-            None => {
-                self.withdraw(DatagramWithdrawCause::DestinationExhausted);
+            failure => {
+                self.withdraw_waiting(Withdrawal::Cause(
+                    DatagramWithdrawCause::DestinationExhausted,
+                ));
+                if let Err(panic) = failure {
+                    std::panic::resume_unwind(panic);
+                }
             }
         }
     }

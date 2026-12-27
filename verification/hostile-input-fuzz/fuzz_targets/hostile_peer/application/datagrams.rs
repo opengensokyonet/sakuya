@@ -1,11 +1,12 @@
 //! The datagrams that the application gave the endpoint, and what became of them.
 
 use sakuya_connection_datagram::{
+    SEND_DATAGRAM_OVERHEAD,
     application::SendDatagramError,
     send::{DatagramState, WithdrawReport},
 };
 
-use super::super::harness::QUEUED_DATAGRAMS;
+use super::super::harness::DATAGRAM_QUEUE_BYTES;
 
 /// How many octets at the start of a payload tell it from the others.
 const NUMBER_LEN: usize = 2;
@@ -45,6 +46,13 @@ impl TakenDatagrams {
         payload
     }
 
+    fn waiting_bytes(&self) -> usize {
+        self.waiting
+            .iter()
+            .map(|payload| payload.len() + SEND_DATAGRAM_OVERHEAD)
+            .sum()
+    }
+
     /// The endpoint took `payload`.
     ///
     /// If it lets go of an earlier one that it did not send, for example because
@@ -59,8 +67,8 @@ impl TakenDatagrams {
         );
         self.waiting.push(payload);
         assert!(
-            self.unsure || self.waiting.len() <= QUEUED_DATAGRAMS,
-            "R5 violation: SUT took a DATAGRAM with {} others that it never sent, in a queue of {QUEUED_DATAGRAMS}",
+            self.unsure || self.waiting_bytes() <= DATAGRAM_QUEUE_BYTES,
+            "R5 violation: SUT took a DATAGRAM with {} others that it never sent, in a queue of {DATAGRAM_QUEUE_BYTES} bytes",
             self.waiting.len() - 1
         );
     }
@@ -68,9 +76,8 @@ impl TakenDatagrams {
     /// The endpoint did not take a payload of `len` octets.
     pub(super) fn refused<C>(&self, len: usize, error: &SendDatagramError<C>) {
         match error {
-            // The payloads are too short to fill the queue with their octets.
             SendDatagramError::QueueFull => assert!(
-                self.waiting.len() >= QUEUED_DATAGRAMS,
+                self.waiting_bytes() + len + SEND_DATAGRAM_OVERHEAD > DATAGRAM_QUEUE_BYTES,
                 "R6 violation: the DATAGRAM send queue is full with {} payloads waiting",
                 self.waiting.len()
             ),

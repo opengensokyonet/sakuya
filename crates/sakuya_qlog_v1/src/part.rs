@@ -40,7 +40,7 @@ pub enum CarriedData {
 /// gives the type of its events ([`SharedEventsPart`]); its runs are read
 /// again from the plaintext of a packet, a byte slice. Version 1 is its
 /// own part of qlog's writer; an extension's is in the package of the
-/// extension, as `sakuya_qlog_datagram::Part`.
+/// extension, as `sakuya_connection_datagram::qlog::Part`.
 pub trait QlogPart {
     /// The part of the connection.
     type Connection: FrameSetPart + SharedEventsPart;

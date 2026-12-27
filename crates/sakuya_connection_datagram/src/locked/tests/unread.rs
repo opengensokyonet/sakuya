@@ -36,7 +36,10 @@ fn the_record_and_the_queues_read_the_same_unread_datagrams() {
 /// the layer.
 #[test]
 fn the_record_keeps_what_was_unread_once_the_queues_are_gone() {
-    let (mut queues, _core, handle) = receiving(bounds(2, 1000, DatagramOverflow::RejectNew));
+    let (mut queues, _core, handle) = receiving(bounds(
+        2 * crate::RECEIVE_DATAGRAM_OVERHEAD + 12,
+        DatagramOverflow::RejectNew,
+    ));
     let mut record = lent(&mut queues).remains();
     for data in [&b"one"[..], b"two", b"three"] {
         lent(&mut queues).on_datagram_frame(EncryptionLevel::OneRtt, frame(data));

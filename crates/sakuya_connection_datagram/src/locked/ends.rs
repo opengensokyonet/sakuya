@@ -118,14 +118,10 @@ where
         }
     }
 
-    /// Nothing fits once the layer ended.
-    fn datagram_limits(&self) -> DatagramFrameLimits {
+    fn datagram_limits(&self) -> Result<Option<DatagramFrameLimits>, LayerEndedError<Lc>> {
         match &self.queue {
             SendQueueReach::Queues(shared) => shared.limits(),
-            SendQueueReach::Ended(_) => DatagramFrameLimits {
-                guaranteed: 0,
-                peer: 0,
-            },
+            SendQueueReach::Ended(end) => Err(LayerEndedError::new(end.clone())),
         }
     }
 }

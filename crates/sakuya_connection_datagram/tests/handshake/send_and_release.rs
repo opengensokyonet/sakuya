@@ -1,7 +1,7 @@
 //! How often a send and the drop of its ticket borrow the connection, and what
 //! a send refused leaves.
 
-use std::{cell::Cell, num::NonZeroUsize, rc::Rc, task::Poll};
+use std::{cell::Cell, rc::Rc, task::Poll};
 
 use bytes::Bytes;
 use nitori_io::{Value, calls::SendError, prelude::*};
@@ -138,8 +138,7 @@ fn a_refused_item_stays_in_its_slot() {
         |_| DatagramConnectionArgs {
             queues: QueueConfig {
                 send: DatagramQueueBounds {
-                    datagrams: NonZeroUsize::MIN,
-                    bytes: 1024,
+                    bytes: sakuya_connection_datagram::SEND_DATAGRAM_OVERHEAD + 16,
                     overflow: DatagramOverflow::RejectNew,
                 },
                 ..QueueConfig::default()

@@ -340,25 +340,37 @@ where
         ComponentPublishing<SendTypesOf<C>, DatagramIntent<Urgency>>,
     QueuesOf<C>: Control<EndCauseOf<C>, SendTypesOf<C>, PlacementOf<ChoicesOf<C>>> + 'static,
 {
-    layer.lend_layer_with::<QueuesNeeds<ChoicesOf<C>, ProtocolOf<C>>, DatagramQueuesRemainsOf<ChoicesOf<C>>, _>(
+    // A handle in what `op` gives borrows the layer again as it is dropped,
+    // and `op` is not the last to run while the connection is borrowed: catch
+    // any unwind inside the host lock so a poison-rejecting host does not
+    // double-panic when dropping `result`.
+    let mut result = None;
+    let lent = layer.try_lend_layer_with::<QueuesNeeds<ChoicesOf<C>, ProtocolOf<C>>, DatagramQueuesRemainsOf<ChoicesOf<C>>, _>(
         list![list![DATAGRAM_AUTH, ()], ()],
         DATAGRAM_AUTH,
         |loan| match loan {
             LayerLoan::Live(needs) => {
-                let ((result, changed), notify) = needs.next(|list_pat![queues, mut publisher]| {
+                let (changed, notify) = needs.next(|list_pat![queues, mut publisher]| {
                     let mut scoped = publisher.scoped::<DatagramIntent<Urgency>, PlaceOf<C>>(DATAGRAM_AUTH);
-                    let result = op(QueuesReach::Queues {
+                    result = Some(op(QueuesReach::Queues {
                         queues,
                         publisher: &mut scoped,
-                    });
-                    (result, scoped.take_changed())
+                    }));
+                    scoped.take_changed()
                 });
                 if let Some(changed) = changed {
                     notify.next(|mut firing| firing.notify(changed));
                 }
-                result
             }
-            LayerLoan::Ended(LayerEnded { end, left }) => op(QueuesReach::Gone { end, left }),
+            LayerLoan::Ended(LayerEnded { end, left }) => {
+                result = Some(op(QueuesReach::Gone { end, left }));
+            }
         },
-    )
+    );
+    if let Err(panic) = lent {
+        // Drop any returned handle before resuming the panic, with nothing borrowed.
+        drop(result);
+        std::panic::resume_unwind(panic);
+    }
+    result.expect("the layer was lent, or has its end")
 }

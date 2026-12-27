@@ -230,7 +230,6 @@ fn start_after_preread(body_limit: u32, initial: usize) {
                 layers: PassThroughLayers,
                 targets,
                 identity: CertifiedKey::new(vec![Bytes::from(pki::leaf())], pki::key(2)).unwrap(),
-                peer: NoCertificateRequest,
                 clock: SystemClock,
                 key_log: (),
                 ticket_issue_failures: (),

@@ -24,6 +24,7 @@ use crate::control::{Control, InTree, PlacementOf};
 use core::marker::PhantomData;
 use payload_wait::PayloadWaiters;
 
+use super::application::DatagramFrameLimits;
 use nitori_driver::nitori_hetero::{
     List, list,
     list::{FullList, List0, NonEmpty, for_list_shapes},
@@ -62,7 +63,7 @@ use sakuya_connection::{
         },
     },
 };
-use sakuya_stream_v1::connection::LayerEnd;
+use sakuya_stream_v1::connection::{LayerEnd, LayerEndedError};
 use sakuya_wire_v1::{
     parameters::ParametersOf,
     transport_parameters::{TransportParameterSlots, TransportParameterSpace},
@@ -211,21 +212,24 @@ impl<X, R, Y, D> DriverDatagramQueues<X, R, Y, D> {
         }
     }
 
-    /// What a datagram may hold: what fits any link path in use, and the
-    /// peer's limit.
-    pub fn limits<Lc, I: HostSendStrategyTypes>(&self) -> super::application::DatagramFrameLimits
+    /// The guaranteed and peer payload limits from one observation of the layer.
+    /// `None` means the peer advertised no nonzero frame size. A nonzero
+    /// frame size can still give `Some` with both payload limits zero.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LayerEndedError`] once the layer ends, regardless of support.
+    pub fn limits<Lc, I: HostSendStrategyTypes>(
+        &self,
+    ) -> Result<Option<DatagramFrameLimits>, LayerEndedError<Lc>>
     where
         X: DatagramQueues<Lc, I>,
     {
         match &self.0 {
             QueueState::Ready(queues) => queues.limits(),
-            QueueState::Waiting { peer, .. } => {
-                let peer = super::peer_limits(*peer).0.unwrap_or(0);
-                super::application::DatagramFrameLimits {
-                    guaranteed: peer.min(super::GUARANTEED_PAYLOAD),
-                    peer,
-                }
-            }
+            QueueState::Waiting { peer, .. } => Ok(super::peer_limits(*peer)
+                .0
+                .map(DatagramFrameLimits::from_peer)),
         }
     }
 

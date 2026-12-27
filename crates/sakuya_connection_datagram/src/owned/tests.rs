@@ -177,21 +177,30 @@ fn settled(queues: &mut Queues, held: DatagramKey) -> Poll<DatagramSettlement> {
 /// are bounded too, and one larger than the whole queue is dropped alone.
 #[test]
 fn a_full_receive_queue_drops_as_it_is_configured() {
-    let mut queues = receiving(bounds(2, 1000, DatagramOverflow::RejectNew));
+    let mut queues = receiving(bounds(
+        2 * crate::RECEIVE_DATAGRAM_OVERHEAD + 12,
+        DatagramOverflow::RejectNew,
+    ));
     for data in [&b"one"[..], b"two", b"three"] {
         lent(&mut queues).on_datagram_frame(EncryptionLevel::OneRtt, frame(data));
     }
     assert_eq!(lent(&mut queues).dropped_datagrams(), 1);
     assert_eq!(received(&mut queues), [&b"one"[..], b"two"]);
 
-    let mut queues = receiving(bounds(2, 1000, DatagramOverflow::DropOldest));
+    let mut queues = receiving(bounds(
+        2 * crate::RECEIVE_DATAGRAM_OVERHEAD + 12,
+        DatagramOverflow::DropOldest,
+    ));
     for data in [&b"one"[..], b"two", b"three"] {
         lent(&mut queues).on_datagram_frame(EncryptionLevel::OneRtt, frame(data));
     }
     assert_eq!(lent(&mut queues).dropped_datagrams(), 1);
     assert_eq!(received(&mut queues), [&b"two"[..], b"three"]);
 
-    let mut queues = receiving(bounds(8, 10, DatagramOverflow::DropOldest));
+    let mut queues = receiving(bounds(
+        crate::RECEIVE_DATAGRAM_OVERHEAD + 10,
+        DatagramOverflow::DropOldest,
+    ));
     lent(&mut queues).on_datagram_frame(EncryptionLevel::OneRtt, frame(b"sixsix"));
     lent(&mut queues).on_datagram_frame(EncryptionLevel::OneRtt, frame(b"fivef"));
     assert_eq!(
@@ -211,7 +220,10 @@ fn the_receive_queue_gives_what_it_drops_and_what_is_read() {
     let mut queues = queues_with(
         1200,
         OwnedDatagramQueuesConfig {
-            receive: bounds(1, 10, DatagramOverflow::DropOldest),
+            receive: bounds(
+                crate::RECEIVE_DATAGRAM_OVERHEAD + 10,
+                DatagramOverflow::DropOldest,
+            ),
             ..OwnedDatagramQueuesConfig::default()
         },
         events.clone(),
@@ -274,10 +286,10 @@ fn the_peers_size_of_this_handshake_holds_what_is_sent_after() {
         .peer_transport_parameters_known(MaxDatagramFrameSize::new(VarInt::from_u32(1200)));
     assert_eq!(
         lent(&mut queues).limits(),
-        DatagramFrameLimits {
+        Ok(Some(DatagramFrameLimits {
             guaranteed: 1128,
             peer: 1197
-        }
+        }))
     );
     send(&mut queues, &mut publisher, &[0; 500]).expect("within the new limit");
 }
@@ -293,20 +305,14 @@ fn a_send_is_refused_as_the_peer_and_the_queue_say() {
         send(&mut queues, &mut publisher, b"no"),
         Err(SendDatagramError::NotSupportedByPeer)
     );
-    assert_eq!(
-        lent(&mut queues).limits(),
-        DatagramFrameLimits {
-            guaranteed: 0,
-            peer: 0
-        }
-    );
+    assert_eq!(lent(&mut queues).limits(), Ok(None));
     let mut queues = sending(100, DatagramQueueBounds::default());
     assert_eq!(
         lent(&mut queues).limits(),
-        DatagramFrameLimits {
+        Ok(Some(DatagramFrameLimits {
             guaranteed: 97,
             peer: 97
-        }
+        }))
     );
     assert_eq!(
         lent(&mut queues).send_held::<_, _, _>(
@@ -317,7 +323,13 @@ fn a_send_is_refused_as_the_peer_and_the_queue_say() {
         ),
         Err(SendDatagramError::TooLarge { limit: 97 })
     );
-    let mut queues = sending(1200, bounds(1, 8, DatagramOverflow::RejectNew));
+    let mut queues = sending(
+        1200,
+        bounds(
+            crate::SEND_DATAGRAM_OVERHEAD + 8,
+            DatagramOverflow::RejectNew,
+        ),
+    );
     assert_eq!(
         send(&mut queues, &mut publisher, b"ninebytes"),
         Err(SendDatagramError::QueueFull)
@@ -338,7 +350,10 @@ fn a_full_send_queue_that_drops_the_oldest_withdraws_it() {
     let mut queues = queues_with(
         1200,
         OwnedDatagramQueuesConfig {
-            send: bounds(2, 1000, DatagramOverflow::DropOldest),
+            send: bounds(
+                2 * crate::SEND_DATAGRAM_OVERHEAD + 16,
+                DatagramOverflow::DropOldest,
+            ),
             ..OwnedDatagramQueuesConfig::default()
         },
         events.clone(),
@@ -389,7 +404,13 @@ fn a_full_send_queue_that_drops_the_oldest_withdraws_it() {
 #[test]
 fn a_datagram_is_written_by_its_key_once() {
     let mut publisher = Publisher::default();
-    let mut queues = sending(1200, bounds(1, 1000, DatagramOverflow::RejectNew));
+    let mut queues = sending(
+        1200,
+        bounds(
+            crate::SEND_DATAGRAM_OVERHEAD + 32,
+            DatagramOverflow::RejectNew,
+        ),
+    );
     let last = send(&mut queues, &mut publisher, b"last").expect("taken");
     let (written, closed) = supply::<Last>(&mut queues, &mut publisher, last, 100);
     assert!(closed);
@@ -434,8 +455,12 @@ fn a_datagram_withdrawn_or_not_there_is_not_written() {
     assert_eq!(seen(&mut publisher), [Seen::Withdrawn(0)]);
     let (written, _) = supply::<NotLast>(&mut queues, &mut publisher, gone, 100);
     assert!(written.bytes.is_empty());
-    let (written, _) =
-        supply::<NotLast>(&mut queues, &mut publisher, DatagramKey::FIRST.next(), 100);
+    let (written, _) = supply::<NotLast>(
+        &mut queues,
+        &mut publisher,
+        DatagramKey::FIRST.next().unwrap(),
+        100,
+    );
     assert!(written.bytes.is_empty());
 }
 
@@ -723,10 +748,7 @@ fn the_layers_end_withdraws_what_waits_and_leaves_what_the_tickets_read() {
     ));
     assert_eq!(
         lent(&mut queues).limits(),
-        DatagramFrameLimits {
-            guaranteed: 0,
-            peer: 0
-        }
+        Err(LayerEndedError::new(idle()))
     );
     let mut remains = lent(&mut queues).remains();
     assert_eq!(
@@ -789,10 +811,7 @@ fn the_drivers_panic_ends_the_waits_and_withdraws_nothing() {
     ));
     assert_eq!(
         lent(&mut queues).limits(),
-        DatagramFrameLimits {
-            guaranteed: 0,
-            peer: 0
-        }
+        Err(LayerEndedError::new(idle()))
     );
     assert_eq!(
         settled(&mut queues, waiting),
@@ -934,6 +953,10 @@ fn the_queues_are_send() {
     send::<Queues>();
 }
 
+mod budget;
 mod destination;
 mod ends;
+#[path = "../../tests/handshake/hooked.rs"]
+mod hooked;
 mod released;
+mod unwind;

@@ -6,7 +6,6 @@ use crate::poll_datagram;
 use nitori_io::prelude::*;
 use std::{
     cell::RefCell,
-    num::NonZeroUsize,
     panic::{AssertUnwindSafe, catch_unwind, panic_any},
     pin::Pin,
     rc::Rc,
@@ -51,8 +50,7 @@ impl Wake for EntersOnce {
 fn two_for_the_client(role: Role) -> DatagramConnectionArgs<QueueConfig> {
     let receive = match role {
         Role::Client => DatagramQueueBounds {
-            datagrams: NonZeroUsize::new(2).expect("not zero"),
-            bytes: 1024,
+            bytes: 2 * sakuya_connection_datagram::RECEIVE_DATAGRAM_OVERHEAD + 12,
             overflow: DatagramOverflow::RejectNew,
         },
         Role::Server => DatagramQueueBounds::default(),

@@ -20,7 +20,6 @@ fn configuration_for(name: &str, seed: u8) -> ServerConfiguration {
         layers: PassThroughLayers,
         targets,
         identity: CertifiedKey::new(vec![Bytes::from(leaf)], pki::key(seed)).unwrap(),
-        peer: NoCertificateRequest,
         clock: SystemClock,
         key_log: (),
         ticket_issue_failures: (),

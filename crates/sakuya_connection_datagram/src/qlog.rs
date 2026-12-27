@@ -3,9 +3,8 @@
 //! of its datagrams (§5.17, §5.18).
 //!
 //! [RFC 9221]: https://www.rfc-editor.org/rfc/rfc9221.html
-#![warn(missing_docs)]
 
-use sakuya_connection_datagram::{DatagramDropped, DatagramEvent};
+use crate::{DatagramDropped, DatagramEvent};
 use sakuya_wire_datagram::{DatagramFrame, MaxDatagramFrameSize};
 
 use sakuya_qlog_v1::{
@@ -18,7 +17,7 @@ use sakuya_qlog_v1::{
 pub struct Part;
 
 impl QlogPart for Part {
-    type Connection = sakuya_connection_datagram::Part;
+    type Connection = crate::Part;
 
     fn write_run(run: &DatagramFrame<&[u8]>, frames: &mut ArrayWriter<'_>) {
         // The draft's DatagramFrame has `raw` only: the length of the data
@@ -106,7 +105,7 @@ mod tests {
         String::from_utf8(buf).unwrap()
     }
 
-    type ConnectionPart = sakuya_connection_datagram::Part;
+    type ConnectionPart = crate::Part;
 
     #[test]
     fn datagram_with_and_without_length() {

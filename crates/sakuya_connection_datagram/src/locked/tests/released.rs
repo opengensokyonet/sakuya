@@ -64,32 +64,18 @@ impl IntentTicketRelease for StrategyTicket {
 type Shared = QueuesShare<(), StrategyTicket, TestSide, Strategy, NoEvents, Preferred>;
 
 fn shared(peer: u32, send: DatagramQueueBounds) -> Shared {
-    let (peer_limit, peer_frame_limit) =
-        peer_limits(MaxDatagramFrameSize::new(VarInt::from_u32(peer)));
     let config = LockedDatagramQueuesConfig {
         send,
         ..LockedDatagramQueuesConfig::default()
     };
-    QueuesShare {
-        left: SharedRemains::new(config.receive.bytes),
+    QueuesShare::new(
+        DatagramQueuesFacts {
+            peer: MaxDatagramFrameSize::new(VarInt::from_u32(peer)),
+        },
         config,
-        side: PhantomData,
-        panic_end: OnceLock::new(),
-        panicked: Arc::default(),
-        state: Mutex::new(QueuesState {
-            peer_limit,
-            peer_frame_limit,
-            waiting: BTreeMap::new(),
-            waiting_bytes: 0,
-            in_flight: BTreeMap::new(),
-            next_key: DatagramKey::FIRST,
-            end: None,
-            tickets: BTreeMap::new(),
-        }),
-        receivers: WakerRegistry::default(),
-        events: DatagramEventSink::new::<In<0>>(NoEvents),
-        intake: Strategy::default(),
-    }
+        DatagramEventSink::new::<In<0>>(NoEvents),
+        Strategy::default(),
+    )
 }
 
 /// What the queues keep: each datagram that waits with its length, how many
@@ -146,8 +132,8 @@ fn send_all(way: Way, queues: &Shared, lengths: &[usize]) -> Vec<Step> {
         .collect()
 }
 
-/// Both ways take the same room, in datagrams and in bytes, drops the same
-/// oldest ones for it, and is refused alike.
+/// Both ways take the same room in bytes, drop the same
+/// oldest ones for it, and are refused alike.
 #[test]
 fn it_takes_the_same_room_and_fails_alike() {
     type Made = fn() -> Shared;
@@ -155,19 +141,51 @@ fn it_takes_the_same_room_and_fails_alike() {
         (|| shared(0, DatagramQueueBounds::default()), &[1]),
         (|| shared(100, DatagramQueueBounds::default()), &[98, 97]),
         (
-            || shared(1200, bounds(2, 100, DatagramOverflow::RejectNew)),
+            || {
+                shared(
+                    1200,
+                    bounds(
+                        2 * crate::SEND_DATAGRAM_OVERHEAD + 16,
+                        DatagramOverflow::RejectNew,
+                    ),
+                )
+            },
             &[3, 0, 1],
         ),
         (
-            || shared(1200, bounds(8, 10, DatagramOverflow::RejectNew)),
+            || {
+                shared(
+                    1200,
+                    bounds(
+                        2 * crate::SEND_DATAGRAM_OVERHEAD + 10,
+                        DatagramOverflow::RejectNew,
+                    ),
+                )
+            },
             &[6, 5, 4, 11],
         ),
         (
-            || shared(1200, bounds(2, 100, DatagramOverflow::DropOldest)),
+            || {
+                shared(
+                    1200,
+                    bounds(
+                        2 * crate::SEND_DATAGRAM_OVERHEAD + 16,
+                        DatagramOverflow::DropOldest,
+                    ),
+                )
+            },
             &[3, 4, 5, 6],
         ),
         (
-            || shared(1200, bounds(8, 10, DatagramOverflow::DropOldest)),
+            || {
+                shared(
+                    1200,
+                    bounds(
+                        2 * crate::SEND_DATAGRAM_OVERHEAD + 10,
+                        DatagramOverflow::DropOldest,
+                    ),
+                )
+            },
             &[6, 4, 5, 11],
         ),
         (
@@ -195,7 +213,13 @@ fn it_takes_the_same_room_and_fails_alike() {
         );
     }
 
-    let queues = shared(1200, bounds(2, 10, DatagramOverflow::RejectNew));
+    let queues = shared(
+        1200,
+        bounds(
+            2 * crate::SEND_DATAGRAM_OVERHEAD + 10,
+            DatagramOverflow::RejectNew,
+        ),
+    );
     let sent = send_all(Way::TicketDropped, &queues, &[6, 5, 4, 0]);
     let results: Vec<_> = sent.into_iter().map(|(result, ..)| result).collect();
     assert_eq!(
@@ -208,7 +232,10 @@ fn it_takes_the_same_room_and_fails_alike() {
         ]
     );
     let kept = kept(&queues);
-    assert_eq!((kept.waiting.len(), kept.waiting_bytes), (2, 10));
+    assert_eq!(
+        (kept.waiting.len(), kept.waiting_bytes),
+        (2, 2 * crate::SEND_DATAGRAM_OVERHEAD + 10)
+    );
     assert_eq!(kept.tickets, 0);
 }
 

@@ -50,8 +50,8 @@ use snafu::Snafu;
 /// datagram up to `guaranteed` fits any link path in use; one up to `peer`
 /// is taken, and waits until a link path its destination allows can carry
 /// it, which the application ends with its own timer and a withdrawal.
-/// Both are 0 when the peer takes no DATAGRAM frames, and once the layer
-/// ended.
+/// A peer frame size of 1 or 2 leaves no room for a positive payload.
+/// At 1 even an empty frame with a Length field exceeds the limit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct DatagramFrameLimits {
     /// What fits any link path in use: every one carries UDP payloads of
@@ -61,6 +61,15 @@ pub struct DatagramFrameLimits {
     /// The limit the peer's `max_datagram_frame_size` sets, counted with a
     /// Length field: a larger datagram is not taken (RFC 9221 §3).
     pub peer: usize,
+}
+
+impl DatagramFrameLimits {
+    pub(crate) fn from_peer(peer: usize) -> Self {
+        Self {
+            guaranteed: peer.min(super::GUARANTEED_PAYLOAD),
+            peer,
+        }
+    }
 }
 
 /// [`DatagramSend::send_with`] did not take the datagram; `C` is this
@@ -78,8 +87,9 @@ pub enum SendDatagramError<C> {
         /// The largest payload the peer takes, in bytes.
         limit: usize,
     },
-    /// The send queue is full, and it takes no new datagram then
-    /// ([`DatagramOverflow::RejectNew`](super::DatagramOverflow::RejectNew)).
+    /// The send queue cannot admit this datagram under its byte budget
+    /// and overflow policy, or has exhausted its 64-bit key space. In the
+    /// latter case no more datagrams can be queued on this layer.
     #[snafu(display("the datagram send queue is full"))]
     QueueFull,
     /// The layer ended.
@@ -113,9 +123,16 @@ pub trait DatagramSend: ConnectionCloseCause {
         destination: &Self::Destination,
     ) -> Result<Self::Ticket, SendDatagramError<Self::CloseCause>>;
 
-    /// What a datagram may hold: what fits any link path in use, and the
-    /// peer's limit.
-    fn datagram_limits(&self) -> DatagramFrameLimits;
+    /// The guaranteed and peer payload limits from one observation of the layer.
+    /// `None` means the peer advertised no nonzero frame size. A nonzero
+    /// frame size can still give `Some` with both payload limits zero.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LayerEndedError`] once the layer ends, regardless of support.
+    fn datagram_limits(
+        &self,
+    ) -> Result<Option<DatagramFrameLimits>, LayerEndedError<Self::CloseCause>>;
 }
 
 /// A borrowed share sends as the share does.
@@ -133,7 +150,9 @@ impl<E: DatagramSend + ?Sized> DatagramSend for &E {
         (**self).send_with(payload, parameters, destination)
     }
 
-    fn datagram_limits(&self) -> DatagramFrameLimits {
+    fn datagram_limits(
+        &self,
+    ) -> Result<Option<DatagramFrameLimits>, LayerEndedError<Self::CloseCause>> {
         (**self).datagram_limits()
     }
 }
@@ -210,9 +229,16 @@ impl<E: DatagramSend> DatagramWriter<E> {
         self.options.parameters_mut().set_urgency(urgency);
     }
 
-    /// What a datagram may hold: what fits any link path in use, and the
-    /// peer's limit.
-    pub fn datagram_limits(&self) -> DatagramFrameLimits {
+    /// The guaranteed and peer payload limits from one observation of the layer.
+    /// `None` means the peer advertised no nonzero frame size. A nonzero
+    /// frame size can still give `Some` with both payload limits zero.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LayerEndedError`] once the layer ends, regardless of support.
+    pub fn datagram_limits(
+        &self,
+    ) -> Result<Option<DatagramFrameLimits>, LayerEndedError<E::CloseCause>> {
         self.share.datagram_limits()
     }
 }

@@ -14,8 +14,8 @@
 //!
 //! The writer takes a list of its own parts, one standing for each part of
 //! the composition, in the same order ([`QlogPart`]): version 1 is its
-//! own, and each extension has one in its package
-//! (`sakuya_qlog_datagram::Part`, `sakuya_qlog_reset_stream_at::Part`).
+//! own, and each extension provides one with its package’s `qlog` feature
+//! (`sakuya_connection_datagram::qlog::Part`, `sakuya_connection_reset_stream_at::qlog::Part`).
 //! The frames of a packet are read again from its plaintext and written as
 //! those parts describe them, and so are the parts' own events, such as
 //! those of DATAGRAM's queues; so only a host that chooses [`QlogWriter`]
