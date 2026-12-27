@@ -108,16 +108,20 @@ pub fn write_var_int(dst: &mut impl BufMut, value: VarInt) {
 /// [`ReadVarIntFieldError::VarInt`] if the encoding cannot be read, and
 /// [`ReadVarIntFieldError::Value`] if `T` rejects the value; the encoding
 /// stays consumed.
+///
+/// # Panics
+///
+/// If `T` accepts the integer but converts back to a different number,
+/// violating the [`VarIntField`] contract.
 pub fn read_var_int_field<T>(
     src: &mut impl Buf,
 ) -> Result<VarIntField<T>, ReadVarIntFieldError<<T as TryFrom<VarInt>>::Error>>
 where
     T: Copy + Into<VarInt> + TryFrom<VarInt>,
 {
-    let (value, width) = read_var_int_with_width(src)?;
-    let value = T::try_from(value).context(read_var_int_field_error::ValueSnafu { value })?;
-    // The encoding of `width` holds the value, and `T` converts back to it.
-    Ok(VarIntField { value, width })
+    let (raw, width) = read_var_int_with_width(src)?;
+    let value = T::try_from(raw).context(read_var_int_field_error::ValueSnafu { value: raw })?;
+    Ok(VarIntField::from_decoded(raw, width, value))
 }
 
 /// Failures that [`read_var_int_field`] can produce.

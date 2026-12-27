@@ -116,6 +116,11 @@ where
 /// for a type that rejects some values, decode a `VarIntField<VarInt>` and
 /// convert it, as [`codec::read_var_int_field`](super::codec::read_var_int_field)
 /// does in memory.
+///
+/// # Panics
+///
+/// If `T` converts back to a different number, violating the [`VarIntField`]
+/// contract.
 impl<'x, S, T> DecodeOn<&'x mut S> for VarIntField<T>
 where
     S: ReceiverAccess<Family: Read<Metadata = ()>>,
@@ -125,13 +130,8 @@ where
     type DecodingOn = impl Future<Output = Result<Self, Self::Error>>;
     fn decode_on(source: &'x mut S) -> Self::DecodingOn {
         async move {
-            let (value, width) = read_with_width(source).await?;
-            // The encoding of `width` holds the value it was read with, and `T`
-            // converts back to it.
-            Ok(VarIntField {
-                value: T::from(value),
-                width,
-            })
+            let (raw, width) = read_with_width(source).await?;
+            Ok(VarIntField::from_decoded(raw, width, T::from(raw)))
         }
     }
 }

@@ -19,16 +19,35 @@
 //! [`codec::write_var_int_field`] writes that width, so a field reads back as
 //! it was written and writes back the bytes it was read from.
 //!
+//! In a `nitori_tlv::TlvHeader`, the `nitori_tlv::TypeField` implementation
+//! keeps the width and rejects any conversion that changes the number.
+//! For `VarIntField<VarInt>`, `nitori_tlv::PayloadLen` supplies a `VarInt`
+//! byte budget implementing `nitori_io::ByteLength`.
+//!
 //! [RFC 9000 §16]: https://www.rfc-editor.org/rfc/rfc9000.html#section-16
 
 #![cfg_attr(not(test), no_std)]
-#![feature(impl_trait_in_assoc_type)]
+#![feature(
+    impl_trait_in_assoc_type,
+    const_trait_impl,
+    const_cmp,
+    structural_match
+)]
+#![warn(
+    clippy::std_instead_of_core,
+    clippy::std_instead_of_alloc,
+    clippy::alloc_instead_of_core
+)]
 
-use core::fmt;
+use core::{cmp::Ordering, fmt, hash::Hash};
 use snafu::Snafu;
 
 pub mod codec;
+mod length;
 pub mod stream;
+mod tlv;
+
+pub use tlv::TypeFieldError;
 
 /// A QUIC variable-length integer: an unsigned value of at most 62 bits.
 ///
@@ -38,8 +57,39 @@ pub mod stream;
 /// writes the shortest encoding, and [`codec::read_var_int`] also accepts
 /// longer encodings, as RFC 9000 §16 permits. [`VarIntField`] keeps the
 /// width.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Clone, Copy, Debug, Default)]
 pub struct VarInt(u64);
+
+// Type registries compare claimed ranges at compile time.
+const impl PartialEq for VarInt {
+    fn eq(&self, other: &Self) -> bool {
+        self.0 == other.0
+    }
+}
+
+const impl Eq for VarInt {}
+
+// Keep constants such as VarInt::ZERO usable in patterns. Equality compares
+// the sole field exactly as a derived PartialEq implementation would.
+impl core::marker::StructuralPartialEq for VarInt {}
+
+const impl PartialOrd for VarInt {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+const impl Ord for VarInt {
+    fn cmp(&self, other: &Self) -> Ordering {
+        self.0.cmp(&other.0)
+    }
+}
+
+impl Hash for VarInt {
+    fn hash<H: core::hash::Hasher>(&self, state: &mut H) {
+        self.0.hash(state);
+    }
+}
 
 impl VarInt {
     /// The value zero.
@@ -161,14 +211,16 @@ impl VarInt {
         self,
         width: VarIntWidth,
     ) -> ([u8; Self::MAX_ENCODED_LEN], usize) {
-        debug_assert!(width.fits(self));
+        assert!(
+            width.fits(self),
+            "variable-length integer exceeds its field width"
+        );
         let encoded_len = width.encoded_len();
         // The two-bit length prefix is log2 of the encoded length; it occupies
         // the top bits of the encoding, which then moves to the array's start.
         let prefix = (width as u64) << (8 * encoded_len - 2);
-        let value = self.0 & width.max_value().0;
         let shift = 8 * (Self::MAX_ENCODED_LEN - encoded_len);
-        (((prefix | value) << shift).to_be_bytes(), encoded_len)
+        (((prefix | self.0) << shift).to_be_bytes(), encoded_len)
     }
 }
 
@@ -245,11 +297,16 @@ impl VarIntWidth {
 /// `T` is the type the field carries, such as [`VarInt`] itself or a domain
 /// type like a stream ID. It converts into a `VarInt` for writing and from
 /// one for reading: the constructors and the codec require
-/// `T: Into<VarInt> + TryFrom<VarInt>`. These conversions must agree, so
-/// that a field reads back as the value it was written from: for every value
-/// `x` of `T`, `T::try_from(VarInt::from(x))` is `Ok(x)`. A conversion from
-/// `VarInt` may still fail for values outside the range of `T`; reading then
-/// reports the error of `T`.
+/// `T: Into<VarInt> + TryFrom<VarInt>`. Conversions must be stable and
+/// preserve values in both directions:
+///
+/// - For every `x` of type `T`, `T::try_from(x.into())` must return `Ok(x)`.
+/// - If `T::try_from(v)` returns `Ok(x)`, converting `x` back to a `VarInt`
+///   must yield `v`. Values outside the domain of `T` may be rejected.
+///
+/// The in-memory and stream readers assert the second condition.
+/// `nitori_tlv::TypeField::try_from_raw` checks it explicitly and returns
+/// [`TypeFieldError::Changed`] if the conversion changes the number.
 ///
 /// ```
 /// use sakuya_var_int::{VarInt, VarIntField, VarIntWidth};
@@ -295,6 +352,17 @@ impl<T: Copy> VarIntField<T> {
 }
 
 impl<T: Copy + Into<VarInt> + TryFrom<VarInt>> VarIntField<T> {
+    // The readers obtained raw and width from the same encoding. A successful
+    // conversion must preserve that number even when another would also fit.
+    fn from_decoded(raw: VarInt, width: VarIntWidth, value: T) -> Self {
+        assert_eq!(
+            value.into(),
+            raw,
+            "field conversion changed the decoded integer"
+        );
+        Self { value, width }
+    }
+
     /// The field holding `value` in its shortest encoding.
     pub fn shortest(value: T) -> Self {
         Self {
@@ -329,9 +397,18 @@ impl<T: Copy + Into<VarInt> + TryFrom<VarInt>> VarIntField<T> {
     ///
     /// This is what [`codec::write_var_int_field`] writes, for callers that
     /// place the bytes themselves.
+    ///
+    /// # Panics
+    ///
+    /// If the conversion of `T` has changed and no longer fits the field.
     pub fn to_encoding(&self) -> ([u8; VarInt::MAX_ENCODED_LEN], usize) {
-        // invariant: the constructors checked that the width holds the value.
         self.to_var_int().to_encoding_of(self.width)
+    }
+}
+
+impl<T: Copy + Into<VarInt> + TryFrom<VarInt>> From<T> for VarIntField<T> {
+    fn from(value: T) -> Self {
+        Self::shortest(value)
     }
 }
 
@@ -405,6 +482,18 @@ impl TryFrom<usize> for VarInt {
     }
 }
 
+impl TryFrom<u128> for VarInt {
+    type Error = OutOfRangeError<u128>;
+
+    fn try_from(value: u128) -> Result<Self, Self::Error> {
+        if value <= u128::from(Self::MAX.0) {
+            Ok(Self(value as u64))
+        } else {
+            Err(OutOfRangeError { value })
+        }
+    }
+}
+
 impl From<VarInt> for u64 {
     fn from(value: VarInt) -> Self {
         value.0
@@ -414,16 +503,17 @@ impl From<VarInt> for u64 {
 /// A value exceeds [`VarInt::MAX`].
 ///
 /// Only [`VarInt::new`] and the conversions into [`VarInt`] construct it,
-/// so the value it holds always exceeds 2<sup>62</sup> − 1.
+/// so the value it holds always exceeds 2<sup>62</sup> − 1. The count
+/// uses `u128` for conversions from `u128` and `u64` otherwise.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Snafu)]
 #[snafu(display("{value} exceeds the variable-length integer maximum 2^62 - 1"))]
-pub struct OutOfRangeError {
-    value: u64,
+pub struct OutOfRangeError<N = u64> {
+    value: N,
 }
 
-impl OutOfRangeError {
+impl<N: Copy> OutOfRangeError<N> {
     /// The rejected value, above 2<sup>62</sup> − 1.
-    pub const fn value(self) -> u64 {
+    pub const fn value(self) -> N {
         self.value
     }
 }

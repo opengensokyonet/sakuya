@@ -18,15 +18,15 @@ cargo-fuzz = true
 bytes = "1.12.1"
 libfuzzer-sys = "0.4.13"
 kasen_handshake = { git = "https://github.com/opengensokyonet/kasen", rev = "405621b9ce249777266bd5342f65ed455f32549a", features = ["std"] }
-nitori_bytes = { git = "https://github.com/opengensokyonet/nitori", rev = "55b2b8a15f1091065439f6e9a94bbdaa510de357" }
-nitori_call = { git = "https://github.com/opengensokyonet/nitori", rev = "55b2b8a15f1091065439f6e9a94bbdaa510de357", features = ["std"] }
-nitori_crypto = { git = "https://github.com/opengensokyonet/nitori", rev = "55b2b8a15f1091065439f6e9a94bbdaa510de357" }
-nitori_crypto_aws_lc = { git = "https://github.com/opengensokyonet/nitori", rev = "55b2b8a15f1091065439f6e9a94bbdaa510de357", features = ["fixed-x25519"] }
-nitori_driver = { git = "https://github.com/opengensokyonet/nitori", rev = "55b2b8a15f1091065439f6e9a94bbdaa510de357" }
-nitori_driver_timer = { git = "https://github.com/opengensokyonet/nitori", rev = "55b2b8a15f1091065439f6e9a94bbdaa510de357" }
-nitori_hetero = { git = "https://github.com/opengensokyonet/nitori", rev = "55b2b8a15f1091065439f6e9a94bbdaa510de357" }
-nitori_io = { git = "https://github.com/opengensokyonet/nitori", rev = "55b2b8a15f1091065439f6e9a94bbdaa510de357" }
-nitori_sync = { git = "https://github.com/opengensokyonet/nitori", rev = "55b2b8a15f1091065439f6e9a94bbdaa510de357" }
+nitori_bytes = { git = "https://github.com/opengensokyonet/nitori", rev = "758789d3847baece71e587bb7f00f3b71ec76df2" }
+nitori_call = { git = "https://github.com/opengensokyonet/nitori", rev = "758789d3847baece71e587bb7f00f3b71ec76df2", features = ["std"] }
+nitori_crypto = { git = "https://github.com/opengensokyonet/nitori", rev = "758789d3847baece71e587bb7f00f3b71ec76df2" }
+nitori_crypto_aws_lc = { git = "https://github.com/opengensokyonet/nitori", rev = "758789d3847baece71e587bb7f00f3b71ec76df2", features = ["fixed-x25519"] }
+nitori_driver = { git = "https://github.com/opengensokyonet/nitori", rev = "758789d3847baece71e587bb7f00f3b71ec76df2" }
+nitori_driver_timer = { git = "https://github.com/opengensokyonet/nitori", rev = "758789d3847baece71e587bb7f00f3b71ec76df2" }
+nitori_hetero = { git = "https://github.com/opengensokyonet/nitori", rev = "758789d3847baece71e587bb7f00f3b71ec76df2" }
+nitori_io = { git = "https://github.com/opengensokyonet/nitori", rev = "758789d3847baece71e587bb7f00f3b71ec76df2" }
+nitori_sync = { git = "https://github.com/opengensokyonet/nitori", rev = "758789d3847baece71e587bb7f00f3b71ec76df2" }
 sakuya_connection = { path = "../../crates/sakuya_connection", features = ["test-util"] }
 sakuya_connection_datagram = { path = "../../crates/sakuya_connection_datagram" }
 sakuya_connection_defaults = { path = "../../crates/sakuya_connection_defaults", features = ["multipath", "datagram", "reset_stream_at"] }
