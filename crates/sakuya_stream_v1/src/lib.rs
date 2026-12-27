@@ -34,6 +34,8 @@
 #![warn(missing_docs)]
 
 mod blocked_signal;
+extern crate alloc;
+
 pub mod connection;
 pub mod connection_receive_flow;
 pub mod connection_send_credit;
@@ -44,4 +46,5 @@ pub mod send_buffer;
 pub mod send_options;
 pub mod stream_end;
 pub mod stream_id_ledger;
+mod sync;
 pub mod waker_registration;

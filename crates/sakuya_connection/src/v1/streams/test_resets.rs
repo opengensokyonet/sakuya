@@ -77,6 +77,9 @@ impl<Lc> From<LayerEndedError<Lc>> for TestResetError<Lc> {
 }
 
 std::thread_local! {
+    pub(crate) static PANIC_ABANDON: Cell<bool> = const { Cell::new(false) };
+    pub(crate) static POLICY_ON_UNWIND: Cell<bool> = const { Cell::new(false) };
+    pub(crate) static PANIC_APPEND: Cell<bool> = const { Cell::new(false) };
     /// The code the policies made on this thread reset a stream with as its
     /// content is first sent after the close.
     pub(crate) static SENT_AFTER_CLOSE: Cell<Option<ApplicationErrorCode>> =
@@ -101,6 +104,18 @@ impl SendTerminationPolicy for TestTermination {
         event: SendTerminationEvent,
         context: &SendTerminationContext,
     ) -> TerminationAction<!> {
+        if std::thread::panicking() {
+            POLICY_ON_UNWIND.set(true);
+        }
+        match &event {
+            SendTerminationEvent::WriterAbandoned if PANIC_ABANDON.take() => {
+                panic!("abandon policy")
+            }
+            SendTerminationEvent::DataAppended { .. } if PANIC_APPEND.take() => {
+                panic!("append policy")
+            }
+            _ => {}
+        }
         match (self.sent_after_close, &event, context.end_state) {
             (
                 Some(error_code),

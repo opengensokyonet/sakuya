@@ -1,4 +1,4 @@
-use super::{WakerRegistration, WakerRegistry};
+use super::{WaitPlace, WakerRegistration, WakerRegistry};
 use core::task::Waker;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -31,6 +31,139 @@ fn every_registration_is_woken_once() {
     assert_eq!(first.0.load(Ordering::SeqCst), 1);
     assert_eq!(second.0.load(Ordering::SeqCst), 1);
     assert_eq!(registry.len(), 0);
+}
+
+/// Notes its number when it is woken.
+struct Noted {
+    order: Arc<Mutex<Vec<usize>>>,
+    number: usize,
+}
+
+impl Wake for Noted {
+    fn wake(self: Arc<Self>) {
+        self.order.lock().unwrap().push(self.number);
+    }
+}
+
+/// Who registers again at the place it had is woken before those who came
+/// after it, and who registers anew after them.
+#[test]
+fn a_registration_at_an_earlier_place_is_woken_first() {
+    let registry = WakerRegistry::default();
+    let order = Arc::<Mutex<Vec<usize>>>::default();
+    let register = |number, place: Option<WaitPlace>| {
+        let waker = Waker::from(Arc::new(Noted {
+            order: Arc::clone(&order),
+            number,
+        }));
+        match place {
+            Some(place) => registry.register_at(&waker, place),
+            None => registry.register(&waker),
+        }
+    };
+    let first: Vec<_> = (0..3).map(|number| register(number, None)).collect();
+    registry.wake_all();
+    assert_eq!(*order.lock().unwrap(), [0, 1, 2]);
+    order.lock().unwrap().clear();
+
+    // the first had what it waited for, and waits for more
+    let again = [
+        register(0, None),
+        register(2, Some(first[2].place())),
+        register(1, Some(first[1].place())),
+    ];
+    assert_eq!(again[2].place(), first[1].place());
+    // one that is withdrawn takes no other at its place along
+    drop(register(3, Some(first[1].place())));
+    registry.wake_all();
+    assert_eq!(*order.lock().unwrap(), [1, 2, 0]);
+}
+
+/// One woken with others is ahead of its turn while the registration of one
+/// before it stays, and no more once all are woken after it.
+#[test]
+fn who_is_woken_ahead_of_another_is_told() {
+    let registry = WakerRegistry::default();
+    let [first, second, third] = [(); 3].map(|()| registry.register(Waker::noop()));
+    assert!(!third.is_woken_ahead(), "nobody is woken");
+    registry.wake_all();
+    let waits = registry.register(Waker::noop());
+    let ahead = [&first, &second, &third, &waits].map(WakerRegistration::is_woken_ahead);
+    assert_eq!(ahead, [false, true, true, false]);
+    drop(first);
+    assert!(!second.is_woken_ahead());
+    assert!(third.is_woken_ahead());
+    registry.wake_all();
+    assert!(!third.is_woken_ahead(), "that was the wake before");
+}
+
+/// Woken one at a time, each is ahead of those before it that have not come
+/// back, until one of a later place did: they had their chance then.
+#[test]
+fn those_woken_one_at_a_time_are_ahead_of_who_never_comes_back_once() {
+    let registry = WakerRegistry::default();
+    let [first, second, third] = [(); 3].map(|()| registry.register(Waker::noop()));
+    registry.wake_another();
+    assert!(!first.is_woken_ahead());
+    registry.wake_another();
+    registry.wake_another();
+    assert!(second.is_woken_ahead());
+    assert!(third.is_woken_ahead());
+    drop(second);
+    assert!(!third.is_woken_ahead());
+}
+
+/// One that waits again at its place and is woken again after a later one was
+/// is not passed over as the later one comes back: that one gave way to who was
+/// there before.
+#[test]
+fn one_woken_again_is_not_passed_over() {
+    for comes_back in [false, true] {
+        let registry = WakerRegistry::default();
+        let [first, second] = [(); 2].map(|()| registry.register(Waker::noop()));
+        let (last_wakes, last_waker) = counting();
+        let last = registry.register(&last_waker);
+        registry.wake_another();
+        registry.wake_another();
+        let again = registry.register_at(Waker::noop(), first.place());
+        drop(first);
+        registry.wake_another();
+        drop(second);
+        if comes_back {
+            drop(again);
+            registry.wake_next();
+        } else {
+            registry.wake_another();
+            assert!(last.is_woken_ahead());
+        }
+        assert_eq!(last_wakes.0.load(Ordering::SeqCst), 1);
+    }
+}
+
+/// Whoever was woken last has the next one woken once it comes back, and
+/// nobody else does.
+#[test]
+fn the_one_woken_last_is_waited_for() {
+    let registry = WakerRegistry::default();
+    let [first, second] = [(); 2].map(|()| registry.register(Waker::noop()));
+    let (third, third_waker) = counting();
+    let _third = registry.register(&third_waker);
+    registry.wake_another();
+    registry.wake_another();
+    drop(first);
+    registry.wake_next();
+    assert_eq!(third.0.load(Ordering::SeqCst), 0);
+    drop(second);
+    registry.wake_next();
+    assert_eq!(third.0.load(Ordering::SeqCst), 1);
+    // all are woken, and nobody is waited for
+    registry.wake_all();
+    let _kept = registry.register(Waker::noop());
+    registry.wake_all();
+    let (later, later_waker) = counting();
+    let _later = registry.register(&later_waker);
+    registry.wake_next();
+    assert_eq!(later.0.load(Ordering::SeqCst), 1);
 }
 
 #[test]

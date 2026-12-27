@@ -68,6 +68,10 @@ where
     type ReceiveTerminationReason = ReceiveTerminationReasonOf<Rs>;
     type Chunk = ChunkOf;
 
+    fn use_writer_queue(&mut self, queue: crate::shared::writer_wakes::Queue) {
+        self.writers = queue;
+    }
+
     fn open_held<Ij, Kp>(
         &mut self,
         publish: &mut StrategyPublisherOf<I>,
@@ -107,6 +111,10 @@ where
         StrategyPublisherOf<I>: StrategyPublisherForTicket<StreamIntent<P>, Ij, Kp>,
     {
         self.reclaim_reader_through(&mut placed::<_, P, Ij>(publish), id);
+    }
+
+    fn withdraw_write(&mut self, id: StreamId) {
+        self.withdraw_writer(id, WaitSlot::BORROWED);
     }
 
     fn poll_write<Ij, Kp, B: Buf + ?Sized>(

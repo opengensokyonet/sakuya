@@ -86,6 +86,10 @@ impl<C, F, A> RetainedHandleState<C, F, A> {
         self.lend(|kept| kept.end(cause));
     }
 
+    pub(crate) fn writers(&self) -> crate::shared::writer_wakes::Queue {
+        self.read(|kept| kept.writers.clone())
+    }
+
     pub(crate) fn close_record_slot(&self) -> Arc<RetainedCloseReason<C>> {
         self.read(|kept| Arc::clone(&kept.first_close))
     }

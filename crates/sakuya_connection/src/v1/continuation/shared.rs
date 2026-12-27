@@ -10,7 +10,9 @@
 //! [`DriverOwner::with_driver_keeping`]). Neither [`ConnectionDriver`] nor the
 //! connection tree holds or borrows an [`ApplicationSlot`], so no library path
 //! takes the two wrappers in the reverse order. Callbacks and wakers running
-//! while either wrapper is borrowed must not reenter the other.
+//! while either wrapper is borrowed must not reenter the other. Writer
+//! notifications are held outside both wrappers, including on cancellation
+//! and unwind. The queue follows the connection across selections.
 
 use super::{DriverOwner, Layer, Running, Selection};
 use crate::{
@@ -131,6 +133,7 @@ where
 #[derive(Clone)]
 pub struct ApplicationHandle<H> {
     state: H,
+    writers: crate::shared::writer_wakes::Queue,
 }
 
 /// The unique future driving a shared application. Dropping it ends the
@@ -141,6 +144,7 @@ where
     H: SharedState<State = ApplicationSlot<D>>,
 {
     state: H,
+    writers: crate::shared::writer_wakes::Queue,
 }
 
 /// The external handshake has not yet handed this driver its final
@@ -184,14 +188,16 @@ where
         if self.stage() != Some(Selection::Established) {
             return Err(NotEstablishedError { running: self });
         }
+        let writers = self.writers.clone();
         let state = wrap(ApplicationSlot {
             state: State::Live(self),
         });
         Ok(SharedApplication {
             handle: ApplicationHandle {
                 state: state.clone(),
+                writers: writers.clone(),
             },
-            driver: ApplicationDriver { state },
+            driver: ApplicationDriver { state, writers },
         })
     }
 }
@@ -201,8 +207,10 @@ where
     H: SharedState<State = ApplicationSlot<X>>,
 {
     pub(super) fn with_current<O>(&self, op: impl FnOnce(&mut X) -> O) -> Option<O> {
+        let mut writers = None;
         let mut ended = X::Ended::default();
         self.state.with(|slot| {
+            writers = Some(self.writers.hold());
             slot.running()
                 .map(|running| running.keeping_ended(&mut ended, op))
         })
@@ -225,12 +233,16 @@ where
         proof: D::Authority,
         op: impl FnOnce(&mut <Application<S, D> as Layer<R::Composition>>::ExtensionRecords) -> O,
     ) -> Option<O> {
+        let mut writers = None;
         let mut ended = EndedNodesOf::<R::Composition>::new();
-        self.state.with(|slot| match &mut slot.state {
-            State::Live(driver) => driver.keeping_ended(&mut ended, |driver| {
-                driver.with_extension_records(proof, op)
-            }),
-            State::Ended(records) => records.as_mut().map(op),
+        self.state.with(|slot| {
+            writers = Some(self.writers.hold());
+            match &mut slot.state {
+                State::Live(driver) => driver.keeping_ended(&mut ended, |driver| {
+                    driver.with_extension_records(proof, op)
+                }),
+                State::Ended(records) => records.as_mut().map(op),
+            }
         })
     }
 
@@ -261,8 +273,10 @@ where
         &mut self,
         op: impl FnOnce(&mut ConnectionDriver<R::Composition>) -> O,
     ) -> Option<O> {
+        let mut writers = None;
         let mut ended = EndedNodesOf::<R::Composition>::new();
         self.state.with_mut(|slot| {
+            writers = Some(self.writers.hold());
             slot.running()
                 .map(|running| running.keeping_ended(&mut ended, |running| running.with_driver(op)))
         })
@@ -293,9 +307,12 @@ where
         // Declared in reverse drop order: `ended` drops before `finished`,
         // both after the slot is let go, also when `poll_step` or `end`
         // unwinds.
+        let mut writers = None;
         let mut finished = None;
         let mut ended = EndedNodesOf::<R::Composition>::new();
-        let result = self.get_mut().state.with_mut(|slot| {
+        let this = self.get_mut();
+        let result = this.state.with_mut(|slot| {
+            writers = Some(this.writers.hold());
             let running = slot
                 .running()
                 .expect("a completed application driver cannot be polled");
@@ -323,11 +340,224 @@ where
     fn drop(&mut self) {
         // Declared in reverse drop order: `ended` drops before `finished`,
         // both after the slot is let go, also when `end` unwinds.
+        let mut writers = None;
         let mut finished = None;
         let mut ended = D::Ended::default();
-        self.state
-            .with_mut(|slot| slot.end(&mut ended, &mut finished));
+        self.state.with_mut(|slot| {
+            writers = Some(self.writers.hold());
+            slot.end(&mut ended, &mut finished);
+        });
         drop(ended);
         drop(finished);
     }
+}
+
+/// Interleave two real handle borrows, pausing each after unlocking but
+/// before returning to its caller. At least one guard is live throughout.
+#[test]
+fn a_waiting_handle_cannot_keep_the_previous_borrows_notifications() {
+    use crate::shared::writer_wakes::Queue;
+    use std::{
+        sync::{
+            Arc, Mutex,
+            atomic::{AtomicUsize, Ordering},
+            mpsc::{Receiver, RecvTimeoutError, Sender, channel},
+        },
+        task::{Wake, Waker},
+        thread,
+        time::{Duration, Instant},
+    };
+
+    struct Owner;
+    impl ApplicationOwner for Owner {
+        type Records = ();
+        type Ended = ();
+        fn finish(&mut self, _: Finish) -> Option<()> {
+            None
+        }
+        fn keeping_ended<O>(&mut self, _: &mut (), op: impl FnOnce(&mut Self) -> O) -> O {
+            op(self)
+        }
+    }
+
+    #[derive(Debug, PartialEq)]
+    enum Step {
+        Waiting,
+        Inside,
+        Unlocked,
+        Done(usize, usize),
+    }
+
+    fn recv_within<T>(
+        rx: &Receiver<T>,
+        deadline: Instant,
+        context: &str,
+    ) -> Result<T, RecvTimeoutError> {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        rx.recv_timeout(remaining).inspect_err(|&err| {
+            if matches!(err, RecvTimeoutError::Timeout) {
+                panic!("interleaved borrow test timed out while {context}");
+            }
+        })
+    }
+
+    struct Storage {
+        slot: Arc<Mutex<ApplicationSlot<Owner>>>,
+        step: Sender<Step>,
+        resume: Receiver<()>,
+        deadline: Instant,
+        worker: usize,
+        round: Arc<AtomicUsize>,
+    }
+    impl SharedState for Storage {
+        type State = ApplicationSlot<Owner>;
+        fn with<R>(&self, op: impl FnOnce(&mut Self::State) -> R) -> R {
+            let round = self.round.load(Ordering::Relaxed);
+            let _ = self.step.send(Step::Waiting);
+            let out = op(&mut self.slot.lock().unwrap());
+            let _ = self.step.send(Step::Unlocked);
+            let _ = recv_within(
+                &self.resume,
+                self.deadline,
+                &format!(
+                    "worker {} round {} waiting to resume after Unlocked",
+                    self.worker, round
+                ),
+            );
+            out
+        }
+    }
+    struct Task(AtomicUsize);
+    impl Wake for Task {
+        fn wake(self: Arc<Self>) {
+            self.0.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    const TURNS: usize = 32;
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let slot = Arc::new(Mutex::new(ApplicationSlot {
+        state: State::Live(Owner),
+    }));
+    let writers = Queue::default();
+    thread::scope(|scope| {
+        let start = |worker: usize| {
+            let (step, observe) = channel();
+            let (resume, commands) = channel();
+            let round = Arc::new(AtomicUsize::new(0));
+            let handle = ApplicationHandle {
+                state: Storage {
+                    slot: slot.clone(),
+                    step,
+                    resume: commands,
+                    deadline,
+                    worker,
+                    round: round.clone(),
+                },
+                writers: writers.clone(),
+            };
+            scope.spawn(move || {
+                for r in 0..TURNS / 2 {
+                    round.store(r, Ordering::Relaxed);
+                    let task = Arc::new(Task(AtomicUsize::new(0)));
+                    let mut disconnected = false;
+                    let result = handle.with_current(|_| {
+                        if handle.state.step.send(Step::Inside).is_err() {
+                            disconnected = true;
+                            return;
+                        }
+                        if recv_within(
+                            &handle.state.resume,
+                            deadline,
+                            &format!("worker {worker} round {r} waiting to resume from Inside"),
+                        )
+                        .is_err()
+                        {
+                            disconnected = true;
+                            return;
+                        }
+                        handle.writers.wake(Waker::from(task.clone()));
+                        handle.writers.release(Waker::from(task.clone()));
+                        assert_eq!(task.0.load(Ordering::Relaxed), 0);
+                        assert_eq!(Arc::strong_count(&task), 3);
+                    });
+                    result.unwrap();
+                    if disconnected {
+                        return;
+                    }
+                    if handle
+                        .state
+                        .step
+                        .send(Step::Done(
+                            task.0.load(Ordering::Relaxed),
+                            Arc::strong_count(&task),
+                        ))
+                        .is_err()
+                    {
+                        return;
+                    }
+                }
+            });
+            (resume, observe)
+        };
+        let first = start(0);
+        assert_eq!(
+            recv_within(&first.1, deadline, "initial worker 0 Waiting").unwrap(),
+            Step::Waiting
+        );
+        assert_eq!(
+            recv_within(&first.1, deadline, "initial worker 0 Inside").unwrap(),
+            Step::Inside
+        );
+        let pair = [first, start(1)];
+        for turn in 0..TURNS {
+            let active = turn % 2;
+            let waiting = 1 - active;
+            let (resume, steps) = &pair[active];
+            let other = &pair[waiting].1;
+            let more = turn + 1 < TURNS;
+            if more {
+                assert_eq!(
+                    recv_within(
+                        other,
+                        deadline,
+                        &format!("turn {turn} waiting for worker {waiting} Waiting")
+                    )
+                    .unwrap(),
+                    Step::Waiting
+                );
+            }
+            resume.send(()).unwrap();
+            assert_eq!(
+                recv_within(
+                    steps,
+                    deadline,
+                    &format!("turn {turn} waiting for worker {active} Unlocked")
+                )
+                .unwrap(),
+                Step::Unlocked
+            );
+            if more {
+                assert_eq!(
+                    recv_within(
+                        other,
+                        deadline,
+                        &format!("turn {turn} waiting for worker {waiting} Inside")
+                    )
+                    .unwrap(),
+                    Step::Inside
+                );
+            }
+            resume.send(()).unwrap();
+            assert_eq!(
+                recv_within(
+                    steps,
+                    deadline,
+                    &format!("turn {turn} waiting for worker {active} Done")
+                )
+                .unwrap(),
+                Step::Done(1, 1)
+            );
+        }
+    });
 }

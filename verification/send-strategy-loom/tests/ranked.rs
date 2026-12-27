@@ -556,3 +556,57 @@ fn a_reset_leaves_the_streams_held_back_to_the_window() {
         assert!(after[1] && after[2], "{after:?}");
     });
 }
+
+/// At exactly two streams the second minimum is read while filling.
+/// Planning both at once would still have the old minimum of 12.
+#[test]
+fn two_streams_read_the_second_minimum_after_planning() {
+    model(|| {
+        let (mut sending, handle) = Sending::new(2);
+        for (id, min) in [10, 12].into_iter().enumerate() {
+            publish(
+                &handle,
+                &sending.sources,
+                Stream {
+                    id,
+                    min,
+                    ready_len: 0,
+                },
+            );
+        }
+        let driver = DriverContent::new();
+        let waker = std::task::Waker::from(sending.wakes.clone());
+        let Poll::Ready(PlannedDatagram::Fill(mut plan)) = sending.planner.poll_plan(
+            &mut sending.core,
+            &mut sending.published,
+            &driver,
+            &mut Context::from_waker(&waker),
+        ) else {
+            panic!("two waiting streams fit")
+        };
+        let sources = sending.sources.clone();
+        thread::spawn(move || {
+            sources[1]
+                .lock()
+                .unwrap()
+                .ticket
+                .as_mut()
+                .unwrap()
+                .resize(lengths(17));
+        })
+        .join()
+        .unwrap();
+        let Some(PlannedPacket::OneRtt(mut cursor)) = plan.next_packet() else {
+            panic!("one application packet")
+        };
+        assert_eq!(
+            FrameSourceCursor::<Data>::next(&mut cursor).unwrap().min(),
+            lengths(10)
+        );
+        assert_eq!(
+            FrameSourceCursor::<Data>::next(&mut cursor).unwrap().min(),
+            lengths(17)
+        );
+        assert!(FrameSourceCursor::<Data>::next(&mut cursor).is_none());
+    });
+}

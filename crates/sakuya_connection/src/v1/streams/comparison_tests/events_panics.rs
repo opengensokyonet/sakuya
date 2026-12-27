@@ -4,12 +4,14 @@
 //! parts stay where the driver's panic finds them; at the last change of a
 //! stream, it is reclaimed; as a loan is given back, what was put there is
 //! sent, a close that waited for it ends the stream, and those who wait are
-//! woken; and in an accept, the waker it lets go is dropped under no lock.
+//! woken in turn. A write that took data had its turn even if the receiver
+//! panics. In an accept, the waker it lets go is dropped under no lock.
 //! So is what was written before a write whose input panics.
 //! A receiver that panicked is not called again, by what its panic unwinds
 //! past either. A view or a handle dropped as the publisher panics still
 //! publishes: a publisher that panics at each call aborts the process.
 
+use alloc::{sync::Arc, task::Wake, vec::Vec};
 use core::{
     cell::{Cell, RefCell},
     future::Future,
@@ -20,6 +22,7 @@ use core::{
 use std::{
     panic::{AssertUnwindSafe, catch_unwind},
     rc::Rc,
+    sync::Mutex,
 };
 
 use bytes::{Buf, BufMut as _, Bytes};
@@ -57,8 +60,8 @@ use crate::{
             },
         },
         events::{
-            DataLocation, EventInitiator, NoPartEvents, SharedEvents, StreamDataMoved,
-            StreamStateChange,
+            DataLocation, DataMovedAdditionalInfo, EventInitiator, NoPartEvents, SharedEvents,
+            StreamDataMoved, StreamStateChange,
         },
     },
 };
@@ -76,6 +79,8 @@ on_both_sets!(
     the_events_of_a_stream_a_frame_creates_come_in_order,
     a_reclaim_leaves_who_waits_to_the_drivers_panic,
     giving_a_loan_back_wakes_who_waits_to_write,
+    a_loan_given_back_wakes_the_streams_in_their_turn,
+    a_write_that_panics_was_its_streams_turn,
     a_view_dropped_gives_its_loan_back_wherever_the_receiver_panics,
     a_write_gives_the_loan_before_back_wherever_the_receiver_panics,
     a_view_unwound_past_gives_its_loan_back,
@@ -113,6 +118,7 @@ const PEER_BI: u32 = 1;
 std::thread_local! {
     static PANICS_AT: Cell<Option<PanicsAt>> = const { Cell::new(None) };
     /// Moves from the application to the transport.
+    static FIN_SET: Cell<usize> = const { Cell::new(0) };
     static APPENDED: RefCell<Vec<u64>> = const { RefCell::new(Vec::new()) };
     /// The changes of state the receiver was given.
     static CHANGES: RefCell<Vec<StreamStateChange>> = const { RefCell::new(Vec::new()) };
@@ -154,6 +160,9 @@ impl SharedEvents for PanickingEvents {
         unwind::note_receiver_call();
         if matches!(moved.to, DataLocation::Transport) {
             APPENDED.with_borrow_mut(|offsets| offsets.push(moved.offset));
+            if moved.additional_info == Some(DataMovedAdditionalInfo::FinSet) {
+                FIN_SET.set(FIN_SET.get() + 1);
+            }
             assert!(
                 PANICS_AT.get() != Some(PanicsAt::Appended),
                 "the events' receiver panics"
@@ -1118,4 +1127,151 @@ fn a_fill_that_panics_leaves_the_previous_move_for_the_next_change<S: ComparedSe
     assert!(APPENDED.take().is_empty());
     harness.send(stream);
     assert_eq!(APPENDED.take(), [0]);
+}
+
+// ---- the turns of the streams ----
+
+/// Notes the number of the task that is woken, as an executor queues it.
+struct Queued {
+    queue: Arc<Mutex<Vec<usize>>>,
+    task: usize,
+}
+
+impl Wake for Queued {
+    fn wake(self: Arc<Self>) {
+        self.queue.lock().expect("no panic").push(self.task);
+    }
+}
+
+/// Tasks that write to streams of one connection.
+struct Turns<const N: usize> {
+    wakers: [Waker; N],
+    queue: Arc<Mutex<Vec<usize>>>,
+}
+
+impl<const N: usize> Turns<N> {
+    fn new() -> Self {
+        let queue = Arc::<Mutex<Vec<usize>>>::default();
+        let wakers = core::array::from_fn(|task| {
+            let queue = Arc::clone(&queue);
+            Waker::from(Arc::new(Queued { queue, task }))
+        });
+        Self { wakers, queue }
+    }
+
+    /// Those woken since this was asked, in that order.
+    fn woken(&self) -> Vec<usize> {
+        core::mem::take(&mut *self.queue.lock().expect("no panic"))
+    }
+
+    /// `task` tries once to write `len` bytes, more than there is credit for.
+    fn write<S: ComparedSet>(
+        &self,
+        task: usize,
+        writer: &mut Writer<S>,
+        len: usize,
+        expected: usize,
+    ) -> bool {
+        let options = SendOptions::new(Urgency::default(), AnyActiveLinkPath);
+        let mut input = Bytes::from(vec![1; len]);
+        let written = <Writer<S>>::poll_write(
+            &mut writer.write_view(&options),
+            &mut Context::from_waker(&self.wakers[task]),
+            &mut input,
+        );
+        match written {
+            Poll::Ready(written) => {
+                let report = written.expect("the stream goes on");
+                assert!(report.new_bytes > v(0));
+                assert_eq!(report.new_bytes.get(), expected as u64);
+                assert_eq!(len - input.remaining(), expected);
+                true
+            }
+            Poll::Pending => {
+                assert_eq!(input.remaining(), len);
+                assert_eq!(expected, 0);
+                false
+            }
+        }
+    }
+}
+
+/// The storage lent for one stream takes the credit of the connection, for
+/// which others wait, and another write of that stream among them. As it comes
+/// back with less in it, they are woken in the order they came: that stream
+/// does not go ahead.
+fn a_loan_given_back_wakes_the_streams_in_their_turn<S: ComparedSet>() {
+    let harness = Harness::<S>::with_credit(100, 10_000);
+    let [mut lending, mut first, mut last]: [Writer<S>; 3] =
+        core::array::from_fn(|_| harness.open_uni().into_shared());
+    let mut beside = lending.clone();
+    let turns = Turns::<3>::new();
+    let options = SendOptions::new(Urgency::default(), AnyActiveLinkPath);
+
+    events_panic(PanicsAt::Appended, || {
+        <Writer<S>>::poll_write_lent(
+            &mut lending.write_view(&options),
+            &mut Context::from_waker(Waker::noop()),
+            NonZeroUsize::new(1000).expect("not zero"),
+            |lent| {
+                assert!(!turns.write::<S>(0, &mut first, 1000, 0));
+                assert!(!turns.write::<S>(1, &mut beside, 1000, 0));
+                assert!(!turns.write::<S>(2, &mut last, 1000, 0));
+                assert_eq!(turns.woken(), [0; 0]);
+                lent.buffer().put_bytes(1, 10);
+                Ok::<_, ()>(10)
+            },
+        )
+        .is_ready()
+    });
+
+    assert_eq!(turns.woken(), [0, 1, 2]);
+    assert!(
+        turns.write::<S>(0, &mut first, 1000, 90),
+        "there is credit again"
+    );
+}
+
+/// A stream whose write was taken had its turn, though the write then panics,
+/// in the events' receiver or in the publisher: it waits behind the others
+/// from then on, and those woken with it do not take it for one that has yet
+/// to come.
+fn a_write_that_panics_was_its_streams_turn<S: ComparedSet>() {
+    let panics: [fn(&mut dyn FnMut()); 2] = [
+        |write| events_panic(PanicsAt::Appended, write),
+        |write| publisher_panics(write),
+    ];
+    // copied into lent storage, and taken as it is
+    let lens = [1000, 5000];
+    for (panics, len) in panics
+        .iter()
+        .flat_map(|panics| lens.map(|len| (panics, len)))
+    {
+        let harness = Harness::<S>::with_credit(100, 10_000);
+        let mut writers: [Writer<S>; 4] =
+            core::array::from_fn(|_| harness.open_uni().into_shared());
+        let turns = Turns::<4>::new();
+        assert!(turns.write::<S>(0, &mut writers[0], len, 100));
+        for task in [1, 2, 3, 0] {
+            assert!(!turns.write::<S>(task, &mut writers[task], len, 0));
+        }
+        harness.more_data(200);
+        assert_eq!(turns.woken(), [1, 2, 3, 0]);
+
+        panics(&mut || {
+            turns.write::<S>(1, &mut writers[1], len, 100);
+        });
+        harness.more_data(300);
+
+        assert!(
+            turns.write::<S>(2, &mut writers[2], len, 100),
+            "nobody is before it"
+        );
+        for task in [1, 2, 3, 0] {
+            assert!(!turns.write::<S>(task, &mut writers[task], len, 0));
+        }
+        assert_eq!(turns.woken(), [0; 0]);
+        harness.more_data(400);
+        assert_eq!(turns.woken(), [3, 0, 1, 2]);
+    }
 }

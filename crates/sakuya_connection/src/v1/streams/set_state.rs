@@ -18,7 +18,7 @@ use core::{
     task::{Poll, Waker},
 };
 use sakuya_stream_sets::resets::StreamResets;
-use sakuya_stream_v1::waker_registration::{WakerRegistration, WakerRegistry};
+use sakuya_stream_v1::waker_registration::{WaitPlace, WakerRegistration, WakerRegistry};
 use sakuya_wire_v1::frame::write::{DelimitedFrame, InFlightClass};
 
 use bytes::{Buf, Bytes};
@@ -47,7 +47,7 @@ use sakuya_stream_v1::{
         flow_control::{BudgetedSendAdmission, SharedSendBufferBudget},
         local_reset::LocalResetTarget,
         termination::SendTerminationPolicy,
-        write::{FlushError, WriteError, WriteOutcome, WriteReport, WriteWait},
+        write::{FlushError, WriteError, WriteOutcome, WriteWait},
     },
     send_buffer::offset_map::OffsetMapStreamSendBuffer,
     send_options::{
@@ -105,7 +105,7 @@ pub(super) use part_events::{
 };
 mod part_waiters;
 pub(super) use part_waiters::{OnPanic, ReaderWakes, WriterWakes, wake_waiting};
-use part_waiters::{PartWaiters, WaitingWriter};
+use part_waiters::{PartWaiters, SharedWait, WaitingWriter};
 mod wait_slots;
 pub(super) use wait_slots::WaitSlot;
 use wait_slots::WaitSlots;
@@ -336,7 +336,23 @@ impl<Lc, K, Rs: StreamResets, P> SendingEnd<Lc, K, Rs, P> {
     /// Have the writers that wait woken, through `wakes`: what they wait for
     /// may have come. They wait for nothing any more.
     pub(super) fn wake_writers(&mut self, wakes: &mut WriterWakes) {
-        wakes.wake_writers(&mut self.writers);
+        // most changes find nobody waiting
+        if !self.writers.is_empty() {
+            wakes.wake_writers(self.writers.take());
+        }
+        wakes.wake_registered(self.acknowledgment_waits.take());
+    }
+
+    /// Have those woken, through `wakes`, that wait for something of this
+    /// stream alone, its limit or its acknowledgments. The writers that wait
+    /// for what the streams share are left where they stand: a larger limit
+    /// or an acknowledgment is nothing they wait for, and woken here, before
+    /// those of the other streams, they would go ahead of their turn.
+    pub(super) fn wake_own_waits(&mut self, wakes: &mut WriterWakes) {
+        // most changes find nobody waiting
+        if !self.writers.is_empty() {
+            wakes.wake_writers(self.writers.take_where(|writer| writer.shared.is_none()));
+        }
         wakes.wake_registered(self.acknowledgment_waits.take());
     }
 
@@ -440,7 +456,21 @@ impl EndFrameDelivery {
 /// with the stream's sending: a peer that never grants credit but ends stream
 /// after stream leaves none behind. Each handle has one wait at most
 /// ([`WaitSlots`]): that of a write the application drops stays until the
-/// handle writes again or is dropped, or the wait ends.
+/// handle writes again or is dropped, or the wait ends. Until then, if it is
+/// its turn at the send buffer budget, another is woken in its stead only once
+/// more room comes back.
+///
+/// The streams take turns at what they share. Those that wait for the send
+/// buffer budget are woken one after another, those that wait for the
+/// connection's credit all at once. Whoever is woken first may take all there
+/// is, so a stream whose write got nothing waits again at the place it had
+/// (`places`), and one whose write got something has its next wait behind all
+/// that wait then. A write polled ahead of others that were woken too and are
+/// before it gives way to them once ([`give_way`](Self::give_way)), and then
+/// takes what is there: a write the application holds and does not poll holds
+/// up no other.
+/// It is once for each time the handle's write is woken, so a task that polls
+/// it again before it returns goes ahead all the same.
 pub(super) struct SendingEnd<Lc, K, Rs: StreamResets, P> {
     pub(super) sender: SenderOf<Lc, Rs, P>,
     /// No writer remains to give a move left on the active part.
@@ -465,13 +495,68 @@ pub(super) struct SendingEnd<Lc, K, Rs: StreamResets, P> {
     /// The waker of the borrowed half of a held stream that waits for it, at
     /// most one.
     borrowed_final_size_wait: PartWaiters,
+    /// Where the stream waits for what the streams share.
+    places: SharedPlaces,
     /// The end of the stream's sending the writers were woken for.
     end_told: EndTold,
     pub(super) budget_wake_pending: bool,
-    /// What the storage lent holds of the send buffer budget, as
-    /// [`loan_budget`] counts it.
-    lent_budget: usize,
     events_due: EventsDue,
+}
+
+/// Both executor clones are made before taking the part lock. If the
+/// stream ends before registration, release them through the same queue.
+pub(super) struct SharedTasks<'a> {
+    queue: &'a crate::shared::writer_wakes::Queue,
+    tasks: Option<(Waker, Waker)>,
+}
+
+impl<'a> SharedTasks<'a> {
+    pub(super) fn new(queue: &'a crate::shared::writer_wakes::Queue, waker: &Waker) -> Self {
+        let first = OnPanic::new(waker.clone(), |task| queue.release(task));
+        let second = waker.clone();
+        Self {
+            queue,
+            tasks: Some((first.disarm(), second)),
+        }
+    }
+}
+
+impl Drop for SharedTasks<'_> {
+    fn drop(&mut self) {
+        if let Some((first, second)) = self.tasks.take() {
+            self.queue.release(first);
+            self.queue.release(second);
+        }
+    }
+}
+
+/// Owned borrows a connection but holds no direction lock. Locked
+/// retries a stream-credit wait with a waker prepared after unlocking.
+pub(super) enum LocalTask<'a> {
+    Owned(&'a Waker),
+    Locked(&'a mut Option<Waker>),
+}
+
+/// What became of a write that has to wait for what the streams of the
+/// connection share.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum SharedWaiting {
+    /// It is registered, and is to look once more whether it has to wait.
+    Registered,
+    /// It gives way to those before it, and was woken to be polled again.
+    GaveWay,
+    /// Writing ended, and nothing is registered: the write is to be tried
+    /// again, and fails.
+    Ended,
+}
+
+/// The places a stream has among those that wait for what the streams of the
+/// connection share, from when it first waits until a write of it has a result
+/// (`SharedPlaces`).
+#[derive(Default)]
+struct SharedPlaces {
+    connection_credit: Option<WaitPlace>,
+    admission: Option<WaitPlace>,
 }
 
 /// Whether a write that came out as `attempt` goes on to wait for what the
@@ -525,14 +610,15 @@ where
             borrowed_final_size_wait: PartWaiters::new(),
             end_told: EndTold::Nothing,
             budget_wake_pending: false,
-            lent_budget: 0,
+            places: SharedPlaces::default(),
             events_due: EventsDue::new(),
         }
     }
 
     /// Reconciles the flow-control policy's charged bytes with what the send
     /// buffer keeps, its pieces' overhead included, and what it lent,
-    /// recording whether any budget was released.
+    /// recording whether those who wait for it are to be woken
+    /// ([`BudgetedSendAdmission::take_pending_wake`]).
     pub(super) fn sync_budget(&mut self) -> bool {
         let buffer = &self.sender.composition().buffer;
         let overhead = buffer
@@ -541,8 +627,7 @@ where
         let retained = buffer
             .retained_bytes()
             .saturating_add(overhead)
-            .saturating_add(self.fin_data.as_ref().map_or(0, fin_data::FinData::charge))
-            .saturating_add(self.lent_budget);
+            .saturating_add(self.fin_data.as_ref().map_or(0, fin_data::FinData::charge));
         let flow_control = &mut self.sender.composition_mut().flow_control;
         let released = flow_control.sync_retained_bytes_without_wake(retained) > 0;
         let pending_wake = flow_control.take_pending_wake();
@@ -551,18 +636,18 @@ where
         wake
     }
 
-    /// Reconciles the budget and returns whether released bytes require waking
-    /// budget waiters once external locks are dropped.
+    /// Reconciles the budget and returns whether those who wait for it are to be
+    /// woken once external locks are dropped.
     fn take_budget_wake(&mut self) -> bool {
         self.sync_budget();
         core::mem::take(&mut self.budget_wake_pending)
     }
 
     /// After a change of the part, before its intents are brought to what is
-    /// due: note in `wakes` whether it gave budget back, and once writing
-    /// ended, have the writes that wait woken, as they get nothing any more
-    /// and are to hear of it; once, as those that wait for the
-    /// acknowledgments stay. A reset is told anew after a close, whoever
+    /// due: note in `wakes` whether those who wait for the budget are to be
+    /// woken, and once writing ended, have the writes that wait woken, as they
+    /// get nothing any more and are to hear of it; once, as those that wait for
+    /// the acknowledgments stay. A reset is told anew after a close, whoever
     /// resets the stream: it is what they get now.
     pub(super) fn after_change(&mut self, wakes: &mut WriterWakes) {
         wakes.budget_released |= self.take_budget_wake();
@@ -1620,14 +1705,14 @@ where
 {
     /// One try of a write of `input` with `marker`: the data it took moves
     /// from the application to the transport, an event for `events`.
-    /// Held back by the stream's limit or its policy, it keeps `waker` in
-    /// `slot`, its handle's, for the MAX_STREAM_DATA, the STOP_SENDING, the
-    /// end of the stream through another share or the layer's end that wakes
-    /// it; held back by the connection's credit or the send buffer budget, it
-    /// keeps it too, and whoever writes registers it for those
+    /// Held back by the stream's limit, it keeps `waker` in `slot`, its
+    /// handle's, for the MAX_STREAM_DATA, the STOP_SENDING, the end of the
+    /// stream through another share or the layer's end that wakes it; held
+    /// back by the connection's credit or the send buffer budget, it keeps
+    /// nothing, and whoever writes registers it for those and for the end
     /// ([`wait_for_shared`](Self::wait_for_shared)). Once the write took data
-    /// or failed, its handle waits no more
-    /// ([`writer_stops_waiting`](Self::writer_stops_waiting)).
+    /// or failed, its handle waits no more, and the stream had its turn
+    /// ([`write_had_result`](Self::write_had_result)).
     #[allow(clippy::type_complexity)] // the write's result
     pub(super) fn write_from<B: Buf + ?Sized, E: SharedEvents>(
         &mut self,
@@ -1635,73 +1720,101 @@ where
         input: &mut B,
         marker: &MarkerOf<P>,
         slot: &mut Option<WaitSlot>,
-        waker: &Waker,
+        waker: LocalTask<'_>,
         wakes: &mut WriterWakes,
     ) -> Result<WriteOutcome, WriteError<WriteLimitReasonOf<Rs, P>, Lc>> {
-        let outcome = self.appending(events, |part| {
-            let outcome = part.sender.write(input, marker);
-            let report = match &outcome {
-                Ok(WriteOutcome::Written(report)) => Some(*report),
-                _ => None,
-            };
-            (outcome, report)
+        // The termination policy sees DataAppended after the buffer
+        // accepted the prefix. A panic there has no WriteReport.
+        let offset = self.sender.written_end();
+        let mut writing = OnPanic::new((self, slot, wakes), |(part, slot, wakes)| {
+            if part.record_append(events, offset) {
+                part.write_had_result(slot, wakes);
+                wakes.publish_prefix = true;
+            } else {
+                part.writer_stops_waiting(slot, wakes);
+            }
         });
+        let (part, slot, _) = writing.held();
+        if slot.is_some()
+            && input.has_remaining()
+            && let Some(wait) = part.give_way(**slot)
+        {
+            writing.disarm();
+            return Ok(WriteOutcome::Wait(wait));
+        }
+        let outcome = part.sender.write(input, marker);
+        let (part, slot, wakes) = writing.disarm();
         match &outcome {
-            Ok(WriteOutcome::Wait(wait)) => self.writer_waits(*wait, slot, waker, wakes),
-            // took nothing, and says nothing of a write that waits
+            Ok(WriteOutcome::Wait(wait)) => part.writer_waits(*wait, slot, waker, wakes),
             Ok(WriteOutcome::Written(report)) if report.new_bytes == VarInt::ZERO => {}
-            Ok(WriteOutcome::Written(_)) | Err(_) => self.writer_stops_waiting(slot, wakes),
+            Ok(WriteOutcome::Written(_)) | Err(_) => part.write_had_result(slot, wakes),
+        }
+        if E::ENABLED {
+            part.record_append(events, offset);
         }
         outcome
     }
 
-    /// Append to the stream with `append`, which gives its result and what it
-    /// appended: the data moves from the application to the transport, an
-    /// event for `events`.
-    fn appending<R, E: SharedEvents>(
-        &mut self,
-        events: &StreamEvents<E>,
-        append: impl FnOnce(&mut Self) -> (R, Option<WriteReport>),
-    ) -> R {
-        let offset = E::ENABLED.then(|| self.sender.written_end());
-        let (result, report) = append(self);
-        if let Some(offset) = offset
-            && let Some(report) = report
-            && report.new_bytes > VarInt::ZERO
-        {
-            let moved = StreamDataMoved {
+    /// Record exactly the committed prefix, including when a policy
+    /// unwound after accepting it. Only queue the event here.
+    fn record_append<E: SharedEvents>(&mut self, events: &StreamEvents<E>, offset: VarInt) -> bool {
+        let end = self.sender.written_end();
+        if end <= offset {
+            return false;
+        }
+        self.events_due.data_moved(
+            events,
+            StreamDataMoved {
                 stream_id: self.sender.stream_id(),
                 offset: offset.get(),
-                length: report.new_bytes.get(),
+                length: end.get() - offset.get(),
                 from: DataLocation::Application,
                 to: DataLocation::Transport,
                 additional_info: None,
-            };
-            self.events_due.data_moved(events, moved);
-        }
-        result
+            },
+        );
+        true
     }
 
     /// The writer of `slot` waits for `wait`, with `waker`; what was in the
     /// slot is dropped through `wakes`. If it waits for what the streams
-    /// share, an earlier registration for that stays until
-    /// [`wait_for_shared`](Self::wait_for_shared) replaces it.
+    /// share, [`wait_for_shared`](Self::wait_for_shared) puts it into the slot,
+    /// and an earlier registration stays there until then.
+    ///
+    /// A write that was woken for what the streams share and waits for the
+    /// stream's own limit now has no use for it: its registration goes, so the
+    /// next stream has its turn at once. The stream keeps its places.
     fn writer_waits(
         &mut self,
         wait: WriteWait,
         slot: &mut Option<WaitSlot>,
-        waker: &Waker,
+        waker: LocalTask<'_>,
         wakes: &mut WriterWakes,
     ) {
-        let shared = match wait {
-            WriteWait::ConnectionCredit | WriteWait::Admission => self
-                .writers
-                .get_mut(*slot)
-                .and_then(|kept| kept.shared.take()),
-            _ => None,
-        };
-        let waker = waker.clone();
-        wakes.let_go_writers(self.writers.keep(slot, WaitingWriter { waker, shared }));
+        if !matches!(wait, WriteWait::ConnectionCredit | WriteWait::Admission) {
+            let mut replacing = OnPanic::new((self, slot, wakes), |(end, slot, wakes)| {
+                end.writer_stops_waiting(slot, wakes);
+            });
+            let waker = match waker {
+                LocalTask::Owned(task) => task.clone(),
+                LocalTask::Locked(task) => {
+                    let Some(task) = task.take() else {
+                        // The outer poll protects the slot across the
+                        // unlocked clone and the retry.
+                        replacing.disarm();
+                        return;
+                    };
+                    task
+                }
+            };
+            let writer = WaitingWriter {
+                waker,
+                shared: None,
+            };
+            let (part, slot, wakes) = replacing.held();
+            wakes.let_go_writers(part.writers.keep(slot, writer));
+            replacing.disarm();
+        }
     }
 
     /// Have a writer wait with `waker`, whatever the state of the stream.
@@ -1714,8 +1827,28 @@ where
         assert!(self.writers.keep(&mut None, writer).is_none());
     }
 
+    /// Whether the writer of `slot` was woken for what the streams share ahead
+    /// of others that were woken with it and are before it: then it waits once
+    /// more, for what this returns, and [`wait_for_shared`](Self::wait_for_shared)
+    /// has it polled again after them. An executor may run the task woken last
+    /// first; without this, the stream that had the last turn would have the
+    /// next one too.
+    fn give_way(&mut self, slot: Option<WaitSlot>) -> Option<WriteWait> {
+        // nobody waits here any more once writing ended
+        self.writers.get_mut(slot)?.shared.as_mut()?.give_way()
+    }
+
+    /// A write of the handle of `slot` has a result: the stream had its turn,
+    /// and the writer waits no more. Other writers of the stream that wait stay
+    /// at the place it had, so each may have its turn there yet.
+    fn write_had_result(&mut self, slot: &mut Option<WaitSlot>, wakes: &mut WriterWakes) {
+        self.places = SharedPlaces::default();
+        self.writer_stops_waiting(slot, wakes);
+    }
+
     /// The writer of `slot` has a result, or is dropped: it waits no more, and
-    /// has no slot any more. What it left is dropped through `wakes`.
+    /// has no slot any more. What it left is dropped through `wakes`. The
+    /// stream keeps its places.
     pub(super) fn writer_stops_waiting(
         &mut self,
         slot: &mut Option<WaitSlot>,
@@ -1731,17 +1864,21 @@ where
         &mut self,
         wanted: NonZeroUsize,
         slot: &mut Option<WaitSlot>,
-        waker: &Waker,
+        waker: LocalTask<'_>,
         wakes: &mut WriterWakes,
     ) -> Result<LendOutcome<LoanOf>, WriteError<WriteLimitReasonOf<Rs, P>, Lc>> {
+        if let Some(wait) = self.give_way(*slot) {
+            return Ok(LendOutcome::Wait(wait));
+        }
         let outcome = self.sender.lend(wanted);
         match &outcome {
             Ok(LendOutcome::Wait(wait)) => self.writer_waits(*wait, slot, waker, wakes),
             Ok(LendOutcome::Lent(loan)) => {
-                self.lent_budget = self.lent_budget.saturating_add(loan_budget(loan));
-                self.writer_stops_waiting(slot, wakes);
+                let flow_control = &mut self.sender.composition_mut().flow_control;
+                flow_control.lend_admission(loan_budget(loan));
+                self.write_had_result(slot, wakes);
             }
-            Err(_) => self.writer_stops_waiting(slot, wakes),
+            Err(_) => self.write_had_result(slot, wakes),
         }
         outcome
     }
@@ -1760,7 +1897,7 @@ where
         marker: &MarkerOf<P>,
         wanted: NonZeroUsize,
         slot: &mut Option<WaitSlot>,
-        waker: &Waker,
+        waker: LocalTask<'_>,
         wakes: &mut WriterWakes,
     ) -> Result<Result<(), WriteWait>, WriteError<WriteLimitReasonOf<Rs, P>, Lc>> {
         let back = exchange.loan.take();
@@ -1785,10 +1922,12 @@ where
     /// Give `loan` back; what was put into it, appended with `marker`, moves
     /// from the application to the transport, an event for `events`, and so
     /// does the stream's end if a close waited for this loan. The writers that
-    /// wait are woken, through `wakes`: some of what it held may be free again,
-    /// and if not, the peer's limit is what holds them back from now on. So are
-    /// those that wait for the acknowledgments, if giving it back ended the
-    /// stream: the policy may have reset it.
+    /// wait for the stream's limit are woken, through `wakes`: some of what it
+    /// held may be free again, and if not, the peer's limit is what holds them
+    /// back from now on. Those that wait for what the streams share are woken
+    /// as others that do are, if some of it is given back. If giving it back
+    /// ended the stream, as the policy may have reset it, all are woken, and
+    /// those that wait for the acknowledgments.
     pub(super) fn give_loan_back<E: SharedEvents>(
         &mut self,
         events: &StreamEvents<E>,
@@ -1797,58 +1936,81 @@ where
         wakes: &mut WriterWakes,
     ) {
         let held = loan_budget(&loan);
-        self.lent_budget = self.lent_budget.saturating_sub(held);
         let flow_control = &mut self.sender.composition_mut().flow_control;
         flow_control.resume_admission(held);
         let before = self.sender.end_state();
         self.closing(events, |part| {
-            part.appending(events, |part| {
-                let report = part.sender.append_loan(loan, marker);
-                if !part.writers.is_empty() || part.sender.end_state() != before {
+            let offset = part.sender.written_end();
+            let mut returning = OnPanic::new(part, |part| {
+                wakes.publish_prefix |= part.record_append(events, offset);
+                if part.sender.end_state() != before {
+                    wakes.publish_prefix = true;
                     part.wake_writers(wakes);
+                } else if part.writers.any(|writer| writer.shared.is_none()) {
+                    part.wake_own_waits(wakes);
                 }
-                ((), report)
             });
+            returning.held().sender.append_loan(loan, marker);
         });
-        wakes.gave_loan_back = true;
+        wakes.publish_prefix = true;
     }
 
     /// The writer of `slot` waits for `wait`, which the streams of the
-    /// connection share: register `waker` with `connection` or `budget`, and
-    /// keep the registration in the slot; the one it replaces, whatever that
-    /// was for, is dropped through `wakes`. Returns `false`, registering
-    /// nothing, once writing ended: the write is to be tried again, and
-    /// fails.
+    /// connection share: register `waker` with `connection` or `budget`, at
+    /// the place the stream has there or else behind all others, and keep the
+    /// registration in the slot; what was there is dropped through `wakes`. A
+    /// writer that gives way is woken again instead.
     pub(super) fn wait_for_shared(
         &mut self,
         wait: WriteWait,
         slot: &mut Option<WaitSlot>,
-        waker: &Waker,
+        tasks: &mut SharedTasks,
         connection: &AtomicConnectionSendFlowController,
         budget: &SharedSendBufferBudget,
         wakes: &mut WriterWakes,
-    ) -> bool {
+    ) -> SharedWaiting {
         if self.writing_ended() {
-            return false;
+            return SharedWaiting::Ended;
+        }
+        let (local, task) = tasks.tasks.take().expect("prepared once");
+        if let Some(writer) = self.writers.get_mut(*slot)
+            && writer.shared.as_mut().is_some_and(SharedWait::gave_way)
+        {
+            // Keep the place but follow a write that moved to another task.
+            wakes.repoll(&mut writer.waker, local, task);
+            return SharedWaiting::GaveWay;
         }
         // registered again before the last registration is dropped, so that
         // the writer is registered throughout
+        let signal = tasks.queue.register(task);
+        let waker = &signal.waker();
         let registration = match wait {
-            WriteWait::ConnectionCredit => connection.register_credit_waker(waker),
-            WriteWait::Admission => budget.register_waker(waker),
-            _ => return true,
+            WriteWait::ConnectionCredit => {
+                let place = &mut self.places.connection_credit;
+                let registration = match *place {
+                    Some(place) => connection.register_credit_waker_at(waker, place),
+                    None => connection.register_credit_waker(waker),
+                };
+                *place = Some(registration.place());
+                registration
+            }
+            WriteWait::Admission => {
+                let place = &mut self.places.admission;
+                let registration = match *place {
+                    Some(place) => budget.register_waker_at(waker, place),
+                    None => budget.register_waker(waker),
+                };
+                *place = Some(registration.place());
+                registration
+            }
+            _ => unreachable!("only shared waits register here"),
         };
-        if let Some(kept) = self.writers.get_mut(*slot) {
-            wakes.release_shared(kept.shared.replace(registration));
-        } else {
-            // it was woken since the write was tried
-            let wait = WaitingWriter {
-                waker: waker.clone(),
-                shared: Some(registration),
-            };
-            wakes.let_go_writers(self.writers.keep(slot, wait));
-        }
-        true
+        let writer = WaitingWriter {
+            waker: local,
+            shared: Some(SharedWait::new(wait, registration, signal)),
+        };
+        wakes.let_go_writers(self.writers.keep(slot, writer));
+        SharedWaiting::Registered
     }
 
     /// What the writers are to hear of the end of the stream's sending.
@@ -1897,21 +2059,24 @@ where
         change: impl FnOnce(&mut Self) -> R,
     ) -> R {
         let was_open = E::ENABLED.then(|| matches!(self.sender.end_state(), SendEndState::Open));
-        let result = change(self);
-        if was_open == Some(true)
-            && let SendEndState::Closed { final_size, .. } = self.sender.end_state()
-        {
-            let moved = StreamDataMoved {
-                stream_id: self.sender.stream_id(),
-                offset: final_size.get(),
-                length: 0,
-                from: DataLocation::Application,
-                to: DataLocation::Transport,
-                additional_info: Some(DataMovedAdditionalInfo::FinSet),
-            };
-            self.events_due.data_moved(events, moved);
-        }
-        result
+        // The last return can commit a close even when its policy panics.
+        // Record the FIN after any data queued by the inner return guard.
+        let mut closing = OnPanic::new(self, |part| {
+            if was_open == Some(true)
+                && let SendEndState::Closed { final_size, .. } = part.sender.end_state()
+            {
+                let moved = StreamDataMoved {
+                    stream_id: part.sender.stream_id(),
+                    offset: final_size.get(),
+                    length: 0,
+                    from: DataLocation::Application,
+                    to: DataLocation::Transport,
+                    additional_info: Some(DataMovedAdditionalInfo::FinSet),
+                };
+                part.events_due.data_moved(events, moved);
+            }
+        });
+        change(closing.held())
     }
 
     /// One poll of a wait for every byte and the FIN to be acknowledged:
@@ -2001,10 +2166,12 @@ where
     /// of those who did are dropped through `wakes`.
     pub(super) fn give_up(&mut self, wakes: &mut WriterWakes) {
         self.writer_gone = true;
-        self.sender.on_writer_abandoned();
-        self.sync_budget();
+        // The policy can unwind while the sender is still open. Nobody
+        // owns these waits any more, regardless of the policy's decision.
         wakes.let_go_writers(self.writers.take());
         wakes.let_go(&mut self.borrowed_final_size_wait);
+        self.sender.on_writer_abandoned();
+        self.sync_budget();
     }
 }
 

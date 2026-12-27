@@ -272,3 +272,41 @@ fn a_dropped_credit_registration_lets_the_waker_go() {
     controller.on_max_data(v(10));
     assert_eq!(wakes.0.load(Ordering::SeqCst), 0);
 }
+
+#[test]
+fn credit_broadcast_survives_a_panicking_first_task() {
+    struct Panics;
+    impl std::task::Wake for Panics {
+        fn wake(self: Arc<Self>) {
+            panic!("first credit wake");
+        }
+    }
+    for raised in [true, false] {
+        let controller = AtomicConnectionSendFlowController::with_deferred_release_wakes(v(10));
+        let reservation = controller.reserve_up_to(stream(0), v(10)).unwrap();
+        let _first = controller.register_credit_waker(&Waker::from(Arc::new(Panics)));
+        let others = [(); 2].map(|()| {
+            let seen = Arc::new(Wakes::default());
+            let wait = controller.register_credit_waker(&Waker::from(seen.clone()));
+            (seen, wait)
+        });
+        let panic = std::panic::catch_unwind(|| {
+            if raised {
+                controller.on_max_data(v(20));
+            } else {
+                drop(reservation);
+                controller.settle_release_wakes();
+            }
+        })
+        .unwrap_err();
+        assert_eq!(panic.downcast_ref::<&str>(), Some(&"first credit wake"));
+        let counts = || {
+            others
+                .each_ref()
+                .map(|(seen, _)| seen.0.load(Ordering::SeqCst))
+        };
+        assert_eq!(counts(), [1, 1]);
+        controller.on_max_data(v(30));
+        assert_eq!(counts(), [1, 1]);
+    }
+}

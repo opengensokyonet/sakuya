@@ -2033,7 +2033,7 @@ fn carries<I: SendStrategyTypes>(kind: PlannedPacketKind, intent: &I::SendIntent
 
 /// How many intents of application data the core may hold for the planner to
 /// look at all of them: so few are planned at least as fast at once.
-const FEW_DATA: usize = 2;
+const FEW_DATA: usize = 1;
 
 /// What may go into the next datagram, usually one or two, inline.
 type Candidates<'e, J> = SmallVec<[Candidate<'e, J>; 2]>;

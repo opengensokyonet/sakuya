@@ -61,6 +61,9 @@ type ErrorOf<L> =
 /// The writers of the stream sets of this crate implement it; it is not named
 /// outside the crate.
 pub trait StorageLender: StreamWrite {
+    /// Withdraw the previous write when even inspecting new input unwinds.
+    fn withdraw_write(&mut self);
+
     /// Lends storage for at most `wanted` bytes into `loan`, waiting as a
     /// write does. What is in it is given back first; it is empty when nothing
     /// is lent.
@@ -120,7 +123,12 @@ impl<'v, L: StorageLender> LentStorageView<'v, L> {
         cx: &mut Context<'_>,
         input: &mut B,
     ) -> Poll<Result<WriteReport, ErrorOf<L>>> {
+        let inspecting = crate::v1::streams::set_state::OnPanic::new(
+            &mut *self.lender,
+            StorageLender::withdraw_write,
+        );
         let len = input.remaining();
+        inspecting.disarm();
         if let Some(loan) = &mut self.loan
             && len <= room_of(loan)
         {

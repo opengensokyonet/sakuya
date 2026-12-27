@@ -94,6 +94,8 @@ where
     events: SharedEventsOf<T, P>,
     intake: Intake<T, P>,
     congestion_window: Option<usize>,
+    writers: crate::shared::writer_wakes::Queue,
+    connect: fn(&mut StreamsOf<T, P>, crate::shared::writer_wakes::Queue),
 }
 
 enum State<A, S> {
@@ -309,12 +311,10 @@ where
             if let Some(count) = &self.constructions {
                 count.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
             }
-            self.streams = State::Active(StreamsOf::<T, P>::new(
-                inputs.facts,
-                inputs.config,
-                inputs.events,
-                inputs.intake,
-            ));
+            let mut streams =
+                StreamsOf::<T, P>::new(inputs.facts, inputs.config, inputs.events, inputs.intake);
+            (inputs.connect)(&mut streams, inputs.writers);
+            self.streams = State::Active(streams);
             inputs.congestion_window
         } else {
             None
@@ -468,6 +468,36 @@ where
             events: events.events().shared(),
             intake,
             congestion_window: None,
+            writers: handle.writers(),
+            connect: |streams, queue| {
+                // StreamSet is open to third parties. Only the two built-in
+                // sets use this connection's private writer notifications.
+                type Ticket<T, P> = <StreamSetFamilyOf<T> as ComponentPublishing<
+                    SendTypes<T, P>,
+                    StreamIntent<SendParametersOf<T>>,
+                >>::Ticket;
+                type Owned<T, P> = super::owned::OwnedStreamSet<
+                    CloseCauseOf<T, P>,
+                    Ticket<T, P>,
+                    StreamResetsOfParts<P>,
+                    SendParametersOf<T>,
+                    SharedEventsOf<T, P>,
+                >;
+                type Locked<T, P> = super::locked::LockedStreamSet<
+                    CloseCauseOf<T, P>,
+                    Ticket<T, P>,
+                    Intake<T, P>,
+                    StreamResetsOfParts<P>,
+                    SendParametersOf<T>,
+                    SharedEventsOf<T, P>,
+                >;
+                let set = streams as &mut dyn core::any::Any;
+                if let Some(owned) = set.downcast_mut::<Owned<T, P>>() {
+                    owned.writers = queue;
+                } else if let Some(locked) = set.downcast_mut::<Locked<T, P>>() {
+                    locked.use_writer_queue(queue);
+                }
+            },
         }),
         #[cfg(feature = "test-util")]
         constructions: None,

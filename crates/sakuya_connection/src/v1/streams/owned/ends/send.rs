@@ -44,7 +44,7 @@ use crate::v1::application_handles::{
 };
 use crate::v1::streams::lending::{LentStorageView, LoanExchange, LoanOf, StorageLender};
 use crate::v1::streams::send::SendingEndedError;
-use crate::v1::streams::set_state::Deferred;
+use crate::v1::streams::set_state::{Deferred, OnPanic};
 
 /// What the holder of a sending part has the set do, besides writing.
 impl<Lc, K, Rs: StreamResets, P, E> OwnedStreamSet<Lc, K, Rs, P, E>
@@ -157,6 +157,22 @@ where
     }
 }
 
+/// Only an acquired loan can hold notifications. The guard outlives the
+/// loan itself, including on an unwind through a custom layer lender.
+fn with_writer<A, Lc, K, Rs: StreamResets, P, E, R>(
+    lender: &A,
+    op: impl FnOnce(&mut A::Set, &mut A::Publisher) -> R,
+) -> Result<R, LayerEndedError<Lc>>
+where
+    A: LayerLender<Set = OwnedStreamSet<Lc, K, Rs, P, E>, CloseCause = Lc>,
+{
+    let mut writers = None;
+    lender.with(|set, publish| {
+        writers = Some(set.writers.hold());
+        op(set, publish)
+    })
+}
+
 /// The share of a stream's sending part in an [`OwnedStreamSet`]
 /// (`LentStreamSend`), which a stream writer holds: it keeps the entry `A` to
 /// its layer, and each operation borrows the layer once.
@@ -224,7 +240,7 @@ impl<A, Ij> LentStreamSend<A, Ij> {
             // once the layer ended there is nothing to give back to, and
             // nobody waits
             let_go: |lender, id, what| {
-                let _ = lender.with(|set, publish| match what {
+                let _ = with_writer(lender, |set, publish| match what {
                     LetGo::Part => {
                         set.reclaim_writer_through(&mut placed::<_, P, Ij>(publish), id);
                     }
@@ -309,12 +325,17 @@ impl<A, Ij, H: StreamHolder> IsExclusive for LentStreamSend<A, Ij, H> {
 /// that the application no longer holds the sending part.
 impl<A, Ij, H: StreamHolder> Drop for LentStreamSend<A, Ij, H> {
     fn drop(&mut self) {
-        drop(self.final_size_wait.take());
-        if self.holder.take().is_some_and(H::let_go) {
-            (self.let_go)(&self.lender, self.stream_id, LetGo::Part);
-        } else if let Some(slot) = self.write_slot {
-            (self.let_go)(&self.lender, self.stream_id, LetGo::Wait(slot));
-        }
+        let final_size = self.final_size_wait.take();
+        // Withdrawing the other wait can run an executor's destructor.
+        // Even on that unwind the holder must return its write turn.
+        let _cleanup = OnPanic::new(self, |writer| {
+            if writer.holder.take().is_some_and(H::let_go) {
+                (writer.let_go)(&writer.lender, writer.stream_id, LetGo::Part);
+            } else if let Some(slot) = writer.write_slot {
+                (writer.let_go)(&writer.lender, writer.stream_id, LetGo::Wait(slot));
+            }
+        });
+        drop(final_size);
     }
 }
 
@@ -355,11 +376,10 @@ where
         request: Rs::ResetRequest,
     ) -> Result<(), Rs::ResetRequestError<Lc>> {
         let id = self.stream_id;
-        self.lender
-            .with(|set, publish| {
-                set.reset_with_through(&mut placed::<_, P, Ij>(publish), id, request)
-            })
-            .unwrap_or_else(|ended| Err(ended.into()))
+        with_writer(&self.lender, |set, publish| {
+            set.reset_with_through(&mut placed::<_, P, Ij>(publish), id, request)
+        })
+        .unwrap_or_else(|ended| Err(ended.into()))
     }
 
     /// Lends the termination policy of the stream to `adapt`, with what the
@@ -381,11 +401,10 @@ where
         adapt: impl FnOnce(&mut Rs::SendTermination, Rs::PeerSupport) -> R,
     ) -> Result<R, SendingEndedError<Lc>> {
         let id = self.stream_id;
-        self.lender
-            .with(|set, publish| {
-                set.adapt_termination_through(&mut placed::<_, P, Ij>(publish), id, adapt)
-            })
-            .unwrap_or_else(|ended| Err(ended.into()))
+        with_writer(&self.lender, |set, publish| {
+            set.adapt_termination_through(&mut placed::<_, P, Ij>(publish), id, adapt)
+        })
+        .unwrap_or_else(|ended| Err(ended.into()))
     }
 
     /// One poll of a wait for the reliable part of the stream, and the frame
@@ -437,9 +456,10 @@ where
 
     fn close(&mut self) -> Result<(), CloseError<Lc>> {
         let id = self.stream_id;
-        self.lender
-            .with(|set, publish| set.close_through(&mut placed::<_, P, Ij>(publish), id))
-            .unwrap_or_else(|ended| Err(ended.into()))
+        with_writer(&self.lender, |set, publish| {
+            set.close_through(&mut placed::<_, P, Ij>(publish), id)
+        })
+        .unwrap_or_else(|ended| Err(ended.into()))
     }
 
     fn flush(&mut self) -> Self::Flush<'_> {
@@ -518,13 +538,18 @@ where
         wanted: NonZeroUsize,
     ) -> Poll<Result<(), WriteError<WriteLimitReasonOf<Rs, P>, Lc>>> {
         let id = self.stream_id;
-        self.lender
-            .with(|set, publish| {
-                let publish = &mut placed::<_, P, Ij>(publish);
-                let slot = &mut self.write_slot;
-                set.poll_lend_through(publish, id, slot, cx, loan, options, wanted)
-            })
-            .unwrap_or_else(|ended| Poll::Ready(Err(ended.into())))
+        with_writer(&self.lender, |set, publish| {
+            let publish = &mut placed::<_, P, Ij>(publish);
+            let slot = &mut self.write_slot;
+            set.poll_lend_through(publish, id, slot, cx, loan, options, wanted)
+        })
+        .unwrap_or_else(|ended| Poll::Ready(Err(ended.into())))
+    }
+
+    fn withdraw_write(&mut self) {
+        if let Some(slot) = self.write_slot.take() {
+            (self.let_go)(&self.lender, self.stream_id, LetGo::Wait(slot));
+        }
     }
 
     fn poll_write_after<B: Buf + ?Sized>(
@@ -535,13 +560,12 @@ where
         input: &mut B,
     ) -> Poll<Result<WriteReport, WriteError<WriteLimitReasonOf<Rs, P>, Lc>>> {
         let id = self.stream_id;
-        self.lender
-            .with(|set, publish| {
-                let publish = &mut placed::<_, P, Ij>(publish);
-                let slot = &mut self.write_slot;
-                set.poll_write_through(publish, id, slot, cx, back, input, options)
-            })
-            .unwrap_or_else(|ended| Poll::Ready(Err(ended.into())))
+        with_writer(&self.lender, |set, publish| {
+            let publish = &mut placed::<_, P, Ij>(publish);
+            let slot = &mut self.write_slot;
+            set.poll_write_through(publish, id, slot, cx, back, input, options)
+        })
+        .unwrap_or_else(|ended| Poll::Ready(Err(ended.into())))
     }
 
     fn finish_exchange(&mut self, deferred: Deferred) {
@@ -552,7 +576,7 @@ where
     fn give_back(&mut self, loan: LoanOf, options: &MarkerOf<P>) {
         let id = self.stream_id;
         // once the layer ended, nothing takes it back
-        let _ = self.lender.with(|set, publish| {
+        let _ = with_writer(&self.lender, |set, publish| {
             let publish = &mut placed::<_, P, Ij>(publish);
             set.give_loan_back_through(publish, id, loan, options)
         });
@@ -595,9 +619,10 @@ where
 {
     fn reset(&mut self, code: ApplicationErrorCode) -> Result<(), ResetError<Lc>> {
         let id = self.stream_id;
-        self.lender
-            .with(|set, publish| set.reset_through(&mut placed::<_, P, Ij>(publish), id, code))
-            .unwrap_or_else(|ended| Err(ended.into()))
+        with_writer(&self.lender, |set, publish| {
+            set.reset_through(&mut placed::<_, P, Ij>(publish), id, code)
+        })
+        .unwrap_or_else(|ended| Err(ended.into()))
     }
 }
 

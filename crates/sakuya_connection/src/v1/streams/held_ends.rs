@@ -54,6 +54,9 @@ use crate::v1::{
 /// given back reports the end of a layer whose end is not known, or does
 /// nothing where it reports no error.
 pub trait HeldEnds<Lc, I: HostSendStrategyTypes, X: StreamResets>: StreamSet<Lc, I, X> {
+    /// Install the connection's notification queue before the first operation.
+    fn use_writer_queue(&mut self, queue: crate::shared::writer_wakes::Queue);
+
     /// The reason the termination policy of a sending part gives for a
     /// write limit ([`WriteError`]).
     type WriteLimitReason;
@@ -129,6 +132,9 @@ pub trait HeldEnds<Lc, I: HostSendStrategyTypes, X: StreamResets>: StreamSet<Lc,
     where
         StrategyPublisherOf<I>:
             StrategyPublisherForTicket<StreamIntent<Self::SendParameters>, Ij, Kp>;
+
+    /// Withdraw the borrowed writer’s previous wait.
+    fn withdraw_write(&mut self, id: StreamId);
 
     /// Writes from `input` into the sending part of `id`, with `options`, as
     /// [`StreamWrite::poll_write`] does. `back`, a loan of

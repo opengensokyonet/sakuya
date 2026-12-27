@@ -323,6 +323,10 @@ where
             .poll_lend::<P::Intent, _>(self.publisher, self.id, cx, loan, options, wanted)
     }
 
+    fn withdraw_write(&mut self) {
+        self.streams.withdraw_write(self.id);
+    }
+
     fn poll_write_after<B: Buf + ?Sized>(
         &mut self,
         cx: &mut Context<'_>,

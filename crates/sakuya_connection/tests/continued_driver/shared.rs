@@ -26,6 +26,7 @@ type Owner = SharedConnectionDriver<Shared>;
 type Live = Running<Owner, SelectedStreams<ClientChoices, Parts, LockedStreamSetFamily>>;
 
 struct Network {
+    connection: std::rc::Weak<RefCell<ConnectionDriver<Client>>>,
     flow: Option<DirectFunction<Client>>,
     client_outer: Outer,
     client_routing: Routing,
@@ -57,12 +58,14 @@ fn start(clock: &TlsClock) -> (Running<Owner>, Handle, NetworkStart) {
     let (started, routing, link) = start_client();
     let shared = Rc::new(RefCell::new(started.driver));
     let handle = ConnectionHandle::new(shared.clone());
+    let connection = Rc::downgrade(&shared);
     let running = Running::new(SharedConnectionDriver::new(shared));
     let flow = client_configuration(clock, 1).run_direct(HandshakeIo::new(started.handshake));
     (
         running,
         handle,
         NetworkStart {
+            connection,
             flow,
             routing,
             link,
@@ -71,6 +74,7 @@ fn start(clock: &TlsClock) -> (Running<Owner>, Handle, NetworkStart) {
 }
 
 struct NetworkStart {
+    connection: std::rc::Weak<RefCell<ConnectionDriver<Client>>>,
     flow: DirectFunction<Client>,
     routing: Routing,
     link: TestLinkId,
@@ -112,6 +116,7 @@ fn at_selection() -> (Running<Owner>, Handle, Network, Direct<ServerDriver>) {
                 panic!("the original handle must already see handshake completion");
             };
             let network = Network {
+                connection: start.connection,
                 flow,
                 client_outer,
                 client_routing: start.routing,

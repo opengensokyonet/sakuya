@@ -237,6 +237,15 @@ pub struct LockedStreamSet<Lc, K, H, Rs: StreamResets, P = Urgency, E = NoEvents
     intake: H,
 }
 
+impl<Lc, K, H, Rs: StreamResets, P, E> LockedStreamSet<Lc, K, H, Rs, P, E> {
+    pub(super) fn use_writer_queue(&mut self, queue: crate::shared::writer_wakes::Queue) {
+        // Installed immediately after construction, before any share exists.
+        Arc::get_mut(&mut self.shared)
+            .expect("new stream set")
+            .writers = queue;
+    }
+}
+
 /// The kind of [`LockedStreamSet`] whose data is sent with the parameters
 /// `P`, by default an [`Urgency`].
 pub struct LockedStreamSetFamily<P = Urgency>(core::marker::PhantomData<fn() -> P>);
@@ -323,7 +332,11 @@ impl<Lc, K, H, Rs: StreamResets, P, E> StreamSetShare<Lc, K, H, Rs, P, E> {
         for sender in senders {
             let mut wakes = WriterWakes::default();
             sender.lock().driver_panicked(&mut wakes);
-            wakes.settle(&shared.send_buffer_budget, &shared.connection_send);
+            wakes.settle(
+                &shared.send_buffer_budget,
+                &shared.connection_send,
+                &shared.writers,
+            );
         }
         for receiver in receivers {
             let readers = receiver.lock().take_every_waiter();
@@ -479,6 +492,7 @@ struct StreamSetShare<Lc, K, H, Rs: StreamResets, P, E> {
     peer_blocked: AtomicBool,
     connection_send: Arc<AtomicConnectionSendFlowController>,
     send_buffer_budget: SharedSendBufferBudget,
+    writers: crate::shared::writer_wakes::Queue,
     facts: StreamSetFacts<Rs::PeerSupport>,
     config: LockedStreamSetConfig,
     /// The handle the events of the streams are given through.
@@ -878,7 +892,11 @@ where
         ) -> R,
     ) -> R {
         let settle = |wakes: &mut WriterWakes| {
-            wakes.settle(&self.send_buffer_budget, &self.connection_send);
+            wakes.settle(
+                &self.send_buffer_budget,
+                &self.connection_send,
+                &self.writers,
+            );
         };
         let before = state_before(&self.events, &*end);
         let mut wakes = WriterWakes::default();
@@ -889,8 +907,8 @@ where
         let _hold;
         let mut changed = OnPanic::new((end, publish, &mut wakes), |(mut end, publish, wakes)| {
             end.after_change(wakes);
-            if wakes.gave_loan_back {
-                // the application's input panicked, not the publisher
+            if wakes.publish_prefix {
+                // A prefix was committed before the input or policy panicked.
                 end.sync_intents_after(publish, DataIntentSync::Refresh);
             }
             part.note_done(&end);
@@ -908,7 +926,7 @@ where
         let start = end.events_due().position();
         let mut data_sync = DataIntentSync::Refresh;
         let result = change(end, publish, &mut data_sync, wakes);
-        wakes.gave_loan_back = false;
+        wakes.publish_prefix = false;
         end.after_change(wakes);
         state_after(&self.events, before, end, trigger);
         let done = !wakes.only_lent && end.is_done();
@@ -1389,6 +1407,7 @@ where
                     ),
                 ),
                 send_buffer_budget: config.send_buffer_limit.budget(),
+                writers: Default::default(),
                 facts,
                 config,
                 events: StreamEvents::new(events),
@@ -1519,7 +1538,7 @@ where
                 .take_sending_frame(&found, id, publish, |end, wakes| {
                     end.sender
                         .on_max_stream_data(frame.maximum_stream_data().get());
-                    end.wake_writers(wakes);
+                    end.wake_own_waits(wakes);
                 });
         }
         Ok(())
@@ -1644,7 +1663,7 @@ where
                 EventInitiator::Remote,
                 |end, _, _, wakes| {
                     end.sender.on_max_stream_data(limit);
-                    end.wake_writers(wakes);
+                    end.wake_own_waits(wakes);
                 },
             );
         }
@@ -1688,6 +1707,7 @@ where
             wakes.settle(
                 &self.shared.send_buffer_budget,
                 &self.shared.connection_send,
+                &self.shared.writers,
             );
             give
         });

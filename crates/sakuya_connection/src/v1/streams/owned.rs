@@ -18,7 +18,9 @@
 //! Whoever changes a part brings the intents of what it changed to what is
 //! due now (`sync_intents`), as the locked set does, with the same logic
 //! (`set_state`); whoever waits keeps its waker in the
-//! part or the set, and whoever makes what it waits for wakes it there.
+//! part or the set. A write clones the executor's waker only if it waits.
+//! Its clone must not reenter the borrowed connection. Waking and dropping
+//! the writer's waker wait until the borrow ends.
 //!
 //! A stream is reclaimed once each part it has is done, by whoever changed
 //! the part that made it so; a part held through the shared connection
@@ -96,9 +98,9 @@ use super::{
     set_state::{
         ChunkOf, ConnectionIntents, ConnectionReceive, DataIntentSync, Deferred, EventsDue,
         MarkerOf, OnPanic, PartDone, PartState, ReadErrorOf, ReaderWakes, ReceivingEnd, SendingEnd,
-        SetState, StreamEvents, WaitSlot, WriteLimitReasonOf, WriterWakes, max_data_frame,
-        new_receiving_end, new_sending_end, part_made, part_reclaimed, read_block, read_count,
-        state_after, state_before, waits_for_shared, wake_waiting,
+        SetState, SharedWaiting, StreamEvents, WaitSlot, WriteLimitReasonOf, WriterWakes,
+        max_data_frame, new_receiving_end, new_sending_end, part_made, part_reclaimed, read_block,
+        read_count, state_after, state_before, waits_for_shared, wake_waiting,
     },
 };
 use crate::{
@@ -134,6 +136,7 @@ pub struct OwnedStreamSet<Lc, K, Rs: StreamResets, P = Urgency, E = NoEvents> {
     connection_receive: ConnectionReceive<K, P>,
     connection_send: Arc<AtomicConnectionSendFlowController>,
     send_buffer_budget: SharedSendBufferBudget,
+    pub(super) writers: crate::shared::writer_wakes::Queue,
     facts: StreamSetFacts<Rs::PeerSupport>,
     config: OwnedStreamSetConfig,
     /// The handle the events of the streams are given through.
@@ -316,6 +319,7 @@ where
                 ),
             ),
             send_buffer_budget: config.send_buffer_limit.budget(),
+            writers: Default::default(),
             facts,
             config,
             events: StreamEvents::new(events),
@@ -365,12 +369,14 @@ where
         } = self;
         let end = found(&mut set.senders, &mut set.held_senders, id, find)?;
         let before = state_before(events, end);
-        let settle = |wakes: &mut WriterWakes| wakes.settle(send_buffer_budget, connection_send);
+        let settle = |wakes: &mut WriterWakes| {
+            wakes.settle(send_buffer_budget, connection_send, &self.writers)
+        };
         let mut wakes = WriterWakes::default();
         let mut changed = OnPanic::new((end, publish, &mut wakes), |(end, publish, wakes)| {
             end.after_change(wakes);
-            if wakes.gave_loan_back {
-                // the application's input panicked, not the publisher
+            if wakes.publish_prefix {
+                // A prefix was committed before the input or policy panicked.
                 end.sync_intents_after(publish, DataIntentSync::Refresh);
             }
             settle(wakes);
@@ -378,7 +384,7 @@ where
         let (end, publish, wakes) = changed.held();
         let mut data_sync = DataIntentSync::Refresh;
         let result = change(end, events, publish, &mut data_sync, wakes);
-        wakes.gave_loan_back = false;
+        wakes.publish_prefix = false;
         end.after_change(wakes);
         state_after(events, before, *end, trigger);
         let only_lent = wakes.only_lent;
@@ -908,7 +914,7 @@ where
                 |end, _, _, _, wakes| {
                     end.sender
                         .on_max_stream_data(frame.maximum_stream_data().get());
-                    end.wake_writers(wakes);
+                    end.wake_own_waits(wakes);
                 },
             );
             // the change has none, as for STOP_SENDING
@@ -979,7 +985,7 @@ where
                 EventInitiator::Remote,
                 |end, _, _, _, wakes| {
                     end.sender.on_max_stream_data(limit);
-                    end.wake_writers(wakes);
+                    end.wake_own_waits(wakes);
                 },
             );
         }
@@ -1004,7 +1010,7 @@ where
         } = self;
         connection_receive.layer_ended(publish);
         let mut wakes = OnPanic::new(WriterWakes::default(), |mut wakes: WriterWakes| {
-            wakes.settle(send_buffer_budget, connection_send);
+            wakes.settle(send_buffer_budget, connection_send, &self.writers);
         });
         for part in set.senders.values_mut() {
             part.end.layer_ended(end.clone(), publish, wakes.held());
@@ -1019,7 +1025,9 @@ where
                 .held()
                 .extend(part.end.layer_ended(end.clone(), publish));
         }
-        wakes.disarm().settle(send_buffer_budget, connection_send);
+        wakes
+            .disarm()
+            .settle(send_buffer_budget, connection_send, &self.writers);
         readers.disarm().wake();
         send_buffer_budget.wake_all();
         wake_waiting(waiting.disarm());
@@ -1053,7 +1061,11 @@ where
             readers.extend(part.end.take_every_waiter());
         }
         wake_all(&mut waiting);
-        wakes.settle(&self.send_buffer_budget, &self.connection_send);
+        wakes.settle(
+            &self.send_buffer_budget,
+            &self.connection_send,
+            &self.writers,
+        );
         readers.wake();
         self.send_buffer_budget.wake_all();
     }
@@ -1156,9 +1168,17 @@ where
         }
         if let Some(mut part) = self.set.held_senders.remove(&id) {
             let mut wakes = WriterWakes::default();
-            part.end.give_up(&mut wakes);
-            part.end.after_change(&mut wakes);
-            wakes.settle(&self.send_buffer_budget, &self.connection_send);
+            let mut giving = OnPanic::new((&mut part.end, &mut wakes), |(end, wakes)| {
+                end.after_change(wakes);
+                wakes.settle(
+                    &self.send_buffer_budget,
+                    &self.connection_send,
+                    &self.writers,
+                );
+            });
+            let (end, wakes) = giving.held();
+            end.give_up(wakes);
+            drop(giving);
             if !std::thread::panicking() {
                 self.events.give(id, part.end.events_due());
             }
@@ -1218,7 +1238,11 @@ where
         if let Ok(end) = self.held_sending(id) {
             end.writer_stops_waiting(&mut Some(slot), &mut wakes);
         }
-        wakes.settle(&self.send_buffer_budget, &self.connection_send);
+        wakes.settle(
+            &self.send_buffer_budget,
+            &self.connection_send,
+            &self.writers,
+        );
     }
 
     /// The reader of `slot`, one of the holders of the receiving part of `id`,
@@ -1237,7 +1261,7 @@ where
         wait: WriteWait,
         slot: &mut Option<WaitSlot>,
         waker: &Waker,
-    ) -> Result<bool, LayerEndedError<Lc>> {
+    ) -> Result<SharedWaiting, LayerEndedError<Lc>> {
         self.panicked()?;
         let set = &mut self.set;
         let end = found(&mut set.senders, &mut set.held_senders, id, Find::Held)
@@ -1245,8 +1269,15 @@ where
         let budget = &self.send_buffer_budget;
         let mut wakes = WriterWakes::default();
         let connection = &self.connection_send;
-        let waits = end.wait_for_shared(wait, slot, waker, connection, budget, &mut wakes);
-        wakes.settle(budget, connection);
+        let mut replacing = OnPanic::new((end, slot, &mut wakes), |(end, slot, wakes)| {
+            end.writer_stops_waiting(slot, wakes);
+            wakes.settle(budget, connection, &self.writers);
+        });
+        let mut tasks = super::set_state::SharedTasks::new(&self.writers, waker);
+        let (end, slot, pending) = replacing.held();
+        let waits = end.wait_for_shared(wait, slot, &mut tasks, connection, budget, pending);
+        replacing.disarm();
+        wakes.settle(budget, connection, &self.writers);
         Ok(waits)
     }
 
@@ -1274,7 +1305,14 @@ where
                 end.give_loan_back(events, loan, marker, wakes);
             }
             Ok(
-                match end.write_from(events, input, marker, slot, waker, wakes)? {
+                match end.write_from(
+                    events,
+                    input,
+                    marker,
+                    slot,
+                    super::set_state::LocalTask::Owned(waker),
+                    wakes,
+                )? {
                     WriteOutcome::Written(report) => Ok(report),
                     WriteOutcome::Wait(wait) => Err(wait),
                 },
@@ -1301,7 +1339,15 @@ where
         H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K>,
     {
         self.poll_admitted(publish, id, slot, cx, |end, events, slot, waker, wakes| {
-            end.lend_into(events, loan, marker, wanted, slot, waker, wakes)
+            end.lend_into(
+                events,
+                loan,
+                marker,
+                wanted,
+                slot,
+                super::set_state::LocalTask::Owned(waker),
+                wakes,
+            )
         })
     }
 
@@ -1397,8 +1443,10 @@ where
     ) -> Result<bool, LayerEndedError<Lc>> {
         // registered before looking again, so that room made in between wakes
         // it
-        if !self.wait_for_shared(id, WriteWait::Admission, slot, waker)? {
-            return Ok(false);
+        match self.wait_for_shared(id, WriteWait::Admission, slot, waker)? {
+            SharedWaiting::Registered => {}
+            SharedWaiting::GaveWay => return Ok(true),
+            SharedWaiting::Ended => return Ok(false),
         }
         if let Some(marked) = self.panic_end.as_ref().or(self.set.end.as_ref()) {
             return Err(LayerEndedError::new(marked.clone()));
@@ -1421,8 +1469,10 @@ where
     {
         // registered before looking again, so that credit given back in between
         // wakes it
-        if !self.wait_for_shared(id, WriteWait::ConnectionCredit, slot, waker)? {
-            return Ok(false);
+        match self.wait_for_shared(id, WriteWait::ConnectionCredit, slot, waker)? {
+            SharedWaiting::Registered => {}
+            SharedWaiting::GaveWay => return Ok(true),
+            SharedWaiting::Ended => return Ok(false),
         }
         let connection = &self.connection_send;
         // DATA_BLOCKED only for the limit that holds the write back, as the

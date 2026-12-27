@@ -366,22 +366,32 @@ where
 
     /// Commits the close that waited for lent storage, once none is out. Once
     /// the layer ended, no end is committed any more.
-    pub(super) fn close_once_returned(&mut self) {
+    /// On unwind only fix the end. Neither policy may be called again
+    /// from the guard of the operation that panicked.
+    pub(super) fn close_once_returned(&mut self, notify: bool) {
         if let EndPhase::Closing { source } = self.end
             && self.lent == VarInt::ZERO
             && !self.is_connection_closed()
         {
-            self.commit_close(source);
-            self.dispatch_termination(SendTerminationEvent::EndCommitted { source });
+            if notify {
+                self.commit_close(source);
+                self.dispatch_termination(SendTerminationEvent::EndCommitted { source });
+            } else {
+                self.fix_close(source);
+            }
         }
     }
 
     fn commit_close(&mut self, source: EndSource) {
+        self.fix_close(source);
+        self.notify_flow_control(StreamCreditEvent::EndCommitted { source });
+    }
+
+    fn fix_close(&mut self, source: EndSource) {
         self.set_end(CommittedEnd::Closed {
             final_size: self.written_end(),
             source,
         });
-        self.notify_flow_control(StreamCreditEvent::EndCommitted { source });
     }
 
     /// Installs `target`, which [`plan_reset`](Self::plan_reset) accepted.

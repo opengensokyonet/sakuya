@@ -143,7 +143,7 @@ impl<S: ComparedSet> Harness<S> {
         Self::made(connection, stream, SendBufferLimit::default())
     }
 
-    fn made(connection: u32, stream: u32, limit: SendBufferLimit) -> Self {
+    pub(super) fn made(connection: u32, stream: u32, limit: SendBufferLimit) -> Self {
         let flow = FlowControlParameters {
             initial_max_data: InitialMaxData::new(v(connection)),
             initial_max_stream_data_bidi_local: InitialMaxStreamDataBidiLocal::new(v(100)),

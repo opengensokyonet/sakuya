@@ -67,7 +67,7 @@ where
         StreamSetFrameSummary::Stream(summary) => {
             host.on_sending_end(summary.stream_id, trigger, |end, _, wakes| {
                 let data_sync = end.stream_delivered(summary);
-                end.wake_writers(wakes);
+                end.wake_own_waits(wakes);
                 data_sync
             });
         }

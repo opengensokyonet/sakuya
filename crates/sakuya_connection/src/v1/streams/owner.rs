@@ -294,7 +294,7 @@ where
         op: impl FnOnce(&mut SelectedStreamAccess<'_, T, P, F>) -> R,
     ) -> Option<R> {
         if matches!(self.state, Some(Selection::Dormant { .. })) {
-            driver.start_selected(|facts, events, window| {
+            driver.start_selected(|facts, events, window, queue| {
                 let Some(Selection::Dormant {
                     start,
                     driver: registered,
@@ -302,8 +302,9 @@ where
                 else {
                     unreachable!("the selected start is exclusively borrowed")
                 };
-                let streams =
+                let mut streams =
                     SelectedSetOf::<T, P, F>::new(facts, start.config, events, start.intake);
+                streams.use_writer_queue(queue);
                 let notices = StreamNotices::new(window);
                 if let Some(waker) = registered {
                     notices.register(&waker);

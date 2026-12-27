@@ -1242,7 +1242,7 @@ fn send_buffer_budget_caps_across_streams_and_wakes_on_ack_without_blocked_frame
             StreamSetFrameSummary::Stream(prefix),
         );
         assert_eq!(DATA_DUE_CALLS.get(), 0);
-        assert_eq!(wakes_b.0.load(Ordering::Relaxed), 1);
+        assert_eq!(wakes_b.0.load(Ordering::Relaxed), 0);
         assert!(watched.seen().is_empty());
         assert_eq!(
             set.set.senders[&stream_a].end.data.as_ref().unwrap().intent,
@@ -1267,7 +1267,7 @@ fn send_buffer_budget_caps_across_streams_and_wakes_on_ack_without_blocked_frame
         },
     );
     lent(&mut set).on_frame_delivered(&mut watched.publisher, StreamSetFrameSummary::Stream(rest));
-    assert_eq!(wakes_b.0.load(Ordering::Relaxed), 2);
+    assert_eq!(wakes_b.0.load(Ordering::Relaxed), 1);
     assert_eq!(
         write(&mut set, &mut watched, stream_b, 100, &waker_b),
         Poll::Ready(80)
@@ -1471,7 +1471,7 @@ fn a_write_registers_nothing_once_its_stream_ended() {
         for wait in [WriteWait::ConnectionCredit, WriteWait::Admission] {
             assert!(matches!(
                 set.wait_for_shared(held, wait, &mut None, &waker),
-                Ok(false)
+                Ok(SharedWaiting::Ended)
             ));
         }
         drop(waker);
@@ -1517,7 +1517,35 @@ fn grant(set: &mut TestSet, watched: &mut Watched) {
         .expect("taken");
     if set.send_buffer_budget.limit().is_some() {
         set.send_buffer_budget
-            .set_limit(NonZeroUsize::new(500).expect("not zero"));
+            .set_limit(NonZeroUsize::new(1000).expect("not zero"));
+    }
+}
+
+/// A stream given up, closed or reset after its write was woken for the send
+/// buffer budget has the next one woken at once.
+#[test]
+fn a_stream_that_ends_passes_its_turn_on() {
+    for end in 0..3 {
+        let mut set = client_set_with_budget(10_000, 10_000, fixed(1000));
+        let mut watched = Watched::new();
+        assert_eq!(set.send_buffer_budget.reserve_up_to(v(1000)), v(1000));
+        let [first, second] = [(); 2].map(|()| open(&mut set, &mut watched));
+        let (wakes_first, waker_first) = counting();
+        let (wakes_second, waker_second) = counting();
+        assert!(write(&mut set, &mut watched, first, 10, &waker_first).is_pending());
+        assert!(write(&mut set, &mut watched, second, 10, &waker_second).is_pending());
+        set.send_buffer_budget.release(500);
+        assert_eq!(wakes_first.0.load(Ordering::Relaxed), 1);
+        assert_eq!(wakes_second.0.load(Ordering::Relaxed), 0);
+        let layer = lent(&mut set);
+        match end {
+            0 => layer.reclaim_writer(&mut watched.publisher, first),
+            1 => layer.close(&mut watched.publisher, first).expect("open"),
+            _ => layer
+                .reset(&mut watched.publisher, first, code(3))
+                .expect("open"),
+        }
+        assert_eq!(wakes_second.0.load(Ordering::Relaxed), 1);
     }
 }
 

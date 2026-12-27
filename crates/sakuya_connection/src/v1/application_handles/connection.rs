@@ -164,6 +164,7 @@ pub struct ConnectionHandleRemains<C, F, A> {
     /// the reason the connection ended with, for the tree's components to
     /// read as they end after it.
     first_close: Arc<RetainedCloseReason<C>>,
+    pub(crate) writers: crate::shared::writer_wakes::Queue,
     /// The reason the connection closed for, once the record has one.
     closed: Option<CloseReason<C>>,
     /// The facts of the handshake, once it completed.
@@ -185,6 +186,7 @@ impl<C, F, A> Default for ConnectionHandleRemains<C, F, A> {
     fn default() -> Self {
         Self {
             first_close: Arc::new(RetainedCloseReason::new()),
+            writers: Default::default(),
             closed: None,
             facts: None,
             early: EarlyLayer::Undecided,

@@ -97,9 +97,10 @@ use super::{
 use crate::v1::streams::lending::{LentStorageView, LoanExchange, LoanOf, StorageLender};
 use crate::v1::streams::send::SendingEndedError;
 use crate::v1::streams::set_state::{
-    ChunkOf, Deferred, MarkerOf, PartState as _, ReadErrorOf, ReaderWakes, ReceivingEnd,
-    SendingEnd, WaitSlot, WriteLimitReasonOf, WriterWakes, new_receiving_end, new_sending_end,
-    part_made, read_block, read_count, waits_for_shared,
+    ChunkOf, Deferred, LocalTask, MarkerOf, OnPanic, PartState as _, ReadErrorOf, ReaderWakes,
+    ReceivingEnd, SendingEnd, SharedTasks, SharedWaiting, WaitSlot, WriteLimitReasonOf,
+    WriterWakes, new_receiving_end, new_sending_end, part_made, read_block, read_count,
+    waits_for_shared,
 };
 use crate::{
     send_strategy::{HoldWakes, IntentPublisher},
@@ -245,7 +246,7 @@ where
 
     /// The writer of `slot`, which is dropped, waits no more. Nothing else of
     /// the part changes.
-    fn stop_waiting(&self, slot: WaitSlot) {
+    pub(super) fn stop_waiting(&self, slot: WaitSlot) {
         let mut wakes = WriterWakes::default();
         self.part
             .lock()
@@ -253,29 +254,46 @@ where
         wakes.settle(
             &self.shared.send_buffer_budget,
             &self.shared.connection_send,
+            &self.shared.writers,
         );
     }
 
     /// The writer of `slot` waits for `wait` with `waker`, under the part's
     /// lock ([`SendingEnd::wait_for_shared`]). Once the driver panicked it
     /// keeps nothing and waits no more: nobody would take the waker out again.
-    fn wait_for_shared(&self, wait: WriteWait, slot: &mut Option<WaitSlot>, waker: &Waker) -> bool {
+    fn wait_for_shared(
+        &self,
+        wait: WriteWait,
+        slot: &mut Option<WaitSlot>,
+        waker: &Waker,
+    ) -> SharedWaiting {
+        // Clone before locking. An unwind during either clone must
+        // withdraw the previous wait before another writer can proceed.
+        let mut replacing = OnPanic::new(slot, |slot| {
+            if let Some(old) = slot.take() {
+                self.stop_waiting(old);
+            }
+        });
+        let mut tasks = SharedTasks::new(&self.shared.writers, waker);
         let budget = &self.shared.send_buffer_budget;
         let mut wakes = WriterWakes::default();
         let mut end = self.part.lock();
         if self.shared.panic_end().is_some() {
-            return false;
+            // Driver panic owns cleanup of the part it left behind.
+            replacing.disarm();
+            return SharedWaiting::Ended;
         }
         let waits = end.wait_for_shared(
             wait,
-            slot,
-            waker,
+            replacing.held(),
+            &mut tasks,
             &self.shared.connection_send,
             budget,
             &mut wakes,
         );
+        replacing.disarm();
         drop(end);
-        wakes.settle(budget, &self.shared.connection_send);
+        wakes.settle(budget, &self.shared.connection_send, &self.shared.writers);
         waits
     }
 
@@ -347,7 +365,7 @@ where
         mut attempt: impl FnMut(
             &mut SendingEnd<Lc, K, Rs, P>,
             &mut Option<WaitSlot>,
-            &Waker,
+            LocalTask<'_>,
             &mut WriterWakes,
         ) -> Result<
             Result<R, WriteWait>,
@@ -356,11 +374,31 @@ where
     ) -> Poll<Result<R, WriteError<WriteLimitReasonOf<Rs, P>, Lc>>> {
         let mut deferred = None;
         let mut backlog = false;
+        // A second attempt may end or unwind before it needs the clone.
+        let queue = &self.shared.writers;
+        let mut prepared_task = OnPanic::new(None, |unused| {
+            if let Some(task) = unused {
+                queue.release(task);
+            }
+        });
+        let local = prepared_task.held();
+        // A clone or a retry can unwind before replacing a budget wait.
+        // Keep the old slot protected across both, outside the part lock.
+        let mut polling = OnPanic::new((self, slot, false), |(access, slot, replacing)| {
+            if replacing && let Some(old) = slot.take() {
+                access.stop_waiting(old);
+            }
+        });
+        let (access, slot, replacing) = polling.held();
         let polled = loop {
-            let outcome = self.with_part(|end, wakes| {
+            let prepared = local.is_some();
+            let outcome = access.with_part(|end, wakes| {
                 let start = end.events_due().position();
-                let outcome = attempt(end, slot, cx.waker(), wakes);
-                if waits_for_shared(&outcome) {
+                let outcome = attempt(end, slot, LocalTask::Locked(local), wakes);
+                // Once installed, this wait must survive a later panic
+                // during publication or event delivery.
+                *replacing = !prepared && matches!(outcome, Ok(Err(WriteWait::StreamCredit)));
+                if waits_for_shared(&outcome) || *replacing {
                     // Leave even the ready prefix until registration and
                     // publication. Other writers must also leave our moves.
                     wakes.goes_on = true;
@@ -378,8 +416,16 @@ where
             let waits = match outcome {
                 Ok(Ok(Ok(admitted))) => break Poll::Ready(Ok(admitted)),
                 Ok(Err(error)) => break Poll::Ready(Err(error)),
-                Ok(Ok(Err(WriteWait::ConnectionCredit))) => self.wait_for_credit(slot, cx.waker()),
-                Ok(Ok(Err(WriteWait::Admission))) => self.wait_for_room(slot, cx.waker()),
+                Ok(Ok(Err(WriteWait::ConnectionCredit))) => {
+                    access.wait_for_credit(slot, cx.waker())
+                }
+                Ok(Ok(Err(WriteWait::Admission))) => access.wait_for_room(slot, cx.waker()),
+                Ok(Ok(Err(_))) if !prepared => {
+                    // The stream limit or the end may change during clone.
+                    // Retry under the lock before installing this wait.
+                    *local = Some(cx.waker().clone());
+                    continue;
+                }
                 Ok(Ok(Err(_))) => break Poll::Pending,
                 Err(ended) => break Poll::Ready(Err(ended.into())),
             };
@@ -391,8 +437,9 @@ where
         };
         // Registration can end the write even when it queued no new event.
         if E::ENABLED && (backlog || deferred.is_some()) {
-            self.give_after_write(deferred);
+            access.give_after_write(deferred);
         }
+        polling.disarm();
         polled
     }
 
@@ -415,8 +462,10 @@ where
     ) -> Result<bool, LayerEndedError<Lc>> {
         // registered before looking again, so that room made in between wakes
         // it
-        if !self.wait_for_shared(WriteWait::Admission, slot, waker) {
-            return Ok(false);
+        match self.wait_for_shared(WriteWait::Admission, slot, waker) {
+            SharedWaiting::Registered => {}
+            SharedWaiting::GaveWay => return Ok(true),
+            SharedWaiting::Ended => return Ok(false),
         }
         if let Some(marked) = self.shared.panic_end() {
             return Err(LayerEndedError::new(marked.clone()));
@@ -437,8 +486,10 @@ where
     ) -> Result<bool, LayerEndedError<Lc>> {
         // registered before looking again, so that credit given back in between
         // wakes it; the part's lock is let go before the set's is taken
-        if !self.wait_for_shared(WriteWait::ConnectionCredit, slot, waker) {
-            return Ok(false);
+        match self.wait_for_shared(WriteWait::ConnectionCredit, slot, waker) {
+            SharedWaiting::Registered => {}
+            SharedWaiting::GaveWay => return Ok(true),
+            SharedWaiting::Ended => return Ok(false),
         }
         // the limit and the credit are looked at under the set's lock,
         // under which the driver clears the signal of a lower limit once
@@ -1109,12 +1160,17 @@ where
     /// Once the driver panicked, nothing is given up: the part is not
     /// changed any more.
     fn drop(&mut self) {
-        drop(self.final_size_wait.take());
-        if self.holder.take().is_some_and(C::let_go) {
-            self.access().give_up();
-        } else if let Some(slot) = self.write_slot {
-            self.access().stop_waiting(slot);
-        }
+        let final_size = self.final_size_wait.take();
+        // Withdrawing the other wait can run an executor's destructor.
+        // Even on that unwind the holder must return its write turn.
+        let _cleanup = OnPanic::new(self, |writer| {
+            if writer.holder.take().is_some_and(C::let_go) {
+                writer.access().give_up();
+            } else if let Some(slot) = writer.write_slot {
+                writer.access().stop_waiting(slot);
+            }
+        });
+        drop(final_size);
     }
 }
 
@@ -1227,6 +1283,12 @@ where
             options,
             wanted,
         )
+    }
+
+    fn withdraw_write(&mut self) {
+        if let Some(slot) = self.write_slot.take() {
+            self.access().stop_waiting(slot);
+        }
     }
 
     fn poll_write_after<B: Buf + ?Sized>(

@@ -120,6 +120,7 @@ where
 {
     // End the tree before notifying components on cancellation.
     owner: R,
+    pub(super) writers: crate::shared::writer_wakes::Queue,
     current: Current<R::Composition, S, D>,
     stage: Option<Selection>,
     /// The nodes that ended and are not dropped yet.
@@ -134,8 +135,9 @@ where
 {
     /// Keep the driver while the external handshake is in progress.
     /// No stream set or queue implementation is supplied yet.
-    pub fn new(owner: R) -> Self {
+    pub fn new(mut owner: R) -> Self {
         Self {
+            writers: owner.with_driver(|driver| driver.writers.clone()),
             owner,
             current: Current::new(InDriver, InDriver),
             stage: None,
@@ -426,6 +428,7 @@ where
             Ok((current, stage)) => Ok(Running {
                 stage: Some(stage),
                 owner: self.owner,
+                writers: self.writers,
                 current,
                 ended: self.ended,
                 keeping: false,

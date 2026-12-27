@@ -39,6 +39,7 @@ mod host;
 mod kept;
 
 pub(crate) use ended::EndedNodesOf;
+pub(crate) use kept::RetainedCell;
 #[doc(hidden)]
 pub use kept::{
     BasePartRetained, FindPartRetained, PartKeeps, PartsKeep, PartsRetain, PartsRetainedOf,
@@ -173,6 +174,7 @@ pub struct ConnectionDriver<C: ConnectionComposition> {
     deferring: bool,
     /// What the driver gave up and nobody dropped yet.
     discarded: Discarded<C>,
+    pub(crate) writers: crate::shared::writer_wakes::Queue,
     /// Whether `Future::poll` has already returned `Poll::Ready`.
     completed: bool,
     handshake_watch: Option<handshake_watch::Watch>,
@@ -231,6 +233,7 @@ where
         );
         let driver = Self {
             tree: Tree::Running(core::mem::ManuallyDrop::new(driver)),
+            writers: Self::writer_queue(&outside),
             outside,
             outer: None,
             selection_wait: None,
@@ -246,6 +249,13 @@ where
 }
 
 impl<C: ConnectionComposition> ConnectionDriver<C> {
+    fn writer_queue(
+        outside: &PartsRetainedOf<C::Choices, C::Protocol>,
+    ) -> crate::shared::writer_wakes::Queue {
+        <C::Protocol as BasePartRetained<C::Choices, C::Protocol>>::base(outside)
+            .lend_filled(|kept| kept.writers.clone())
+    }
+
     /// What the protocol parts keep outside the tree, one cell per part in
     /// protocol order: read by the connection's entries only.
     pub(crate) fn outside(&self) -> &PartsRetainedOf<C::Choices, C::Protocol> {
@@ -288,6 +298,11 @@ impl<C: ConnectionComposition> ConnectionDriver<C> {
             }
         }
 
+        // The caller keeps this batch past the outer connection borrow,
+        // including an unwind or a second entry for panic cleanup.
+        discarded
+            .writer_hold
+            .get_or_insert_with(|| self.writers.hold());
         self.deferring = true;
         let borrowed = Deferring {
             driver: self,
@@ -625,6 +640,7 @@ pub(crate) struct Discarded<C: ConnectionComposition> {
     ended: EndedNodesOf<C>,
     tree: GivenUpTree<C>,
     selection_wait: Vec<WakerRegistration>,
+    writer_hold: Option<crate::shared::writer_wakes::Hold>,
 }
 
 impl<C: ConnectionComposition> Discarded<C> {
@@ -673,6 +689,7 @@ impl<C: ConnectionComposition> Default for Discarded<C> {
             ended: Vec::new(),
             tree: GivenUpTree(None),
             selection_wait: Vec::new(),
+            writer_hold: None,
         }
     }
 }

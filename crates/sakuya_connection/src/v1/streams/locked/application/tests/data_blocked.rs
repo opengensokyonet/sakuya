@@ -141,3 +141,38 @@ fn a_write_the_layer_ends_for_in_between_gives_the_end() {
 fn a_write_the_driver_panics_for_in_between_gives_the_end() {
     gives_the_end_that_comes_in_between(|set| lent(set).driver_panicked(idle_end()));
 }
+
+/// The stream-credit slow path must let go of the direction lock
+/// before the executor clones its task. Raise the stream limit then.
+#[test]
+fn stream_credit_clone_can_reenter_the_sending_part() {
+    fn raise(_: *const ()) -> RawWaker {
+        if ARMED.take() {
+            SET.with_borrow_mut(|set| {
+                let set = set.as_mut().unwrap();
+                assert!(super::wakes::every_lock_is_free(&set.shared));
+                lent(set)
+                    .on_max_stream_data(&mut publisher(), max_stream_data(0, 60))
+                    .unwrap();
+            });
+        }
+        RawWaker::new(ptr::null(), &RAISE)
+    }
+    static RAISE: RawWakerVTable = RawWakerVTable::new(raise, ignore, ignore, ignore);
+    let (set, layer, _intake, _publish) = client(30, 1000);
+    SET.set(Some(set));
+    let mut writer = open_writer(&layer);
+    let mut input = Bytes::from(vec![1; 50]);
+    assert_eq!(
+        poll_write(&mut writer, &mut input, Waker::noop()),
+        Poll::Ready(30)
+    );
+    // SAFETY: the vtable never dereferences the pointer and each clone
+    // has the same static table.
+    let waker = unsafe { Waker::from_raw(RawWaker::new(ptr::null(), &RAISE)) };
+    ARMED.set(true);
+    assert_eq!(poll_write(&mut writer, &mut input, &waker), Poll::Ready(20));
+    assert!(!ARMED.take());
+    assert!(input.is_empty());
+    SET.take();
+}

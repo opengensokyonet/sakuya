@@ -14,18 +14,18 @@ use super::{
 use crate::v1::streams::set_state::DATA_DUE_CALLS;
 
 /// The first writer of a stream, its parts shared.
-type SharedWriter = <Writer as IntoShared<SyncShare>>::Shared;
-type View<'v> = <SharedWriter as ReceiverFamily>::ReceiverView<'v>;
+pub(super) type SharedWriter = <Writer as IntoShared<SyncShare>>::Shared;
+pub(super) type View<'v> = <SharedWriter as ReceiverFamily>::ReceiverView<'v>;
 type Failed = <SharedWriter as Write<()>>::Error;
 
 /// The first block of a stream's send buffer.
 const BLOCK: usize = 1024;
 
-fn open_shared(layer: &Layer) -> SharedWriter {
+pub(super) fn open_shared(layer: &Layer) -> SharedWriter {
     IntoShared::<SyncShare>::into_shared(open_writer(layer))
 }
 
-fn view(writer: &mut SharedWriter) -> View<'_> {
+pub(super) fn view(writer: &mut SharedWriter) -> View<'_> {
     nitori_call::Receiver::view(Pin::new(writer))
 }
 
@@ -44,7 +44,7 @@ fn try_write(
 }
 
 /// Writes `count` bytes `byte` in one piece.
-fn write(view: &mut View<'_>, byte: u8, count: usize) {
+pub(super) fn write(view: &mut View<'_>, byte: u8, count: usize) {
     let mut input = Bytes::from(vec![byte; count]);
     let written = try_write(view, &mut input, Waker::noop());
     assert!(matches!(written, Poll::Ready(Ok(taken)) if taken == count));

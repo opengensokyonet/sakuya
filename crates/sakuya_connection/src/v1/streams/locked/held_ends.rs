@@ -69,6 +69,10 @@ where
     type ReceiveTerminationReason = ReceiveTerminationReasonOf<Rs>;
     type Chunk = ChunkOf;
 
+    fn use_writer_queue(&mut self, queue: crate::shared::writer_wakes::Queue) {
+        self.use_writer_queue(queue);
+    }
+
     fn open_held<Ij, Kp>(
         &mut self,
         _: &mut StrategyPublisherOf<I>,
@@ -112,6 +116,14 @@ where
     fn reclaim_reader<Ij, Kp>(&mut self, _: &mut StrategyPublisherOf<I>, id: StreamId) {
         if let Some(part) = self.shared.held_receiver_of(id, true) {
             self.shared.receiving_access(&part, id).give_up();
+        }
+    }
+
+    fn withdraw_write(&mut self, id: StreamId) {
+        if let Some(part) = self.shared.held_sending(id) {
+            self.shared
+                .sending_access(&part)
+                .stop_waiting(WaitSlot::BORROWED);
         }
     }
 

@@ -1,6 +1,7 @@
 # Runs the ranked send strategy of sakuya_connection under loom. Build and
 # test with RUSTFLAGS="--cfg sakuya_loom": the strategy then takes the locks
-# and atomics it shares with the application's threads from loom.
+# and atomics it shares with the application's threads from loom, except the two
+# atomics of its held wakes (see the README).
 [package]
 name = "send-strategy-loom"
 version = "0.0.0"

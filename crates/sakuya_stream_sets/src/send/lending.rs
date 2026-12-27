@@ -183,29 +183,29 @@ where
             lent,
             ..
         } = loan;
-        self.lent = self.lent.saturating_sub(lent);
-        let reservation = first_of(reservation, put);
-        let used = reservation.amount();
-        let data = match CoveredBytes::new(storage, reservation, marker.clone()) {
-            Ok(data) => data,
-            // invariant: the reservation was cut at the length of the data.
-            Err(error) => unreachable!("lent storage does not match its reservation: {error}"),
-        };
-        match self.composition.append_lent(data) {
-            Ok(()) => {}
-            // invariant: no end is committed, and the data was checked above. A send
-            // buffer that still refuses the data breaks the
-            // `LendingSendBuffer` contract.
-            Err(error) => unreachable!("an open send buffer refused admitted data: {error}"),
-        }
-        let end = self.written_end();
-        let context = self.flow_context();
-        self.composition.on_admission_used(guard, used, &context);
-        self.dispatch_termination(SendTerminationEvent::DataAppended {
-            appended_range: offset..end,
-        });
-        self.close_once_returned();
-        Some(WriteReport::new(used))
+        self.returning_loan(lent, |sender| {
+            let reservation = first_of(reservation, put);
+            let used = reservation.amount();
+            let data = match CoveredBytes::new(storage, reservation, marker.clone()) {
+                Ok(data) => data,
+                // invariant: the reservation was cut at the length of the data.
+                Err(error) => unreachable!("lent storage does not match its reservation: {error}"),
+            };
+            match sender.composition.append_lent(data) {
+                Ok(()) => {}
+                // invariant: no end is committed, and the data was checked above. A send
+                // buffer that still refuses the data breaks the
+                // `LendingSendBuffer` contract.
+                Err(error) => unreachable!("an open send buffer refused admitted data: {error}"),
+            }
+            let end = sender.written_end();
+            let context = sender.flow_context();
+            sender.composition.on_admission_used(guard, used, &context);
+            sender.dispatch_termination(SendTerminationEvent::DataAppended {
+                appended_range: offset..end,
+            });
+            Some(WriteReport::new(used))
+        })
     }
 
     /// Takes `loan` back without keeping what was put into its storage, and
@@ -219,12 +219,39 @@ where
             lent,
             ..
         } = loan;
+        self.returning_loan(lent, |sender| {
+            drop(reservation);
+            sender.composition.take_back(storage);
+            let context = sender.flow_context();
+            sender.composition.on_admission_abandoned(guard, &context);
+        });
+    }
+
+    /// Once the last loan leaves the count there may be no further return
+    /// to finish a pending close. Commit at the actual written end even if
+    /// an admission or termination callback unwinds.
+    fn returning_loan<R>(&mut self, lent: VarInt, apply: impl FnOnce(&mut Self) -> R) -> R {
+        struct Returning<'a, S> {
+            sender: &'a mut S,
+            close: fn(&mut S, bool),
+            notify: bool,
+        }
+
+        impl<S> Drop for Returning<'_, S> {
+            fn drop(&mut self) {
+                (self.close)(self.sender, self.notify);
+            }
+        }
+
         self.lent = self.lent.saturating_sub(lent);
-        drop(reservation);
-        self.composition.take_back(storage);
-        let context = self.flow_context();
-        self.composition.on_admission_abandoned(guard, &context);
-        self.close_once_returned();
+        let mut returning = Returning {
+            sender: self,
+            close: Self::close_once_returned,
+            notify: false,
+        };
+        let result = apply(returning.sender);
+        returning.notify = true;
+        result
     }
 }
 

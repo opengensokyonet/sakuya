@@ -9,7 +9,8 @@ congestion window makes streams wait, planning first looks at all of them, in no
 order.
 
 The required `--cfg sakuya_loom` flag selects loom's locks and atomics for what
-the strategy shares with the application's threads. Loom explores their
+the strategy shares with the application's threads, except the two atomics that
+count the holds of wakes (`ranked/held_wakes.rs`). Loom explores their
 interleavings, up to four preemptions in each.
 
 This package has its own Cargo workspace and dependency graph.
@@ -38,3 +39,10 @@ In each, the sending call plans again only when it wrote something or was
 woken, so a wake-up that is lost leaves data unwritten. The strategy also
 compares each plan by turns with the plan of all intents (the feature
 `test-util`), which holds while the other thread changes them too.
+
+## What they do not check
+
+No model puts off wakes with `hold_wakes`, and loom does not see the two atomics
+behind it. They rely on the one order of all `SeqCst` operations, which loom 0.7
+does not model: it takes `SeqCst` loads and stores for acquire and release ones,
+and would report lost wake-ups that cannot happen.

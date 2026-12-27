@@ -26,17 +26,42 @@ use nitori_hetero::list::{FullList, List, List0, NonEmpty, for_list_shapes};
 /// takes its lock whatever a holder that panicked left of it. A clone is the
 /// same cell.
 #[doc(hidden)]
-pub struct Retained<X>(Arc<Mutex<Option<X>>>);
+pub struct Retained<X>(Arc<RetainedCell<X>>);
+
+/// The cell alone, for records that already live in a shared allocation.
+pub(crate) struct RetainedCell<X>(Mutex<Option<X>>);
+
+impl<X> Default for RetainedCell<X> {
+    fn default() -> Self {
+        Self(Mutex::new(None))
+    }
+}
+
+impl<X> RetainedCell<X> {
+    fn lock(&self) -> MutexGuard<'_, Option<X>> {
+        self.0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    pub(crate) fn take(&self) -> Option<X> {
+        self.lock().take()
+    }
+
+    pub(crate) fn keep(&self, record: X) {
+        *self.lock() = Some(record);
+    }
+}
 
 impl<X> Retained<X> {
     /// An empty cell.
     pub fn new() -> Self {
-        Self(Arc::new(Mutex::new(None)))
+        Self(Arc::default())
     }
 
     /// Keep `record`, in place of what the cell kept.
     pub fn keep(&self, record: X) {
-        *self.lock() = Some(record);
+        self.0.keep(record);
     }
 
     /// Add to the record with `add`, on a fresh one if the cell is empty.
@@ -53,18 +78,12 @@ impl<X> Retained<X> {
     where
         X: Default,
     {
-        op(self.lock().get_or_insert_with(X::default))
+        op(self.0.lock().get_or_insert_with(X::default))
     }
 
     /// Run `op` on the record, `None` while the cell is empty.
     pub(crate) fn lend<R>(&self, op: impl FnOnce(Option<&mut X>) -> R) -> R {
-        op(self.lock().as_mut())
-    }
-
-    fn lock(&self) -> MutexGuard<'_, Option<X>> {
-        self.0
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+        op(self.0.lock().as_mut())
     }
 }
 

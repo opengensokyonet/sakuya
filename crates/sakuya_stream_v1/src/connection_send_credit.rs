@@ -35,7 +35,7 @@
 //! When to send `DATA_BLOCKED` is [`data_blocked`]'s.
 //!
 //! [RFC 9000 §4.1]: https://www.rfc-editor.org/rfc/rfc9000.html#section-4.1
-use crate::waker_registration::{WakerRegistration, WakerRegistry};
+use crate::waker_registration::{WaitPlace, WakerRegistration, WakerRegistry};
 use core::fmt;
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use core::task::Waker;
@@ -336,6 +336,15 @@ impl AtomicConnectionSendFlowController {
         {
             self.ledger.credit_wakers.wake_all();
         }
+    }
+
+    /// Registers `waker` as
+    /// [`register_credit_waker`](ConnectionSendFlowController::register_credit_waker)
+    /// does, at `place`, which an earlier registration with this controller
+    /// had: a write that was woken and found no credit keeps its place.
+    #[must_use = "dropping the registration withdraws the waker"]
+    pub fn register_credit_waker_at(&self, waker: &Waker, place: WaitPlace) -> WakerRegistration {
+        self.ledger.credit_wakers.register_at(waker, place)
     }
 
     /// The cumulative limit `L` the peer has granted.

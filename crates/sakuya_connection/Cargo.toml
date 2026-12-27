@@ -52,9 +52,10 @@ sakuya_v1_test_client = { workspace = true, features = ["active"] }
 sakuya_v1_test_server = { workspace = true, features = ["active"] }
 time.workspace = true
 
-# Only the send-strategy-loom verification workspace builds with
+# Only the loom workspaces under `verification/` build with
 # `--cfg sakuya_loom`; the ranked send strategy then takes the locks and
-# atomics it shares with the application's threads from loom.
+# atomics it shares with the application's threads from loom, except the two
+# atomics of its held wakes.
 [target.'cfg(sakuya_loom)'.dependencies]
 loom = { version = "0.7.3", features = ["futures"] }
 

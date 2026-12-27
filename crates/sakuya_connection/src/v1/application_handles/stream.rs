@@ -167,6 +167,11 @@ pub trait StreamWrite: CloseStream {
     /// of `cx` woken when that may change. An empty `input` is taken at once,
     /// with zero bytes.
     ///
+    /// To wait, the built-in sets may clone the task's waker while the
+    /// application slot or connection is borrowed. The clone callback must
+    /// not reenter that borrow. Waking and releasing a waiting writer's
+    /// waker are deferred until after the borrow.
+    ///
     /// What is reported as written is in the stream once the view is dropped.
     /// It comes after what other handles wrote or gave back until then, and
     /// the bytes of several writes stay together only as long as the view
@@ -622,14 +627,11 @@ where
     where
         Self: 'visit,
     {
-        let before = input.remaining();
+        // The view protects the first access to the caller's buffer. Its
+        // report counts precisely the prefix taken from that buffer.
         E::poll_write(host.get_mut(), cx, input).map_ok(|report| {
-            let taken = before - input.remaining();
-            debug_assert_eq!(
-                u64::try_from(taken).ok(),
-                Some(report.new_bytes.get()),
-                "the report counts the bytes taken"
-            );
+            // Invariant: the prefix came from a buffer of usize length.
+            let taken = usize::try_from(report.new_bytes.get()).expect("an input prefix");
             NonZeroUsize::new(taken).map(|count| WriteSegment { count, report: () })
         })
     }

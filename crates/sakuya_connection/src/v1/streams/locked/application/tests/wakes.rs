@@ -361,7 +361,8 @@ fn the_applications_operations_wake_outside_the_locks() {
 }
 
 /// Room comes back, and one of two writers of a stream takes some of it before
-/// those that wait are woken: only its own wait ends, and nobody is woken twice.
+/// those that wait are woken: only its own wait ends, and the other, whose turn
+/// it is with the room left, is woken, once.
 #[test]
 fn a_result_leaves_the_other_writers_of_the_stream_waiting() {
     let (_set, layer, _intake, _publish) = client_with_budget(10_000, 10_000, fixed(5000));
@@ -386,7 +387,7 @@ fn a_result_leaves_the_other_writers_of_the_stream_waiting() {
     assert_eq!(write(&mut first, Waker::noop()), Poll::Ready(2000));
     assert_eq!(Arc::strong_count(&first_wakes), 1, "no waker is kept");
     assert!(Arc::strong_count(&second_wakes) > 1, "it waits still");
-    assert_eq!(second_wakes.count(), 0);
+    assert_eq!(second_wakes.count(), 1);
     budget.wake_all();
     assert_eq!((first_wakes.count(), second_wakes.count()), (0, 1));
 }
@@ -604,8 +605,11 @@ fn a_write_the_driver_panics_for_before_it_waits_keeps_no_waker() {
         );
         lent(&mut set).driver_panicked(idle_end());
         let (wakes, waker) = counting();
-        let access = writer.share.access();
-        assert!(!access.wait_for_shared(wait, &mut None, &waker));
+        let waits = writer
+            .share
+            .access()
+            .wait_for_shared(wait, &mut None, &waker);
+        assert!(matches!(waits, SharedWaiting::Ended));
         drop(waker);
         assert_eq!(Arc::strong_count(&wakes), 1, "no waker is kept");
     }

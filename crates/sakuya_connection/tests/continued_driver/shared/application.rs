@@ -782,3 +782,154 @@ fn a_finished_driver_drop_keeps_the_extensions_retained_records() {
 }
 
 mod end_notification;
+
+/// The task runs on this thread. Its executor may immediately use the
+/// same application handle, including while dropping its last waker.
+#[test]
+fn writer_notifications_leave_the_application_slot_and_connection_first() {
+    use sakuya_connection::v1::streams::{SendBufferLimit, locked::LockedStreamSetConfig};
+    use sakuya_var_int::VarInt;
+    use sakuya_wire_v1::application_error::ApplicationErrorCode;
+    use std::{
+        sync::Arc,
+        task::{Wake, Waker},
+    };
+
+    type Visit = Box<dyn Fn(&'static str)>;
+    thread_local! {
+        static VISIT: RefCell<Option<Visit>> = const { RefCell::new(None) };
+    }
+    struct Probe;
+    impl Wake for Probe {
+        fn wake(self: Arc<Self>) {
+            VISIT.with_borrow(|visit| visit.as_ref().unwrap()("wake"));
+        }
+    }
+    impl Drop for Probe {
+        fn drop(&mut self) {
+            VISIT.with_borrow(|visit| visit.as_ref().unwrap()("drop"));
+        }
+    }
+
+    #[derive(Clone, Copy, Debug)]
+    enum Finish {
+        Ack,
+        Cancel,
+        Unwind,
+    }
+
+    for finish in [Finish::Ack, Finish::Cancel, Finish::Unwind] {
+        let (client, _observer, mut network, mut server) = at_selection();
+        let config = LockedStreamSetConfig {
+            send_buffer_limit: SendBufferLimit::Fixed(NonZeroUsize::MIN),
+            ..Default::default()
+        };
+        let mut client = client
+            .select(UseStreams::<LockedStreamSetFamily>::new(config), InDriver)
+            .unwrap();
+        for round in 0..100 {
+            network.tick(&mut client, &mut server);
+            if client.with_driver(|driver| {
+                handshake_complete!(*driver, ClientRoot, ClientChoices, Parts, Role::Client)
+            }) && handshake_complete!(*server, ServerRoot, ServerChoices, Parts, Role::Server)
+            {
+                break;
+            }
+            assert!(round < 99, "handshake did not complete");
+        }
+        let mut storage = None;
+        let SharedApplication { handle, mut driver } = client
+            .share_established(|slot| {
+                let slot = Rc::new(RefCell::new(slot));
+                storage = Some(slot.clone());
+                slot
+            })
+            .unwrap();
+        let slot = storage.unwrap();
+        let connection = network.connection.upgrade().unwrap();
+        let (held, _reader) = handle
+            .with_stream_access(|access| {
+                let HeldStream::Bidirectional { writer, reader } = access
+                    .open_held(Directionality::Bidirectional, None)
+                    .unwrap()
+                else {
+                    unreachable!()
+                };
+                (Rc::new(writer), reader)
+            })
+            .unwrap();
+
+        let calls = Rc::new(RefCell::new(Vec::new()));
+        VISIT.set(Some(Box::new({
+            let calls = calls.clone();
+            let handle = handle.clone();
+            let held = held.clone();
+            move |what| {
+                let slot_free = slot.try_borrow_mut().is_ok();
+                let connection_free = connection.try_borrow_mut().is_ok();
+                // Looking up the same writer and flushing it takes the set
+                // and direction locks. Only a live layer can be reentered.
+                let reentered = slot_free
+                    && connection_free
+                    && matches!(finish, Finish::Ack)
+                    && handle.with_stream_access(|access| {
+                        let mut writer = access.writer(&held).unwrap();
+                        ready(writer.flush()).is_ok()
+                    }) == Some(true);
+                calls
+                    .borrow_mut()
+                    .push((what, slot_free, connection_free, reentered));
+            }
+        })));
+        let write = |waker: &Waker| {
+            handle
+                .with_stream_access(|access| {
+                    let mut writer = StreamWriter::new(access.writer(&held).unwrap());
+                    let mut data = &b"x"[..];
+                    Pin::new(&mut writer)
+                        .poll_write(&mut Context::from_waker(waker), &mut data, &())
+                        .map_ok(|segment| segment.unwrap().count.get())
+                })
+                .unwrap()
+        };
+        assert!(matches!(write(Waker::noop()), Poll::Ready(Ok(1))));
+        assert!(write(&Waker::from(Arc::new(Probe))).is_pending());
+        assert!(calls.borrow().is_empty());
+
+        match finish {
+            Finish::Ack => {
+                for _ in 0..100 {
+                    tick(&mut network, &mut driver, &mut server);
+                    if !calls.borrow().is_empty() {
+                        break;
+                    }
+                }
+                assert_eq!(*calls.borrow(), [("wake", true, true, true)]);
+                assert!(matches!(write(Waker::noop()), Poll::Ready(Ok(1))));
+            }
+            Finish::Cancel => drop(driver),
+            Finish::Unwind => {
+                let panic = catch_unwind(AssertUnwindSafe(|| {
+                    handle.with_stream_access(|access| {
+                        access
+                            .writer(&held)
+                            .unwrap()
+                            .reset(ApplicationErrorCode::new(VarInt::ZERO))
+                            .unwrap();
+                        assert!(calls.borrow().is_empty());
+                        panic!("after reset")
+                    })
+                }))
+                .unwrap_err();
+                assert_eq!(panic.downcast_ref::<&str>(), Some(&"after reset"));
+            }
+        }
+        VISIT.take();
+        let live = matches!(finish, Finish::Ack);
+        assert_eq!(
+            *calls.borrow(),
+            [("wake", true, true, live), ("drop", true, true, live)],
+            "{finish:?}"
+        );
+    }
+}

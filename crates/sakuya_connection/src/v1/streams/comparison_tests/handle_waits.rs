@@ -80,8 +80,8 @@ struct Wanted<S> {
     /// How much a write takes before the next one waits.
     room: u64,
     grant: fn(&Harness<S>, u32),
-    /// Whether the grant takes the writers of the stream out: one of the
-    /// connection's credit only wakes those registered for it.
+    /// Whether the grant takes the writers of the stream out: one of what the
+    /// streams share only wakes those registered for it.
     takes_writers_out: bool,
 }
 
@@ -109,7 +109,7 @@ fn wanted<S: ComparedSet>() -> [Wanted<S>; 3] {
             harness: Harness::with_limits(1000, room),
             room: 60,
             grant: Harness::send_and_acknowledge,
-            takes_writers_out: true,
+            takes_writers_out: false,
         },
     ]
 }
@@ -403,4 +403,105 @@ where
     harness.data(PEER_UNI, 0, 10, false);
     assert_eq!(woken(&polls), [0, 0, 0, 0, 1]);
     assert!(read(&polls[0]));
+}
+
+/// The second writer changes tasks before it gives way. Its previous
+/// waker must go now, and the new task can enter the layer on both wake
+/// and drop. The lender uses a RefCell, so reentry while borrowed fails.
+#[test]
+fn giving_way_follows_the_task_outside_the_connection_borrow() {
+    use super::Lender;
+    use std::{cell::RefCell, sync::Arc, task::Wake};
+
+    thread_local! {
+        static LAYER: RefCell<Option<Lender<Owned>>> = const { RefCell::new(None) };
+        static CALLS: RefCell<Vec<&'static str>> = const { RefCell::new(Vec::new()) };
+    }
+
+    struct Reenter;
+    impl Reenter {
+        fn visit(&self, call: &'static str) {
+            LAYER.with_borrow(|entry| {
+                let lender = entry.as_ref().expect("the layer is live");
+                let _borrow = lender.0.try_borrow_mut().expect("the operation let go");
+                CALLS.with_borrow_mut(|calls| calls.push(call));
+            });
+        }
+    }
+    impl Wake for Reenter {
+        fn wake(self: Arc<Self>) {
+            self.visit("wake");
+        }
+    }
+    impl Drop for Reenter {
+        fn drop(&mut self) {
+            self.visit("drop");
+        }
+    }
+
+    let h = Harness::<Owned>::with_credit(10, 1000);
+    let (mut first, _) = h.writer();
+    let (mut second, _) = h.writer();
+    let old = Task::new();
+    assert_eq!(write(&mut first, Waker::noop(), 2000), Some(10));
+    assert_eq!(write(&mut first, Waker::noop(), 2000), None);
+    assert_eq!(write(&mut second, old.cx().waker(), 2000), None);
+    h.more_data(20);
+    assert_eq!(old.woken(), 1);
+    LAYER.set(Some(h.lender.clone()));
+    assert_eq!(
+        write(&mut second, &Waker::from(Arc::new(Reenter)), 2000),
+        None
+    );
+    assert!(!old.kept());
+    assert_eq!(CALLS.take(), ["wake"]);
+    drop(second);
+    assert_eq!(CALLS.take(), ["drop"]);
+    LAYER.take();
+}
+
+/// Owned has no direction lock. The lender still holds the layer during
+/// clone, but neither waking nor dropping the task may need that borrow.
+#[test]
+fn only_clone_needs_the_borrow_for_owned_stream_credit() {
+    use super::Lender;
+    use std::{
+        cell::RefCell,
+        ptr,
+        task::{RawWaker, RawWakerVTable},
+    };
+    thread_local! {
+        static LAYER: RefCell<Option<Lender<Owned>>> = const { RefCell::new(None) };
+        static CALLS: RefCell<Vec<(&'static str, bool)>> = const { RefCell::new(Vec::new()) };
+    }
+    fn record(call: &'static str) {
+        LAYER.with_borrow(|entry| {
+            let free = entry.as_ref().unwrap().0.try_borrow_mut().is_ok();
+            CALLS.with_borrow_mut(|calls| calls.push((call, free)));
+        });
+    }
+    fn clone(_: *const ()) -> RawWaker {
+        record("clone");
+        RawWaker::new(ptr::null(), &TABLE)
+    }
+    fn wake(_: *const ()) {
+        record("wake");
+    }
+    fn release(_: *const ()) {
+        record("drop");
+    }
+    static TABLE: RawWakerVTable = RawWakerVTable::new(clone, wake, wake, release);
+    let h = Harness::<Owned>::with_credit(1000, 10);
+    let (mut writer, _) = h.writer();
+    LAYER.set(Some(h.lender.clone()));
+    // SAFETY: a stateless, static table. No callback dereferences the pointer.
+    let task = unsafe { Waker::from_raw(RawWaker::new(ptr::null(), &TABLE)) };
+    assert_eq!(write(&mut writer, &task, 2000), Some(10));
+    assert!(CALLS.take().is_empty());
+    assert_eq!(write(&mut writer, &task, 2000), None);
+    assert_eq!(CALLS.take(), [("clone", false)]);
+    drop(writer);
+    drop(task);
+    assert_eq!(CALLS.take(), [("drop", true), ("drop", true)]);
+    LAYER.take();
 }

@@ -8,7 +8,9 @@ use crate::{
 
 /// Hands ended nodes from `discarded` to `ended` when the driver borrow ends,
 /// also when the operation unwinds, so they do not drop while the caller's
-/// application slot is still borrowed.
+/// application slot is still borrowed. The caller holds the connection's
+/// writer queue across the slot borrow, so dropping this inner batch cannot
+/// release writer notifications there, even on unwind.
 struct TakeEnded<'a, C: ConnectionComposition> {
     discarded: Discarded<C>,
     ended: &'a mut EndedNodesOf<C>,

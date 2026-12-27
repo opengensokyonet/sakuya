@@ -76,10 +76,49 @@ impl<W> WaitSlots<W> {
         Some(self.waiting.remove(place).1)
     }
 
+    /// Whether `is` holds for what is in any slot.
+    pub(super) fn any(&self, mut is: impl FnMut(&W) -> bool) -> bool {
+        self.waiting.iter().any(|(_, wait)| is(wait))
+    }
+
+    /// Empty the slots for which `takes` holds: what was there, in the order
+    /// it came.
+    pub(super) fn take_where(&mut self, takes: impl Fn(&W) -> bool) -> SmallVec<[W; 1]> {
+        let mut taken = SmallVec::new();
+        let mut kept = SmallVec::new();
+        for (slot, wait) in self.waiting.drain(..) {
+            if takes(&wait) {
+                taken.push(wait);
+            } else {
+                kept.push((slot, wait));
+            }
+        }
+        self.waiting = kept;
+        taken
+    }
+
     /// Empty every slot: what was there, in the order it came.
     pub(super) fn take(&mut self) -> impl Iterator<Item = W> + use<W> {
         core::mem::take(&mut self.waiting)
             .into_iter()
             .map(|(_, wait)| wait)
     }
+}
+
+#[test]
+fn taking_alternating_handles_preserves_both_orders_and_their_slots() {
+    let mut waits = WaitSlots::new();
+    let mut slots = [None; 64];
+    for (index, slot) in slots.iter_mut().enumerate() {
+        assert!(waits.keep(slot, index).is_none());
+    }
+    let taken = waits.take_where(|index| index % 2 == 0);
+    assert!(taken.into_iter().eq((0..64).step_by(2)));
+    for (index, slot) in slots.into_iter().enumerate() {
+        assert_eq!(
+            waits.get_mut(slot).copied(),
+            (index % 2 == 1).then_some(index)
+        );
+    }
+    assert!(waits.take().eq((1..64).step_by(2)));
 }

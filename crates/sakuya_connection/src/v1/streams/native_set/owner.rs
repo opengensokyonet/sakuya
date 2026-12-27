@@ -18,6 +18,7 @@ where
             StreamSetFacts<<StreamResetsOfParts<P> as StreamResets>::PeerSupport>,
             SharedEventsOf<T, P>,
             Option<usize>,
+            crate::shared::writer_wakes::Queue,
         ) -> StreamsOf<T, P>,
     ) {
         if !matches!(self.streams, State::Waiting(_)) {
@@ -30,6 +31,11 @@ where
         if let Some(count) = &self.constructions {
             count.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
         }
-        self.streams = State::Active(start(inputs.facts, inputs.events, inputs.congestion_window));
+        self.streams = State::Active(start(
+            inputs.facts,
+            inputs.events,
+            inputs.congestion_window,
+            inputs.writers,
+        ));
     }
 }

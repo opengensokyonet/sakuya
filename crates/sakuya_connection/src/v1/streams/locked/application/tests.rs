@@ -1430,6 +1430,7 @@ mod send_buffer_limit;
 mod sharing;
 mod small_reads;
 mod stop_sending;
+mod turns;
 mod views;
 mod wakes;
 
@@ -1552,19 +1553,18 @@ fn send_buffer_budget_caps_across_streams_and_wakes_on_ack_without_blocked_frame
         );
         len
     };
-    let first = send_and_deliver(40);
-    assert!(0 < first && first < 80);
-    assert_eq!(wakes_b.count(), 1);
-
     // sending split what stream A keeps, and what is left of it is a piece
     // with its own overhead: one more write has no room yet
+    let first = send_and_deliver(40);
+    assert!(0 < first && first < 80);
+    assert_eq!(wakes_b.count(), 0);
     let mut more_b = Bytes::from(vec![2; 100]);
     assert_eq!(
         poll_write(&mut writer_b, &mut more_b, &waker_b),
         Poll::Pending
     );
     assert_eq!(first + send_and_deliver(100), 80);
-    assert_eq!(wakes_b.count(), 2);
+    assert_eq!(wakes_b.count(), 1);
     assert_eq!(
         poll_write(&mut writer_b, &mut more_b, &waker_b),
         Poll::Ready(80)

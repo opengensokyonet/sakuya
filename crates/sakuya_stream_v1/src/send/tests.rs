@@ -5,6 +5,7 @@ use super::flow_control::{
 };
 use super::local_reset::LocalReset;
 use super::test_support::{stream, v};
+use crate::waker_registration::WakerRegistration;
 use core::num::NonZeroUsize;
 use sakuya_var_int::VarInt;
 use std::sync::{
@@ -140,19 +141,22 @@ fn budgeted_send_admission_charges_pieces_split_later() {
 }
 
 #[test]
-fn shared_budget_higher_limit_wakes_waiting_writers() {
+fn shared_budget_higher_limit_wakes_the_next_waiting_writer() {
     let budget = SharedSendBufferBudget::new(Some(NonZeroUsize::new(10).unwrap()));
     let waker_counter = Arc::new(CountWaker(AtomicUsize::new(0)));
     let waker = Waker::from(Arc::clone(&waker_counter));
+    let later = Arc::new(CountWaker(AtomicUsize::new(0)));
     assert_eq!(budget.reserve_up_to(v(10)), v(10));
     assert!(!budget.has_room());
     let _registration = budget.register_waker(&waker);
+    let _later = budget.register_waker(&Waker::from(Arc::clone(&later)));
 
     budget.set_limit(NonZeroUsize::new(10).unwrap());
     assert_eq!(waker_counter.0.load(Ordering::SeqCst), 0);
 
     budget.set_limit(NonZeroUsize::new(25 + 2 * OVERHEAD).unwrap());
     assert_eq!(waker_counter.0.load(Ordering::SeqCst), 1);
+    assert_eq!(later.0.load(Ordering::SeqCst), 0, "one at a time");
     assert_eq!(budget.limit(), NonZeroUsize::new(25 + 2 * OVERHEAD));
     assert_eq!(budget.available(), Some(15 + OVERHEAD));
     assert!(budget.has_room());
@@ -299,11 +303,14 @@ fn budgeted_send_admission_tracks_used_abandoned_sync_and_drop() {
     assert!(policy_a.admit_write(&blocked_attempt, &ctx).is_none());
     assert!(!policy_a.wants_stream_data_blocked(&ctx));
 
-    // Register waker and sync retained bytes on Stream A -> wakes waiter and frees 25 bytes.
+    // Register waker and sync retained bytes on Stream A -> frees 25 bytes, which are no
+    // room for a write yet, and then the rest, which wakes the waiter.
     let _registration = budget.register_waker(&waker);
     assert_eq!(policy_a.sync_retained_bytes(15 + OVERHEAD), 25);
     assert_eq!(policy_a.charged(), 15 + OVERHEAD);
     assert_eq!(budget.used(), 75 + 2 * OVERHEAD);
+    assert_eq!(waker_counter.0.load(Ordering::SeqCst), 0);
+    assert_eq!(policy_a.sync_retained_bytes(0), 15 + OVERHEAD);
     assert_eq!(waker_counter.0.load(Ordering::SeqCst), 1);
 
     // Stream-limited attempt with zero ceiling still sets STREAM_DATA_BLOCKED intent.
@@ -372,7 +379,7 @@ fn budgeted_send_admission_defers_wake_on_unused_and_abandoned_releases() {
     assert_eq!(waker_counter.0.load(Ordering::SeqCst), 0);
     assert!(policy.take_pending_wake());
     assert!(!policy.take_pending_wake());
-    budget.wake_all();
+    budget.wake_for_released();
     assert_eq!(waker_counter.0.load(Ordering::SeqCst), 1);
 
     // on_admission_abandoned returns pending bytes without waking inside the policy.
@@ -385,6 +392,141 @@ fn budgeted_send_admission_defers_wake_on_unused_and_abandoned_releases() {
     assert_eq!(waker_counter.0.load(Ordering::SeqCst), 1);
     assert!(policy.take_pending_wake());
     assert!(!policy.take_pending_wake());
-    budget.wake_all();
+    budget.wake_for_released();
     assert_eq!(waker_counter.0.load(Ordering::SeqCst), 2);
+}
+
+/// Three writers wait while `kept` bytes and an admission not settled yet are
+/// reserved, and have room once `kept` is released.
+fn three_wait(
+    kept: VarInt,
+) -> (
+    SharedSendBufferBudget,
+    BudgetedSendAdmission,
+    [(Arc<CountWaker>, WakerRegistration); 3],
+) {
+    let limit = NonZeroUsize::new(20 + 2 * OVERHEAD).unwrap();
+    let budget = SharedSendBufferBudget::new(Some(limit));
+    let mut policy = BudgetedSendAdmission::new(budget.clone());
+    let attempt = WriteAttempt::new(v(0), v(10), v(1000), None, v(1000), v(10));
+    policy.admit_write(&attempt, &context(v(1000))).unwrap();
+    assert_eq!(budget.reserve_up_to(kept), kept);
+    assert!(!budget.has_room());
+    let waits = [(); 3].map(|()| {
+        let wakes = Arc::new(CountWaker(AtomicUsize::new(0)));
+        let registration = budget.register_waker(&Waker::from(Arc::clone(&wakes)));
+        (wakes, registration)
+    });
+    (budget, policy, waits)
+}
+
+fn woken(waits: &[(Arc<CountWaker>, WakerRegistration)]) -> Vec<usize> {
+    waits
+        .iter()
+        .map(|(wakes, _)| wakes.0.load(Ordering::SeqCst))
+        .collect()
+}
+
+/// Room that comes back wakes one, and the next one is woken once that one
+/// came back, if there is room, or once more room comes back.
+#[test]
+fn shared_budget_wakes_one_waiting_writer_at_a_time() {
+    let (budget, _policy, waits) = three_wait(v(10));
+    budget.release(5);
+    budget.wake_next();
+    assert_eq!(woken(&waits), [0, 0, 0], "no room for a write");
+    budget.release(5 + OVERHEAD - 1);
+    assert_eq!(woken(&waits), [1, 0, 0]);
+    budget.wake_next();
+    assert_eq!(woken(&waits), [1, 0, 0], "the first has yet to come back");
+    budget.release(1);
+    assert_eq!(woken(&waits), [1, 1, 0]);
+    let [first, second, third] = waits;
+    drop(first);
+    budget.wake_next();
+    assert_eq!(woken(core::slice::from_ref(&third)), [0]);
+    drop(second);
+    budget.wake_next();
+    assert_eq!(woken(&[third]), [1]);
+}
+
+/// An admission counts as data that will come back until it is lent. Once it
+/// is, nothing may come back any more, and all are woken.
+#[test]
+fn shared_budget_wakes_all_once_only_lent_storage_is_reserved() {
+    // lent before the rest is released
+    let (budget, mut policy, waits) = three_wait(v(10));
+    policy.lend_admission(10 + OVERHEAD);
+    assert!(!policy.take_pending_wake());
+    budget.release(10 + OVERHEAD);
+    assert_eq!(woken(&waits), [1, 1, 1]);
+
+    // and after it
+    let (budget, mut policy, waits) = three_wait(v(10));
+    budget.release(10 + OVERHEAD);
+    assert_eq!(woken(&waits), [1, 0, 0]);
+    policy.lend_admission(10 + OVERHEAD);
+    assert!(policy.take_pending_wake());
+    budget.wake_for_released();
+    assert_eq!(woken(&waits), [1, 1, 1]);
+
+    // what is lent is not released by reconciling, and is once it is settled
+    assert_eq!(policy.sync_retained_bytes(0), 0);
+    assert_eq!(budget.used(), 10 + OVERHEAD);
+    policy.resume_admission(10 + OVERHEAD);
+    assert_eq!(policy.sync_retained_bytes(0), 10 + OVERHEAD);
+    assert_eq!(budget.used(), 0);
+    assert_data_wakes_one(&budget);
+}
+
+/// Data that is kept brings room back, so that room wakes one of two.
+fn assert_data_wakes_one(budget: &SharedSendBufferBudget) {
+    let used = budget.used();
+    assert_eq!(budget.reserve_up_to(v(2)), v(2));
+    let waits = [(); 2].map(|()| {
+        let wakes = Arc::new(CountWaker(AtomicUsize::new(0)));
+        let registration = budget.register_waker(&Waker::from(Arc::clone(&wakes)));
+        (wakes, registration)
+    });
+    budget.release(1);
+    assert_eq!(woken(&waits), [1, 0]);
+    budget.release(1 + OVERHEAD);
+    assert_eq!(budget.used(), used);
+}
+
+/// A stream dropped while storage of it is lent counts nothing as lent any
+/// more.
+#[test]
+fn a_dropped_admission_counts_nothing_as_lent() {
+    let (budget, mut policy, waits) = three_wait(v(10));
+    drop(waits);
+    policy.lend_admission(10 + OVERHEAD);
+    drop(policy);
+    assert_eq!(budget.used(), 10 + OVERHEAD);
+    budget.release(10 + OVERHEAD);
+    assert_data_wakes_one(&budget);
+}
+
+#[test]
+fn the_last_data_wakes_every_writer_even_if_the_first_panics() {
+    struct Panics;
+    impl Wake for Panics {
+        fn wake(self: Arc<Self>) {
+            panic!("first budget wake");
+        }
+    }
+    let (budget, mut policy, waits) = three_wait(v(10));
+    drop(waits);
+    policy.lend_admission(10 + OVERHEAD);
+    let _first = budget.register_waker(&Waker::from(Arc::new(Panics)));
+    let others = [(); 2].map(|()| {
+        let seen = Arc::new(CountWaker(AtomicUsize::new(0)));
+        let registration = budget.register_waker(&Waker::from(seen.clone()));
+        (seen, registration)
+    });
+    let panic = std::panic::catch_unwind(|| budget.release(10 + OVERHEAD)).unwrap_err();
+    assert_eq!(panic.downcast_ref::<&str>(), Some(&"first budget wake"));
+    assert_eq!(woken(&others), [1, 1]);
+    budget.wake_all();
+    assert_eq!(woken(&others), [1, 1]);
 }

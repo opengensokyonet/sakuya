@@ -10,6 +10,8 @@
 //! handle borrows the connection once ([`nitori_sync::SharedState`]) and
 //! accesses the state it needs through the [`ConnectionDriver`]. The
 //! host spawns the future on the wrapper, not on the connection itself.
+pub(crate) mod writer_wakes;
+
 use core::{
     future::Future,
     pin::Pin,

@@ -15,12 +15,13 @@
 //! polls again and keeps its waker anew. The guard is declared before the
 //! locks, which are then let go before it runs.
 
+use crate::shared::writer_wakes::{Queue, Registration};
 use alloc::vec::Vec;
 use core::task::Waker;
 
 use sakuya_stream_v1::{
     connection_send_credit::AtomicConnectionSendFlowController,
-    send::flow_control::SharedSendBufferBudget,
+    send::{flow_control::SharedSendBufferBudget, write::WriteWait},
     waker_registration::{WakerRegistration, WakerRegistry},
 };
 use smallvec::SmallVec;
@@ -150,8 +151,8 @@ impl ReaderWakes {
 
 /// What the changes of a sending part, made under its lock, leave to be done
 /// once the lock is let go ([`settle`](Self::settle)): the writers to wake,
-/// the wakers and registrations to drop, and whether the changes gave send
-/// buffer budget back.
+/// the wakers and registrations to drop, and whether those who wait for the
+/// send buffer budget are to be woken.
 #[derive(Default)]
 #[must_use = "whoever waited is woken only once it is settled"]
 pub(in crate::v1::streams) struct WriterWakes {
@@ -159,15 +160,16 @@ pub(in crate::v1::streams) struct WriterWakes {
     woken: PartWaiters,
     /// Dropped without being woken.
     dropped: PartWaiters,
-    /// The registrations for what the streams share, withdrawn.
-    released: Vec<WakerRegistration>,
+    /// The waits for what the streams share, withdrawn.
+    released: SmallVec<[SharedWait; 1]>,
     /// Those who wait for an acknowledgment, woken.
     registered: SmallVec<[WakerRegistry; 1]>,
-    /// Whether bytes of the send buffer budget were given back.
+    /// Whether those who wait for the send buffer budget are to be woken, as
+    /// bytes of it were given back or nothing but lent storage is reserved.
     pub(super) budget_released: bool,
-    /// Whether the change gave a loan back and goes on: what was put there is
-    /// to be sent also if what follows, an input of the application, panics.
-    pub(in crate::v1::streams) gave_loan_back: bool,
+    /// Whether a committed prefix still needs publishing if the input
+    /// or termination policy unwinds before normal publication.
+    pub(in crate::v1::streams) publish_prefix: bool,
     /// Whether the operation goes on after the change, which leaves the part's
     /// events to it: they are given once the rest of it is done.
     pub(in crate::v1::streams) goes_on: bool,
@@ -183,15 +185,17 @@ impl WriterWakes {
     }
 
     /// Wake each of `writers`, which wait no more.
-    pub(super) fn wake_writers(&mut self, writers: &mut WaitSlots<WaitingWriter>) {
-        // most changes find nobody waiting
-        if writers.is_empty() {
-            return;
-        }
-        for WaitingWriter { waker, shared } in writers.take() {
+    pub(super) fn wake_writers(&mut self, writers: impl IntoIterator<Item = WaitingWriter>) {
+        for WaitingWriter { waker, shared } in writers {
             self.woken.push(waker);
             self.release_shared(shared);
         }
+    }
+
+    /// Wake the current task and let go of the one polled before.
+    pub(super) fn repoll(&mut self, kept: &mut Waker, local: Waker, task: Waker) {
+        self.dropped.push(core::mem::replace(kept, local));
+        self.woken.push(task);
     }
 
     /// Wake everyone registered in `waits`, who wait no more.
@@ -212,14 +216,18 @@ impl WriterWakes {
         }
     }
 
-    /// Withdraw `registration`.
-    pub(super) fn release_shared(&mut self, registration: Option<WakerRegistration>) {
-        self.released.extend(registration);
+    /// Withdraw `wait`.
+    fn release_shared(&mut self, wait: Option<SharedWait>) {
+        self.released.extend(wait);
     }
 
     /// Wake and drop what was taken out, and wake who waits for `budget` or
     /// for the credit of `connection` if some of it was given back. Called
     /// under no lock of the set. Nothing is left in it then.
+    ///
+    /// Those who wait for `budget` are woken one after another
+    /// ([`SharedSendBufferBudget`]): if a wait for it was taken out, whose
+    /// turn it may have been, the next one is woken.
     ///
     /// Every write comes here, and the wakes are large to copy: they are not
     /// moved unless something was taken out.
@@ -228,16 +236,35 @@ impl WriterWakes {
         &mut self,
         budget: &SharedSendBufferBudget,
         connection: &AtomicConnectionSendFlowController,
+        queue: &Queue,
     ) {
         let budget_released = core::mem::take(&mut self.budget_released);
-        // most changes leave nobody to wake and nothing to drop
+        // A local wake or the destructor of a replaced task can panic.
+        // Pass on the turn even then, after withdrawing the registrations.
+        let _credit = OnPanic::new(
+            connection,
+            AtomicConnectionSendFlowController::settle_release_wakes,
+        );
+        let came_back = self.took_budget_wait();
+        let _room = OnPanic::new(budget, |budget| {
+            if budget_released {
+                budget.wake_for_released();
+            } else if came_back {
+                budget.wake_next();
+            }
+        });
         if !self.is_empty() {
-            core::mem::take(self).settle_waiters();
+            core::mem::take(self).settle_waiters(queue);
         }
-        if budget_released {
-            budget.wake_all();
-        }
-        connection.settle_release_wakes();
+    }
+
+    /// Whether a wait for the send buffer budget was taken out. Whether it was
+    /// woken is not asked: its registry may have taken its waker and not woken
+    /// it yet.
+    fn took_budget_wait(&self) -> bool {
+        self.released
+            .iter()
+            .any(|wait| wait.wait == WriteWait::Admission)
     }
 
     /// Whether no waker and no registration was taken out.
@@ -251,25 +278,85 @@ impl WriterWakes {
 
     /// Wake and drop what was taken out.
     #[inline(never)]
-    fn settle_waiters(self) {
+    fn settle_waiters(self, queue: &Queue) {
+        // Select every local notification before calling the first task.
+        let _batch = queue.hold();
         // before anything is woken, so that nothing wakes the same writer
         // again through them
         drop(self.released);
-        wake_part_waiters(self.woken);
-        for waits in &self.registered {
-            waits.wake_all();
+        for task in self.woken {
+            queue.wake(task);
         }
-        drop(self.dropped);
+        for waits in self.registered {
+            queue.broadcast(waits);
+        }
+        for task in self.dropped {
+            queue.release(task);
+        }
     }
 }
 
 /// A writer that waits (`WaitingWriter`).
 pub(in crate::v1::streams) struct WaitingWriter {
     pub(super) waker: Waker,
-    /// The registration of `waker` for what the streams of the connection
-    /// share, while the write waits for that. It waits for one such thing at
-    /// a time.
-    pub(super) shared: Option<WakerRegistration>,
+    /// The wait for what the streams of the connection share, while the write
+    /// waits for that. It waits for one such thing at a time.
+    pub(super) shared: Option<SharedWait>,
+}
+
+/// The registration of a writer that waits for what the streams of the
+/// connection share (`SharedWait`).
+pub(in crate::v1::streams) struct SharedWait {
+    wait: WriteWait,
+    registration: WakerRegistration,
+    // Drop order matters. Withdraw before returning the slot for reuse.
+    _slot: Registration,
+    gives_way: GivesWay,
+}
+
+/// How far a write woken ahead of its turn is with giving way to those before
+/// it, which it does once: a write that is not polled holds up no other.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum GivesWay {
+    NotYet,
+    Now,
+    Did,
+}
+
+impl SharedWait {
+    /// The wait for `wait` that `registration` is for.
+    pub(super) fn new(
+        wait: WriteWait,
+        registration: WakerRegistration,
+        slot: Registration,
+    ) -> Self {
+        Self {
+            wait,
+            registration,
+            _slot: slot,
+            gives_way: GivesWay::NotYet,
+        }
+    }
+
+    /// Whether the write was woken ahead of those before it, and has not
+    /// given way yet; it does now ([`gave_way`](Self::gave_way)). Then what it
+    /// waits for.
+    pub(super) fn give_way(&mut self) -> Option<WriteWait> {
+        let ahead = self.gives_way == GivesWay::NotYet && self.registration.is_woken_ahead();
+        ahead.then(|| {
+            self.gives_way = GivesWay::Now;
+            self.wait
+        })
+    }
+
+    /// Whether the write gives way now; it did then.
+    pub(super) fn gave_way(&mut self) -> bool {
+        let gives_way = self.gives_way == GivesWay::Now;
+        if gives_way {
+            self.gives_way = GivesWay::Did;
+        }
+        gives_way
+    }
 }
 
 #[cfg(test)]
