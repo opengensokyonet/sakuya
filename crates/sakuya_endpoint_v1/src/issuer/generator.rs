@@ -19,6 +19,8 @@ pub struct GeneratedConnectionId {
 }
 
 /// A single connection's IDs, across all logical paths and retirements.
+/// The issuer must never reuse a stateless reset token for distinct
+/// connection IDs (RFC 9000 §10.3.2), even after retirement.
 pub trait ConnectionIdSequence {
     /// Generates an ID and token. The first call supplies the handshake ID.
     ///
@@ -42,6 +44,8 @@ pub trait IntoConnectionIdSequence: ConnectionIdGenerator {
 /// The same limits wrap the configuration and each generator it creates.
 /// Only conversion to a connection's sequence allocates a history as IDs
 /// are generated. A stateless response does not need a history.
+/// Deduplication checks IDs alone. The wrapped generator must ensure
+/// token uniqueness across distinct IDs (RFC 9000 §10.3.2).
 #[derive(Clone)]
 pub struct DeduplicatingConnectionIdGenerator<G> {
     inner: G,

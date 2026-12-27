@@ -81,6 +81,16 @@ pub struct ServerNegotiation<V> {
 /// [RFC 9369]: https://www.rfc-editor.org/rfc/rfc9369.html
 #[derive(Clone, Debug, PartialEq, Eq, Snafu)]
 pub enum VersionNegotiationError {
+    /// An invalid version_information transport parameter (RFC 9368 §3).
+    #[snafu(display("invalid version_information transport parameter {id}"))]
+    ReadVersionInformation {
+        /// Wire parameter identifier.
+        id: VarInt,
+        /// The precise decoding failure.
+        source: sakuya_wire_v1::parameters::ReadValueError<
+            sakuya_wire_version_negotiation::ReadVersionInformationError,
+        >,
+    },
     /// A client's `version_information` omitted its `chosen_version` from
     /// `available_versions` ([RFC 9368 §4]).
     #[snafu(transparent)]
@@ -175,7 +185,9 @@ pub enum VersionNegotiationError {
 impl TransportClose for VersionNegotiationError {
     fn code(&self) -> TransportErrorCode {
         match self {
-            Self::ClientChosenVersionMissing { .. } => TransportParameterSpace::ERROR_CODE,
+            Self::ReadVersionInformation { .. } | Self::ClientChosenVersionMissing { .. } => {
+                TransportParameterSpace::ERROR_CODE
+            }
             Self::ClientVersionInformationMissing { .. }
             | Self::ServerVersionInformationMissing { .. }
             | Self::ClientChosenVersionMismatch { .. }

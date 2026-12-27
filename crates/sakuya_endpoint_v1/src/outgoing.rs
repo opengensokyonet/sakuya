@@ -273,6 +273,7 @@ impl<E: EndpointChoices, C: ConnectingClientRole<E>> Outgoing<E, C> {
             .unwrap_or_default();
         let sink = KeyedAddressTokenSink::new(config.address_tokens.clone(), server_name);
         let core = CoreFacts {
+            link,
             crypto: domain.crypto.clone(),
             side: ClientOnlyStart::new(token, sink, config.retry_policy.clone()),
             client_dcid,
@@ -292,8 +293,8 @@ impl<E: EndpointChoices, C: ConnectingClientRole<E>> Outgoing<E, C> {
         Ok(make_connection::<C::Parts, C::Composition>(
             domain.clock.clone(),
             config.parts,
-            ConnectionFacts::outgoing(core, link.id(), original_version),
-            link,
+            ConnectionFacts::outgoing(&core, original_version),
+            core,
         ))
     }
 }

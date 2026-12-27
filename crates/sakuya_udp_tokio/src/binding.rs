@@ -163,9 +163,12 @@ pub enum ConnectError {
 /// or address where that could not be opened neither receives nor sends, and the
 /// binding goes on without it.
 ///
-/// A socket does not fragment: IPv4 datagrams carry DF and IPv6 ones are
+/// When the no-fragment option succeeds for the IP version, IPv4
+/// datagrams carry DF and IPv6 ones are
 /// not fragmented locally; on Linux and Windows, neither follows the path MTU the
-/// kernel learns from ICMP. It reads the ECN codepoint of what arrives, marks what
+/// kernel learns from ICMP. If the option fails, see
+/// [`max_datagram_size`](struct.UdpLink.html#method.max_datagram_size) for the reduced limit.
+/// The socket reads the ECN codepoint of what arrives, marks what
 /// it sends, and batches with GSO and GRO when the kernel can. A [`UdpLink`] whose
 /// marked send was refused marks no more if an unmarked one goes through; one that
 /// fell back from GSO probes it again after a cooldown and enough successful

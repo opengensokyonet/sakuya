@@ -62,18 +62,33 @@ impl ActiveConnectionIdLimitExceededError {
     }
 }
 
-/// Retire Prior To leaves more connection IDs retired and not yet
-/// acknowledged as retired than this side tracks
+/// Tracking retirements or reserving their history exceeds local capacity
 /// (CONNECTION_ID_LIMIT_ERROR, [RFC 9000 §5.1.2], MAY).
 ///
 /// [RFC 9000 §5.1.2]: https://www.rfc-editor.org/rfc/rfc9000.html#section-5.1.2
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Snafu)]
-#[snafu(display(
-    "{unacknowledged} unacknowledged retirements exceed the {limit} this side tracks"
-))]
+#[snafu(display("{detail} ({unacknowledged} pending, limit {limit})"))]
 pub struct RetirementLimitExceededError {
     unacknowledged: usize,
     limit: usize,
+    detail: TrackingLimit,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TrackingLimit {
+    Pending,
+    History(usize),
+}
+
+impl core::fmt::Display for TrackingLimit {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::Pending => f.write_str("too many unacknowledged retirements"),
+            Self::History(limit) => {
+                write!(f, "more than {limit} disjoint connection ID sequence runs")
+            }
+        }
+    }
 }
 
 impl RetirementLimitExceededError {
@@ -87,14 +102,22 @@ impl RetirementLimitExceededError {
             unacknowledged <= limit,
             RetirementLimitExceededSnafu {
                 unacknowledged,
+                detail: TrackingLimit::Pending,
                 limit
             }
         );
         Ok(())
     }
 
-    /// The number of retirements not yet acknowledged, above
-    /// [`limit`](Self::limit).
+    pub(super) fn history(runs: usize, unacknowledged: usize, limit: usize) -> Self {
+        Self {
+            unacknowledged,
+            limit,
+            detail: TrackingLimit::History(runs),
+        }
+    }
+
+    /// The number of pending retirements. History may fill independently.
     pub const fn unacknowledged(self) -> usize {
         self.unacknowledged
     }
@@ -349,14 +372,13 @@ pub enum NewConnectionIdViolationError {
         /// The number of active connection IDs and the limit.
         source: ActiveConnectionIdLimitExceededError,
     },
-    /// More connection IDs wait for their retirement to be acknowledged
-    /// than this side tracks (CONNECTION_ID_LIMIT_ERROR).
+    /// Retirement tracking or history capacity exceeded (CONNECTION_ID_LIMIT_ERROR).
     #[snafu(
         context(false),
-        display("NEW_CONNECTION_ID retires more connection IDs than this side tracks")
+        display("NEW_CONNECTION_ID exceeds retirement tracking capacity")
     )]
     RetirementLimitExceeded {
-        /// The number of unacknowledged retirements and the limit.
+        /// The required tracking capacity and the limit.
         source: RetirementLimitExceededError,
     },
     /// The frame arrived while this side sends with the zero-length

@@ -521,15 +521,6 @@ impl ReceiveAccounts {
     }
 }
 
-/// An explicit deployment takes precedence even over a binding's own offer.
-enum ServerVersions {
-    FromOffer(FullyDeployedVersions),
-    Explicit {
-        offered: Vec<Version>,
-        deployed: FullyDeployedVersions,
-    },
-}
-
 /// The binding snapshot retained by an incoming attempt.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct RegisteredBinding {
@@ -547,7 +538,8 @@ pub struct Births<E: EndpointChoices> {
     receive_queue_byte_capacity: usize,
     /// What every receiver of the domain accounts what arrives for it in.
     accounts: Arc<ReceiveAccounts>,
-    versions: ServerVersions,
+    offered: Vec<Version>,
+    deployed: FullyDeployedVersions,
     /// Shared domain state containing per-binding declarations.
     shared: SharedStateOf<E, DomainState<E>>,
 }
@@ -574,13 +566,9 @@ impl<E: EndpointChoices> Births<E> {
         offered_versions: Vec<Version>,
         fully_deployed_versions: Option<Vec<Version>>,
     ) -> Result<Self, FullyDeployedVersionsError> {
-        let versions = match fully_deployed_versions {
-            Some(deployed) => ServerVersions::Explicit {
-                offered: offered_versions,
-                deployed: FullyDeployedVersions::new(deployed)?,
-            },
-            None => ServerVersions::FromOffer(FullyDeployedVersions::new(offered_versions)?),
-        };
+        let deployed = FullyDeployedVersions::new(
+            fully_deployed_versions.unwrap_or_else(|| vec![sakuya_wire_v1::header::VERSION]),
+        )?;
         Ok(Self {
             closed: Arc::new(AtomicBool::new(false)),
             receive_queue_byte_capacity,
@@ -588,7 +576,8 @@ impl<E: EndpointChoices> Births<E> {
                 incoming_byte_capacity,
                 unclaimed_byte_capacity,
             )),
-            versions,
+            offered: offered_versions,
+            deployed,
             shared: SynchronizationOf::<E>::share(DomainState {
                 close_waiters: Vec::new(),
                 incoming_waiters: Vec::new(),
@@ -605,12 +594,7 @@ impl<E: EndpointChoices> Births<E> {
     ) -> Result<RegisteredBinding, FullyDeployedVersionsError> {
         let fully_deployed = match declarations.fully_deployed_versions {
             Some(versions) => FullyDeployedVersions::new(versions)?,
-            None => match (&self.versions, &declarations.offered_versions) {
-                (ServerVersions::FromOffer(_), Some(offer)) => {
-                    FullyDeployedVersions::new(offer.clone())?
-                }
-                _ => self.fully_deployed_versions(None).clone(),
-            },
+            None => self.deployed.clone(),
         };
         Ok(RegisteredBinding {
             transport_validated: declarations.transport_validated,
@@ -636,10 +620,7 @@ impl<E: EndpointChoices> Births<E> {
     ) -> &'a [Version] {
         binding
             .and_then(|d| d.offered_versions.as_deref())
-            .unwrap_or(match &self.versions {
-                ServerVersions::FromOffer(offer) => offer.as_slice(),
-                ServerVersions::Explicit { offered, .. } => offered,
-            })
+            .unwrap_or(&self.offered)
     }
 
     pub(crate) fn fully_deployed_versions<'a>(
@@ -648,11 +629,7 @@ impl<E: EndpointChoices> Births<E> {
     ) -> &'a FullyDeployedVersions {
         match binding {
             Some(binding) => &binding.fully_deployed,
-            None => match &self.versions {
-                ServerVersions::FromOffer(deployed) | ServerVersions::Explicit { deployed, .. } => {
-                    deployed
-                }
-            },
+            None => &self.deployed,
         }
     }
 

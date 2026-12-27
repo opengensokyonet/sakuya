@@ -183,6 +183,21 @@ fn only_v2_handshake_with_binding_deployment(deployed: Vec<Version>) {
 
 #[test]
 fn compatible_v1_to_v2_upgrades_zero_rtt_and_reflects_binding_fully_deployed_versions() {
+    check_compatible_deployment(Some(vec![V1_VERSION]), BindingDeclarations::default());
+}
+
+#[test]
+fn a_binding_offering_both_versions_still_advertises_only_v1_by_default() {
+    check_compatible_deployment(
+        None,
+        BindingDeclarations {
+            offered_versions: Some(vec![V2_VERSION, V1_VERSION]),
+            ..Default::default()
+        },
+    );
+}
+
+fn check_compatible_deployment(deployed: Option<Vec<Version>>, second: BindingDeclarations) {
     run(async {
         let s_log = ObservedEventsLog::new_handle();
         let extra_deployed = Version::new(0x0000_0002);
@@ -203,8 +218,10 @@ fn compatible_v1_to_v2_upgrades_zero_rtt_and_reflects_binding_fully_deployed_ver
             aead_tokens(),
             TestRetryPolicy::Never,
         );
-        s_cfg.routing.offered_versions = vec![V2_VERSION, V1_VERSION];
-        s_cfg.routing.fully_deployed_versions = Some(server_deployed.clone());
+        if deployed.is_some() {
+            s_cfg.routing.offered_versions = vec![V2_VERSION, V1_VERSION];
+        }
+        s_cfg.routing.fully_deployed_versions = deployed;
 
         let host::Listening {
             endpoint: server,
@@ -233,12 +250,10 @@ fn compatible_v1_to_v2_upgrades_zero_rtt_and_reflects_binding_fully_deployed_ver
             .unwrap();
         let drv1 = tokio::task::spawn_local(drv1);
 
-        // Binding 2: no override -> inherits RoutingConfig::fully_deployed_versions.
+        // The second binding inherits the server deployment, regardless of offer.
         let sock2 = bind();
         let addr2 = sock2.local_address();
-        let (_h2, drv2) = server
-            .add_accepting_binding(sock2, BindingDeclarations::default())
-            .unwrap();
+        let (_h2, drv2) = server.add_accepting_binding(sock2, second).unwrap();
         let drv2 = tokio::task::spawn_local(drv2);
 
         let c_cfg = Configured::new(
@@ -334,7 +349,7 @@ fn compatible_v1_to_v2_upgrades_zero_rtt_and_reflects_binding_fully_deployed_ver
             );
         }
 
-        // Connection 2 -> Binding 2 (inherits RoutingConfig::fully_deployed_versions).
+        // The second connection sees the inherited deployment.
         let c2_log = ObservedEventsLog::new_handle();
         let mut out2 = within("connect to binding 2", client_handle.connect_link(addr2))
             .await
@@ -413,7 +428,8 @@ fn compatible_v1_to_v2_upgrades_zero_rtt_and_reflects_binding_fully_deployed_ver
 #[test]
 fn compatible_v2_to_v1_downgrades_zero_rtt_and_exchanges_streams() {
     use sakuya_endpoint_v1::part::{
-        ConnectionFacts, EndpointBasePart, EndpointMarker, EndpointPart, PartConnectionArgsOf,
+        ConnectionFacts, CoreFacts, EndpointBasePart, EndpointMarker, EndpointPart,
+        PartConnectionArgsOf, RootStart,
     };
     use smallvec::SmallVec;
 
@@ -429,22 +445,23 @@ fn compatible_v2_to_v1_downgrades_zero_rtt_and_exchanges_streams() {
 
     impl EndpointPart<ClientChoicesCompat, Protocol> for CheckStart {
         type Config = <Root as EndpointPart<ClientChoicesCompat, Protocol>>::Config;
-
+    }
+    impl EndpointBasePart<ClientChoicesCompat, Protocol> for CheckStart {
         fn connection_args(
             config: Self::Config,
-            facts: &mut ConnectionFacts<ClientChoicesCompat, V1OrV2>,
-        ) -> PartConnectionArgsOf<Self, ClientChoicesCompat, Protocol> {
-            let args = <Root as EndpointPart<ClientChoicesCompat, Protocol>>::connection_args(
-                config, facts,
+            facts: &ConnectionFacts<ClientChoicesCompat, V1OrV2>,
+            core: CoreFacts<ClientChoicesCompat, V1OrV2>,
+        ) -> RootStart<ClientChoicesCompat, PartConnectionArgsOf<Self, ClientChoicesCompat, Protocol>>
+        {
+            let args = <Root as EndpointBasePart<ClientChoicesCompat, Protocol>>::connection_args(
+                config, facts, core,
             );
             assert_eq!(facts.client_initial_version(), V2_VERSION);
             assert_eq!(facts.original_version(), None);
             assert_eq!(facts.fully_deployed_versions(), None);
             args
         }
-    }
 
-    impl EndpointBasePart<ClientChoicesCompat, Protocol> for CheckStart {
         fn original_version(config: &Self::Config) -> Version {
             <Root as EndpointBasePart<ClientChoicesCompat, Protocol>>::original_version(config)
         }

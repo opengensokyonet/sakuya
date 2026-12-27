@@ -17,8 +17,7 @@
 
 use core::{fmt, marker::PhantomData};
 
-use nitori_hetero::list::{At, FullList, List0, NonEmpty, for_list_shapes};
-use nitori_hetero::position::In;
+use nitori_hetero::list::{FullList, List0, for_list_shapes};
 use sakuya_connection::{
     clock::LinkIdOf,
     connection_id::local::ConnectionIdIssuer,
@@ -36,6 +35,7 @@ use sakuya_connection::{
     },
 };
 use sakuya_connection_version_negotiation::FullyDeployedVersions;
+use sakuya_link::Link as _;
 use sakuya_packet_protection_v1::version::VersionProtection;
 use sakuya_recovery_v1::loss::LossThresholds;
 use sakuya_wire::version::Version;
@@ -68,13 +68,19 @@ where
     /// The part's configuration, one in the configuration of each role and
     /// one in each incoming or outgoing connection.
     type Config: Clone;
+}
 
+/// An extension sees the same immutable facts as the root.
+pub trait EndpointExtensionPart<T: v1::Choices, L: ProtocolList>: EndpointPart<T, L>
+where
+    VersionOf<L>: VersionProtection<T::Crypto>,
+{
     /// What the part of the connection needs given when the connection
     /// node is built, from the configuration and the facts of the
     /// connection.
     fn connection_args(
         config: Self::Config,
-        facts: &mut ConnectionFacts<T, VersionOf<L>>,
+        facts: &ConnectionFacts<T, VersionOf<L>>,
     ) -> PartConnectionArgsOf<Self, T, L>;
 }
 
@@ -85,6 +91,13 @@ pub trait EndpointBasePart<T: v1::Choices, L: ProtocolList>: EndpointPart<T, L>
 where
     VersionOf<L>: VersionProtection<T::Crypto>,
 {
+    /// Consume the first flight, registrations and first link exactly once.
+    fn connection_args(
+        config: Self::Config,
+        facts: &ConnectionFacts<T, VersionOf<L>>,
+        core: CoreFacts<T, VersionOf<L>>,
+    ) -> RootStart<T, PartConnectionArgsOf<Self, T, L>>;
+
     /// The wire version used as the original version for a client connection
     /// configured with `config` (used for NEW_TOKEN scoping and initial version).
     fn original_version(config: &Self::Config) -> Version;
@@ -123,8 +136,16 @@ where
     P: PartStart<T, L, Input: Clone>,
 {
     type Config = P::Input;
+}
 
-    fn connection_args(config: Self::Config, _: &mut ConnectionFacts<T, VersionOf<L>>) -> P::Input {
+impl<T, L, P> EndpointExtensionPart<T, L> for PassThroughPart<P>
+where
+    T: v1::Choices,
+    L: ProtocolList,
+    VersionOf<L>: VersionProtection<T::Crypto>,
+    P: PartStart<T, L, Input: Clone>,
+{
+    fn connection_args(config: Self::Config, _: &ConnectionFacts<T, VersionOf<L>>) -> P::Input {
         config
     }
 }
@@ -152,11 +173,16 @@ where
     /// The start values of each part of the connection, in the order of
     /// the list.
     type Args;
+}
 
-    /// Each part's start values.
+trait ExtensionConfigs<T: v1::Choices, Whole: ProtocolList>: PartConfigs<T, Whole>
+where
+    VersionOf<Whole>: VersionProtection<T::Crypto>,
+{
+    /// Each extension's start values.
     fn connection_args(
         configs: Self::Configs,
-        facts: &mut ConnectionFacts<T, VersionOf<Whole>>,
+        facts: &ConnectionFacts<T, VersionOf<Whole>>,
     ) -> Self::Args;
 }
 
@@ -166,6 +192,13 @@ pub trait EndpointRootConfig<T: v1::Choices, Whole: ProtocolList>: PartConfigs<T
 where
     VersionOf<Whole>: VersionProtection<T::Crypto>,
 {
+    /// Assemble the root and extensions with one set of owned inputs.
+    fn start(
+        configs: Self::Configs,
+        facts: &ConnectionFacts<T, VersionOf<Whole>>,
+        core: CoreFacts<T, VersionOf<Whole>>,
+    ) -> RootStart<T, Self::Args>;
+
     /// The original version of a connection configured with `configs`.
     fn original_version(configs: &Self::Configs) -> Version;
 
@@ -185,10 +218,14 @@ macro_rules! endpoint_parts {
         {
             type Configs = List0;
             type Args = List0;
+        }
+
+        impl<T: v1::Choices, Whole: ProtocolList> ExtensionConfigs<T, Whole> for $empty
+        where VersionOf<Whole>: VersionProtection<T::Crypto> {
 
             fn connection_args(
                 _: List0,
-                _: &mut ConnectionFacts<T, VersionOf<Whole>>,
+                _: &ConnectionFacts<T, VersionOf<Whole>>,
             ) -> List0 {
                 List0
             }
@@ -212,10 +249,19 @@ macro_rules! endpoint_parts {
         {
             type Configs = $krate::list::$segment<$($part::Config,)+ $rest::Configs>;
             type Args = $krate::list::$segment<$(PartConnectionArgsOf<$part, T, Whole>,)+ $rest::Args>;
+        }
 
+        impl<T, Whole, $($part,)+ $rest> ExtensionConfigs<T, Whole> for $krate::list::$segment<$($part,)+ $rest>
+        where
+            T: v1::Choices,
+            Whole: ProtocolList,
+            VersionOf<Whole>: VersionProtection<T::Crypto>,
+            $($part: EndpointExtensionPart<T, Whole>,)+
+            $rest: FullList + ExtensionConfigs<T, Whole, Configs: FullList, Args: FullList>,
+        {
             fn connection_args(
                 configs: Self::Configs,
-                facts: &mut ConnectionFacts<T, VersionOf<Whole>>,
+                facts: &ConnectionFacts<T, VersionOf<Whole>>,
             ) -> Self::Args {
                 let $krate::list::$segment($($config,)+ $tail) = configs;
                 $krate::list::$segment(
@@ -225,26 +271,35 @@ macro_rules! endpoint_parts {
             }
         }
 
-        impl<T, Whole, $($part,)+ $rest> EndpointRootConfig<T, Whole> for $krate::list::$segment<$($part,)+ $rest>
+        endpoint_parts!(@root $krate::list::$segment; $rest $tail; $(($part $config))+);
+    };
+    (@root $krate:ident::list::$segment:ident; $rest:ident $tail:ident; ($head:ident $first:ident) $(($part:ident $config:ident))*) => {
+        impl<T, Whole, $head, $($part,)* $rest> EndpointRootConfig<T, Whole> for $krate::list::$segment<$head, $($part,)* $rest>
         where
             T: v1::Choices,
             Whole: ProtocolList,
             VersionOf<Whole>: VersionProtection<T::Crypto>,
-            $rest: FullList,
-            Self: PartConfigs<T, Whole> + NonEmpty<Head: EndpointBasePart<T, Whole>>,
-            <Self as PartConfigs<T, Whole>>::Configs:
-                At<In<0>, Item = <<Self as NonEmpty>::Head as EndpointPart<T, Whole>>::Config>,
+            $head: EndpointBasePart<T, Whole>,
+            $($part: EndpointExtensionPart<T, Whole>,)*
+            $rest: FullList + ExtensionConfigs<T, Whole, Configs: FullList, Args: FullList>,
         {
-            fn original_version(configs: &Self::Configs) -> Version {
-                <<Self as NonEmpty>::Head as EndpointBasePart<T, Whole>>::original_version(
-                    configs.at(),
-                )
+            fn start(
+                configs: Self::Configs,
+                facts: &ConnectionFacts<T, VersionOf<Whole>>,
+                core: CoreFacts<T, VersionOf<Whole>>,
+            ) -> RootStart<T, Self::Args> {
+                let $krate::list::$segment($first, $($config,)* $tail) = configs;
+                let RootStart { args, link } = $head::connection_args($first, facts, core);
+                RootStart { link, args: $krate::list::$segment(
+                    args, $($part::connection_args($config, facts),)*
+                    $rest::connection_args($tail, facts),
+                ) }
             }
-
+            fn original_version(configs: &Self::Configs) -> Version {
+                $head::original_version(&configs.0)
+            }
             fn route_versions(configs: &Self::Configs) -> SmallVec<[Version; 2]> {
-                <<Self as NonEmpty>::Head as EndpointBasePart<T, Whole>>::route_versions(
-                    configs.at(),
-                )
+                $head::route_versions(&configs.0)
             }
         }
     };
@@ -256,7 +311,6 @@ for_list_shapes!(endpoint_parts);
 /// make their start values from. All queries remain available to every
 /// part after the root has taken its one-time inputs.
 pub struct ConnectionFacts<T: v1::Choices, V: VersionProtection<T::Crypto> = V1> {
-    pub(crate) core: Option<CoreFacts<T, V>>,
     first_link_id: LinkIdOf<T>,
     client_initial_version: Version,
     validation: AddressValidation,
@@ -273,7 +327,8 @@ pub(crate) struct IncomingStart<V> {
 }
 
 /// The facts of a connection that the root part takes.
-pub(crate) struct CoreFacts<T: v1::Choices, V: VersionProtection<T::Crypto> = V1> {
+pub struct CoreFacts<T: v1::Choices, V: VersionProtection<T::Crypto> = V1> {
+    pub(crate) link: T::Link,
     pub(crate) crypto: T::Crypto,
     pub(crate) side: <T::Side as Side>::Start,
     pub(crate) client_dcid: ConnectionId,
@@ -290,10 +345,17 @@ pub(crate) struct CoreFacts<T: v1::Choices, V: VersionProtection<T::Crypto> = V1
     pub(crate) local_connection_id_issuer: LocalConnectionIdIssuer<T::ConnectionIdIssuer>,
 }
 
+/// Start values built from the owned inputs and the link to start them on.
+pub struct RootStart<T: v1::Choices, A> {
+    /// The root or assembled list of connection arguments.
+    pub args: A,
+    /// The original link passed through by the root.
+    pub link: T::Link,
+}
+
 impl<T: v1::Choices, V: VersionProtection<T::Crypto>> ConnectionFacts<T, V> {
     pub(crate) fn incoming(
-        core: CoreFacts<T, V>,
-        first_link_id: &LinkIdOf<T>,
+        core: &CoreFacts<T, V>,
         client_scid: ConnectionId,
         original: V,
         fully_deployed: FullyDeployedVersions,
@@ -304,30 +366,24 @@ impl<T: v1::Choices, V: VersionProtection<T::Crypto>> ConnectionFacts<T, V> {
             original_destination_connection_id: core.original_destination_connection_id,
             fully_deployed,
         };
-        Self::new(core, first_link_id, original.version(), Some(incoming))
+        Self::new(core, original.version(), Some(incoming))
     }
 
-    pub(crate) fn outgoing(
-        core: CoreFacts<T, V>,
-        first_link_id: &LinkIdOf<T>,
-        original: Version,
-    ) -> Self {
-        Self::new(core, first_link_id, original, None)
+    pub(crate) fn outgoing(core: &CoreFacts<T, V>, original: Version) -> Self {
+        Self::new(core, original, None)
     }
 
     fn new(
-        core: CoreFacts<T, V>,
-        first_link_id: &LinkIdOf<T>,
+        core: &CoreFacts<T, V>,
         client_initial_version: Version,
         incoming: Option<IncomingStart<V>>,
     ) -> Self {
         Self {
-            first_link_id: first_link_id.clone(),
+            first_link_id: core.link.id().clone(),
             client_initial_version,
             validation: core.first_link.validation,
             client_dcid: core.client_dcid,
             first_local_connection_id: core.first_local_connection_id.id(),
-            core: Some(core),
             incoming,
         }
     }
@@ -404,7 +460,7 @@ impl<T: v1::Choices, V: VersionProtection<T::Crypto>> ConnectionFacts<T, V> {
 impl<T: v1::Choices, V: VersionProtection<T::Crypto>> fmt::Debug for ConnectionFacts<T, V> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ConnectionFacts")
-            .field("taken", &self.core.is_none())
+            .field("role", &self.role())
             .finish_non_exhaustive()
     }
 }

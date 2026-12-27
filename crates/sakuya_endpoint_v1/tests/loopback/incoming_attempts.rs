@@ -2,6 +2,8 @@
 //! loopback interface.
 
 use super::*;
+#[cfg(feature = "test-util")]
+const TAKEN: usize = sakuya_endpoint_v1::incoming::taken_datagram_overhead::<Udp>();
 use sakuya_endpoint_v1::incoming::StartIncomingError;
 
 #[test]
@@ -159,7 +161,10 @@ fn closing_returns_incoming_connections_waiting_for_their_initial() {
         ));
         assert_eq!(after.input.facts(), &second);
         #[cfg(feature = "test-util")]
-        assert_eq!(server.endpoint.quota_used_bytes().incoming, 120 + 180);
+        assert_eq!(
+            server.endpoint.quota_used_bytes().incoming,
+            120 + 180 + 2 * TAKEN
+        );
         // Only a ready input can be configured for prereading.
         let again = after
             .input
@@ -174,7 +179,7 @@ fn closing_returns_incoming_connections_waiting_for_their_initial() {
         assert_eq!(again.input.facts(), &second);
         drop(again);
         #[cfg(feature = "test-util")]
-        assert_eq!(server.endpoint.quota_used_bytes().incoming, 120);
+        assert_eq!(server.endpoint.quota_used_bytes().incoming, 120 + TAKEN);
         drop(error.input);
         #[cfg(feature = "passthrough_experiment")]
         assert_eq!(server.endpoint.registration_count(), 0);
@@ -505,19 +510,22 @@ fn attempts_with_an_empty_destination_connection_id_are_told_apart() {
             assert_eq!(input.facts().peer, peer);
             attempts.push((link, input));
         }
+        #[cfg(feature = "test-util")]
+        let record = super::byte_quotas::record_overhead().await;
         // More of either attempt is its own and makes no other.
         for (link, _) in &attempts {
             send_on(link, long_packet(true, &[], &scid, 1200)).await;
             send_on(link, long_packet(false, &[], &scid, 100)).await;
         }
-        quiet("another incoming connection", incoming.recv()).await;
         #[cfg(feature = "test-util")]
         {
-            let used = server.endpoint.quota_used_bytes();
-            assert_eq!(used.unclaimed, 0);
-            // Each attempt holds its first datagram and one receive block.
-            assert!(used.incoming > 2 * (1200 + 16 * 1024), "{}", used.incoming);
+            // Each attempt holds one retained Initial and two queued records.
+            let expected = 2 * (1200 + TAKEN + 1200 + 100 + 2 * record);
+            super::byte_quotas::wait_for_incoming_bytes(&server.endpoint, expected).await;
+            assert!(incoming.is_empty(), "another incoming connection");
         }
+        #[cfg(not(feature = "test-util"))]
+        quiet("another incoming connection", incoming.recv()).await;
         for (_, input) in attempts {
             let input = within("the Initial is there", input.initial_arrived())
                 .await

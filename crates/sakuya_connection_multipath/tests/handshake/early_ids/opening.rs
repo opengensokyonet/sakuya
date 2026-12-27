@@ -388,3 +388,45 @@ fn cancelling_one_open_leaves_other_opens_registered() {
     };
     assert_eq!(path.id(), ADDITIONAL_PATH);
 }
+
+#[test]
+fn a_limit_crossing_only_an_abandoned_id_wakes_a_live_open_once() {
+    for cancelled in [false, true] {
+        let mut opening = Opening::new(connect(
+            multipath_args(Some(PathId::new(2))),
+            initially_limited(),
+        ));
+        let handle = opening.handle();
+        let mut payload = Vec::new();
+        abandon(&mut payload);
+        opening.deliver(1000, &payload);
+        let mut open = Some(Box::pin(handle.open_path(TestLink(link()))));
+        let from = sent_count();
+        assert!(
+            opening
+                .poll_open(open.as_mut().unwrap().as_mut())
+                .is_pending()
+        );
+        opening.poll();
+        assert_eq!(hints_from(from), (1, 0));
+        if cancelled {
+            drop(open.take());
+        }
+        let from = sent_count();
+        payload.clear();
+        grant_path_one(&mut payload);
+        opening.deliver(1001, &payload);
+        assert_eq!(opening.state(ADDITIONAL_PATH), None);
+        assert_eq!(opening.woken.take(), usize::from(!cancelled));
+        if let Some(mut open) = open {
+            assert!(opening.poll_open(open.as_mut()).is_pending());
+            opening.poll();
+            assert_eq!(hints_from(from), (1, 0));
+            opening.deliver(1002, &payload);
+            assert_eq!(opening.woken.take(), 0);
+            assert_eq!(hints_from(from), (1, 0));
+        } else {
+            assert_eq!(hints_from(from), (0, 0));
+        }
+    }
+}

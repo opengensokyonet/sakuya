@@ -103,3 +103,40 @@ pub fn zero_rtt(dcid: [u8; 8], scid: [u8; 8], payload: u8) -> Vec<u8> {
     packet.extend(std::iter::repeat_n(0xa5, usize::from(length)));
     packet
 }
+
+/// Own every thread as soon as it is spawned, including during unwinding.
+#[derive(Default)]
+pub struct Workers {
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    handles: Vec<std::thread::JoinHandle<()>>,
+}
+
+impl Workers {
+    pub fn spawn(&mut self, run: impl FnOnce(&std::sync::atomic::AtomicBool) + Send + 'static) {
+        let stop = std::sync::Arc::clone(&self.stop);
+        self.handles.push(std::thread::spawn(move || run(&stop)));
+    }
+
+    fn join_all(&mut self) -> std::thread::Result<()> {
+        self.stop.store(true, Ordering::Relaxed);
+        let mut first = Ok(());
+        for handle in self.handles.drain(..) {
+            first = first.and(handle.join());
+        }
+        first
+    }
+
+    pub fn finish(mut self) {
+        if let Err(panic) = self.join_all() {
+            std::panic::resume_unwind(panic);
+        }
+    }
+}
+
+impl Drop for Workers {
+    fn drop(&mut self) {
+        // Preserve the reader's original panic when cleanup itself finds
+        // a failed worker. On normal completion finish reports worker errors.
+        let _ = self.join_all();
+    }
+}

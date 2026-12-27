@@ -4,6 +4,7 @@
 //! goes.
 
 use super::*;
+const TAKEN: usize = sakuya_endpoint_v1::incoming::taken_datagram_overhead::<Udp>();
 use futures_util::future::{Either, select};
 use sakuya_endpoint_v1::dropped_input::DroppedInputCounts;
 
@@ -46,7 +47,7 @@ fn incoming_connections_hold_no_more_bytes_than_their_quota_allows() {
     run(async {
         let mut config = server_config();
         // exactly two first datagrams
-        config.routing.incoming_byte_capacity = 2 * INITIAL;
+        config.routing.incoming_byte_capacity = 2 * (INITIAL + TAKEN);
         let server = server_on(config);
         let mut incoming = server.attempts;
         let peer = bind();
@@ -82,8 +83,8 @@ fn incoming_connections_hold_no_more_bytes_than_their_quota_allows() {
 fn the_datagrams_queued_for_an_incoming_connection_count_in_the_same_quota() {
     run(async {
         let mut config = server_config();
-        // the first datagram, and a receive area's first block and record
-        config.routing.incoming_byte_capacity = INITIAL + BLOCK + RECORD;
+        // One retained Initial and one queued Initial, but no third payload.
+        config.routing.incoming_byte_capacity = INITIAL + TAKEN + INITIAL + RECORD;
         let server = server_on(config);
         let mut incoming = server.attempts;
         let peer = bind();
@@ -113,7 +114,10 @@ fn the_datagrams_queued_for_an_incoming_connection_count_in_the_same_quota() {
 fn the_same_incoming_quota_bounds_late_initials_at_the_receiver() {
     run(async {
         const EARLY: usize = 100;
-        for (byte_capacity, fits) in [(EARLY + BLOCK + RECORD, true), (EARLY + BLOCK, false)] {
+        for (byte_capacity, fits) in [
+            (EARLY + TAKEN + INITIAL + RECORD, true),
+            (EARLY + TAKEN + INITIAL, false),
+        ] {
             let mut config = server_config();
             config.routing.incoming_byte_capacity = byte_capacity;
             let server = server_on(config);
@@ -312,10 +316,9 @@ fn unclaimed_datagrams_are_bounded_by_their_byte_quota_not_incoming_queue_capaci
     });
 }
 
-/// What a receive area counts for one record of an attempt besides its
-/// block.
+/// Measure the shared quota overhead of one queued record, excluding payload.
 #[cfg(feature = "test-util")]
-async fn record_overhead() -> usize {
+pub(super) async fn record_overhead() -> usize {
     let server = server();
     let mut incoming = server.attempts;
     let peer = bind();
@@ -329,7 +332,7 @@ async fn record_overhead() -> usize {
     let queued = within("the second datagram is queued", async {
         loop {
             let used = server.endpoint.quota_used_bytes().incoming;
-            if used > INITIAL {
+            if used > INITIAL + TAKEN {
                 return used;
             }
             tokio::task::yield_now().await;
@@ -337,7 +340,32 @@ async fn record_overhead() -> usize {
     })
     .await;
     drop(input);
-    queued - INITIAL - BLOCK
+    queued - INITIAL - TAKEN - INITIAL
+}
+
+/// Wait for all expected records to arrive and their routing copies to go.
+#[cfg(feature = "test-util")]
+pub(super) async fn wait_for_incoming_bytes(endpoint: &Endpoint<Udp>, expected: usize) {
+    within("the expected incoming records are queued", async {
+        let start = tokio::time::Instant::now();
+        loop {
+            let used = endpoint.quota_used_bytes();
+            let dropped = endpoint.dropped_input_counts();
+            assert!(
+                dropped == DroppedInputCounts::default()
+                    && used.incoming <= expected
+                    && start.elapsed() < Duration::from_secs(4),
+                "incoming {}, expected {expected}, unclaimed {}, drops {dropped:?}",
+                used.incoming,
+                used.unclaimed
+            );
+            if used.incoming == expected && used.unclaimed == 0 {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
 }
 
 #[cfg(feature = "test-util")]
@@ -346,10 +374,13 @@ fn zero_rtt_past_the_limit_before_initial_does_not_count_incoming_quota_refusals
     run(async {
         const ZERO_RTT: usize = 100;
         let mut config = server_config();
-        // Holds 16 0-RTT datagrams in `flight` plus one 16 KiB receive block
-        // with 17 records.
-        config.routing.incoming_byte_capacity =
-            16 * ZERO_RTT + BLOCK + 17 * record_overhead().await;
+        let record = record_overhead().await;
+        let queued = 17 * (ZERO_RTT + record);
+        let expected = ZERO_RTT + TAKEN + queued;
+        let flight = 16 * (ZERO_RTT + TAKEN);
+        // Room for either the initial backlog or the first flight and
+        // one queued Initial. The block has a separate capacity.
+        config.routing.incoming_byte_capacity = expected.max(flight + INITIAL + record);
         let server = server_on(config);
         let mut incoming = server.attempts;
         let peer = bind();
@@ -364,12 +395,11 @@ fn zero_rtt_past_the_limit_before_initial_does_not_count_incoming_quota_refusals
         let input = registered(&mut incoming).await;
 
         // Queue 17 more 0-RTTs (2..=18) into the receiver's single block before
-        // polling `initial_arrived`. When the 17th is read, the 18th still pins
-        // the block so the incoming quota is completely full.
+        // polling `initial_arrived`. Only the first is in the flight.
         for _ in 0..17 {
             send_on(&link, long_packet(false, &dcid, &scid, ZERO_RTT)).await;
         }
-        tokio::time::sleep(Duration::from_millis(50)).await;
+        wait_for_incoming_bytes(&server.endpoint, expected).await;
 
         let mut arrived = pin!(input.initial_arrived());
         quiet(
@@ -385,9 +415,14 @@ fn zero_rtt_past_the_limit_before_initial_does_not_count_incoming_quota_refusals
             0
         );
 
-        // Once the block freed, the real Initial still fits and completes.
+        assert_eq!(server.endpoint.quota_used_bytes().incoming, flight);
+        // The real Initial fits and completes.
         send_on(&link, long_packet(true, &dcid, &scid, INITIAL)).await;
         let input = within("the Initial arrives", arrived).await.unwrap();
+        assert_eq!(
+            server.endpoint.quota_used_bytes().incoming,
+            flight + INITIAL + TAKEN
+        );
         assert_eq!(
             server
                 .endpoint

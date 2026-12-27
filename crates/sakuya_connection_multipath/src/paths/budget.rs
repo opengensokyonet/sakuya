@@ -63,13 +63,11 @@ impl PathBudget {
     }
 
     /// The largest limit reserving at most one slot per remaining ID.
-    /// `held` counts the slots held at or below the preparation cursor
-    /// `through`: a used ID holds its slot until its entry ends. An ID
-    /// ahead of the cursor costs a slot by position, held or not, except
-    /// the `released` ones: holes whose entries already ended.
-    pub(super) fn ceiling(self, through: PathId, held: usize, released: usize) -> PathId {
-        let free = self.capacity.get().saturating_sub(held as u64);
-        let limit = u64::from(through.get()) + free + released as u64;
+    /// The prefix (including zero) and sparse runs count all used IDs.
+    /// Only those whose entries have ended give their slots back.
+    pub(super) fn ceiling(self, through: PathId, held: usize, sparse: u64) -> PathId {
+        let limit =
+            (u64::from(through.get()) + sparse + self.capacity.get()).saturating_sub(held as u64);
         PathId::new(u32::try_from(limit).unwrap_or(u32::MAX))
     }
 }

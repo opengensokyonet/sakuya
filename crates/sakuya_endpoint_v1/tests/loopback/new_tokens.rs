@@ -2,6 +2,8 @@
 //! interface.
 
 use super::*;
+#[cfg(feature = "test-util")]
+const TAKEN: usize = sakuya_endpoint_v1::incoming::taken_datagram_overhead::<Udp>();
 use nitori_hetero::sum::inject;
 use sakuya_endpoint_v1::address_token::{NewTokenAddress, NewTokenIssuer as _};
 
@@ -83,7 +85,7 @@ fn a_single_incoming_connection_takes_the_whole_flight_routed_before_registratio
             ReturnedToken::NewToken(NewTokenAddress::Validated)
         );
         let held = endpoint.quota_used_bytes();
-        assert_eq!(held.incoming, bytes);
+        assert_eq!(held.incoming, bytes + 3 * TAKEN);
         assert_eq!(held.unclaimed, 0);
         assert_eq!(endpoint.dropped_input_counts(), Default::default());
         // Every byte belongs to this one incoming connection.
@@ -101,22 +103,18 @@ fn a_single_incoming_connection_takes_the_whole_flight_routed_before_registratio
 
 #[cfg(feature = "test-util")]
 #[test]
-fn a_late_initial_uses_its_new_token_only_when_the_incoming_connection_keeps_it() {
-    use core::{future::poll_fn, task::Poll};
-
+fn a_late_initial_replaces_its_queue_charge_while_the_next_record_still_holds_the_block() {
     run(async {
         const EARLY: usize = 120;
         const INITIAL: usize = 1200;
         const FOLLOWING: usize = 180;
-        const BLOCK: usize = 16 * 1024;
-        // More than the fixed memory of the two records of the block.
-        const RECORDS: usize = 1024;
+        let record = super::byte_quotas::record_overhead().await;
+        let first = EARLY + TAKEN;
+        let backlog = first + INITIAL + record + FOLLOWING + record;
 
         let tokens = aead_tokens();
         let mut config = server_config_with(tokens.clone());
-        // Enough for one receive block even after both 0-RTT datagrams
-        // have been taken, but not for an Initial beside that block.
-        config.routing.incoming_byte_capacity = EARLY + FOLLOWING + BLOCK + RECORDS;
+        config.routing.incoming_byte_capacity = backlog;
         let server = server_on(config);
         let mut incoming = server.attempts;
         let socket = bind();
@@ -133,55 +131,48 @@ fn a_late_initial_uses_its_new_token_only_when_the_incoming_connection_keeps_it(
         send_on(&link, long_packet(false, &dcid, &scid, EARLY)).await;
         let input = registered(&mut incoming).await;
         assert!(input.facts().born_from_zero_rtt);
-        let mut arrived = pin!(input.initial_arrived());
 
         // Wait for each arrival in order. The incoming connection claims
         // each at once, so routing keeps no copy.
-        send_on(&link, initial.clone()).await;
+        send_on(&link, initial).await;
         within("the Initial is queued first", async {
-            while server.endpoint.quota_used_bytes().incoming <= EARLY + BLOCK {
+            while server.endpoint.quota_used_bytes().incoming != first + INITIAL + record {
                 tokio::task::yield_now().await;
             }
         })
         .await;
-        let first_queued = server.endpoint.quota_used_bytes().incoming;
         send_on(&link, long_packet(false, &dcid, &scid, FOLLOWING)).await;
         within("both datagrams are queued", async {
-            while server.endpoint.quota_used_bytes().incoming == first_queued {
+            while server.endpoint.quota_used_bytes().incoming != backlog {
                 tokio::task::yield_now().await;
             }
         })
         .await;
         let queued = server.endpoint.quota_used_bytes();
         assert_eq!(queued.unclaimed, 0);
-        assert!(queued.incoming <= EARLY + BLOCK + RECORDS);
+        assert_eq!(queued.incoming, backlog);
         assert_eq!(server.endpoint.dropped_input_counts(), Default::default());
 
-        // Taking the Initial leaves the block charged for the trailing
-        // 0-RTT. Taking that last datagram then releases the whole block.
-        assert!(
-            poll_fn(|cx| Poll::Ready(arrived.as_mut().poll(cx)))
-                .await
-                .is_pending()
-        );
+        // Both records fit exactly. Moving just the Initial must first
+        // return its old charge even though the following record remains.
+        let input = within(
+            "the first Initial fits without retransmission",
+            input.initial_arrived(),
+        )
+        .await
+        .unwrap();
         let dropped = server.endpoint.dropped_input_counts();
-        assert_eq!(dropped.incoming_queue_bytes_full, 1);
-        let held = server.endpoint.quota_used_bytes();
-        assert_eq!(held.incoming, EARLY + FOLLOWING);
-        assert_eq!(held.unclaimed, 0);
-
-        send_on(&link, initial).await;
-        let input = within("the retransmitted Initial fits", arrived)
-            .await
-            .unwrap();
+        assert_eq!(dropped, Default::default());
         assert_eq!(
             input.facts().token,
             ReturnedToken::NewToken(NewTokenAddress::Validated)
         );
         assert_eq!(
             server.endpoint.quota_used_bytes().incoming,
-            EARLY + FOLLOWING + INITIAL
+            first + INITIAL + TAKEN + FOLLOWING + record
         );
+        drop(input);
+        assert_eq!(server.endpoint.quota_used_bytes().incoming, 0);
 
         // An ordinary Initial for a different attempt consults the same record.
         send_on(
@@ -193,7 +184,7 @@ fn a_late_initial_uses_its_new_token_only_when_the_incoming_connection_keeps_it(
         assert!(!other.facts().born_from_zero_rtt);
         assert_eq!(other.facts().token, ReturnedToken::InvalidNewToken);
         assert_eq!(server.endpoint.dropped_input_counts(), dropped);
-        drop((input, other));
+        drop(other);
         assert_eq!(server.endpoint.quota_used_bytes().incoming, 0);
         drop(incoming);
         server.endpoint.close();
@@ -275,13 +266,13 @@ fn a_late_invalid_retry_token_returns_a_close_without_first_flight_space() {
         const EARLY: usize = 120;
         const INITIAL: usize = 1200;
         const FOLLOWING: usize = 180;
-        const BLOCK: usize = 16 * 1024;
-        // More than the fixed memory of the two records of the block.
-        const RECORDS: usize = 1024;
+        let record = super::byte_quotas::record_overhead().await;
+        let first = EARLY + TAKEN;
+        let backlog = first + INITIAL + record + FOLLOWING + record;
 
         let tokens = aead_tokens();
         let mut config = server_config_with(tokens.clone());
-        config.routing.incoming_byte_capacity = EARLY + FOLLOWING + BLOCK + RECORDS;
+        config.routing.incoming_byte_capacity = backlog;
         let server = server_on(config);
         let mut incoming = server.attempts;
         let socket = bind();
@@ -316,27 +307,26 @@ fn a_late_invalid_retry_token_returns_a_close_without_first_flight_space() {
         )
         .await;
         within("the Initial is queued first", async {
-            while server.endpoint.quota_used_bytes().incoming <= EARLY + BLOCK {
+            while server.endpoint.quota_used_bytes().incoming != first + INITIAL + record {
                 tokio::task::yield_now().await;
             }
         })
         .await;
-        let first_queued = server.endpoint.quota_used_bytes().incoming;
         send_on(&link, long_packet(false, &dcid, &scid, FOLLOWING)).await;
         within("both datagrams are queued", async {
-            while server.endpoint.quota_used_bytes().incoming == first_queued {
+            while server.endpoint.quota_used_bytes().incoming != backlog {
                 tokio::task::yield_now().await;
             }
         })
         .await;
         let queued = server.endpoint.quota_used_bytes();
         assert_eq!(queued.unclaimed, 0);
-        assert!(queued.incoming <= EARLY + BLOCK + RECORDS);
+        assert_eq!(queued.incoming, backlog);
         let before = server.endpoint.dropped_input_counts();
         assert_eq!(before, Default::default());
 
-        // The trailing 0-RTT keeps the block charged. The rejected
-        // Initial needs no space in the first flight to produce a close.
+        // The rejected Initial releases its own charge without entering
+        // the first flight. The trailing 0-RTT still holds the block.
         let Some(Err(InitialArrivedError {
             input,
             source: InitialInputError::InvalidRetryToken { response },
@@ -350,7 +340,8 @@ fn a_late_invalid_retry_token_returns_a_close_without_first_flight_space() {
         };
         assert_eq!(input.facts(), &facts);
         let held = server.endpoint.quota_used_bytes();
-        assert_eq!(held, queued);
+        assert_eq!(held.incoming, first + FOLLOWING + record);
+        assert_eq!(held.unclaimed, 0);
         assert_eq!(server.endpoint.dropped_input_counts(), before);
 
         // The next wait takes only the remaining 0-RTT, releasing the
@@ -359,7 +350,7 @@ fn a_late_invalid_retry_token_returns_a_close_without_first_flight_space() {
             let mut waiting = pin!(input.initial_arrived());
             assert!(waiting.as_mut().now_or_never().is_none());
             let drained = server.endpoint.quota_used_bytes();
-            assert_eq!(drained.incoming, EARLY + FOLLOWING);
+            assert_eq!(drained.incoming, EARLY + FOLLOWING + 2 * TAKEN);
         }
         assert_eq!(server.endpoint.quota_used_bytes().incoming, 0);
         assert_eq!(server.endpoint.dropped_input_counts(), before);
@@ -469,7 +460,7 @@ fn process_reapplies_the_load_policy_when_registration_loses_the_new_token() {
         #[cfg(feature = "test-util")]
         {
             assert_eq!(endpoint.quota_used_bytes().unclaimed, 0);
-            assert_eq!(endpoint.quota_used_bytes().incoming, INITIAL);
+            assert_eq!(endpoint.quota_used_bytes().incoming, INITIAL + TAKEN);
         }
         #[cfg(feature = "passthrough_experiment")]
         assert_eq!(endpoint.registration_count(), 1);
@@ -663,7 +654,7 @@ fn registration_rechecks_a_new_token_without_bypassing_the_receiver_or_policy() 
         #[cfg(feature = "test-util")]
         {
             assert_eq!(endpoint.quota_used_bytes().unclaimed, 3 * INITIAL);
-            assert_eq!(endpoint.quota_used_bytes().incoming, INITIAL);
+            assert_eq!(endpoint.quota_used_bytes().incoming, INITIAL + TAKEN);
         }
         #[cfg(feature = "passthrough_experiment")]
         assert_eq!(endpoint.registration_count(), 1);

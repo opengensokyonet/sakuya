@@ -130,8 +130,11 @@ pub trait ConnectionIdGenerator {
     /// endpoint. The connection ID is not promised to be unique; the
     /// connection ID manager registers it and discloses it only after the
     /// registration took effect. The token must be hard to guess
-    /// ([RFC 9000 §10.3]).
+    /// ([RFC 9000 §10.3]). Different connection IDs must never share a
+    /// stateless reset token, even after retirement ([RFC 9000 §10.3.2]).
+    /// An adapter that deduplicates IDs alone cannot enforce token uniqueness.
     ///
+    /// [RFC 9000 §10.3.2]: https://www.rfc-editor.org/rfc/rfc9000.html#section-10.3.2
     /// [RFC 9000 §10.3]: https://www.rfc-editor.org/rfc/rfc9000.html#section-10.3
     fn generate(&mut self) -> (NonEmptyCid, StatelessResetToken);
 

@@ -239,6 +239,36 @@ pub enum ReadVersionInformationError {
     },
 }
 
+// IncompleteError exposes both counts but does not derive Clone or Eq.
+// Preserve them when a version suite clones or compares its diagnostics.
+impl Clone for ReadVersionInformationError {
+    fn clone(&self) -> Self {
+        match self {
+            Self::ChosenVersion { source } => Self::ChosenVersion {
+                // Invariant: an existing incomplete read has completed < expected.
+                source: IncompleteError::new(source.expected(), source.completed()).unwrap(),
+            },
+            Self::UnalignedLength { length } => Self::UnalignedLength { length: *length },
+            Self::InvalidVersion { source } => Self::InvalidVersion { source: *source },
+        }
+    }
+}
+
+impl PartialEq for ReadVersionInformationError {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::ChosenVersion { source: a }, Self::ChosenVersion { source: b }) => {
+                a.expected() == b.expected() && a.completed() == b.completed()
+            }
+            (Self::UnalignedLength { length: a }, Self::UnalignedLength { length: b }) => a == b,
+            (Self::InvalidVersion { source: a }, Self::InvalidVersion { source: b }) => a == b,
+            _ => false,
+        }
+    }
+}
+
+impl Eq for ReadVersionInformationError {}
+
 #[cfg(test)]
 mod tests {
     use super::{

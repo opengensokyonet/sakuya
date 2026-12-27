@@ -184,6 +184,20 @@ enum IncomingFlight<E: EndpointChoices, S: AcceptingServerRole<E>> {
     ),
 }
 
+/// Fixed incoming quota charge per retained first-flight datagram.
+/// Counts the in-vector datagram descriptor and quota guard, including
+/// padding. Payload storage is charged separately.
+pub const fn taken_datagram_overhead<E: EndpointChoices>() -> usize {
+    size_of::<TakenDatagram<E>>()
+}
+
+pub(crate) fn charge_taken<E: EndpointChoices>(
+    quota: &Arc<sakuya_link::byte_quota::ByteQuota>,
+    payload: usize,
+) -> Option<ByteCharge> {
+    quota.charge(payload.checked_add(taken_datagram_overhead::<E>())?)
+}
+
 /// A datagram of the first flight, and what it counts for in the quota of
 /// the datagrams that incoming connections hold.
 struct TakenDatagram<E: EndpointChoices> {

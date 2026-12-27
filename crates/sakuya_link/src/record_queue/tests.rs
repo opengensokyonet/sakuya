@@ -321,17 +321,34 @@ fn an_oversize_record_over_the_capacity_is_refused() {
     assert_eq!(queue.held_bytes(), 100 + ENTRY);
 }
 
+const BOXED: usize = BoxedRecordQueue::<u32>::RECORD_OVERHEAD;
+
 #[test]
-fn the_boxed_queue_judges_the_capacity_by_the_record_lengths() {
-    let mut queue = BoxedRecordQueue::<u32>::new(10);
+fn empty_and_small_boxed_records_share_one_limit() {
+    let mut queue = BoxedRecordQueue::<u32>::new(2 * BOXED + 1);
+    queue.push(1, &[]).unwrap();
+    assert_eq!(queue.held_bytes(), BOXED);
+    assert_eq!(queue.push(2, &[0; 2]).unwrap_err().into_meta(), 2);
+    assert_eq!((queue.len(), queue.held_bytes()), (1, BOXED));
+    queue.push(2, &[0]).unwrap();
+    assert!(queue.push(3, &[]).is_err());
+    assert_eq!(queue.held_bytes(), 2 * BOXED + 1);
+    assert_eq!(queue.discard_front(), Some(1));
+    assert_eq!(pop(&mut queue), Some((2, vec![0])));
+    assert_eq!(queue.held_bytes(), 0);
+}
+
+#[test]
+fn the_boxed_queue_counts_the_record_and_its_payload() {
+    let mut queue = BoxedRecordQueue::<u32>::new(10 + 2 * BOXED);
     queue.push(1, &[1; 6]).unwrap();
     assert_eq!(queue.push(2, &[2; 5]).unwrap_err().into_meta(), 2);
     queue.push(3, &[3; 4]).unwrap();
-    assert_eq!((queue.len(), queue.held_bytes()), (2, 10));
+    assert_eq!((queue.len(), queue.held_bytes()), (2, 10 + 2 * BOXED));
     assert_eq!(queue.discard_front(), Some(1));
-    assert_eq!(queue.held_bytes(), 4);
+    assert_eq!(queue.held_bytes(), 4 + BOXED);
     queue.push(4, &[4; 6]).unwrap();
-    assert_eq!(queue.held_bytes(), 10);
+    assert_eq!(queue.held_bytes(), 10 + 2 * BOXED);
 }
 
 #[test]
@@ -470,7 +487,7 @@ fn debug_shows_counts_and_not_bytes() {
     boxed.push(1, b"secret").unwrap();
     let text = format!("{boxed:?}");
     assert!(
-        text.contains("len: 1") && text.contains("held_bytes: 6"),
+        text.contains("len: 1") && text.contains(&format!("held_bytes: {}", 6 + BOXED)),
         "{text}"
     );
     assert!(!text.contains("secret"));
@@ -479,6 +496,9 @@ fn debug_shows_counts_and_not_bytes() {
 #[test]
 fn the_boxed_queue_does_not_overflow_near_usize_max() {
     let mut queue = BoxedRecordQueue::<u32>::new(usize::MAX);
+    assert_eq!(queue.after_push(usize::MAX - BOXED), Some(usize::MAX));
+    assert_eq!(queue.after_push(usize::MAX - BOXED + 1), None);
+    assert_eq!(queue.held_bytes(), 0);
     queue.held_bytes = usize::MAX - 2;
     assert_eq!(queue.push(1, &[1, 2, 3]).unwrap_err().into_meta(), 1);
     assert_eq!(queue.held_bytes(), usize::MAX - 2);

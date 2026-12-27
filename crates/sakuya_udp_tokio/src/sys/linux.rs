@@ -438,13 +438,15 @@ fn send(fd: BorrowedFd<'_>, send: &Send<'_>) -> io::Result<()> {
     Ok(())
 }
 
-/// What `error`, of a receive or send, means for the socket. One without an
-/// error code is taken like `EIO`.
+/// What `error`, of a receive or send, means for the socket.
 ///
 /// Those that pass are transient or concern one datagram: a full buffer, an
 /// ICMP error reported on the socket.
 pub(crate) fn failure(error: &io::Error) -> Failure {
-    match error.raw_os_error().unwrap_or(libc::EIO) {
+    let Some(code) = error.raw_os_error() else {
+        return Failure::Passing;
+    };
+    match code {
         libc::EINTR => Failure::Interrupted,
         libc::EIO => Failure::Segmentation,
         libc::EINVAL => Failure::SendOption,
@@ -497,8 +499,8 @@ mod tests {
     fn an_error_without_a_code_does_not_end_the_socket() {
         let without_code = io::Error::other("no code");
         let input_output = io::Error::from_raw_os_error(libc::EIO);
-        assert_eq!(failure(&without_code), failure(&input_output));
-        assert_ne!(failure(&without_code), Failure::Fatal);
+        assert_eq!(failure(&without_code), Failure::Passing);
+        assert_eq!(failure(&input_output), Failure::Segmentation);
     }
 
     #[test]

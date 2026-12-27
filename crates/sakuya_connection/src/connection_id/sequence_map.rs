@@ -3,7 +3,7 @@
 //! it was used on.
 
 use sakuya_wire_v1::frame::write::{DelimitedFrame, InFlightClass};
-use std::collections::{BTreeMap, BTreeSet, btree_map};
+use std::collections::{BTreeMap, btree_map};
 
 use sakuya_recovery_v1::packet_number_space::PacketNumberSpaceKind;
 use sakuya_var_int::{VarInt, VarIntField};
@@ -64,7 +64,14 @@ use super::{
 ///   way does not bring it back.
 /// - **Checks.** Every violation of [`NewConnectionIdViolationError`] is
 ///   reported, the optional ones included. Duplicate values are compared
-///   with the active connection IDs only, not with retired ones.
+///   with the active connection IDs only, not with retired ones. The issuer
+///   must never reuse a stateless reset token for different connection IDs
+///   (RFC 9000 §10.3.2). An issuing adapter that deduplicates only IDs
+///   cannot enforce that obligation for its generator.
+/// - **History.** Disclosed sequences outside the active map stay retired,
+///   even after acknowledgement. Beyond a contiguous prefix this strategy
+///   reserves up to 64 disjoint runs or two per permitted active ID, whichever
+///   is larger. Exhaustion closes with CONNECTION_ID_LIMIT_ERROR.
 /// - **Time.** It neither rotates connection IDs nor waits for anything,
 ///   so it never has a deadline.
 ///
@@ -102,9 +109,9 @@ struct Retirements {
     /// The largest Retire Prior To received: every sequence number below
     /// it is retired.
     retire_prior_to: u64,
-    /// The sequence numbers at or above `retire_prior_to` retired because
-    /// they were no longer used.
-    retired_above: BTreeSet<u64>,
+    /// Track actual disclosures independently of the retirement watermark.
+    /// The active map holds the exceptions to this retirement history.
+    disclosed: Disclosures,
     /// The retirements not yet acknowledged, and whether each has a frame
     /// in flight or waits to be sent.
     unacknowledged: BTreeMap<u64, RetirementFrame>,
@@ -154,21 +161,66 @@ impl<Id: PartialEq, Reg> PeerConnectionId<Id, Reg> {
     }
 }
 
-impl Retirements {
-    /// Starts retiring `sequence`, its frame waiting to be sent, unless its
-    /// retirement is still waiting for acknowledgment.
-    fn retire(&mut self, sequence: u64) {
-        if sequence >= self.retire_prior_to {
-            self.retired_above.insert(sequence);
+// Reserve history at disclosure so ending a link (which cannot fail)
+// can retire its last ID without allocating another interval. Never fill
+// a gap merely because Retire Prior To advanced across it.
+#[derive(Debug, Default)]
+struct Disclosures {
+    // Exclusive end of the run starting at zero.
+    prefix: u64,
+    // Disjoint, nonadjacent inclusive runs above the prefix.
+    runs: BTreeMap<u64, u64>,
+}
+
+#[derive(Debug, PartialEq, Eq, snafu::Snafu)]
+#[snafu(display("connection ID sequence history is full"))]
+struct HistoryFullError;
+
+impl Disclosures {
+    fn contains(&self, id: u64) -> bool {
+        id < self.prefix
+            || self
+                .runs
+                .range(..=id)
+                .next_back()
+                .is_some_and(|(_, end)| *end >= id)
+    }
+
+    fn extend_prefix(&mut self) {
+        // QUIC sequence numbers fit in 62 bits, including the end of a run.
+        self.prefix = self.runs.remove(&(self.prefix + 1)).unwrap_or(self.prefix) + 1;
+    }
+
+    fn record(&mut self, id: u64, limit: usize) -> Result<bool, HistoryFullError> {
+        if self.contains(id) {
+            return Ok(false);
         }
+        // Sequence numbers are QUIC varints, strictly below u64::MAX.
+        if id == self.prefix {
+            self.extend_prefix();
+            return Ok(true);
+        }
+        let right = self.runs.remove(&(id + 1));
+        let end = right.unwrap_or(id);
+        if let Some((_, left)) = self.runs.range_mut(..id).next_back()
+            && *left + 1 == id
+        {
+            *left = end;
+        } else {
+            if right.is_none() && self.runs.len() >= limit {
+                return Err(HistoryFullError);
+            }
+            self.runs.insert(id, end);
+        }
+        Ok(true)
+    }
+}
+
+impl Retirements {
+    fn retire(&mut self, sequence: u64) {
         self.unacknowledged
             .entry(sequence)
             .or_insert(RetirementFrame::Waiting);
-    }
-
-    /// Whether `sequence` was retired.
-    fn is_retired(&self, sequence: u64) -> bool {
-        sequence < self.retire_prior_to || self.retired_above.contains(&sequence)
     }
 }
 
@@ -178,7 +230,7 @@ pub struct SequenceMapDestinationConnectionIdStrategyConfig {
     retirement_limit: usize,
 }
 
-/// Eight retirements wait at most. RFC 9000 §5.1.2 recommends at least
+/// The default limit for incoming disclosures is eight retirements. RFC 9000 §5.1.2 recommends at least
 /// twice the `active_connection_id_limit` this side sends, which is 2 by
 /// default; eight is enough for a limit of up to four.
 impl Default for SequenceMapDestinationConnectionIdStrategyConfig {
@@ -190,7 +242,10 @@ impl Default for SequenceMapDestinationConnectionIdStrategyConfig {
 impl SequenceMapDestinationConnectionIdStrategyConfig {
     /// `retirement_limit` is how many retirements may wait for their
     /// RETIRE_CONNECTION_ID frame to be acknowledged before a
-    /// NEW_CONNECTION_ID frame that adds to them is a violation;
+    /// NEW_CONNECTION_ID frame adding another retirement is a violation.
+    /// Ending a link always records its retirements, even above this limit.
+    /// While over the limit, refuse fresh disclosures but tolerate duplicates
+    /// that do not add retirement obligations.
     /// RFC 9000 §5.1.2 recommends at least twice the
     /// `active_connection_id_limit` this side sends.
     pub fn new(retirement_limit: usize) -> Self {
@@ -202,7 +257,7 @@ impl Retirements {
     fn new(limit: usize) -> Self {
         Self {
             retire_prior_to: 0,
-            retired_above: BTreeSet::new(),
+            disclosed: Disclosures::default(),
             unacknowledged: BTreeMap::new(),
             limit,
         }
@@ -453,6 +508,12 @@ where
             }
             _ => {}
         }
+        if let Issuance::Sequenced(retirements) = &mut self.issuance
+            && retirements.disclosed.prefix == 0
+        {
+            // Sequence zero can only extend the prefix.
+            retirements.disclosed.extend_prefix();
+        }
         // dropping the one replaced drops its bindings and registrations
         self.active.insert(
             0,
@@ -546,24 +607,40 @@ where
         };
         let repeated = check_against_active(&self.active, sequence, id, token)?;
 
+        // 64 sparse pairs cost 1 KiB before tree overhead. Allow more
+        // for larger active sets so the active IDs alone cannot fill it.
+        let limit = usize::try_from(self.active_limit.get().get() * 2)
+            .unwrap_or(usize::MAX)
+            .max(64);
+        let fresh = retirements
+            .disclosed
+            .record(sequence, limit)
+            .map_err(|HistoryFullError| {
+                RetirementLimitExceededError::history(
+                    limit,
+                    retirements.unacknowledged.len(),
+                    retirements.limit,
+                )
+            })?;
+
         // Retire first, then add (RFC 9000 §5.1.2).
+        let pending_before = retirements.unacknowledged.len();
         let mut changed = false;
         if retire_prior_to > retirements.retire_prior_to {
             changed = true;
             let kept = self.active.split_off(&retire_prior_to);
             let passed = core::mem::replace(&mut self.active, kept);
             retirements.retire_prior_to = retire_prior_to;
-            retirements.retired_above = retirements.retired_above.split_off(&retire_prior_to);
             for &sequence in passed.keys() {
                 retirements.retire(sequence);
             }
         }
-        if sequence < retirements.retire_prior_to {
+        if fresh && sequence < retirements.retire_prior_to {
             // Retire a connection ID that arrives below Retire Prior To
             // (RFC 9000 §19.15).
             retirements.retire(sequence);
             changed = true;
-        } else if !repeated && !retirements.is_retired(sequence) {
+        } else if fresh && !repeated {
             changed = true;
             self.active.insert(
                 sequence,
@@ -576,7 +653,12 @@ where
         }
 
         ActiveConnectionIdLimitExceededError::check(self.active.len(), self.active_limit)?;
-        RetirementLimitExceededError::check(retirements.unacknowledged.len(), retirements.limit)?;
+        // A link ending can take us over budget. A duplicate must not
+        // inherit that excess, but even a known ID can raise Retire Prior To.
+        let pending = retirements.unacknowledged.len();
+        if fresh || pending > pending_before {
+            RetirementLimitExceededError::check(pending, retirements.limit)?;
+        }
         Ok(changed)
     }
 

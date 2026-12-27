@@ -340,10 +340,11 @@ fn check_start(retry: bool) {
 
     impl EndpointPart<ClientChoices, Parts> for CheckStart {
         type Config = Arc<OnceLock<Seen>>;
-
+    }
+    impl sakuya_endpoint_v1::part::EndpointExtensionPart<ClientChoices, Parts> for CheckStart {
         fn connection_args(
             config: Self::Config,
-            facts: &mut ConnectionFacts<ClientChoices>,
+            facts: &ConnectionFacts<ClientChoices>,
         ) -> MultipathConnectionArgs {
             assert_eq!(facts.role(), Role::Client);
             assert_eq!(facts.client_initial_version(), VERSION);
@@ -356,10 +357,11 @@ fn check_start(retry: bool) {
 
     impl EndpointPart<ServerChoices, Parts> for CheckStart {
         type Config = Arc<OnceLock<Seen>>;
-
+    }
+    impl sakuya_endpoint_v1::part::EndpointExtensionPart<ServerChoices, Parts> for CheckStart {
         fn connection_args(
             config: Self::Config,
-            facts: &mut ConnectionFacts<ServerChoices>,
+            facts: &ConnectionFacts<ServerChoices>,
         ) -> MultipathConnectionArgs {
             assert_eq!(facts.role(), Role::Server);
             assert_eq!(facts.client_initial_version(), VERSION);

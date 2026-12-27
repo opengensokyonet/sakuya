@@ -683,7 +683,7 @@ pub struct BindingDeclarations {
     pub offered_versions: Option<Vec<Version>>,
     /// All QUIC versions known to be fully deployed on this binding
     /// (RFC 9368 §3). An empty list is sent as given. `None` falls back to
-    /// the domain's `fully_deployed_versions`, then to the binding's effective
-    /// `offered_versions`.
+    /// the domain's `fully_deployed_versions` (by default only v1),
+    /// independently of the versions offered on this binding.
     pub fully_deployed_versions: Option<Vec<Version>>,
 }

@@ -204,6 +204,10 @@ impl<Own, Second> ErrorPrependMode<Own> for TwoSlotErrorPrepend<Second> {
     type ShiftIndex<Rest: SumErrorSlotShift, I: ShiftErrorWithinSegment + 'static> =
         Rest::ShiftTwo<I>;
 
+    fn inject_value<Rest: Sum>(own: Own) -> Self::Prepend<Rest> {
+        Self::inject_own::<Rest>(own)
+    }
+
     fn inject_own<Rest: Sum>(own: Own) -> Self::Prepend<Rest> {
         <Rest::Prepended<Second>>::inject_head(own)
     }
@@ -273,7 +277,7 @@ macro_rules! delegate_param_value_errors {
             for DummyRoot<M>
         where
             v1::Part: TransportParameterValueErrorPart<$root::sum::$sum<$($item,)+ $rest>, L>
-                + ConnectionErrorPart<L, ConnectionError = v1::error::V1ConnectionErrorOf<L>>,
+                + ConnectionErrorPart<L, ConnectionError = v1::error::V1ConnectionErrorOf<L>, ErrorPrepend = sakuya_connection::error::SingleConnectionError>,
         {
             fn value_error(
                 id: VarInt,

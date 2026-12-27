@@ -50,6 +50,7 @@ use crate::{
 /// have changed: an additional path's logical path started, so that a
 /// prepared path is there or the one there is ready; a prepared path got
 /// the peer's first connection ID or was claimed by ID;
+/// a higher peer limit crossed only abandoned IDs, allowing a new hint;
 /// the peer's transport parameters arrived
 /// and may forbid the requested address; the handshake was confirmed, which
 /// also ends the negotiation; a path was abandoned, by either side; the

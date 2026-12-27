@@ -18,7 +18,9 @@
 //! the clock the binding was given, which the endpoint composed with them
 //! uses as well.
 //!
-//! A socket does not fragment, reads and marks ECN, and sends each link's
+//! When the socket's no-fragment option succeeds, it prevents fragmentation.
+//! Otherwise see [`max_datagram_size`](struct.UdpLink.html#method.max_datagram_size) for the
+//! reduced limit. The socket reads and marks ECN and sends each link's
 //! datagrams through the link's interface. On Linux it takes IPv4 on an IPv6
 //! socket when it covers both, and batches with GSO and GRO when the kernel can;
 //! Windows has GSO alone, macOS neither ([`UdpBinding`]). Because the kernel can

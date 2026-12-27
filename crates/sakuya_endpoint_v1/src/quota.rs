@@ -20,7 +20,8 @@ pub struct ServerQuotas {
     pub incoming_queue_capacity: NonZeroUsize,
     /// How many bytes of datagrams the incoming connections waiting for the
     /// application can hold together: the first datagrams the endpoint took
-    /// for them, and the later ones queued in their receivers, until they
+    /// for them (payload plus [entry size](crate::incoming::taken_datagram_overhead)),
+    /// and the later ones queued in their receivers, until they
     /// start ordinary I/O or are handed off. This limit is separate from
     /// the number of registered attempts, so that a flood of large datagrams cannot take
     /// more memory than this, whatever their number. A datagram that would

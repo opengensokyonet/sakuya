@@ -155,7 +155,7 @@ pub enum ConnectionError<R = OnResetStreamError> {
         source: ConsecutiveKeyUpdatesError,
     },
     /// An ACK frame could not be accepted.
-    #[snafu(display("{source}"))]
+    #[snafu(display("invalid acknowledgement"))]
     Ack {
         /// Why the frame was rejected.
         source: AckError,
@@ -265,7 +265,11 @@ impl<R: ResetStreamViolation> TransportClose for ConnectionError<R> {
     }
 
     fn reason_phrase(&self) -> Bytes {
-        Bytes::from(self.to_string())
+        // The wire reason is standalone, without the diagnostic source chain.
+        match self {
+            Self::Ack { source } => Bytes::from(source.to_string()),
+            _ => Bytes::from(self.to_string()),
+        }
     }
 }
 
@@ -319,6 +323,9 @@ mod tests {
                 },
             }
         };
+        let ack = error(false);
+        assert_eq!(ack.to_string(), "invalid acknowledgement");
+        assert!(core::error::Error::source(&ack).unwrap().is::<AckError>());
         assert_eq!(error(false).code(), TransportErrorCode::PROTOCOL_VIOLATION);
         assert_eq!(error(false).frame_type(), Some(VarInt::from_u32(0x02)));
         assert_eq!(error(true).frame_type(), Some(VarInt::from_u32(0x03)));
@@ -415,6 +422,12 @@ mod tests {
         };
         assert_eq!(error.code(), TransportErrorCode::KEY_UPDATE_ERROR);
         assert_eq!(error.frame_type(), None);
+        let report = snafu::Report::from_error(&error).to_string();
+        assert_eq!(
+            report.matches("key update rule broken").count(),
+            1,
+            "{report}"
+        );
         assert_eq!(
             error.immediate_close().reason_phrase,
             Bytes::from_static(b"key update rule broken")

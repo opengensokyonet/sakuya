@@ -253,7 +253,7 @@ fn an_old_link_cannot_take_the_replacement_binding_or_unregister_it() {
 }
 
 #[test]
-fn deployed_versions_fall_back_to_server_deployment_then_the_effective_offer() {
+fn deployed_versions_inherit_the_server_deployment_independently_of_the_offer() {
     let binding = BindingDeclarations {
         offered_versions: Some(vec![VERSION]),
         ..Default::default()
@@ -265,10 +265,7 @@ fn deployed_versions_fall_back_to_server_deployment_then_the_effective_offer() {
         births.fully_deployed_versions(Some(&registered)).as_slice(),
         &[VERSION]
     );
-    assert_eq!(
-        births.fully_deployed_versions(None).as_slice(),
-        &[v2, VERSION]
-    );
+    assert_eq!(births.fully_deployed_versions(None).as_slice(), &[VERSION]);
 
     let births = Births::<TestChoices>::new(0, 0, 0, vec![VERSION], Some(vec![v2])).unwrap();
     let registered = births.binding_declarations(binding.clone()).unwrap();
@@ -746,3 +743,45 @@ fn closing_the_endpoint_while_waiting_for_a_link_beside_releases_the_member() {
 
 mod driver_stop;
 mod unclaimed;
+
+#[test]
+fn first_flight_checks_both_additions_before_reserving() {
+    use crate::incoming::{charge_taken, taken_datagram_overhead};
+    let overhead = taken_datagram_overhead::<TestChoices>();
+    let quota = sakuya_link::byte_quota::ByteQuota::new(usize::MAX);
+    assert!(charge_taken::<TestChoices>(&quota, usize::MAX - overhead + 1).is_none());
+    assert_eq!(quota.used(), 0);
+    let empty = charge_taken::<TestChoices>(&quota, 0).unwrap();
+    assert_eq!(quota.used(), overhead);
+    assert!(charge_taken::<TestChoices>(&quota, usize::MAX - 2 * overhead + 1).is_none());
+    assert_eq!(quota.used(), overhead);
+    let full = charge_taken::<TestChoices>(&quota, usize::MAX - 2 * overhead).unwrap();
+    assert_eq!(quota.used(), usize::MAX);
+    drop((empty, full));
+    assert_eq!(quota.used(), 0);
+}
+
+#[test]
+fn a_binding_offer_does_not_override_the_default_deployment() {
+    let births = Births::<TestChoices>::new(0, 0, 0, vec![VERSION], None).unwrap();
+    let offer = vec![sakuya_wire_v2::VERSION, VERSION];
+    let mut binding = BindingDeclarations {
+        offered_versions: Some(offer.clone()),
+        ..Default::default()
+    };
+    let registered = births.binding_declarations(binding.clone()).unwrap();
+    assert_eq!(births.offered_versions(Some(&registered)), offer);
+    assert_eq!(
+        births.fully_deployed_versions(Some(&registered)).as_slice(),
+        &[VERSION]
+    );
+    binding.fully_deployed_versions = Some(Vec::new());
+    let registered = births.binding_declarations(binding).unwrap();
+    assert!(
+        births
+            .fully_deployed_versions(Some(&registered))
+            .as_slice()
+            .is_empty()
+    );
+    assert_eq!(births.fully_deployed_versions(None).as_slice(), &[VERSION]);
+}

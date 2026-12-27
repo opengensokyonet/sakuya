@@ -103,6 +103,12 @@ for_sum_shapes!(impl_sum_error_slot_shift);
 /// How a [`ConnectionErrorPart`] prepends its own error variant(s) to trailing
 /// parts' errors.
 pub trait ErrorPrependMode<Own> {
+    /// The choice of slot for an invalid transport parameter value.
+    type ValueError = Own;
+
+    /// Inject the selected parameter error into the composed sum.
+    fn inject_value<Rest: Sum>(error: Self::ValueError) -> Self::Prepend<Rest>;
+
     /// The sum obtained by prepending `Own` (and any part-owned additional
     /// variants) to `Rest`.
     type Prepend<Rest: Sum>: Sum;
@@ -126,6 +132,10 @@ impl<Own> ErrorPrependMode<Own> for SingleConnectionError {
     type Prepend<Rest: Sum> = Rest::Prepended<Own>;
     type ShiftIndex<Rest: SumErrorSlotShift, I: ShiftErrorWithinSegment + 'static> =
         Rest::ShiftOne<I>;
+
+    fn inject_value<Rest: Sum>(error: Own) -> Self::Prepend<Rest> {
+        Rest::inject_head(error)
+    }
 
     fn inject_own<Rest: Sum>(own: Own) -> Self::Prepend<Rest> {
         Rest::inject_head(own)
@@ -296,11 +306,17 @@ pub type ConnectionErrorOf<L> = PartsError<<L as ConnectionErrorsOf>::Connection
 pub trait TransportParameterValueErrorPart<C, L>: ConnectionErrorPart<L> {
     /// The error that the value of the parameter `id` breaking a rule of
     /// its type (`source`) is.
-    fn value_error(id: VarInt, source: PartsError<C>) -> Self::ConnectionError;
+    fn value_error(
+        id: VarInt,
+        source: PartsError<C>,
+    ) -> <Self::ErrorPrepend as ErrorPrependMode<Self::ConnectionError>>::ValueError;
 }
 
 impl<L, P: ConnectionErrorPart<L>> TransportParameterValueErrorPart<Sum0, L> for P {
-    fn value_error(_: VarInt, source: PartsError<Sum0>) -> P::ConnectionError {
+    fn value_error(
+        _: VarInt,
+        source: PartsError<Sum0>,
+    ) -> <P::ErrorPrepend as ErrorPrependMode<P::ConnectionError>>::ValueError {
         match source.0 {}
     }
 }
@@ -354,7 +370,7 @@ macro_rules! transport_parameter_value_errors {
                 source: TransportParameterValueErrors<Self>,
             ) -> Self::ConnectionErrors {
                 match PartParameters::<Self>::split(source) {
-                    Ok(own) => <<First<Self> as ConnectionErrorPart<Full>>::ErrorPrepend as ErrorPrependMode<_>>::inject_own::<RemainingConnectionErrors<Full, Self>>(
+                    Ok(own) => <<First<Self> as ConnectionErrorPart<Full>>::ErrorPrepend as ErrorPrependMode<_>>::inject_value::<RemainingConnectionErrors<Full, Self>>(
                         First::<Self>::value_error(id, PartsError(own)),
                     ),
                     Err(rest) => <<First<Self> as ConnectionErrorPart<Full>>::ErrorPrepend as ErrorPrependMode<_>>::inject_rest(

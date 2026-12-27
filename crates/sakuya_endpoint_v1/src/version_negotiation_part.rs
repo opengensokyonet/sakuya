@@ -33,8 +33,8 @@ use crate::{
     choices::EndpointChoices,
     outgoing::Outgoing,
     part::{
-        ConnectionFacts, ConnectionPartsOf, EndpointBasePart, EndpointMarker, EndpointPart,
-        PartConfigs,
+        ConnectionFacts, ConnectionPartsOf, CoreFacts, EndpointBasePart, EndpointMarker,
+        EndpointPart, PartConfigs, RootStart,
     },
     role::ConnectingClientRole,
     v1::{ConnectionConfig, build_v1_connection_args},
@@ -77,6 +77,12 @@ impl<VS> EndpointMarker for VersionNegotiationPart<VS> {
 }
 
 /// Server-side endpoint configuration for [`VersionNegotiationPart<VS>`].
+///
+/// The endpoint validates deployment lists when it creates the routing
+/// domain and registers a binding. An invalid override fails registration
+/// with [`AddBindingError::FullyDeployedVersions`](crate::endpoint::AddBindingError::FullyDeployedVersions).
+/// Every connection receives that binding's resolved list, including an
+/// explicitly empty one, independently of these selection and routing options.
 pub struct VersionNegotiationServerConfig<
     T: connection::Choices,
     L: LogicalPathKeys,
@@ -248,8 +254,9 @@ pub trait VersionNegotiationSide<VS: VersionSuite>: Side {
     /// Builds [`VnConnectionArgs`] from `config` and `facts`.
     fn connection_args<T, L>(
         config: Self::Config<T, L>,
-        facts: &mut ConnectionFacts<T, VS::Version>,
-    ) -> VnConnectionArgs<T, L, VS>
+        facts: &ConnectionFacts<T, VS::Version>,
+        core: CoreFacts<T, VS::Version>,
+    ) -> RootStart<T, VnConnectionArgs<T, L, VS>>
     where
         T: connection::Choices<Side = Self>,
         L: LogicalPathKeys,
@@ -281,25 +288,28 @@ where
 
     fn connection_args<T, L>(
         config: Self::Config<T, L>,
-        facts: &mut ConnectionFacts<T, VS::Version>,
-    ) -> VnConnectionArgs<T, L, VS>
+        facts: &ConnectionFacts<T, VS::Version>,
+        core: CoreFacts<T, VS::Version>,
+    ) -> RootStart<T, VnConnectionArgs<T, L, VS>>
     where
         T: connection::Choices<Side = Self>,
         L: LogicalPathKeys,
         VS::Version: VersionProtection<T::Crypto>,
     {
-        // Invariant: the sealed server role supplies incoming facts, and
-        // only the root part takes the one-time inputs.
-        let (Some(core), Some(incoming)) = (facts.core.take(), facts.incoming_start()) else {
-            unreachable!("the server root takes admitted inputs once");
+        // Invariant: the sealed server role supplies incoming facts.
+        let Some(incoming) = facts.incoming_start() else {
+            unreachable!("the server role supplies admitted inputs");
         };
-        let base = build_v1_connection_args(config.connection, core);
-        VnConnectionArgs::server(
-            base,
-            incoming.original,
-            config.server_args,
-            incoming.fully_deployed.clone(),
-        )
+        let RootStart { args: base, link } = build_v1_connection_args(config.connection, core);
+        RootStart {
+            link,
+            args: VnConnectionArgs::server(
+                base,
+                incoming.original,
+                config.server_args,
+                incoming.fully_deployed.clone(),
+            ),
+        }
     }
 }
 
@@ -333,20 +343,19 @@ where
 
     fn connection_args<T, L>(
         config: Self::Config<T, L>,
-        facts: &mut ConnectionFacts<T, VS::Version>,
-    ) -> VnConnectionArgs<T, L, VS>
+        _: &ConnectionFacts<T, VS::Version>,
+        core: CoreFacts<T, VS::Version>,
+    ) -> RootStart<T, VnConnectionArgs<T, L, VS>>
     where
         T: connection::Choices<Side = Self>,
         L: LogicalPathKeys,
         VS::Version: VersionProtection<T::Crypto>,
     {
-        // invariant: the root part takes the connection facts once.
-        let core = facts
-            .core
-            .take()
-            .expect("version negotiation takes the facts once");
-        let base = build_v1_connection_args(config.connection, core);
-        VnConnectionArgs::client(base, config.client_args)
+        let RootStart { args: base, link } = build_v1_connection_args(config.connection, core);
+        RootStart {
+            link,
+            args: VnConnectionArgs::client(base, config.client_args),
+        }
     }
 }
 
@@ -364,13 +373,6 @@ where
     <T::Side as VersionNegotiationSide<VS>>::Config<T, L>: Clone,
 {
     type Config = <T::Side as VersionNegotiationSide<VS>>::Config<T, L>;
-
-    fn connection_args(
-        config: Self::Config,
-        facts: &mut ConnectionFacts<T, VS::Version>,
-    ) -> VnConnectionArgs<T, L, VS> {
-        <T::Side as VersionNegotiationSide<VS>>::connection_args(config, facts)
-    }
 }
 
 impl<T, L, VS> EndpointBasePart<T, L> for VersionNegotiationPart<VS>
@@ -386,6 +388,13 @@ where
     ConnectionIdFactoryConfigOf<T>: Clone,
     <T::Side as VersionNegotiationSide<VS>>::Config<T, L>: Clone,
 {
+    fn connection_args(
+        config: Self::Config,
+        facts: &ConnectionFacts<T, VS::Version>,
+        core: CoreFacts<T, VS::Version>,
+    ) -> RootStart<T, VnConnectionArgs<T, L, VS>> {
+        <T::Side as VersionNegotiationSide<VS>>::connection_args(config, facts, core)
+    }
     fn original_version(config: &Self::Config) -> Version {
         <T::Side as VersionNegotiationSide<VS>>::original_version::<T, L>(config)
     }

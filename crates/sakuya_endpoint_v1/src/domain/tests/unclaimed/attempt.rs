@@ -110,7 +110,7 @@ fn a_datagram_of_another_attempt_goes_to_the_host_at_once() {
 #[test]
 fn a_datagram_without_room_makes_no_second_attempt() {
     // The receive area is full with its first block, or the quota of the
-    // incoming attempts with the blocks it has room for.
+    // incoming attempts fills with individual records before the area does.
     for (receive_capacity, area_is_full) in [(20 << 10, true), (1 << 20, false)] {
         let (routing, mut queue) = Routing::configured(
             MemoryBinding::new(),
@@ -381,4 +381,88 @@ fn a_datagram_delivered_after_the_attempt_was_dropped_starts_the_next() {
     current.discard();
     drop(entry);
     assert_nothing_for_the_host(&routing, &mut queue);
+}
+
+#[test]
+fn admission_and_late_initial_share_the_first_flight_budget_and_binding() {
+    use crate::{
+        address_token::{
+            AddressTokenKey, AddressTokenLifetimes, AeadAddressTokens, ExactTokenAddressPolicy,
+        },
+        incoming::taken_datagram_overhead,
+        retry::LoadStatelessRetryPolicy,
+        unmatched::admission::{Admission, AdmissionError, InitialDisposition, ServerLoad},
+    };
+    let deployment = vec![sakuya_wire_v2::VERSION, VERSION, sakuya_wire_v2::VERSION];
+    let (routing, mut queue) = Routing::configured(
+        MemoryBinding::new(),
+        BindingDeclarations {
+            fully_deployed_versions: Some(deployment.clone()),
+            ..Default::default()
+        },
+        64 << 10,
+    );
+    let tokens = AeadAddressTokens::new(
+        AwsLcBackend,
+        AddressTokenKey::from_bytes(&[3; AddressTokenKey::LEN]),
+        AddressTokenLifetimes::default(),
+        ExactTokenAddressPolicy,
+    )
+    .unwrap();
+    let admission = Admission::<RoutingChoices, _>::new(tokens, NonZeroUsize::MIN);
+    let check = |input| {
+        let InitialDisposition::Continue(checked) = admission
+            .check(
+                input,
+                &LoadStatelessRetryPolicy::default(),
+                ServerLoad {
+                    waiting: 0,
+                    capacity: NonZeroUsize::MIN,
+                },
+            )
+            .unwrap()
+        else {
+            panic!("0-RTT must pass admission")
+        };
+        checked
+    };
+    let early = packet(LongPacketType::ZeroRtt, SCID, 100);
+    let overhead = taken_datagram_overhead::<RoutingChoices>();
+    let charge = early.len() + overhead;
+    let quota = routing.domain.births.accounts().incoming();
+    let reserved = quota.charge(quota.capacity() - charge).unwrap();
+    let last = quota.charge(1).unwrap();
+    routing.route(&early);
+    let before = quota.used();
+    let Err(AdmissionError::ReceiveBudget { input }) =
+        check(routing.current(&mut queue).take()).register()
+    else {
+        panic!("one byte short")
+    };
+    assert_eq!(quota.used(), before);
+    assert_eq!(quota.refused(), 1);
+    assert_eq!(routing.used(), early.len());
+    drop(last);
+    let registered = check(input).register().unwrap().unwrap();
+    assert_eq!(quota.used(), quota.capacity());
+    drop(reserved);
+    assert_eq!(quota.used(), charge);
+    for _ in 0..17 {
+        routing.route(&early);
+    }
+    assert!(quota.used() > charge);
+    let mut cx = Context::from_waker(Waker::noop());
+    let mut arrived = pin!(registered.initial_arrived());
+    assert!(arrived.as_mut().poll(&mut cx).is_pending());
+    assert_eq!(quota.used(), 16 * charge);
+    let initial = initial(1200);
+    routing.route(&initial);
+    let Poll::Ready(Ok(ready)) = arrived.as_mut().poll(&mut cx) else {
+        panic!("the Initial completes the wait")
+    };
+    assert_eq!(ready.fully_deployed_versions(), deployment);
+    assert_eq!(quota.used(), 16 * charge + initial.len() + overhead);
+    assert_eq!(quota.refused(), 1);
+    drop(ready);
+    assert_eq!(quota.used(), 0);
 }

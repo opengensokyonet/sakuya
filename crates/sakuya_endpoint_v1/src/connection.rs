@@ -35,7 +35,7 @@ use crate::{
         EndpointConnectionIdIssuer,
         generator::{ConnectionIdSequence, GeneratedConnectionId, IntoConnectionIdSequence},
     },
-    part::{ConnectionFacts, ConnectionPartsOf, PartConfigs},
+    part::{ConnectionFacts, ConnectionPartsOf, CoreFacts, PartConfigs, RootStart},
     role::EndpointPartList,
     zero_length::ZeroLengthRegistration,
 };
@@ -170,8 +170,8 @@ pub(crate) fn register_first_local<E: EndpointChoices>(
 pub(crate) fn make_connection<EL, C>(
     clock: <C::Choices as ConnectionChoices>::Clock,
     configs: <EL as PartConfigs<C::Choices, C::Protocol>>::Configs,
-    mut facts: ConnectionFacts<C::Choices, VersionOf<C::Protocol>>,
-    link: <C::Choices as ConnectionChoices>::Link,
+    facts: ConnectionFacts<C::Choices, VersionOf<C::Protocol>>,
+    core: CoreFacts<C::Choices, VersionOf<C::Protocol>>,
 ) -> Started<C>
 where
     C: ConnectionComposition<Protocol = ConnectionPartsOf<EL>>,
@@ -179,7 +179,7 @@ where
     C::Protocol: ProtocolList,
     VersionOf<C::Protocol>: VersionProtection<<C::Choices as StateMakerChoices>::Crypto>,
 {
-    let args = EL::connection_args(configs, &mut facts);
+    let RootStart { args, link } = EL::start(configs, &facts, core);
     C::connection(
         clock,
         args,

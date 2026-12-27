@@ -1,5 +1,7 @@
 //! The host handles both the first attempt and the reordered resumption.
 use super::*;
+#[cfg(feature = "test-util")]
+const TAKEN: usize = sakuya_endpoint_v1::incoming::taken_datagram_overhead::<Udp>();
 use crate::host_queue::{self, Inputs, Kind};
 use futures_util::FutureExt as _;
 use sakuya_endpoint_v1::unmatched::admission::{Admission, InitialDisposition, ServerLoad};
@@ -239,7 +241,7 @@ fn resume(kind: Kind) {
         assert!(registered.facts().born_from_zero_rtt);
         assert_eq!(registered.facts().token, ReturnedToken::Absent);
         assert_eq!(server.registration_count(), 1);
-        assert_eq!(server.quota_used_bytes().incoming, data.len());
+        assert_eq!(server.quota_used_bytes().incoming, data.len() + TAKEN);
         assert_eq!(server.quota_used_bytes().unclaimed, held.len());
         assert!(checks.0.lock().unwrap().is_empty());
 
@@ -255,7 +257,7 @@ fn resume(kind: Kind) {
         assert_eq!(declined.as_bytes(), other.as_slice());
         assert_eq!(server.registration_count(), 1);
         assert_eq!(server.quota_used_bytes().unclaimed, held.len());
-        assert_eq!(server.quota_used_bytes().incoming, data.len());
+        assert_eq!(server.quota_used_bytes().incoming, data.len() + TAKEN);
         let input = inputs.next().now_or_never().unwrap().unwrap().take();
         assert_eq!(input.datagram().as_ref(), held.as_slice());
         assert!(matches!(
@@ -290,7 +292,7 @@ fn resume(kind: Kind) {
         assert_eq!(server.registration_count(), 1);
         let bytes = server.quota_used_bytes();
         assert_eq!(bytes.unclaimed, 0);
-        assert_eq!(bytes.incoming, total);
+        assert_eq!(bytes.incoming, total + 2 * TAKEN);
         let read = within(
             "read the whole ClientHello",
             read_client_hello!(checked, ObservedServer),

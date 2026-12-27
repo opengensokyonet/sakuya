@@ -321,7 +321,9 @@ impl<E: EndpointChoices, Tk: AddressTokens<PeerOf<E>>> CheckedInitial<E, Tk> {
             return Err(EndpointGoneError { input }.into());
         };
         let quota = domain.births.accounts().incoming();
-        let Some(charge) = quota.charge(input.datagram().as_ref().len()) else {
+        let Some(charge) =
+            crate::incoming::charge_taken::<E>(quota, input.datagram().as_ref().len())
+        else {
             // Sample before the final offer: even a clock callback may
             // allow another receiver to appear or the binding to stop.
             let changed = token.as_ref().is_some_and(|token| {

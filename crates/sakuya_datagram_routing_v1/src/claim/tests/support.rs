@@ -28,9 +28,9 @@ pub(super) type Local = u32;
 /// A link of the tests: only its identity is read, and its uses counted. It
 /// never reads ECN, and its sends never complete.
 #[derive(Clone, Debug)]
-pub(super) struct TestLink {
+pub(super) struct TestLink<Uses = Arc<()>> {
     id: LinkId<Local, u32>,
-    uses: Arc<()>,
+    uses: Uses,
 }
 
 impl TestLink {
@@ -40,7 +40,7 @@ impl TestLink {
     }
 }
 
-impl Link for TestLink {
+impl<Uses: Clone> Link for TestLink<Uses> {
     type Local = Local;
     type Peer = u32;
     type LentPayload<'a>
@@ -90,9 +90,14 @@ impl Link for TestLink {
 
 /// The link datagrams of the tests arrive on.
 pub(super) fn link() -> TestLink {
+    link_with_uses(Arc::new(()))
+}
+
+/// A link whose handle can observe cloning and dropping.
+pub(super) fn link_with_uses<Uses: Clone + 'static>(uses: Uses) -> TestLink<Uses> {
     TestLink {
-        id: LinkId::new::<TestLink>(7, 9, &BindingId::new()),
-        uses: Arc::new(()),
+        id: LinkId::new::<TestLink<Uses>>(7, 9, &BindingId::new()),
+        uses,
     }
 }
 
@@ -204,8 +209,8 @@ pub(super) type Candidate = DatagramClaimCandidate<Reflowed, Local, UnclaimedSin
 pub(super) const BLOCK: usize = 16 * 1024;
 
 /// What a record of a receive area counts besides its bytes: its arrival
-/// facts, its candidate and its length.
-pub(super) const RECORD: usize = size_of::<(ArrivalFacts<TestLink>, Candidate, usize)>();
+/// facts, candidate, original quota charge and length.
+pub(super) const RECORD: usize = size_of::<(ArrivalFacts<TestLink>, Candidate, usize, usize)>();
 
 /// What an undecided candidate of an on-unclaimed group adds to its record:
 /// the shared core.

@@ -273,11 +273,22 @@ impl<Inner, L: Link, Handoff: UnclaimedHandoff<Inner>> RefusedPost<Inner, L, Han
 /// What a record keeps besides its bytes: the arrival facts of the datagram
 /// and its candidate.
 struct DeliveryMeta<Inner, L: Link, Handoff: UnclaimedHandoff<Inner>> {
+    // Keep the original charge: claiming can release the candidate's core
+    // before the record leaves the queue.
+    charge: usize,
     arrival: ArrivalFacts<L>,
     candidate: DatagramClaimCandidate<Inner, L::Local, Handoff>,
 }
 
 impl<Inner, L: Link, Handoff: UnclaimedHandoff<Inner>> DeliveryMeta<Inner, L, Handoff> {
+    // The record holds this metadata and a usize length in the block queue.
+    // The attached claim core is counted at posting, just as for the area.
+    fn charge_for(payload: usize, core_bytes: usize) -> Option<usize> {
+        payload
+            .checked_add(size_of::<(Self, usize)>())?
+            .checked_add(core_bytes)
+    }
+
     fn discarded(self) -> DiscardedDatagram<Inner, L, Handoff> {
         DiscardedDatagram {
             arrival: self.arrival,
@@ -446,7 +457,7 @@ pub struct DatagramDeliveryQueueState<Inner, L: Link, Handoff: UnclaimedHandoff<
     waker: Option<Waker>,
     /// The datagrams dropped because the receive area was full.
     dropped: u64,
-    /// The quota the memory of the receive area is charged to, while it is.
+    /// The optional shared quota for individual records.
     sponsor: Option<Sponsor>,
     /// What the records taken out of the queue still hold.
     taken: Arc<TakenBytes>,
@@ -455,9 +466,31 @@ pub struct DatagramDeliveryQueueState<Inner, L: Link, Handoff: UnclaimedHandoff<
 /// A byte quota the receive area is charged to, and what it is charged now.
 struct Sponsor {
     quota: Arc<ByteQuota>,
-    /// The bytes reserved for the records queued: what the receive area
-    /// held when it last changed.
+    /// Payloads and fixed record costs, independent of block capacity.
     charged: usize,
+}
+
+/// A post owns its reservation until the record is in the queue. In
+/// particular, cloning the link can unwind before there is a record.
+struct PostReservation<'a> {
+    sponsor: &'a mut Sponsor,
+    bytes: usize,
+}
+
+impl PostReservation<'_> {
+    fn commit(mut self) {
+        // try_reserve checked the sum across all sponsors.
+        self.sponsor.charged += self.bytes;
+        self.bytes = 0;
+    }
+}
+
+impl Drop for PostReservation<'_> {
+    fn drop(&mut self) {
+        if self.bytes != 0 {
+            self.sponsor.quota.release(self.bytes);
+        }
+    }
 }
 
 /// The bytes the records taken out of a receive area still hold, which the
@@ -471,21 +504,20 @@ struct TakenBytes {
     /// full with the fixed memory of its records, until the block is freed.
     /// They count against the byte capacity of the area.
     held: AtomicUsize,
-    /// Of `held`, the bytes still charged to the quota of the area: none
-    /// once the area stops being charged.
+    /// Sum of outstanding record charges, zero after stop_charging.
     charged: AtomicUsize,
 }
 
 impl TakenBytes {
-    /// Gives back `freed` bytes the records taken out no longer hold, and
-    /// what of them is still charged to `quota`.
-    fn give_back(&self, freed: usize, quota: Option<&ByteQuota>) {
-        if freed == 0 {
-            return;
+    /// A record can leave the shared quota without freeing its block.
+    fn give_back(&self, freed: usize, charge: usize, sponsor: &mut Option<Sponsor>) {
+        if let Some(sponsor) = sponsor {
+            sponsor.charged -= charge;
+            sponsor.quota.release(self.uncharge(charge));
         }
-        self.held.fetch_sub(freed, Ordering::Relaxed);
-        if let Some(quota) = quota {
-            quota.release(self.uncharge(freed));
+        // Finish uncharging before an empty area can acquire a new sponsor.
+        if freed != 0 {
+            self.held.fetch_sub(freed, Ordering::Release);
         }
     }
 
@@ -555,11 +587,11 @@ impl<Inner, L: Link, Handoff: UnclaimedHandoff<Inner>>
         Ok(true)
     }
 
-    /// Charges the memory the receive area holds, its blocks counted in
-    /// full and the fixed memory of its records, to `quota` from now on: a
-    /// datagram that would grow it past what `quota` has left is refused
-    /// ([`PostRefusedError::QuotaFull`]) and counted with
-    /// [`ByteQuota::count_refused`], and what the area frees is given back.
+    /// Charges each datagram's payload, record metadata, length and any
+    /// attached claim core to `quota` until that record is removed, even if
+    /// its block remains allocated. The area's own byte capacity counts full
+    /// blocks independently. A post exceeding the shared quota is refused
+    /// ([`PostRefusedError::QuotaFull`]) and counted with [`ByteQuota::count_refused`].
     ///
     /// Call it on an empty queue with no records taken out, since what the
     /// area holds already is not charged; the queue of an endpoint's
@@ -573,7 +605,7 @@ impl<Inner, L: Link, Handoff: UnclaimedHandoff<Inner>>
     /// records [taken out](Self::take_all).
     pub fn charge_to(&mut self, quota: Arc<ByteQuota>) -> Result<(), QueueNotEmptyError> {
         ensure!(
-            self.records.is_empty() && self.taken.held.load(Ordering::Relaxed) == 0,
+            self.records.is_empty() && self.taken.held.load(Ordering::Acquire) == 0,
             QueueNotEmptySnafu
         );
         self.stop_charging();
@@ -592,15 +624,13 @@ impl<Inner, L: Link, Handoff: UnclaimedHandoff<Inner>>
         }
     }
 
-    /// Gives back to the quota what the receive area freed.
-    fn give_back_freed(&mut self) {
+    fn remove_front(&mut self) -> Option<DeliveryMeta<Inner, L, Handoff>> {
+        let meta = self.records.discard_front()?;
         if let Some(sponsor) = &mut self.sponsor {
-            let held = self.records.held_bytes();
-            if held < sponsor.charged {
-                sponsor.quota.release(sponsor.charged - held);
-                sponsor.charged = held;
-            }
+            sponsor.charged -= meta.charge;
+            sponsor.quota.release(meta.charge);
         }
+        Some(meta)
     }
 
     /// Copies `datagram` in as the newest record, with `candidate`, unless
@@ -639,16 +669,23 @@ impl<Inner, L: Link, Handoff: UnclaimedHandoff<Inner>>
                 candidate,
             });
         }
-        if let Some(sponsor) = &self.sponsor
-            && !sponsor.quota.try_reserve(growth)
-        {
-            sponsor.quota.count_refused();
-            return Err(RefusedPost {
-                error: PostRefusedError::QuotaFull,
-                candidate,
-            });
-        }
+        let reservation = if let Some(sponsor) = &mut self.sponsor {
+            let Some(bytes) =
+                DeliveryMeta::<Inner, L, Handoff>::charge_for(datagram.payload().len(), core_bytes)
+                    .filter(|&bytes| sponsor.quota.try_reserve(bytes))
+            else {
+                sponsor.quota.count_refused();
+                return Err(RefusedPost {
+                    error: PostRefusedError::QuotaFull,
+                    candidate,
+                });
+            };
+            Some(PostReservation { sponsor, bytes })
+        } else {
+            None
+        };
         let meta = DeliveryMeta {
+            charge: reservation.as_ref().map_or(0, |r| r.bytes),
             arrival: datagram.arrival().clone(),
             candidate,
         };
@@ -657,15 +694,12 @@ impl<Inner, L: Link, Handoff: UnclaimedHandoff<Inner>>
             .push_with_attached(meta, datagram.payload(), core_bytes)
         {
             Ok(()) => {
-                if let Some(sponsor) = &mut self.sponsor {
-                    sponsor.charged += growth;
+                if let Some(reservation) = reservation {
+                    reservation.commit();
                 }
                 Ok(self.waker.take())
             }
             Err(full) => {
-                if let Some(sponsor) = &self.sponsor {
-                    sponsor.quota.release(growth);
-                }
                 self.dropped += 1;
                 Err(RefusedPost {
                     error: PostRefusedError::AreaFull,
@@ -713,17 +747,14 @@ impl<Inner, L: Link, Handoff: UnclaimedHandoff<Inner>>
     /// caller to drop once it let go of the state; `None` when nothing is
     /// queued.
     pub fn discard_front(&mut self) -> Option<DiscardedDatagram<Inner, L, Handoff>> {
-        let meta = self.records.discard_front();
-        self.give_back_freed();
-        meta.map(DeliveryMeta::discarded)
+        self.remove_front().map(DeliveryMeta::discarded)
     }
 
     /// Moves the oldest record out, its bytes copied into an allocation of
     /// exactly their size; `None` when nothing is queued.
     pub fn box_front(&mut self) -> Option<BoxedDatagramDelivery<Inner, L, Handoff>> {
         let bytes = Box::<[u8]>::from(&*self.records.front_mut()?.bytes);
-        let meta = self.records.discard_front()?;
-        self.give_back_freed();
+        let meta = self.remove_front()?;
         Some(BoxedDatagramDelivery { bytes, meta })
     }
 
@@ -739,19 +770,18 @@ impl<Inner, L: Link, Handoff: UnclaimedHandoff<Inner>>
         let records = core::mem::replace(&mut self.records, emptied);
         let held = records.held_bytes();
         self.taken.held.fetch_add(held, Ordering::Relaxed);
-        let quota = self.sponsor.as_mut().map(|sponsor| {
-            debug_assert_eq!(
-                sponsor.charged, held,
-                "a charged area is charged what it holds"
-            );
-            sponsor.charged = 0;
-            self.taken.charged.fetch_add(held, Ordering::Relaxed);
-            Arc::clone(&sponsor.quota)
+        let sponsor = self.sponsor.as_mut().map(|sponsor| {
+            let charged = core::mem::take(&mut sponsor.charged);
+            self.taken.charged.fetch_add(charged, Ordering::Relaxed);
+            Sponsor {
+                quota: Arc::clone(&sponsor.quota),
+                charged,
+            }
         });
         TakenDatagramDeliveries {
             records,
             bytes: Arc::clone(&self.taken),
-            quota,
+            sponsor,
         }
     }
 
@@ -769,11 +799,11 @@ impl<Inner, L: Link, Handoff: UnclaimedHandoff<Inner>>
         let records = core::mem::replace(&mut taken.records, BlockRecordQueue::new(0));
         let held = records.held_bytes();
         self.taken.held.fetch_sub(held, Ordering::Relaxed);
-        if let Some(quota) = &taken.quota {
-            let charged = self.taken.uncharge(held);
+        if let Some(batch) = taken.sponsor.take() {
+            let charged = self.taken.uncharge(batch.charged);
             match &mut self.sponsor {
                 Some(sponsor) => sponsor.charged += charged,
-                None => quota.release(charged),
+                None => batch.quota.release(charged),
             }
         }
         self.records.prepend(records);
@@ -865,15 +895,14 @@ impl<Inner, L: Link, Handoff: UnclaimedHandoff<Inner>> fmt::Debug
 /// with [`discard_front`](Self::discard_front) or moved out with
 /// [`box_front`](Self::box_front). The bytes they hold count against the
 /// byte capacity of the area they came from until their block is freed,
-/// which gives them back at once, to the area and to the quota it is
-/// charged to. Dropping it drops the records left, with their candidates,
+/// while each removed record returns its individual quota charge immediately.
+/// Dropping the batch drops the records left, with their candidates,
 /// and gives back what they held.
 pub struct TakenDatagramDeliveries<Inner, L: Link, Handoff: UnclaimedHandoff<Inner>> {
     records: BlockRecordQueue<DeliveryMeta<Inner, L, Handoff>>,
     bytes: Arc<TakenBytes>,
-    /// The quota of the area, when it was charged as the records were
-    /// taken out.
-    quota: Option<Arc<ByteQuota>>,
+    /// The original quota and the sum for the remaining records.
+    sponsor: Option<Sponsor>,
 }
 
 impl<Inner, L: Link, Handoff: UnclaimedHandoff<Inner>> TakenDatagramDeliveries<Inner, L, Handoff> {
@@ -887,26 +916,26 @@ impl<Inner, L: Link, Handoff: UnclaimedHandoff<Inner>> TakenDatagramDeliveries<I
     /// record is gone and giving its bytes back, and gives back what it kept
     /// besides its bytes; `None` when none is left.
     pub fn discard_front(&mut self) -> Option<DiscardedDatagram<Inner, L, Handoff>> {
-        let held = self.records.held_bytes();
-        let meta = self.records.discard_front();
-        self.give_back_freed(held);
-        meta.map(DeliveryMeta::discarded)
+        self.remove_front().map(DeliveryMeta::discarded)
     }
 
     /// Moves the oldest record out, its bytes copied into an allocation of
     /// exactly their size; `None` when none is left.
     pub fn box_front(&mut self) -> Option<BoxedDatagramDelivery<Inner, L, Handoff>> {
         let bytes = Box::<[u8]>::from(&*self.records.front_mut()?.bytes);
-        let held = self.records.held_bytes();
-        let meta = self.records.discard_front()?;
-        self.give_back_freed(held);
+        let meta = self.remove_front()?;
         Some(BoxedDatagramDelivery { bytes, meta })
     }
 
-    /// Gives back what the records freed since they held `held` bytes.
-    fn give_back_freed(&self, held: usize) {
-        self.bytes
-            .give_back(held - self.records.held_bytes(), self.quota.as_deref());
+    fn remove_front(&mut self) -> Option<DeliveryMeta<Inner, L, Handoff>> {
+        let held = self.records.held_bytes();
+        let meta = self.records.discard_front()?;
+        self.bytes.give_back(
+            held - self.records.held_bytes(),
+            meta.charge,
+            &mut self.sponsor,
+        );
+        Some(meta)
     }
 
     /// How many records are left.
@@ -926,16 +955,32 @@ impl<Inner, L: Link, Handoff: UnclaimedHandoff<Inner>> TakenDatagramDeliveries<I
     }
 }
 
+/// Settle the remaining batch after its records drop, even if releasing
+/// the last unclaimed candidate unwinds through a host handoff.
+struct BatchRelease<'a> {
+    bytes: &'a TakenBytes,
+    held: usize,
+    sponsor: &'a mut Option<Sponsor>,
+}
+
+impl Drop for BatchRelease<'_> {
+    fn drop(&mut self) {
+        let charge = self.sponsor.as_ref().map_or(0, |batch| batch.charged);
+        self.bytes.give_back(self.held, charge, self.sponsor);
+    }
+}
+
 impl<Inner, L: Link, Handoff: UnclaimedHandoff<Inner>> Drop
     for TakenDatagramDeliveries<Inner, L, Handoff>
 {
     fn drop(&mut self) {
         let records = core::mem::replace(&mut self.records, BlockRecordQueue::new(0));
-        let held = records.held_bytes();
-        // the blocks are freed, and the candidates dropped, before the
-        // bytes are given back
+        let _release = BatchRelease {
+            bytes: &self.bytes,
+            held: records.held_bytes(),
+            sponsor: &mut self.sponsor,
+        };
         drop(records);
-        self.bytes.give_back(held, self.quota.as_deref());
     }
 }
 
@@ -946,7 +991,7 @@ impl<Inner, L: Link, Handoff: UnclaimedHandoff<Inner>> fmt::Debug
         f.debug_struct("TakenDatagramDeliveries")
             .field("len", &self.records.len())
             .field("held_bytes", &self.records.held_bytes())
-            .field("charged", &self.quota.is_some())
+            .field("charged", &self.sponsor.is_some())
             .finish_non_exhaustive()
     }
 }

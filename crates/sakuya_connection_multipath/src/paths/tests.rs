@@ -782,3 +782,46 @@ fn target_and_limits_report_all_four_statuses_and_current_bounds() {
     paths.release_slot(p1);
     assert_eq!(paths.target(p1), PathIdStatus::Ended);
 }
+
+#[test]
+fn a_stalled_factory_skips_a_long_prefix_and_charges_outstanding_answers() {
+    let mut paths = table(2, 4096);
+    let mut admissions = PathAdmissions::default();
+    for id in 1..=2048 {
+        paths
+            .receive_abandon(&mut admissions, &abandon(id))
+            .unwrap();
+        assert!(paths.skipped.is_empty());
+        assert_eq!(paths.ceiling(), PathId::new(id + 1));
+        assert!(paths.release_slot(PathId::new(id)));
+        paths.sent_max_path_id(&paths.pending_max_path_id().unwrap());
+    }
+    assert_eq!(paths.prepared_through, PathId::ZERO);
+    assert_eq!(prepare(&mut paths), Some(PathId::new(2049)));
+    assert!(!paths.local_open_blocked());
+    assert!(paths.retired(PathId::new(2048)));
+}
+
+#[test]
+fn sparse_abandonments_pause_increases_until_runs_merge() {
+    let n = u32::try_from(SPARSE_RUN_BUDGET).unwrap();
+    let mut paths = table(2 * n + 2, 2 * n + 2);
+    let mut admissions = PathAdmissions::default();
+    for i in 1..=n {
+        paths
+            .receive_abandon(&mut admissions, &abandon(2 * i))
+            .unwrap();
+        assert_eq!(paths.release_slot(PathId::new(2 * i)), i < n);
+        if let Some(frame) = paths.pending_max_path_id() {
+            paths.sent_max_path_id(&frame);
+        }
+    }
+    assert!(!paths.local_open_blocked());
+    assert_eq!(paths.target(PathId::new(3)), PathIdStatus::Unused);
+    paths.receive_abandon(&mut admissions, &abandon(3)).unwrap();
+    assert_eq!(paths.skipped.len(), SPARSE_RUN_BUDGET - 1);
+    assert!(paths.release_slot(PathId::new(3)));
+    assert_eq!(prepare(&mut paths), Some(PathId::new(1)));
+    assert_eq!(prepare(&mut paths), Some(PathId::new(5)));
+    assert!(!paths.release_slot(PathId::new(2)));
+}

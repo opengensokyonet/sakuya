@@ -412,8 +412,8 @@ impl<M, const BLOCK_SIZE: usize> fmt::Debug for BlockRecordQueue<M, BLOCK_SIZE> 
 ///
 /// [`pop_front`](RecordQueue::pop_front) hands that allocation out as the
 /// record's bytes without copying. The memory held
-/// ([`held_bytes`](RecordQueue::held_bytes)) is the sum of the record
-/// lengths.
+/// ([`held_bytes`](RecordQueue::held_bytes)) counts the payload and
+/// [fixed entry size](Self::RECORD_OVERHEAD) of every record, even an empty one.
 pub struct BoxedRecordQueue<M> {
     records: VecDeque<Record<M, Box<[u8]>>>,
     byte_capacity: usize,
@@ -421,6 +421,17 @@ pub struct BoxedRecordQueue<M> {
 }
 
 impl<M> BoxedRecordQueue<M> {
+    /// Size of a deque entry, including metadata, padding and the boxed
+    /// slice descriptor. Excludes allocator bookkeeping and spare capacity.
+    pub const RECORD_OVERHEAD: usize = size_of::<Record<M, Box<[u8]>>>();
+
+    fn after_push(&self, payload: usize) -> Option<usize> {
+        payload
+            .checked_add(Self::RECORD_OVERHEAD)?
+            .checked_add(self.held_bytes)
+            .filter(|&total| total <= self.byte_capacity)
+    }
+
     /// An empty queue that holds at most `byte_capacity` bytes of records.
     #[must_use]
     pub fn new(byte_capacity: usize) -> Self {
@@ -443,14 +454,14 @@ impl<M> RecordQueue for BoxedRecordQueue<M> {
     type Owned = Bytes;
 
     fn push(&mut self, meta: M, bytes: &[u8]) -> Result<(), RecordQueueFullError<M>> {
-        if bytes.len() > self.byte_capacity.saturating_sub(self.held_bytes) {
+        let Some(total) = self.after_push(bytes.len()) else {
             return Err(RecordQueueFullError::new(meta));
-        }
-        self.held_bytes += bytes.len();
+        };
         self.records.push_back(Record {
             meta,
             bytes: Box::from(bytes),
         });
+        self.held_bytes = total;
         Ok(())
     }
 
@@ -464,7 +475,7 @@ impl<M> RecordQueue for BoxedRecordQueue<M> {
 
     fn pop_front(&mut self) -> Option<Record<M, Bytes>> {
         let record = self.records.pop_front()?;
-        self.held_bytes -= record.bytes.len();
+        self.held_bytes -= record.bytes.len() + Self::RECORD_OVERHEAD;
         Some(Record {
             meta: record.meta,
             bytes: Bytes::from(record.bytes),
@@ -473,7 +484,7 @@ impl<M> RecordQueue for BoxedRecordQueue<M> {
 
     fn discard_front(&mut self) -> Option<M> {
         let record = self.records.pop_front()?;
-        self.held_bytes -= record.bytes.len();
+        self.held_bytes -= record.bytes.len() + Self::RECORD_OVERHEAD;
         Some(record.meta)
     }
 

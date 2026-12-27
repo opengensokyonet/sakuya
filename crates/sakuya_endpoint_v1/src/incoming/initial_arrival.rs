@@ -90,7 +90,7 @@ impl<E: EndpointChoices, Tk: AddressTokens<PeerOf<E>>> InitialArrival<'_, E, Tk>
             return;
         }
         let quota = self.domain.births.accounts().incoming();
-        if let Some(charge) = quota.charge(datagram.payload().len()) {
+        if let Some(charge) = crate::incoming::charge_taken::<E>(quota, datagram.payload().len()) {
             self.datagrams.push(TakenDatagram {
                 datagram,
                 _charge: charge,
@@ -128,7 +128,9 @@ impl<E: EndpointChoices, Tk: AddressTokens<PeerOf<E>>> InitialArrival<'_, E, Tk>
                 // Only an admitted datagram is retained in the first flight.
                 // A response needs no additional room in that flight.
                 let quota = self.domain.births.accounts().incoming();
-                let Some(charge) = quota.charge(datagram.payload().len()) else {
+                let Some(charge) =
+                    crate::incoming::charge_taken::<E>(quota, datagram.payload().len())
+                else {
                     quota.count_refused();
                     return Ok(None);
                 };

@@ -517,6 +517,35 @@ fn part_only_v1_with_six_tail_extensions_compiles_and_resolves_second_error_slot
     }
     assert_second_slot_index_is_next_in0(core::marker::PhantomData);
 
+    // Decode an unaligned version_information value through the root and
+    // all six extensions, crossing the sum segment boundary on injection.
+    let mut malformed = &[0x11_u8, 6, 0, 0, 0, 1, 0, 1][..];
+    let read = sakuya_wire_v1::transport_parameters::codec::read_transport_parameters(
+        &mut malformed,
+        Role::Server,
+        core::marker::PhantomData::<Parts>,
+    )
+    .unwrap_err();
+    let error = v1::advancing::read_transport_parameters_error::<Parts, In<0>>(read);
+    let slot = <<Parts as ConnectionErrorsOf>::ConnectionErrors as Alternative<
+        VersionNegotiationError,
+        Next<In<0>>,
+    >>::get(&error.0)
+    .expect("the decoding error belongs to the second slot");
+    assert_eq!(slot.code(), TransportErrorCode::TRANSPORT_PARAMETER_ERROR);
+    assert_eq!(
+        slot,
+        &VersionNegotiationError::ReadVersionInformation {
+            id: VarInt::from_u32(0x11),
+            source: sakuya_wire_v1::parameters::ReadValueError::Content {
+                source:
+                    sakuya_wire_version_negotiation::ReadVersionInformationError::UnalignedLength {
+                        length: 6
+                    }
+            }
+        }
+    );
+
     let vn_err = VersionNegotiationError::NoCompatibleVersion {
         original: V1.version(),
     };

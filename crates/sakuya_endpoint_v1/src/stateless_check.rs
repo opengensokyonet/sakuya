@@ -802,8 +802,8 @@ pub enum ReleaseReason {
     ZeroRttDcidTooShort,
     /// The datagram carries 0-RTT and no Initial, and as many incoming
     /// connections born from 0-RTT wait as
-    /// [`ServerQuotas::zero_rtt_incoming_limit`] allows. The endpoint counts
-    /// this drop.
+    /// [`ServerQuotas::zero_rtt_incoming_limit`] allows. The caller can count
+    /// this result. See [`ServerQuotas`] for how hosts enforce the limit.
     ZeroRttIncomingLimitReached,
 }
 

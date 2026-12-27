@@ -52,6 +52,7 @@ use sakuya_wire_multipath::{frame::Frame, path_id::PathId};
 
 use crate::{
     LinkPathId, MultipathChoices, Part,
+    application::states::PathHandleStates,
     blocked::MultipathLocalConnectionIdStrategy,
     error::ConnectionError,
     feedback::member_key,
@@ -119,6 +120,7 @@ where
                 Requests<NodeRequest<kind::Connection<T, P>, kind::Connection<T, P>>>,
                 Clock<<T as ConnectionChoices>::Clock>,
                 At<DatagramAcceptance, Defer<PathControlPending>>,
+                Mut<PathHandleStates>,
             ],
             Cap<AskNoViablePathAfterAbandon<T, P>>,
             EachChild<DatagramAcceptance, PathEntryKey<P>, SequentialNeeds<List![
@@ -252,7 +254,7 @@ where
                 let (settling, next) =
                     next.next(|mut entries| abandoned_settling::<T, P, _>(&mut entries, &key, pto));
                 let (confirmation, next) = next.next(|confirmation| confirmation);
-                let (settle, next) = next.next(|list_pat![mut tables, requests, clock, _]| {
+                let (settle, next) = next.next(|list_pat![mut tables, requests, clock, _, _]| {
                     let (_, list_pat![table, permissions, factory]) = tables
                         .iter_mut()
                         .next()
@@ -354,14 +356,16 @@ where
                     .skip()
                     .skip()
                     .next(|confirmation| confirmation);
-                next.next(|list_pat![mut tables, requests, _, pending]| {
+                next.next(|list_pat![mut tables, requests, _, pending, states]| {
                     let (_, list_pat![table, permissions, factory]) = tables
                         .iter_mut()
                         .next()
                         .ok_or_else(|| PathTableOf::<T>::not_negotiated(other.type_value()))?;
                     match other {
                         Frame::MaxPathId(frame) => {
-                            let before = table.negotiated(frame.type_value())?.peer_limit();
+                            let paths = table.negotiated(frame.type_value())?;
+                            let before = paths.peer_limit();
+                            let cursor = paths.preparation_cursor();
                             if let Some(key) = table.receive_limit(
                                 &frame,
                                 confirmation,
@@ -372,6 +376,12 @@ where
                                     KeyAddress::here(),
                                     ConnectionRequest::AddLogicalPath(key),
                                 ));
+                            } else if table.negotiated(frame.type_value())?.preparation_cursor()
+                                > cursor
+                            {
+                                // Only abandoned IDs were crossed. No node will
+                                // start to wake an open for its next limit hint.
+                                states.wake_openers();
                             }
                             // Frames naming the newly allowed path IDs,
                             // such as an answer to the peer's

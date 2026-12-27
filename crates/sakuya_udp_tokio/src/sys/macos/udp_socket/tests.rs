@@ -6,8 +6,12 @@ use core::{
 use std::{
     io::IoSlice,
     net::{Ipv4Addr, Ipv6Addr},
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     thread,
+    time::Instant,
 };
 
 use nix::net::if_::if_nametoindex;
@@ -184,6 +188,34 @@ fn the_largest_datagram_goes_out_whole_and_a_larger_one_is_too_large() {
     });
 }
 
+#[derive(Default)]
+struct Senders {
+    stop: Arc<AtomicBool>,
+    threads: Vec<thread::JoinHandle<io::Result<()>>>,
+}
+
+impl Senders {
+    fn finish(&mut self) -> io::Result<()> {
+        self.stop.store(true, Ordering::Relaxed);
+        let mut result = Ok(());
+        for handle in self.threads.drain(..) {
+            let sent = handle
+                .join()
+                .unwrap_or_else(|_| Err(io::Error::other("sender panicked")));
+            result = result.and(sent);
+        }
+        result
+    }
+}
+
+impl Drop for Senders {
+    fn drop(&mut self) {
+        if let Err(error) = self.finish() {
+            eprintln!("sender failed during cleanup: {error}");
+        }
+    }
+}
+
 /// Two threads send through one socket, one with a mark and one without. The mark
 /// is a setting of the socket, so one of them could send with that of the other.
 #[test]
@@ -195,23 +227,44 @@ fn each_datagram_has_its_own_mark_when_two_threads_send_through_one_socket() {
             let (from, _, _) = open(address).await;
             let from = Arc::new(from);
             let (to, local, _) = open(address).await;
-            let threads = [(None, b"unmarked"), (Some(0b10), b"ect zero")].map(|(ecn, payload)| {
+            let deadline = Instant::now() + Duration::from_secs(10);
+            let mut senders = Senders::default();
+            for (ecn, payload) in [(None, b"unmarked"), (Some(0b10), b"ect zero")] {
                 let from = Arc::clone(&from);
-                thread::spawn(move || {
+                let stop = Arc::clone(&senders.stop);
+                senders.threads.push(thread::spawn(move || {
                     for _ in 0..EACH {
-                        while let Err(error) = send(&from, local, ecn, payload) {
-                            let passes = matches!(
-                                error.raw_os_error(),
-                                None | Some(libc::EAGAIN | libc::ENOBUFS)
-                            );
-                            assert!(passes, "{error}");
-                            thread::yield_now();
+                        loop {
+                            if stop.load(Ordering::Relaxed) {
+                                return Ok(());
+                            }
+                            if Instant::now() >= deadline {
+                                return Err(io::ErrorKind::TimedOut.into());
+                            }
+                            match send(&from, local, ecn, payload) {
+                                Ok(()) => break,
+                                Err(error)
+                                    if matches!(
+                                        error.raw_os_error(),
+                                        None | Some(libc::EAGAIN | libc::ENOBUFS)
+                                    ) =>
+                                {
+                                    thread::yield_now()
+                                }
+                                Err(error) => return Err(error),
+                            }
                         }
                     }
-                })
-            });
-            for _ in 0..2 * EACH {
-                let (payload, received) = receive(&to).await;
+                    Ok(())
+                }));
+            }
+            for count in 0..2 * EACH {
+                let Ok((payload, received)) =
+                    tokio::time::timeout_at(deadline.into(), receive(&to)).await
+                else {
+                    senders.finish().unwrap();
+                    panic!("only {count} datagrams arrived");
+                };
                 let expected = match &payload[..] {
                     b"unmarked" => EcnCodepoint::NotEct,
                     b"ect zero" => EcnCodepoint::Ect0,
@@ -219,9 +272,7 @@ fn each_datagram_has_its_own_mark_when_two_threads_send_through_one_socket() {
                 };
                 assert_eq!(received.ecn, Some(expected));
             }
-            for thread in threads {
-                thread.join().unwrap();
-            }
+            senders.finish().unwrap();
         }
     });
 }

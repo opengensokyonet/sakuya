@@ -43,14 +43,15 @@ pub struct RoutingConfig {
     /// Total bytes of retained datagrams awaiting a decision.
     pub unclaimed_byte_capacity: usize,
     /// Total bytes held for attempts until normal sending starts or the
-    /// host hands off or releases the input. Datagrams still queued in a
-    /// receiver count as in
-    /// [`receive_queue_byte_capacity`](Self::receive_queue_byte_capacity).
+    /// host hands off or releases the input. Each record counts its payload
+    /// and fixed costs until removed. The receiver's block capacity applies
+    /// separately ([`receive_queue_byte_capacity`](Self::receive_queue_byte_capacity)).
     pub incoming_byte_capacity: usize,
     /// Versions to offer when a binding has no offer of its own.
     pub offered_versions: Vec<Version>,
     /// Default server Available Versions (RFC 9368 §3). A binding's deployment
-    /// overrides this list. If both are absent, use the binding's effective offer.
+    /// overrides this list. If both are absent, advertise only v1,
+    /// independently of the endpoint and binding offers.
     /// An explicit empty list advertises no available versions.
     pub fully_deployed_versions: Option<Vec<Version>>,
 }

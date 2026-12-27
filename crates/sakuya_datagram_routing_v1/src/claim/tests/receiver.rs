@@ -187,8 +187,11 @@ fn a_full_receive_area_drops_the_newest_and_counts_it() {
 fn a_datagram_the_quota_has_no_room_for_is_lost() {
     let [(mut queue, deliverer), _] = receivers(64 * 1024);
     let sink = UnclaimedSink::default();
-    queue.lock().charge_to(ByteQuota::new(BLOCK)).unwrap();
-    // The block fits the quota, the fixed memory of its record does not.
+    queue
+        .lock()
+        .charge_to(ByteQuota::new(b"dropped".len()))
+        .unwrap();
+    // The payload fits the quota, the fixed memory of its record does not.
     route(b"dropped", sink.policy(), &sink, &[&deliverer]);
     assert!(queue.lock().is_empty());
     assert_eq!(sink.handed(), 0);

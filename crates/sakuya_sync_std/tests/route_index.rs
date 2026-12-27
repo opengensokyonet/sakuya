@@ -7,7 +7,7 @@
 mod support;
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use sakuya_datagram_routing_v1::claim::candidate::DatagramClaimCandidate;
@@ -55,30 +55,33 @@ fn a_lookup_does_not_combine_two_states_of_a_bucket() {
     ));
     let key = NonEmptyCid::try_from(&[0x77; 8][..]).unwrap();
     let delivered = Arc::new(AtomicUsize::new(0));
-    let done = Arc::new(AtomicBool::new(false));
+    let mut workers = support::Workers::default();
     let matcher = |association| RouteMatcher::new(association, PacketForms::ALL, VERSION);
     let local = MatchAssociation::LocalCid(key);
     let initial = MatchAssociation::InitialDcid(key);
     let counter =
         |delivered: &Arc<AtomicUsize>| Arc::new(Counter(Arc::clone(delivered))) as Arc<Target>;
     let mut held = index.register(matcher(initial.clone()), counter(&delivered));
-    let writer = {
+    let switches = Arc::new(AtomicUsize::new(0));
+    {
+        let switches = Arc::clone(&switches);
         let index = index.clone();
-        let done = Arc::clone(&done);
         let delivered = Arc::clone(&delivered);
-        std::thread::spawn(move || {
+        workers.spawn(move |done| {
             while !done.load(Ordering::Relaxed) {
                 let next = index.register(matcher(local.clone()), counter(&delivered));
                 drop(std::mem::replace(&mut held, next));
                 let next = index.register(matcher(initial.clone()), counter(&delivered));
                 drop(std::mem::replace(&mut held, next));
+                switches.fetch_add(1, Ordering::Relaxed);
             }
             assert!(index.occupancy(&key) >= 1);
-        })
-    };
+        });
+    }
     let bytes = zero_rtt([0x77; 8], [0x10; 8], 20);
     let arrival = link(7);
     let started = Instant::now();
+    let initial_switches = switches.load(Ordering::Relaxed);
     let mut routed = 0_u64;
     let mut missed = 0_u64;
     while started.elapsed() < DEADLINE && missed == 0 {
@@ -92,8 +95,13 @@ fn a_lookup_does_not_combine_two_states_of_a_bucket() {
             }
         }
     }
-    done.store(true, Ordering::Relaxed);
-    writer.join().unwrap();
+    let completed = switches.load(Ordering::Relaxed);
+    workers.finish();
+    assert!(
+        completed > initial_switches && routed > missed,
+        "after {:?}: switches {initial_switches} -> {completed}, routed {routed}, missed {missed}",
+        started.elapsed()
+    );
     assert_eq!(
         missed, 0,
         "routed {routed} datagrams; a lookup found neither association"

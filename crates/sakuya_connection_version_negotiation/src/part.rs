@@ -15,7 +15,6 @@ use nitori_driver::{
         sum::{Sum0, Sum3, Sum4, Sum7},
     },
 };
-use nitori_io::error::IncompleteError;
 use sakuya_connection::{
     connection_driver::{PartKeeps, RetainPart, Retained},
     connection_id::Rfc9000ConnectionIdFrames,
@@ -198,6 +197,17 @@ impl<Own, Second> ErrorPrependMode<Own> for TwoSlotErrorPrepend<Second> {
     type ShiftIndex<Rest: SumErrorSlotShift, I: ShiftErrorWithinSegment + 'static> =
         Rest::ShiftTwo<I>;
 
+    type ValueError = nitori_hetero::Sum![Own, Second];
+
+    fn inject_value<Rest: Sum>(error: Self::ValueError) -> Self::Prepend<Rest> {
+        use nitori_hetero::sum::Sum2;
+        match error {
+            Sum2::V0(first) => Self::inject_own::<Rest>(first),
+            Sum2::V1(second) => Rest::inject_head(second).inject_tail(),
+            Sum2::Next(empty) => match empty {},
+        }
+    }
+
     fn inject_own<Rest: Sum>(own: Own) -> Self::Prepend<Rest> {
         <Rest::Prepended<Second>>::inject_head(own)
     }
@@ -282,38 +292,21 @@ where
                 >,
             >,
         >,
-    ) -> V1ConnectionErrorOf<L> {
+    ) -> nitori_hetero::Sum![V1ConnectionErrorOf<L>, VS::Error] {
         match Uninject::<ReadValueError<ReadVersionInformationError>, Next<Next<In<6>>>>::uninject(
             source.0,
         ) {
-            Err(v1_err) => V1ConnectionError::ReadTransportParameters {
-                source: ReadParametersError::InvalidValue {
-                    id,
-                    source: PartsError(v1_err).into(),
-                },
-            },
-            // V1ConnectionErrorOf<L> cannot carry ReadVersionInformationError directly;
-            // map to ReadParametersError::Value so the connection closes with
-            // TRANSPORT_PARAMETER_ERROR (0x08) per RFC 9368 §3.
-            Ok(vi_err) => {
-                let incomplete = match vi_err {
-                    ReadValueError::Content {
-                        source: ReadVersionInformationError::ChosenVersion { source },
-                    } => source,
-                    ReadValueError::Content {
-                        source:
-                            ReadVersionInformationError::UnalignedLength { .. }
-                            | ReadVersionInformationError::InvalidVersion { .. },
-                    }
-                    | ReadValueError::Trailing { .. } => IncompleteError::new(1, 0).expect("1 > 0"),
-                };
-                V1ConnectionError::ReadTransportParameters {
-                    source: ReadParametersError::Value {
+            Err(v1_err) => {
+                nitori_hetero::sum::Sum2::V0(V1ConnectionError::ReadTransportParameters {
+                    source: ReadParametersError::InvalidValue {
                         id,
-                        source: incomplete,
+                        source: PartsError(v1_err).into(),
                     },
-                }
+                })
             }
+            Ok(source) => nitori_hetero::sum::Sum2::V1(
+                crate::VersionNegotiationError::ReadVersionInformation { id, source }.into(),
+            ),
         }
     }
 }

@@ -201,14 +201,20 @@ pub struct Paths<P = OnePathAtATime> {
     // entry keeps the answer or the PATH_ABANDON until it is acknowledged.
     // At most the budget's capacity.
     held: BTreeSet<PathId>,
-    // A peer can abandon an unused ID out of order (§3.4). Keep only holes
-    // ahead of prepared_through, never a tombstone per historical path.
-    skipped: BTreeSet<PathId>,
+    // All IDs through this prefix are prepared or abandoned. It may run
+    // ahead of a slow factory. Beyond it, only disjoint abandoned runs remain.
+    used_through: PathId,
+    skipped: BTreeMap<u32, u32>,
     // The prepared paths with no remaining usable connection ID
     // of this endpoint to disclose and none it can issue: none of them can
     // open. Only a prepared path is here.
     no_local_ids: BTreeSet<PathId>,
 }
+
+// Pause new grants at 64 sparse runs (512 bytes of endpoints, excluding
+// tree overhead). Already promised IDs must still be accepted. Each new run
+// needs an unused gap below it, so even those runs are bounded by PathBudget.
+const SPARSE_RUN_BUDGET: usize = 64;
 
 impl<P> Paths<P> {
     /// The phase of a logical path neither side has abandoned, if any.
@@ -217,7 +223,34 @@ impl<P> Paths<P> {
     }
 
     fn used(&self, path: PathId) -> bool {
-        path <= self.prepared_through || self.skipped.contains(&path)
+        path <= self.used_through
+            || self
+                .skipped
+                .range(..=path.get())
+                .next_back()
+                .is_some_and(|(_, end)| path.get() <= *end)
+    }
+
+    // Called exactly once for a previously unused ID.
+    fn record_used(&mut self, path: PathId) {
+        let id = path.get();
+        let end = id
+            .checked_add(1)
+            .and_then(|next| self.skipped.remove(&next))
+            .unwrap_or(id);
+        if self.used_through.get().checked_add(1) == Some(id) {
+            self.used_through = PathId::new(end);
+        } else if let Some((_, left)) = self.skipped.range_mut(..id).next_back()
+            && left.checked_add(1) == Some(id)
+        {
+            *left = end;
+        } else {
+            self.skipped.insert(id, end);
+        }
+    }
+
+    pub(crate) fn preparation_cursor(&self) -> PathId {
+        self.prepared_through
     }
 
     /// Returns the table's lifecycle status for `path`.
@@ -288,7 +321,8 @@ impl<P: PathLimitPolicy> Paths<P> {
             prepared_through: PathId::ZERO,
             nodes: BTreeMap::from([(PathId::ZERO, State::Open)]),
             held: BTreeSet::from([PathId::ZERO]),
-            skipped: BTreeSet::new(),
+            used_through: PathId::ZERO,
+            skipped: BTreeMap::new(),
             no_local_ids: BTreeSet::new(),
         }))
     }
@@ -353,16 +387,19 @@ impl<P: PathLimitPolicy> Paths<P> {
         }
     }
 
-    // An ID ahead of the cursor costs its slot by position, held or not,
-    // until its entry ends: a hole whose entry ended costs nothing.
+    // Count all used IDs, then subtract all held entries, including
+    // answers for abandoned IDs ahead of the factory cursor.
     fn ceiling(&self) -> PathId {
-        let held = self.held.range(..=self.prepared_through).count();
-        let released = self
+        if self.skipped.len() >= SPARSE_RUN_BUDGET {
+            return self.proposed;
+        }
+        let sparse = self
             .skipped
             .iter()
-            .filter(|path| !self.held.contains(path))
-            .count();
-        self.budget.ceiling(self.prepared_through, held, released)
+            .map(|(&start, &end)| u64::from(end - start) + 1)
+            .sum();
+        self.budget
+            .ceiling(self.used_through, self.held.len(), sparse)
     }
 
     fn request_increase(&mut self, demand: Demand) -> bool {
@@ -465,16 +502,12 @@ impl<P: PathLimitPolicy> Paths<P> {
             return Ok(None);
         }
         let limit = self.peer.min(self.local).min(up_to);
-        while self.prepared_through < limit {
+        self.prepared_through = self.prepared_through.max(self.used_through.min(limit));
+        if self.prepared_through < limit {
             // Strictly below a PathId, so the successor fits in u32.
             let next = PathId::new(self.prepared_through.get() + 1);
-            // Crossing a hole frees no slot: its entry's end does, if it
-            // has not already (`release_slot`).
-            if self.skipped.remove(&next) {
-                self.prepared_through = next;
-                continue;
-            }
             submit(next)?;
+            self.record_used(next);
             admissions.pending.insert(next);
             self.nodes.insert(next, State::Prepared);
             self.held.insert(next);
@@ -617,7 +650,7 @@ impl<P: PathLimitPolicy> Paths<P> {
             PathIdStatus::Unused => {
                 self.first_ids.forget(path);
                 self.path_statuses.forget(path);
-                self.skipped.insert(path);
+                self.record_used(path);
                 self.held.insert(path);
                 false
             }

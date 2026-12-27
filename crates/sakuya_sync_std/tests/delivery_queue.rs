@@ -5,7 +5,7 @@ mod support;
 
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Barrier, mpsc};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use sakuya_datagram_routing_v1::claim::candidate::DatagramClaimCandidate;
 use sakuya_datagram_routing_v1::claim::deliverer::DatagramDeliverer;
@@ -42,9 +42,15 @@ type Router =
     DatagramRouter<Vec<u8>, TestLink, DashMapRouteIndex<Target, Local>, ConnectionIdLengths, ()>;
 type Registration = sakuya_sync_std::route::DashMapRouteEntryRegistration<Target, Local>;
 
+#[derive(Default)]
+struct Posts {
+    accepted: AtomicUsize,
+    quota_refused: AtomicUsize,
+}
+
 struct QueueDeliverer<H: UnclaimedHandoff<Datagram> = ReleaseUnclaimed> {
     poster: MutexDatagramDeliveryPoster<Datagram, TestLink, H>,
-    quota_refused: Arc<AtomicUsize>,
+    posts: Arc<Posts>,
 }
 
 impl<H: UnclaimedHandoff<Datagram>> DatagramDeliverer<Datagram, TestLink> for QueueDeliverer<H> {
@@ -55,25 +61,21 @@ impl<H: UnclaimedHandoff<Datagram>> DatagramDeliverer<Datagram, TestLink> for Qu
         datagram: &ReceivedDatagram<&[u8], TestLink>,
         candidate: DatagramClaimCandidate<Datagram, Local, H>,
     ) {
-        if let Err(PostRefusedError::QuotaFull) = self.poster.post(datagram, candidate) {
-            self.quota_refused.fetch_add(1, Ordering::Relaxed);
-        }
+        let counter = match self.poster.post(datagram, candidate) {
+            Ok(()) => &self.posts.accepted,
+            Err(PostRefusedError::QuotaFull) => &self.posts.quota_refused,
+            Err(PostRefusedError::AreaFull | PostRefusedError::Closed) => return,
+        };
+        counter.fetch_add(1, Ordering::Relaxed);
     }
 }
 
-fn router_for(
-    dcid: [u8; 8],
-    poster: Poster,
-    quota_refused: Arc<AtomicUsize>,
-) -> (Router, Registration) {
+fn router_for(dcid: [u8; 8], poster: Poster, posts: Arc<Posts>) -> (Router, Registration) {
     let index = DashMapRouteIndex::<Target, Local>::new();
     let key = NonEmptyCid::try_from(&dcid[..]).unwrap();
     let registration = index.register(
         RouteMatcher::new(MatchAssociation::LocalCid(key), PacketForms::ALL, VERSION),
-        Arc::new(QueueDeliverer {
-            poster,
-            quota_refused,
-        }) as Arc<Target>,
+        Arc::new(QueueDeliverer { poster, posts }) as Arc<Target>,
     );
     let router = DatagramRouter::new(
         index,
@@ -90,14 +92,14 @@ fn full_receive_area_never_steals_shared_quota_from_another_queue_across_threads
     let mut healthy_queue = Queue::new(AREA).unwrap();
     healthy_queue.lock().charge_to(Arc::clone(&quota)).unwrap();
 
-    let full_refused = Arc::new(AtomicUsize::new(0));
-    let healthy_refused = Arc::new(AtomicUsize::new(0));
+    let full_posts = Arc::new(Posts::default());
+    let healthy_posts = Arc::new(Posts::default());
     let (full_router, _full_reg) =
-        router_for([0x11; 8], full_queue.poster(), Arc::clone(&full_refused));
+        router_for([0x11; 8], full_queue.poster(), Arc::clone(&full_posts));
     let (healthy_router, _healthy_reg) = router_for(
         [0x22; 8],
         healthy_queue.poster(),
-        Arc::clone(&healthy_refused),
+        Arc::clone(&healthy_posts),
     );
 
     let full_fill = zero_rtt([0x11; 8], [0x01; 8], 20);
@@ -113,31 +115,46 @@ fn full_receive_area_never_steals_shared_quota_from_another_queue_across_threads
     let held = full_queue.lock().held_bytes();
     assert!((BLOCK..=AREA).contains(&held), "{held}");
     assert!(full_queue.lock().dropped() > 0);
-    assert_eq!(quota.used(), held);
+    // The area owns a full block, while the shared quota covers only
+    // each payload and its record costs.
+    let full_charge = held - BLOCK + full_queue.lock().len() * full_fill.len();
+    assert_eq!(quota.used(), full_charge);
     assert_eq!(quota.refused(), 0);
 
-    let stop = Arc::new(AtomicBool::new(false));
-    let stop_spammer = Arc::clone(&stop);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let mut workers = support::Workers::default();
     let spam_arrival = arrival.clone();
-    let spammer = std::thread::spawn(move || {
-        while !stop_spammer.load(Ordering::Relaxed) {
+    workers.spawn(move |stop_spammer| {
+        while !stop_spammer.load(Ordering::Relaxed) && Instant::now() < deadline {
             full_router.route(datagram(&full_fill, &spam_arrival));
         }
     });
 
-    for _ in 0..2_000 {
+    let initial = full_queue.lock().dropped();
+    let mut healthy = 0;
+    while Instant::now() < deadline && (healthy < 2000 || full_queue.lock().dropped() == initial) {
         healthy_router.route(datagram(&healthy_packet, &arrival));
         let mut taken = healthy_queue.lock().take_all();
-        assert_eq!(taken.len(), 1);
+        if taken.len() != 1 {
+            break;
+        }
+        healthy += 1;
         drop(taken.discard_front());
         drop(taken);
     }
 
-    stop.store(true, Ordering::Relaxed);
-    spammer.join().unwrap();
+    let final_drops = full_queue.lock().dropped();
+    workers.finish();
+    assert_eq!(quota.used(), full_charge);
+    assert!(
+        final_drops > initial && healthy >= 2000,
+        "full area drops {initial} -> {final_drops}, healthy deliveries {healthy}, used {}",
+        quota.used()
+    );
 
-    assert_eq!(full_refused.load(Ordering::Relaxed), 0);
-    assert_eq!(healthy_refused.load(Ordering::Relaxed), 0);
+    assert_eq!(healthy_posts.accepted.load(Ordering::Relaxed), healthy);
+    assert_eq!(full_posts.quota_refused.load(Ordering::Relaxed), 0);
+    assert_eq!(healthy_posts.quota_refused.load(Ordering::Relaxed), 0);
     assert_eq!(quota.refused(), 0);
 
     // Drain both queues and confirm everything returns cleanly to zero.
@@ -157,65 +174,97 @@ fn full_receive_area_never_steals_shared_quota_from_another_queue_across_threads
 
 #[test]
 fn concurrent_post_take_put_back_stop_charging_and_drop_conserve_quota() {
+    let deadline = Instant::now() + Duration::from_secs(10);
     for round in 0..8 {
         let quota = ByteQuota::new(4 * BLOCK);
         let mut queue = Queue::new(8 * BLOCK).unwrap();
         queue.lock().charge_to(Arc::clone(&quota)).unwrap();
 
-        let refused = Arc::new(AtomicUsize::new(0));
-        let (router, _reg) = router_for([0x33; 8], queue.poster(), Arc::clone(&refused));
+        let posts = Arc::new(Posts::default());
+        let (router, _reg) = router_for([0x33; 8], queue.poster(), Arc::clone(&posts));
         let router = Arc::new(router);
         let packet = zero_rtt([0x33; 8], [0x03; 8], 40);
-        let stop = Arc::new(AtomicBool::new(false));
+        let mut workers = support::Workers::default();
 
-        let posters: Vec<_> = (0..4)
-            .map(|thread| {
-                let router = Arc::clone(&router);
-                let packet = packet.clone();
-                let stop = Arc::clone(&stop);
-                let arrival = link(thread);
-                std::thread::spawn(move || {
-                    while !stop.load(Ordering::Relaxed) {
-                        router.route(datagram(&packet, &arrival));
-                    }
-                })
-            })
-            .collect();
+        let progress = Arc::new([const { AtomicUsize::new(0) }; 4]);
+        for thread in 0..4 {
+            let router = Arc::clone(&router);
+            let packet = packet.clone();
+            let progress = Arc::clone(&progress);
+            let arrival = link(thread);
+            workers.spawn(move |stop| {
+                while !stop.load(Ordering::Relaxed) && Instant::now() < deadline {
+                    router.route(datagram(&packet, &arrival));
+                    progress[thread as usize].fetch_add(1, Ordering::Relaxed);
+                }
+            });
+        }
 
-        for step in 0..400 {
+        let sample = || {
+            progress
+                .each_ref()
+                .map(|posts| posts.load(Ordering::Relaxed))
+        };
+        let before = sample();
+        let initial = posts.accepted.load(Ordering::Relaxed);
+        // Start with room even if posters filled the queue before the
+        // first sample. The first take below must leave a record to put back.
+        let prior = queue.lock().take_all();
+        drop(prior);
+        while Instant::now() < deadline
+            && (queue.lock().len() < 2 || posts.accepted.load(Ordering::Relaxed) == initial)
+        {
+            std::thread::yield_now();
+        }
+        let mut nonempty = 0;
+        let mut put_backs = 0;
+        let mut step = 0_usize;
+        let advanced =
+            |after: [usize; 4]| after.iter().zip(before).all(|(&end, start)| end > start);
+        while Instant::now() < deadline
+            && (step < 400
+                || nonempty == 0
+                || !advanced(sample())
+                || posts.accepted.load(Ordering::Relaxed) == initial)
+        {
             let mut taken = queue.lock().take_all();
-            if step % 5 == 0 {
+            nonempty += usize::from(!taken.is_empty());
+            if step.is_multiple_of(5) {
                 let _ = taken.box_front();
             } else {
                 drop(taken.discard_front());
             }
-            if step % 3 == 0 && !taken.is_empty() {
+            if step.is_multiple_of(3) && !taken.is_empty() {
                 queue.lock().put_back(taken);
+                put_backs += 1;
             } else {
                 drop(taken);
             }
             if round % 2 == 1 && step == 200 {
+                let accepted = posts.accepted.load(Ordering::Relaxed);
+                assert!(
+                    accepted > initial && put_backs > 0,
+                    "round {round} before stop_charging: accepted {initial} -> {accepted}, nonempty {nonempty}, put back {put_backs}, posts {:?}",
+                    sample()
+                );
                 queue.lock().stop_charging();
                 assert_eq!(quota.used(), 0);
             }
+            step += 1;
             std::thread::yield_now();
         }
+        let after = sample();
+        let accepted = posts.accepted.load(Ordering::Relaxed);
 
         if round % 2 == 0 {
             // Leave some records taken out across the final queue drop on half
             // of the rounds, and stop charging after draining on the others.
             let taken = queue.lock().take_all();
-            stop.store(true, Ordering::Relaxed);
-            for handle in posters {
-                handle.join().unwrap();
-            }
+            workers.finish();
             drop(queue);
             drop(taken);
         } else {
-            stop.store(true, Ordering::Relaxed);
-            for handle in posters {
-                handle.join().unwrap();
-            }
+            workers.finish();
             {
                 let mut area = queue.lock();
                 while area.front().is_some() {
@@ -226,7 +275,47 @@ fn concurrent_post_take_put_back_stop_charging_and_drop_conserve_quota() {
             drop(queue);
         }
 
+        assert!(
+            step >= 400 && advanced(after) && nonempty > 0 && put_backs > 0 && accepted > initial,
+            "round {round}: posts {before:?} -> {after:?}, steps {step}, nonempty {nonempty}, put back {put_backs}, accepted {initial} -> {accepted}, refused {}, used {}",
+            posts.quota_refused.load(Ordering::Relaxed),
+            quota.used()
+        );
         assert_eq!(quota.used(), 0);
+    }
+}
+
+#[test]
+fn workers_join_every_thread_and_preserve_the_first_failure() {
+    for reader_fails in [true, false] {
+        let finished = Arc::new(AtomicUsize::new(0));
+        let result = std::panic::catch_unwind(|| {
+            let mut workers = support::Workers::default();
+            for id in 0..3 {
+                let finished = Arc::clone(&finished);
+                workers.spawn(move |stop| {
+                    let start = Instant::now();
+                    while !stop.load(Ordering::Relaxed) && start.elapsed() < Duration::from_secs(5)
+                    {
+                        std::thread::yield_now();
+                    }
+                    assert!(stop.load(Ordering::Relaxed));
+                    finished.fetch_add(1, Ordering::Relaxed);
+                    if id < 2 {
+                        std::panic::panic_any(id);
+                    }
+                });
+            }
+            if reader_fails {
+                std::panic::panic_any(9_i32);
+            }
+            workers.finish();
+        });
+        assert_eq!(finished.load(Ordering::Relaxed), 3);
+        assert_eq!(
+            *result.unwrap_err().downcast::<i32>().unwrap(),
+            if reader_fails { 9 } else { 0 }
+        );
     }
 }
 
@@ -306,7 +395,7 @@ fn initial(dcid: [u8; 8]) -> Vec<u8> {
 fn a_datagram_without_room_is_lost_and_one_after_the_receiver_closed_is_handed_off() {
     let mut queue =
         MutexDatagramDeliveryQueue::<Datagram, TestLink, CountedHandoff>::new(AREA).unwrap();
-    let quota_refused = Arc::new(AtomicUsize::new(0));
+    let counts = Arc::new(Posts::default());
     let dcid = [0x44; 8];
     let index = CountedIndex::new();
     let _registration = index.register(
@@ -317,7 +406,7 @@ fn a_datagram_without_room_is_lost_and_one_after_the_receiver_closed_is_handed_o
         ),
         Arc::new(QueueDeliverer {
             poster: queue.poster(),
-            quota_refused: Arc::clone(&quota_refused),
+            posts: Arc::clone(&counts),
         }) as Arc<CountedTarget>,
     );
     let handed_off = Arc::new(CountHandOffs::default());
@@ -351,7 +440,7 @@ fn a_datagram_without_room_is_lost_and_one_after_the_receiver_closed_is_handed_o
     // No room in the quota.
     queue.lock().charge_to(ByteQuota::new(1)).unwrap();
     route();
-    assert_eq!(quota_refused.load(Ordering::Relaxed), 1);
+    assert_eq!(counts.quota_refused.load(Ordering::Relaxed), 1);
     assert_eq!(handed_off(), 0);
 
     // The receiver closed, and then is gone.

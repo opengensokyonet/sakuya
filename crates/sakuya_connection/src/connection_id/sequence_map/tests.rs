@@ -778,3 +778,125 @@ fn domain_pending_retirement_lifecycle_and_generic_supply_work() {
     PendingRetireConnectionIds::on_lost(&mut strategy, 0);
     assert!(PendingRetireConnectionIds::peek_pending(&strategy, 0).is_none());
 }
+
+#[test]
+fn an_acknowledged_late_disclosure_never_uses_another_retirement_slot() {
+    for full in [false, true] {
+        let mut strategy = strategy(2, 1);
+        receive(&mut strategy, frame(4, 4)).unwrap();
+        assert_eq!(published(&mut strategy), [0]);
+        retirement_delivered(&mut strategy, 0);
+        receive(&mut strategy, frame(1, 0)).unwrap();
+        assert_eq!(published(&mut strategy), [1]);
+        retirement_delivered(&mut strategy, 1);
+        if full {
+            receive(&mut strategy, frame(3, 0)).unwrap();
+        }
+        let before = unacknowledged(&strategy);
+        receive(&mut strategy, frame(1, 0)).unwrap();
+        assert_eq!(offer(&strategy, 1), [4]);
+        assert_eq!(unacknowledged(&strategy), before);
+        assert_eq!(published(&mut strategy), before);
+    }
+}
+
+#[test]
+fn retirement_history_compacts_without_inventing_disclosures() {
+    let mut history = Disclosures::default();
+    for id in 0..4096 {
+        assert_eq!(history.record(id, 2), Ok(true));
+    }
+    assert_eq!(history.prefix, 4096);
+    assert!(history.runs.is_empty());
+    for id in [4098, 4100, 4101] {
+        assert_eq!(history.record(id, 2), Ok(true));
+    }
+    assert!(!history.contains(4099));
+    assert_eq!(history.record(4100, 2), Ok(false));
+    let before = history.runs.clone();
+    assert_eq!(history.record(4103, 2), Err(HistoryFullError));
+    assert_eq!(history.runs, before);
+    for id in [4099, 4097, 4096] {
+        assert_eq!(history.record(id, 2), Ok(true));
+    }
+    assert_eq!(history.prefix, 4102);
+    assert!(history.runs.is_empty());
+    assert_eq!(history.record(4103, 2), Ok(true));
+    assert!(!history.contains(4102));
+}
+
+#[test]
+fn repeated_link_retirements_leave_only_the_disclosed_prefix() {
+    let mut strategy = strategy(2, 1);
+    let mut registrar = Registrar::default();
+    for id in 1..=100 {
+        receive(&mut strategy, frame(id, 0)).unwrap();
+        used(&mut strategy, &mut registrar, u64::from(id), 1);
+        ended(&mut strategy, 1);
+        assert_eq!(published(&mut strategy), [u64::from(id)]);
+        retirement_delivered(&mut strategy, u64::from(id));
+        receive(&mut strategy, frame(id, 0)).unwrap();
+        assert_eq!(offer(&strategy, 1), [0]);
+        let r = strategy.retirements().unwrap();
+        assert!(r.disclosed.runs.is_empty());
+        assert!(r.unacknowledged.is_empty());
+    }
+}
+
+#[test]
+fn sparse_history_refuses_a_new_run_but_can_still_close_a_gap() {
+    let mut strategy = strategy(2, 1);
+    let mut registrar = Registrar::default();
+    for i in 1..=64 {
+        let id = 2 * i;
+        receive(&mut strategy, frame_with(id, 0, cid(i), token(i))).unwrap();
+        used(&mut strategy, &mut registrar, id.into(), 1);
+        ended(&mut strategy, 1);
+        assert_eq!(published(&mut strategy), [u64::from(id)]);
+        retirement_delivered(&mut strategy, id.into());
+    }
+    let extra = frame_with(130, 0, cid(65), token(65));
+    let error = receive(&mut strategy, extra).unwrap_err();
+    assert_eq!(
+        error.transport_error_code(),
+        TransportErrorCode::CONNECTION_ID_LIMIT_ERROR
+    );
+    let NewConnectionIdViolationError::RetirementLimitExceeded { source } = error else {
+        panic!("{error:?}")
+    };
+    assert_eq!((source.unacknowledged(), source.limit()), (0, 1));
+    assert_eq!(offer(&strategy, 1), [0]);
+    assert!(unacknowledged(&strategy).is_empty());
+    receive(&mut strategy, frame_with(1, 0, cid(66), token(66))).unwrap();
+    assert_eq!(offer(&strategy, 1), [0, 1]);
+    assert_eq!(strategy.retirements().unwrap().disclosed.runs.len(), 63);
+}
+
+#[test]
+fn a_duplicate_does_not_inherit_excess_retirements_from_an_ended_link() {
+    let mut strategy = strategy(2, 1);
+    receive(&mut strategy, frame(4, 4)).unwrap();
+    assert_eq!(published(&mut strategy), [0]);
+    retirement_delivered(&mut strategy, 0);
+    receive(&mut strategy, frame(1, 0)).unwrap();
+    assert_eq!(published(&mut strategy), [1]);
+    retirement_delivered(&mut strategy, 1);
+    receive(&mut strategy, frame(5, 4)).unwrap();
+    receive(&mut strategy, frame(3, 0)).unwrap();
+    assert_eq!(unacknowledged(&strategy), [3]);
+    let mut registrar = Registrar::default();
+    used(&mut strategy, &mut registrar, 5, 7);
+    ended(&mut strategy, 7);
+    assert_eq!(unacknowledged(&strategy), [3, 5]);
+    assert_eq!(offer(&strategy, 7), [4]);
+    receive(&mut strategy, frame(1, 0)).unwrap();
+    assert_eq!(offer(&strategy, 7), [4]);
+    assert_eq!(unacknowledged(&strategy), [3, 5]);
+    assert_eq!(published(&mut strategy), [3, 5]);
+    // A known sequence that retires another ID is still subject to the limit.
+    let error = receive(&mut strategy, frame(5, 5)).unwrap_err();
+    assert!(
+        matches!(error,NewConnectionIdViolationError::RetirementLimitExceeded {source}
+        if (source.unacknowledged(),source.limit())==(3,1))
+    );
+}

@@ -179,23 +179,37 @@ fn malformed_version_information_maps_to_transport_parameter_error() {
         &[0x11, 0x04, 0x00, 0x00, 0x00, 0x00],
         &[0x11, 0x08, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00],
     ];
-    for encoding in malformed {
+    for (case, encoding) in malformed.into_iter().enumerate() {
         let mut source = encoding;
         let err =
             read_transport_parameters(&mut source, Role::Server, PhantomData::<Parts>).unwrap_err();
         let conn_err = read_transport_parameters_error::<Parts, In<0>>(err);
-        let v1_err: V1ConnectionErrorOf<Parts> = sakuya_wire::parts::take(conn_err.0)
-            .expect("version 1 connection error sits at the head of the sum");
-        assert_eq!(v1_err.code(), TransportErrorCode::TRANSPORT_PARAMETER_ERROR);
-        assert!(
-            matches!(
-                v1_err,
-                V1ConnectionError::ReadTransportParameters {
-                    source: ReadParametersError::Value { id, .. },
-                } if id == version_info_id
-            ),
-            "unexpected error for {encoding:02x?}: {v1_err:?}"
-        );
+        use sakuya_wire_version_negotiation::VersionInformationError;
+        let error =
+            Uninject::<crate::VersionNegotiationError, In<1>>::uninject(conn_err.0).unwrap();
+        assert_eq!(error.code(), TransportErrorCode::TRANSPORT_PARAMETER_ERROR);
+        assert_eq!(error.frame_type(), None);
+        let crate::VersionNegotiationError::ReadVersionInformation {
+            id,
+            source: ReadValueError::Content { source },
+        } = error
+        else {
+            panic!("unexpected error for {encoding:02x?}: {error:?}")
+        };
+        assert_eq!(id, version_info_id);
+        let expected = match case {
+            0 => ReadVersionInformationError::ChosenVersion {
+                source: nitori_io::error::IncompleteError::new(4, 2).unwrap(),
+            },
+            1 => ReadVersionInformationError::UnalignedLength { length: 6 },
+            2 => ReadVersionInformationError::InvalidVersion {
+                source: VersionInformationError::ChosenVersionZero,
+            },
+            _ => ReadVersionInformationError::InvalidVersion {
+                source: VersionInformationError::AvailableVersionZero { index: 0 },
+            },
+        };
+        assert_eq!(source, expected);
     }
 
     // A malformed v1 parameter still takes the InvalidValue path through Part::value_error.

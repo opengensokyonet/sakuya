@@ -389,6 +389,7 @@ fn start<E: EndpointChoices, S: AcceptingServerRole<E>, H: StartSource<E, S>>(
         _ => (AddressValidation::NotValidated, None),
     };
     let core = CoreFacts {
+        link,
         side: ServerOnlyStart::new(DatedNewTokenIssuer::new(
             tokens.new_token_issuer(),
             Arc::clone(&domain.wall_clock),
@@ -410,8 +411,7 @@ fn start<E: EndpointChoices, S: AcceptingServerRole<E>, H: StartSource<E, S>>(
         domain.clock.clone(),
         config.parts,
         ConnectionFacts::incoming(
-            core,
-            link.id(),
+            &core,
             client_scid,
             version.tag,
             domain
@@ -419,7 +419,7 @@ fn start<E: EndpointChoices, S: AcceptingServerRole<E>, H: StartSource<E, S>>(
                 .fully_deployed_versions(declarations.as_deref())
                 .clone(),
         ),
-        link,
+        core,
     ))
 }
 

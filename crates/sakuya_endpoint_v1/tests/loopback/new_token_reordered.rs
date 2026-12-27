@@ -1,5 +1,7 @@
 //! A real NEW_TOKEN and a ticket, then early data before the next Initial.
 use super::*;
+#[cfg(all(feature = "test-util", feature = "passthrough_experiment"))]
+const TAKEN: usize = sakuya_endpoint_v1::incoming::taken_datagram_overhead::<Udp>();
 
 use sakuya_connection::{
     clock::LinkIdOf,
@@ -255,7 +257,7 @@ fn resume(queued: bool) {
         let started = if queued {
             let bytes = server.quota_used_bytes();
             assert_eq!(bytes.unclaimed, 0);
-            assert_eq!(bytes.incoming, data.len() + held.len());
+            assert_eq!(bytes.incoming, data.len() + held.len() + 2 * TAKEN);
             let read = within(
                 "read the whole ClientHello",
                 read_client_hello!(checked, ObservedServer),
