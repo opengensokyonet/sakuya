@@ -369,6 +369,8 @@ pub async fn run_reflow_quota_zero_checks() {
     let link = within(peer.connect(address)).await.unwrap();
     let scid = [0x5c; 4];
 
+    let overhead = sakuya_endpoint_v1::incoming::taken_datagram_overhead::<Udp>();
+
     // 1. Hand-off to connection (`start()`) releases both `unclaimed` and `incoming`.
     let dcid_start = [0x11; 8];
     send_on(
@@ -377,12 +379,13 @@ pub async fn run_reflow_quota_zero_checks() {
     )
     .await;
     let input = next_attempt(&mut incoming).await;
+    assert_eq!(endpoint.quota_used_bytes().incoming, INITIAL_LEN + overhead);
     // A second datagram (< MIN_DATAGRAM_SIZE) still enters the incoming receiver
     // (`incoming` quota). The attempt claims it as it is delivered, so no
     // unclaimed copy stays.
     send_on(&link, long_packet(true, &dcid_start, &scid, &[], 600)).await;
     wait_until("incoming quota tracks queued datagram", true, || {
-        endpoint.quota_used_bytes().incoming > INITIAL_LEN
+        endpoint.quota_used_bytes().incoming > INITIAL_LEN + overhead
     })
     .await;
     let configuration = config.handshake().start();
@@ -408,13 +411,14 @@ pub async fn run_reflow_quota_zero_checks() {
     )
     .await;
     let input = next_attempt(&mut incoming).await;
+    assert_eq!(endpoint.quota_used_bytes().incoming, INITIAL_LEN + overhead);
     send_on(
         &link,
         long_packet(true, &dcid_drop, &scid, &[], INITIAL_LEN),
     )
     .await;
     wait_until("second datagram enters incoming receiver", true, || {
-        endpoint.quota_used_bytes().incoming > INITIAL_LEN
+        endpoint.quota_used_bytes().incoming > INITIAL_LEN + overhead
     })
     .await;
     assert_eq!(endpoint.quota_used_bytes().unclaimed, 0);
@@ -439,7 +443,7 @@ pub async fn run_reflow_quota_zero_checks() {
     .await;
     let input = next_attempt(&mut incoming).await;
     assert!(input.facts().born_from_zero_rtt);
-    assert_eq!(endpoint.quota_used_bytes().incoming, early_len);
+    assert_eq!(endpoint.quota_used_bytes().incoming, early_len + overhead);
     let mut arrived = pin!(input.initial_arrived());
     assert!(
         poll_fn(|cx| Poll::Ready(arrived.as_mut().poll(cx)))
@@ -449,7 +453,7 @@ pub async fn run_reflow_quota_zero_checks() {
 
     send_on(&link, long_packet(true, &dcid_zero_rtt, &scid, &[], 600)).await;
     wait_until("the short Initial is queued", true, || {
-        endpoint.quota_used_bytes().incoming > early_len
+        endpoint.quota_used_bytes().incoming > early_len + overhead
     })
     .await;
     assert!(
@@ -458,7 +462,7 @@ pub async fn run_reflow_quota_zero_checks() {
             .is_pending()
     );
     let used = endpoint.quota_used_bytes();
-    assert_eq!(used.incoming, early_len);
+    assert_eq!(used.incoming, early_len + overhead);
     assert_eq!(used.unclaimed, 0);
 
     send_on(
@@ -467,7 +471,7 @@ pub async fn run_reflow_quota_zero_checks() {
     )
     .await;
     wait_until("the Initial reaches the receive area", true, || {
-        endpoint.quota_used_bytes().incoming > early_len
+        endpoint.quota_used_bytes().incoming > early_len + overhead
     })
     .await;
     let Poll::Ready(result) = poll_fn(|cx| Poll::Ready(arrived.as_mut().poll(cx))).await else {
@@ -475,7 +479,10 @@ pub async fn run_reflow_quota_zero_checks() {
     };
     let input = result.expect("late Initial completes");
     let delivered = endpoint.quota_used_bytes();
-    assert_eq!(delivered.incoming, early_len + INITIAL_LEN);
+    assert_eq!(
+        delivered.incoming,
+        early_len + overhead + INITIAL_LEN + overhead
+    );
     assert_eq!(delivered.unclaimed, 0);
     drop(input);
     assert_eq!(endpoint.quota_used_bytes().incoming, 0);
@@ -512,7 +519,7 @@ pub async fn run_reflow_quota_zero_checks() {
         .expect("late Initial after admission shutdown");
     assert_eq!(
         endpoint.quota_used_bytes().incoming,
-        early_len + INITIAL_LEN
+        early_len + overhead + INITIAL_LEN + overhead
     );
     drop(input);
     assert_eq!(endpoint.quota_used_bytes().incoming, 0);
