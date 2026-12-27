@@ -117,7 +117,7 @@ use bytes::{Buf, Bytes};
 use nitori_bytes::SplitTo;
 use nitori_call::Receiver;
 use nitori_io::{ReceiveItem, Value};
-use sakuya_link::record_queue::{BoxedRecordQueue, Record, RecordQueue as _};
+use sakuya_link::record_queue::{BoxedRecordQueue, RecordQueue as _};
 use sakuya_stream_v1::{
     connection::{LayerEnd, LayerEndedError},
     send_options::{destination::Unfulfilled, urgency::Urgency},
@@ -728,7 +728,7 @@ pub const SEND_DATAGRAM_OVERHEAD: usize = 256;
 
 /// The entry stored by [`BoxedRecordQueue`] for one received datagram.
 /// Its boxed slice owns exactly the payload bytes, charged separately.
-pub const RECEIVE_DATAGRAM_OVERHEAD: usize = size_of::<Record<EncryptionLevel, Box<[u8]>>>();
+pub const RECEIVE_DATAGRAM_OVERHEAD: usize = BoxedRecordQueue::<EncryptionLevel>::RECORD_OVERHEAD;
 
 /// The byte budget and overflow policy of one datagram queue.
 /// A datagram too large to fit by itself never displaces another datagram.
@@ -773,7 +773,6 @@ pub(crate) enum ReceiveStep {
 /// [`DroppedOldest`](ReceiveStep::DroppedOldest).
 pub(crate) fn receive_step(
     queue: &mut BoxedRecordQueue<EncryptionLevel>,
-    held: &mut usize,
     bounds: &DatagramQueueBounds,
     level: EncryptionLevel,
     data: &[u8],
@@ -781,11 +780,10 @@ pub(crate) fn receive_step(
     let Some(charge) = bounds.charge(data.len(), RECEIVE_DATAGRAM_OVERHEAD) else {
         return ReceiveStep::DroppedNew;
     };
-    if bounds.fits(*held, charge) {
+    if bounds.fits(queue.held_bytes(), charge) {
         if queue.push(level, data).is_err() {
             return ReceiveStep::DroppedNew;
         }
-        *held += charge;
         return ReceiveStep::Kept;
     }
     match bounds.overflow {
@@ -794,7 +792,6 @@ pub(crate) fn receive_step(
                 return ReceiveStep::DroppedNew;
             };
             queue.discard_front();
-            *held -= oldest + RECEIVE_DATAGRAM_OVERHEAD;
             ReceiveStep::DroppedOldest(oldest)
         }
         DatagramOverflow::RejectNew => ReceiveStep::DroppedNew,
