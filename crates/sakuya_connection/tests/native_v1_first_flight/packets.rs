@@ -149,7 +149,16 @@ pub(super) fn crypto(offset: usize, data: &[u8]) -> Vec<u8> {
     let mut payload = Vec::new();
     write_crypto_frame(
         &mut payload,
-        CryptoFrame::new(offset, VarIntWidth::One, data).unwrap(),
+        CryptoFrame::new(
+            offset,
+            if data.len() < 64 {
+                VarIntWidth::One
+            } else {
+                VarIntWidth::Two
+            },
+            data,
+        )
+        .unwrap(),
     );
     payload
 }
@@ -166,4 +175,61 @@ pub(super) fn client_hello() -> Vec<u8> {
     body.extend_from_slice(&[0x1a, 0x1a, 0x00, 0x00]);
     let len = u8::try_from(body.len()).unwrap();
     [&[0x01, 0x00, 0x00, len][..], &body].concat()
+}
+
+#[cfg(feature = "test-util")]
+pub(super) fn mixed_flight(hello: &[u8], set: bool, keys: &DirectionKeys<AwsLcBackend>) -> Bytes {
+    let payload = crypto(0, hello);
+    let header = |padding| {
+        LongPacketHeader::initial(
+            cid(&CLIENT_DCID),
+            cid(&CLIENT_CID),
+            VarIntWidth::One,
+            Bytes::from_static(b"token"),
+            NUMBER_LEN,
+            length(payload.len() + padding),
+        )
+        .unwrap()
+        .with_fixed_bit(set)
+    };
+    let padding = MIN_DATAGRAM_SIZE.saturating_sub(
+        header(0).packet_number_offset() + NUMBER_LEN.get() + payload.len() + TAG_LEN,
+    );
+    let initial = protect(header(padding), 0, &payload, padding, keys);
+    let early =
+        LongPacketHeader::zero_rtt(cid(&CLIENT_DCID), cid(&CLIENT_CID), NUMBER_LEN, length(1))
+            .with_fixed_bit(false);
+    let zero = protect(early, 0, &[1], 0, keys);
+    Bytes::from([initial.as_ref(), zero.as_ref()].concat())
+}
+
+pub(super) fn clear_ping(number: u32, keys: &DirectionKeys<AwsLcBackend>) -> Bytes {
+    clear_initial(number, &[1], keys)
+}
+
+pub(super) fn clear_initial(
+    number: u32,
+    payload: &[u8],
+    keys: &DirectionKeys<AwsLcBackend>,
+) -> Bytes {
+    let header = initial_header(cid(&CLIENT_CID), payload.len());
+    let padding = MIN_DATAGRAM_SIZE
+        - header.packet_number_offset()
+        - NUMBER_LEN.get()
+        - payload.len()
+        - TAG_LEN;
+    protect(
+        initial_header(cid(&CLIENT_CID), payload.len() + padding).with_fixed_bit(false),
+        number,
+        payload,
+        padding,
+        keys,
+    )
+}
+
+pub(super) fn clear_early(keys: &DirectionKeys<AwsLcBackend>) -> Bytes {
+    let header =
+        LongPacketHeader::zero_rtt(cid(&CLIENT_DCID), cid(&CLIENT_CID), NUMBER_LEN, length(1))
+            .with_fixed_bit(false);
+    protect(header, 0, &[1], 0, keys)
 }

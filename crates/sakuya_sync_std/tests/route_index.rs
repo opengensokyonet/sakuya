@@ -172,6 +172,7 @@ fn route_with_hands_back_the_original_loan_and_bypasses_both_reply_services() {
         (
             &short,
             Unmatched::Short {
+                fixed_bit: true,
                 nonempty_dcid: true,
             },
         ),

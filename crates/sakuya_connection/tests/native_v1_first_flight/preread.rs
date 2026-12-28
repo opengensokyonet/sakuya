@@ -773,3 +773,191 @@ fn reading_the_first_flight_drops_the_packets_of_another_source_in_the_same_data
         assert_eq!(second.packets().len(), 1);
     }
 }
+
+#[test]
+fn tightened_read_can_resume_and_reindex_held_packets() {
+    use sakuya_connection::v1::first_flight::FirstFlight;
+    let keys = PacketKeys::new();
+    let keys = &keys.client_initial;
+    let link = crate::fixtures::compatible_link();
+    let (_, mut receiver) = Routing::new(&[cid(&CLIENT_DCID)]);
+    let clear = crate::packets::clear_early(keys);
+    let early = zero_rtt(&[1], keys);
+    let mut state = state_holding(2, clear.len() + early.len());
+    state.keep_layout();
+    let mut read = |state: &mut FirstFlightReadState<ServerChoices>, packets: Vec<Bytes>| {
+        let result = Outer::new().poll(&mut pin!(read_initial_with_for::<
+            ServerChoices,
+            Parts,
+            _,
+            _,
+            _,
+            _,
+            _,
+        >(
+            state,
+            V1,
+            packets.into_iter().map(|bytes| arrived(bytes, &link)),
+            &mut receiver,
+            |_, _| Poll::Ready(())
+        )));
+        assert!(matches!(result, Poll::Ready(Ok(()))), "{result:?}");
+    };
+    read(
+        &mut state,
+        vec![crate::packets::clear_ping(0, keys), clear, early.clone()],
+    );
+    let FirstFlight::Read(mut state) = state.into_first_flight(false) else {
+        panic!("read")
+    };
+    read(
+        &mut state,
+        vec![padded_initial(0, &[1], keys), early.clone()],
+    );
+    let (_, held, layout) = state.into_parts();
+    assert_eq!(held.len(), 2);
+    let layout = layout.unwrap();
+    let packets = layout
+        .datagrams()
+        .iter()
+        .flat_map(|d| d.packets())
+        .collect::<Vec<_>>();
+    assert!(matches!(
+        packets.as_slice(),
+        [
+            PacketLayout::ZeroRtt(0),
+            PacketLayout::Initial(_),
+            PacketLayout::ZeroRtt(1)
+        ]
+    ));
+    for packet in packets {
+        if let PacketLayout::ZeroRtt(i) = packet {
+            let HeldInput::Packet(p) = &held[*i] else {
+                panic!("held packet")
+            };
+            assert_eq!(p.packet().bytes().as_ref(), early.as_ref());
+        }
+    }
+}
+
+#[test]
+fn consumed_prefix_and_set_suffix_survive_a_clear_ping_between_polls() {
+    use sakuya_connection::v1::first_flight::FirstFlight;
+    let keys = &PacketKeys::new().client_initial;
+    let hello = client_hello();
+    let link = crate::fixtures::compatible_link();
+    let (routing, mut receiver) = Routing::with_reception(
+        &[cid(&CLIENT_DCID)],
+        &[8],
+        V1,
+        [sakuya_wire_v1::header::VERSION],
+        true,
+    );
+    let mut state = state();
+    let outer = Outer::new();
+    {
+        let prefix = padded_initial(0, &crypto(0, &hello[..4]), keys);
+        let mut reading = pin!(read_first_flight::<ServerChoices, Parts, _, _>(
+            &mut state,
+            [arrived(prefix, &link)],
+            &mut receiver,
+            MessageLimits::default(),
+        ));
+        assert!(outer.poll(&mut reading).is_pending());
+        routing.deliver(crate::packets::clear_ping(9, keys), &link);
+        assert!(outer.poll(&mut reading).is_pending());
+        routing.deliver(padded_initial(1, &crypto(4, &hello[4..]), keys), &link);
+        assert!(matches!(outer.poll(&mut reading), Poll::Ready(Ok(()))));
+    }
+    assert_eq!(state.received_bytes(), 3 * MIN_DATAGRAM_SIZE);
+    let FirstFlight::Read(strict) = state.into_first_flight(false) else {
+        unreachable!()
+    };
+    assert_eq!(
+        strict.first_client_hello().unwrap().encoded().encoded(),
+        hello.as_slice()
+    );
+}
+
+pub(super) fn read_past_strict_window(
+    routing: &Routing,
+    receiver: &mut crate::common::TestReceiver,
+    link: &crate::common::TestLinkId,
+) -> FirstFlightReadState<ServerChoices> {
+    use sakuya_connection::v1::crypto::CryptoReceiveCapacities;
+    let keys = &PacketKeys::new().client_initial;
+    let mut state = FirstFlightReadState::new(
+        &AwsLcBackend,
+        &cid(&CLIENT_DCID),
+        &CryptoReceiveCapacities::server_initial(InitialWindow::check(4096, 0).unwrap()),
+        MaxAckRanges::DEFAULT,
+        0,
+        0,
+    );
+    let outer = Outer::new();
+    let mut bytes = Vec::new();
+    {
+        let mut reading = pin!(
+            read_initial_with_for::<ServerChoices, Parts, _, _, _, _, _>(
+                &mut state,
+                V1,
+                [arrived(crate::packets::clear_ping(0, keys), link)],
+                receiver,
+                |mut input, cx| {
+                    while bytes.len() < 4097 {
+                        if input.poll_read(cx, &mut bytes).is_pending() {
+                            return Poll::Pending;
+                        }
+                    }
+                    Poll::Ready(())
+                },
+            )
+        );
+        assert!(outer.poll(&mut reading).is_pending());
+        for n in 0..4 {
+            routing.deliver(
+                padded_initial(n + 1, &crypto(1024 * n as usize, &[7; 1024]), keys),
+                link,
+            );
+            assert!(outer.poll(&mut reading).is_pending());
+        }
+        routing.deliver(padded_initial(5, &crypto(4096, &[7]), keys), link);
+        let result = outer.poll(&mut reading);
+        assert!(matches!(result, Poll::Ready(Ok(()))), "{result:?}");
+    }
+    assert_eq!(bytes, [7; 4097]);
+    state
+}
+
+#[test]
+fn strict_window_failure_waits_for_selection_and_survives_resumed_reads() {
+    use sakuya_connection::v1::first_flight::FirstFlight;
+    let link = crate::fixtures::compatible_link();
+    let (routing, mut receiver) = Routing::new(&[cid(&CLIENT_DCID)]);
+    let state = read_past_strict_window(&routing, &mut receiver, &link);
+    let FirstFlight::Read(mut strict) = state.into_first_flight(false) else {
+        unreachable!()
+    };
+    for _ in 0..2 {
+        let result = Outer::new().poll(&mut pin!(read_initial_with_for::<
+            ServerChoices,
+            Parts,
+            _,
+            _,
+            _,
+            _,
+            (),
+        >(
+            &mut strict,
+            V1,
+            [],
+            &mut receiver,
+            |_, _| panic!("a failed history must not lend its reader")
+        )));
+        let Poll::Ready(Err(ReadFirstFlightError::Connection { source })) = result else {
+            panic!("missing strict CRYPTO error: {result:?}");
+        };
+        let error = get::<V1ConnectionErrorOf<Parts>, _, _>(&source.0).unwrap();
+        assert_eq!(error.code(), TransportErrorCode::CRYPTO_BUFFER_EXCEEDED);
+    }
+}

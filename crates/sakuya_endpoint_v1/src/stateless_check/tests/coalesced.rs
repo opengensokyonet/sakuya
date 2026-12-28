@@ -260,3 +260,41 @@ fn the_first_of_several_initials_gives_the_token() {
         FirstDatagramOutcome::SendInvalidTokenClose(_)
     ));
 }
+
+#[test]
+fn clear_early_packets_and_coalesced_initials_follow_the_binding() {
+    use sakuya_wire_v1::header::QuicBitReception;
+    for clear_first in [true, false] {
+        let mut check = check().with_quic_bit_reception(QuicBitReception::Either);
+        let early = zero_rtt(client_dcid(), 60);
+        let initial = initial(client_dcid(), &[], 1140);
+        let datagram = if clear_first {
+            coalesced(&[fixed_bit_cleared(early), initial])
+        } else {
+            coalesced(&[early, fixed_bit_cleared(initial)])
+        };
+        assert_eq!(
+            admitted(check.first_datagram(&datagram, Some(&peer()), IDLE, now())),
+            (false, ReturnedToken::Absent)
+        );
+        assert_eq!(
+            check.late_initial(&datagram, Some(&peer()), now()),
+            LateInitialOutcome::Admit(ReturnedToken::Absent)
+        );
+    }
+    let mut check = check().with_quic_bit_reception(QuicBitReception::Either);
+    let early = fixed_bit_cleared(zero_rtt(client_dcid(), 60));
+    assert_eq!(
+        admitted(check.first_datagram(&early, Some(&peer()), IDLE, now())),
+        (true, ReturnedToken::Absent)
+    );
+    let packet = fixed_bit_cleared(initial(client_dcid(), &[], 1200));
+    assert_eq!(
+        check.late_initial(&packet, Some(&peer()), now()),
+        LateInitialOutcome::Admit(ReturnedToken::Absent)
+    );
+    assert_eq!(
+        admitted(check.first_datagram(&packet, Some(&peer()), IDLE, now())),
+        (false, ReturnedToken::Absent)
+    );
+}

@@ -16,7 +16,9 @@ use sakuya_wire_v1::{
     connection_id::{ConnectionId, ConnectionIdLength},
     encryption_level::EncryptionLevel,
     frame::{FrameRun, set::FrameSet},
-    header::{LongPacketType, TypeFields, VersionRecognizer, codec::read_long_header_identity_for},
+    header::{
+        LongPacketType, TypeFields, VersionRecognizer, codec::read_long_header_identity_with,
+    },
     packet_number::{PacketNumber, PacketNumberLength},
     protected_packet::{IntoPacketsError, Packet, PacketCursor, ProtectedPacket},
 };
@@ -131,6 +133,9 @@ where
     V: VersionProtection<T::Crypto>,
     R: VersionRecognizer<Version = V> + Copy,
 {
+    if let Some(source) = state.initial.crypto_error {
+        return Err(connection::<L, Ie>(ConnectionError::Crypto { source }));
+    }
     for datagram in taken {
         let dcid_len = state.start.dcid_len;
         let (mut payload, arrival) = datagram.into_parts();
@@ -138,7 +143,7 @@ where
             state.start.attempt.as_ref(),
             state.keys.receive.version(),
             &payload,
-            arrival.link(),
+            &arrival,
             &recognizer,
         ) else {
             continue;
@@ -162,14 +167,16 @@ where
     let result = poll_fn(|cx| {
         loop {
             if let Poll::Ready(output) = state
+                .initial
                 .crypto
                 .with_reader(|receiver| read(InitialReader { receiver }, cx))
             {
                 return Poll::Ready(Ok(output));
             }
-            if state.retained_bytes > state.max_retained_bytes {
+            let retained_bytes = state.retained_bytes();
+            if retained_bytes > state.max_retained_bytes {
                 return Poll::Ready(Err(ReadFirstFlightError::RetainedBytesExceeded {
-                    retained_bytes: state.retained_bytes,
+                    retained_bytes,
                     max_retained_bytes: state.max_retained_bytes,
                 }));
             }
@@ -193,7 +200,7 @@ where
                 state.start.attempt.as_ref(),
                 state.keys.receive.version(),
                 delivery.bytes(),
-                delivery.arrival().link(),
+                delivery.arrival(),
                 &recognizer,
             );
             // a datagram of the attempt is claimed and read in its record,
@@ -252,18 +259,23 @@ where
         });
     }
     let size = bytes.len();
+    let accepts_clear = arrival.allows_any_first_byte()
+        && (state.fixed_ack.is_some() || state.start.strict.is_some());
     state.start.received_bytes = state.start.received_bytes.saturating_add(size);
-    if let Some(layout) = state.layout.as_mut() {
-        layout.datagrams.push(DatagramLayout {
-            size,
-            packets: Vec::new(),
-        });
-        state.retained_bytes += size_of::<DatagramLayout>();
+    for progress in state.histories() {
+        if let Some(layout) = progress.layout.as_mut() {
+            layout.datagrams.push(DatagramLayout {
+                size,
+                packets: Vec::new(),
+            });
+            progress.retained_bytes += size_of::<DatagramLayout>();
+        }
     }
     // a server takes no Initial packet from a datagram too short to have
     // carried a client's first flight (RFC 9000 §14.1)
     let initial_allowed = size >= MIN_DATAGRAM_SIZE;
-    let mut cursor = PacketCursor::with_versions(dcid_len, recognizer);
+    let mut cursor = PacketCursor::with_versions(dcid_len, recognizer)
+        .with_quic_bit_reception(accepts_clear.into());
     while let Some(packet) = cursor.next_packet(bytes) {
         let packet = match packet {
             Ok(Packet::Protected(packet)) => packet,
@@ -292,15 +304,16 @@ where
                     && size <= state.max_held_input_bytes - state.held_bytes
                 {
                     state.held_bytes += size;
-                    if let Some(datagram) = state
-                        .layout
-                        .as_mut()
-                        .and_then(|layout| layout.datagrams.last_mut())
-                    {
-                        datagram
-                            .packets
-                            .push(PacketLayout::ZeroRtt(state.start.held.len()));
-                        state.retained_bytes += size_of::<PacketLayout>();
+                    let index = state.start.held.len();
+                    for progress in state.histories() {
+                        if let Some(datagram) = progress
+                            .layout
+                            .as_mut()
+                            .and_then(|layout| layout.datagrams.last_mut())
+                        {
+                            datagram.packets.push(PacketLayout::ZeroRtt(index));
+                            progress.retained_bytes += size_of::<PacketLayout>();
+                        }
                     }
                     // the packet leaves the datagram's buffer for an
                     // allocation of its own size
@@ -315,13 +328,15 @@ where
             | ProtectedPacket::OneRtt(..) => {}
         }
     }
-    if let Some(datagram) = state
-        .layout
-        .as_mut()
-        .and_then(|layout| layout.datagrams.last_mut())
-    {
-        // kept for long, at the size that was counted
-        datagram.packets.shrink_to_fit();
+    for progress in state.histories() {
+        if let Some(datagram) = progress
+            .layout
+            .as_mut()
+            .and_then(|layout| layout.datagrams.last_mut())
+        {
+            // kept for long, at the size that was counted
+            datagram.packets.shrink_to_fit();
+        }
     }
     Ok(())
 }
@@ -333,10 +348,11 @@ fn of_attempt<T: Choices, R: VersionRecognizer>(
     attempt: Option<&AttemptIdentity<T::Link>>,
     expected_version: R::Version,
     bytes: &[u8],
-    link: &T::Link,
+    arrival: &ArrivalFacts<T::Link>,
     recognizer: &R,
 ) -> Option<ConnectionId> {
-    let identity = read_long_header_identity_for(bytes, recognizer)?;
+    let identity =
+        read_long_header_identity_with(bytes, recognizer, arrival.allows_any_first_byte().into())?;
     if identity.version_tag() != expected_version
         || !matches!(
             identity.packet_type(),
@@ -347,7 +363,7 @@ fn of_attempt<T: Choices, R: VersionRecognizer>(
     }
     let scid = identity.scid();
     match attempt {
-        Some(first) if first.link != *link.id() || first.source != scid => None,
+        Some(first) if first.link != *arrival.link().id() || first.source != scid => None,
         _ => Some(scid),
     }
 }
@@ -368,15 +384,7 @@ where
     for<'f> <L as FrameSet>::Run<&'f [u8]>: Alternative<FrameRun<&'f [u8]>, Iv>,
     V: VersionProtection<T::Crypto>,
 {
-    let level = EncryptionLevel::Initial;
     let keys = &state.keys;
-    // Invariant: the journals stay in this state until the connection takes it.
-    let journals = state
-        .start
-        .journals
-        .as_mut()
-        .expect("the journals are there until the connection is made");
-    let largest = journals.largest().map(|(number, _)| number);
     let Some(pn_offset) = packet_number_offset(&packet) else {
         return Ok(());
     };
@@ -394,33 +402,106 @@ where
         }
     };
     let mut bytes = packet.into_bytes();
-    let length = bytes.as_mut().len();
-    // kept once, for the layout; the token is not protected, so it reads
-    // the same before and after opening
+    let bytes = bytes.as_mut();
+    let set = bytes[0] & 0x40 != 0;
+    // Only a mixed flight can require two packet-number decodings.
+    // Open an independent copy for the set-only history in that case.
+    let receive =
+        |progress: &mut super::InitialProgress<T>, bytes: &mut [u8], opened, mirror, strict| {
+            apply_initial::<T, L, Ie, Iv>(
+                progress,
+                bytes,
+                opened,
+                scid,
+                token.clone(),
+                at,
+                ecn,
+                state.max_ack_ranges,
+                mirror,
+                strict,
+            )
+        };
+    if set
+        && let Some(strict) = state.start.strict.as_deref_mut()
+        && strict.crypto_error.is_none()
+    {
+        let mut copy = bytes.to_vec();
+        if let Ok(opened) = open(
+            &keys.receive,
+            &mut copy,
+            pn_offset,
+            strict.journals.largest().map(|(pn, _)| pn),
+        ) && let Err(error) = receive(strict, &mut copy, opened, None, true)
+        {
+            // The host advances only the permissive window. Its
+            // progress remains valid if the other window fills.
+            if let ReadFirstFlightError::Connection { source } = &error
+                && let Some(ConnectionError::Crypto { source }) = source.0.get()
+            {
+                strict.fail_crypto(*source);
+            } else {
+                return Err(error);
+            }
+        }
+    }
+    let largest = state.initial.journals.largest().map(|(number, _)| number);
+    let Ok(opened) = open(&keys.receive, bytes, pn_offset, largest) else {
+        return Ok(());
+    };
+    if !set && let Some(ack) = state.fixed_ack.take() {
+        let mut strict = state.initial.fork(ack);
+        if strict.first.is_none()
+            && let Err(error) = strict.crypto.check_from_zero(0)
+        {
+            strict.fail_crypto(error);
+        }
+        state.start.strict = Some(strict);
+    }
+    let mirror = state.fixed_ack.as_mut();
+    receive(&mut state.initial, bytes, opened, mirror, false)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn apply_initial<T, L, Ie, Iv>(
+    state: &mut super::InitialProgress<T>,
+    bytes: &[u8],
+    opened: crate::v1::receive::Opened,
+    scid: ConnectionId,
+    token: Range<usize>,
+    at: InstantOf<T>,
+    ecn: Option<sakuya_link::EcnCodepoint>,
+    max_ack_ranges: sakuya_recovery_v1::receive_journals::MaxAckRanges,
+    mirror: Option<&mut crate::v1::AckObligationOf<T>>,
+    strict: bool,
+) -> Result<(), ReadFirstFlightError<ConnectionErrorOf<L>>>
+where
+    T: Choices<Side: ServerSide>,
+    L: FrameFieldsErrors<L> + StreamResetsOf,
+    <L as ConnectionErrorsOf>::ConnectionErrors: Alternative<V1ConnectionErrorOf<L>, Ie>,
+    for<'f> <L as FrameSet>::Run<&'f [u8]>: Alternative<FrameRun<&'f [u8]>, Iv>,
+{
+    let level = EncryptionLevel::Initial;
+    let length = bytes.len();
     let token = state
         .layout
         .as_ref()
         .is_some_and(|layout| layout.token.is_none())
-        .then(|| Bytes::copy_from_slice(&bytes.as_mut()[token]));
-    let Ok(opened) = open(&keys.receive, bytes.as_mut(), pn_offset, largest) else {
-        return Ok(());
-    };
+        .then(|| Bytes::copy_from_slice(&bytes[token]));
     // the first Initial packet that opens sets the connection ID the
     // server sends with (RFC 9000 §7.2)
-    state.start.handshake_connection_id.get_or_insert(scid);
+    state.source.get_or_insert(scid);
     if reserved_bits_set(level, opened.first_byte) {
         return Err(connection::<L, Ie>(ConnectionError::ReservedBitsSet {
             level,
         }));
     }
-    let Some(admission) = journals.admit(opened.number) else {
+    let Some(admission) = state.journals.admit(opened.number) else {
         return Ok(());
     };
-    let bytes = bytes.as_mut();
     // kept as the receiving call of a logical path gives it, before its
     // frames are read
     if <EventsOf<T, L> as ConnectionEvents<InstantOf<T>>>::ENABLED {
-        state.start.received.push(FirstFlightPacket {
+        state.received.push(FirstFlightPacket {
             at,
             number: admission.number().get(),
             bytes: Bytes::copy_from_slice(&bytes[..opened.payload.end]),
@@ -464,6 +545,13 @@ where
                     if let Some(ranges) = &mut crypto_ranges {
                         ranges.push(start..start + frame.data().len() as u64);
                     }
+                    if strict && state.first.is_none() {
+                        crypto
+                            .check_from_zero(start + frame.data().len() as u64)
+                            .map_err(|source| {
+                                connection::<L, Ie>(ConnectionError::Crypto { source })
+                            })?;
+                    }
                     crypto
                         .receive_frame(offset, frame.into_data())
                         .map_err(|source| connection::<L, Ie>(ConnectionError::Crypto { source }))
@@ -504,20 +592,12 @@ where
         }
     }
     let number = admission.number();
-    // invariant: as the journals
-    let journals = state
-        .start
-        .journals
-        .as_mut()
-        .expect("the journals are there until the connection is made");
-    let (_, run_below) = record_received(journals, admission, at, ecn, state.max_ack_ranges);
-    let obligation = state
-        .start
-        .ack
-        .as_mut()
-        .expect("the ACK obligation is there until the connection is made");
-    owe_ack(obligation, number, at, ecn, &packet_facts, run_below);
-    state.start.last_processed_at = state.start.last_processed_at.max(Some(at));
+    let (_, run_below) = record_received(&mut state.journals, admission, at, ecn, max_ack_ranges);
+    owe_ack(&mut state.ack, number, at, ecn, &packet_facts, run_below);
+    if let Some(ack) = mirror {
+        owe_ack(ack, number, at, ecn, &packet_facts, run_below);
+    }
+    state.last = state.last.max(Some(at));
     Ok(())
 }
 

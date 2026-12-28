@@ -21,6 +21,10 @@ use fixtures::{
     server_capacities, server_configuration, tls_clock,
 };
 
+#[allow(dead_code, reason = "only the Initial packet builders are needed here")]
+#[path = "native_v1_first_flight/packets.rs"]
+mod packets;
+
 #[path = "handshake/authority.rs"]
 mod authority;
 #[path = "handshake/driver_ack_timer.rs"]

@@ -68,6 +68,10 @@ where
     /// The part's configuration, one in the configuration of each role and
     /// one in each incoming or outgoing connection.
     type Config: Clone;
+    /// Whether this part promises reception with either QUIC Bit.
+    fn requires_clear_quic_bit_reception(_: &Self::Config) -> bool {
+        false
+    }
 }
 
 /// An extension sees the same immutable facts as the root.
@@ -136,6 +140,9 @@ where
     P: PartStart<T, L, Input: Clone>,
 {
     type Config = P::Input;
+    fn requires_clear_quic_bit_reception(config: &Self::Config) -> bool {
+        P::requires_clear_quic_bit_reception(config)
+    }
 }
 
 impl<T, L, P> EndpointExtensionPart<T, L> for PassThroughPart<P>
@@ -170,6 +177,8 @@ where
 {
     /// One configuration for each part, in the order of the list.
     type Configs: Clone;
+    /// Whether any configured part requires both QUIC Bit values.
+    fn requires_clear_quic_bit_reception(_: &Self::Configs) -> bool;
     /// The start values of each part of the connection, in the order of
     /// the list.
     type Args;
@@ -216,7 +225,7 @@ macro_rules! endpoint_parts {
         where
             VersionOf<Whole>: VersionProtection<T::Crypto>,
         {
-            type Configs = List0;
+            type Configs = List0;fn requires_clear_quic_bit_reception(_: &Self::Configs)->bool{false}
             type Args = List0;
         }
 
@@ -247,6 +256,10 @@ macro_rules! endpoint_parts {
             $($part: EndpointPart<T, Whole>,)+
             $rest: FullList + PartConfigs<T, Whole, Configs: FullList, Args: FullList>,
         {
+            fn requires_clear_quic_bit_reception(configs:&Self::Configs)->bool{
+              let $krate::list::$segment($($config,)+ $tail) = configs;
+              $($part::requires_clear_quic_bit_reception($config) ||)+ $rest::requires_clear_quic_bit_reception($tail)
+            }
             type Configs = $krate::list::$segment<$($part::Config,)+ $rest::Configs>;
             type Args = $krate::list::$segment<$(PartConnectionArgsOf<$part, T, Whole>,)+ $rest::Args>;
         }

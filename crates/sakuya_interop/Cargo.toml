@@ -27,8 +27,9 @@ rustls-pki-types.workspace = true
 rustls-webpki.workspace = true
 nitori_clock_tokio.workspace = true
 sakuya_connection.workspace = true
+sakuya_connection_grease_quic_bit = { workspace = true, features = ["qlog"] }
 sakuya_connection_datagram = { workspace = true, features = ["qlog"] }
-sakuya_connection_defaults = { workspace = true, features = ["datagram", "reset_stream_at"] }
+sakuya_connection_defaults = { workspace = true, features = ["datagram", "reset_stream_at", "grease_quic_bit"] }
 sakuya_connection_handshake.workspace = true
 sakuya_connection_migration.workspace = true
 sakuya_connection_reset_stream_at = { workspace = true, features = ["qlog"] }

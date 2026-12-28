@@ -223,7 +223,8 @@ pub trait DatagramDeliveryPoster<Inner, L: Link, Handoff: UnclaimedHandoff<Inner
 /// Why a post did not queue its datagram.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum PostRefusedError {
-    /// The queue was closed: its receiver is gone.
+    /// The queue is closed to this candidate. The receiver is gone or
+    /// has stopped accepting packets with a clear QUIC Bit.
     Closed,
     /// The receive area of the queue could not hold the datagram.
     AreaFull,
@@ -453,6 +454,7 @@ pub struct DatagramDeliveryQueueState<Inner, L: Link, Handoff: UnclaimedHandoff<
     records: BlockRecordQueue<DeliveryMeta<Inner, L, Handoff>>,
     /// The queue was dropped: nothing is queued any more.
     closed: bool,
+    reject_clear: bool,
     /// The receiver waiting for a record.
     waker: Option<Waker>,
     /// The datagrams dropped because the receive area was full.
@@ -556,6 +558,7 @@ impl<Inner, L: Link, Handoff: UnclaimedHandoff<Inner>>
         Ok(Self {
             records: BlockRecordQueue::new(byte_capacity),
             closed: false,
+            reject_clear: false,
             waker: None,
             dropped: 0,
             sponsor: None,
@@ -613,6 +616,12 @@ impl<Inner, L: Link, Handoff: UnclaimedHandoff<Inner>>
         Ok(())
     }
 
+    /// Close admission to clear QUIC Bits, including candidates frozen
+    /// before handover. Call under the same lock as the reader change.
+    pub fn require_fixed_bit(&mut self) {
+        self.reject_clear = true;
+    }
+
     /// Stops charging the receive area to a quota, and gives back what it
     /// holds there now, the records taken out included. It does nothing for
     /// an area that is not charged.
@@ -652,7 +661,14 @@ impl<Inner, L: Link, Handoff: UnclaimedHandoff<Inner>>
         datagram: &ReceivedDatagram<&[u8], L>,
         candidate: DatagramClaimCandidate<Inner, L::Local, Handoff>,
     ) -> Result<Option<Waker>, RefusedPost<Inner, L, Handoff>> {
-        if self.closed {
+        // Commit admission under the queue lock, even for a full area.
+        if self.closed
+            || (self.reject_clear
+                && candidate
+                    .route_match()
+                    .interpretation()
+                    .requires_clear_quic_bit())
+        {
             return Err(RefusedPost {
                 error: PostRefusedError::Closed,
                 candidate,
@@ -821,6 +837,7 @@ impl<Inner, L: Link, Handoff: UnclaimedHandoff<Inner>>
         Self {
             records: core::mem::replace(&mut self.records, emptied),
             closed: true,
+            reject_clear: self.reject_clear,
             waker: self.waker.take(),
             dropped: self.dropped,
             sponsor: None,

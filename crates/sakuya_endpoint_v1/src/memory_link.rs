@@ -241,8 +241,14 @@ impl<T: 'static> MemoryLink<T> {
     }
 }
 
+#[cfg(test)]
+std::thread_local! {
+    pub(crate) static PANIC_ON_CLONE: core::cell::Cell<bool> = const {core::cell::Cell::new(false)};
+}
 impl<T: 'static> Clone for MemoryLink<T> {
     fn clone(&self) -> Self {
+        #[cfg(test)]
+        assert!(!PANIC_ON_CLONE.take(), "member clone panic");
         Self {
             id: Arc::clone(&self.id),
             wire: Arc::clone(&self.wire),
@@ -310,6 +316,10 @@ impl<T: 'static> MemoryLink<T> {
 }
 
 impl<T: 'static> Link for MemoryLink<T> {
+    fn allows_any_first_byte(&self) -> bool {
+        true
+    }
+
     type Local = u16;
     type Peer = SocketAddr;
     type LentPayload<'a> = Box<[u8]>;

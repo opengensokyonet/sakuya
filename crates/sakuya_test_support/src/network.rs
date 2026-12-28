@@ -690,6 +690,11 @@ struct LinkState<C: MonotonicClock + 'static> {
 }
 
 impl<C: MonotonicClock + 'static> Link for MemoryLink<C> {
+    fn allows_any_first_byte(&self) -> bool {
+        // Delivery is by address alone, without a first-byte dispatcher.
+        true
+    }
+
     type Local = SocketAddr;
     type Peer = SocketAddr;
     type LentPayload<'a>

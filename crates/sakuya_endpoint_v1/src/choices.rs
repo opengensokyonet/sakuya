@@ -269,6 +269,11 @@ impl<E: EndpointChoices> EndpointDeliverer<E> {
     }
 }
 
+#[cfg(test)]
+std::thread_local! {
+    pub(crate) static BEFORE_POST: core::cell::Cell<Option<Box<dyn FnOnce()>>> = const {core::cell::Cell::new(None)};
+}
+
 impl<E: EndpointChoices> DatagramDeliverer<DatagramOf<E>, LinkOf<E>> for EndpointDeliverer<E> {
     type Handoff = HandoffOf<E>;
 
@@ -297,6 +302,10 @@ impl<E: EndpointChoices> DatagramDeliverer<DatagramOf<E>, LinkOf<E>> for Endpoin
             Judgment::LeaveToReader => None,
             Judgment::Decline => return,
         };
+        #[cfg(test)]
+        if let Some(action) = BEFORE_POST.take() {
+            action();
+        }
         let posted = self.poster.post(datagram, candidate);
         // Only now is it known whether a receiver is there. The entry is
         // still found for a moment after the receiver closed, and what comes
@@ -344,6 +353,8 @@ impl<E: EndpointChoices> fmt::Debug for EndpointDeliverer<E> {
 pub struct ConnectionDatagramReceiver<E: EndpointChoices> {
     queue: ReceiveQueueOf<E>,
     byte_capacity: usize,
+    pub(crate) clear_until: Option<Arc<core::sync::atomic::AtomicBool>>,
+    pub(crate) accepts_clear: bool,
     initial: Option<RegistrationOf<E>>,
     /// What the deliverer of the `initial` entry reads to know who judges.
     reader: Option<AttemptReader>,
@@ -355,6 +366,8 @@ impl<E: EndpointChoices> ConnectionDatagramReceiver<E> {
         Ok(Self {
             queue: ReceiveQueueOf::<E>::new(byte_capacity)?,
             byte_capacity,
+            clear_until: None,
+            accepts_clear: false,
             initial: None,
             reader: None,
             first_local: None,
@@ -393,10 +406,25 @@ impl<E: EndpointChoices> ConnectionDatagramReceiver<E> {
     /// still in place, for the new owner to keep: dropping it revokes it.
     #[must_use]
     pub(crate) fn leave_incoming(&mut self, reader: ReaderKind) -> Option<RegistrationOf<E>> {
-        if let Some(judging) = &self.reader {
-            judging.set(reader);
+        let flag = self.clear_until.take();
+        let mut queue = self.queue.lock();
+        if let Some(flag) = &flag {
+            // Forwarding retains the binding's full capability, even after
+            // a rejected start returned this receiver to its owner.
+            if matches!(reader, ReaderKind::Forwarder) {
+                self.accepts_clear = true;
+            } else if !self.accepts_clear {
+                flag.store(true, core::sync::atomic::Ordering::Release);
+            }
         }
-        self.queue.lock().stop_charging();
+        if let Some(judging) = &self.reader {
+            judging.set(reader, self.accepts_clear);
+        }
+        if !self.accepts_clear {
+            queue.require_fixed_bit();
+        }
+        queue.stop_charging();
+        drop(queue);
         self.initial.take()
     }
 

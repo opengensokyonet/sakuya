@@ -89,6 +89,7 @@ pub type CloseSealState<T, P> = ::nitori_driver::nitori_hetero::List![
     Ref<ConnectionHandleStateOf<T, P>>,
     Mut<ConnectionImmediateClosePolicy<ImmediateClosePolicyOf<T>>>,
     Mut<AeadUsage>,
+    Mut<crate::protocol::QuicBitState<P>>,
 ];
 /// Where a sealed close packet is kept, with the connection IDs it used.
 #[doc(hidden)]
@@ -205,7 +206,7 @@ where
         .close_keys(|state| {
             let ::nitori_driver::nitori_hetero::list_pat![
                 path_key, initial, handshake, early, one_rtt, journals, numbers, confirmed, own,
-                local, handle, policy, usage
+                local, handle, policy, usage, quic_bit
             ] = state;
             shape.scid = local.get();
             shape.initial_token = <T::Side as Side>::initial_token(own);
@@ -246,6 +247,7 @@ where
                 path_key,
                 usage,
                 &mut copies,
+                &mut quic_bit.0,
             )
         })
         .expect("the closing link must lend its packet keys")?;

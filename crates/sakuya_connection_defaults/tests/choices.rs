@@ -727,3 +727,16 @@ fn gat_trailing_commas_and_double_open_angle_bounds_parse() {
     }
     impl<T: StateMakerChoices + ?Sized> AssertDoubleAngle<T> for DoubleAngleBoundHost {}
 }
+
+#[cfg(feature = "grease_quic_bit")]
+#[test]
+fn grease_policy_is_available_from_both_macros() {
+    use sakuya_connection_grease_quic_bit::{GreaseQuicBitChoices, RandomQuicBitPolicy};
+    struct Explicit;
+    struct Implicit;
+    sakuya_connection_defaults::extension_choices!(impl for Explicit{grease_quic_bit{type QuicBitPolicy=RandomQuicBitPolicy;}});
+    sakuya_connection_defaults::host_choices!(impl for Implicit{});
+    fn check<T: GreaseQuicBitChoices<QuicBitPolicy = RandomQuicBitPolicy>>() {}
+    check::<Explicit>();
+    check::<Implicit>();
+}

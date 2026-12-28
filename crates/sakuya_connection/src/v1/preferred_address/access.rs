@@ -125,7 +125,7 @@ type Needs<T, P> = SequentialNeeds<
             Ref<ConnectionMigrationOf<T>>,
             Ref<ActiveLinkPath<LinkIdOf<T>>>,
         ]>,
-        Ref<CloseReasonRecord<CloseCauseOf<T, P>>>,
+        List![Ref<CloseReasonRecord<CloseCauseOf<T, P>>>,Ref<crate::protocol::QuicBitState<P>>],
         Under<DatagramAcceptance, Ref<LinkClone<<T as ConnectionChoices>::Link>>>,
         Under<DatagramAcceptance, Ref<PendingProbePings>>,
         Cap<HandshakeConfirmation>,
@@ -189,7 +189,7 @@ where
 
     fn migration_changed(&mut self) -> Result<Self::Changed, OperateError> {
         Ok(live(self.root::<Needs<T, P>, _>(|steps| {
-            let (closing, steps) = steps.skip().next(|close| close.is_written());
+            let (closing, steps) = steps.skip().next(|list_pat![close, _]| close.is_written());
             let steps = steps.skip().skip();
             if closing {
                 return MigrationChanged::ready();
@@ -201,7 +201,7 @@ where
 
     fn handshake_confirmation(&mut self) -> Result<Option<HandshakeConfirmation>, OperateError> {
         Ok(live(self.root::<Needs<T, P>, _>(|steps| {
-            let (closing, steps) = steps.skip().next(|close| close.is_written());
+            let (closing, steps) = steps.skip().next(|list_pat![close, _]| close.is_written());
             let steps = steps.skip().skip();
             (!closing).then(|| steps.next(|phase| phase).0)
         }))?
@@ -210,7 +210,7 @@ where
 
     fn peer_preferred_address(&mut self) -> Result<Option<PreferredAddressFamilies>, OperateError> {
         Ok(live(self.root::<Needs<T, P>, _>(|steps| {
-            let (closing, steps) = steps.skip().next(|close| close.is_written());
+            let (closing, steps) = steps.skip().next(|list_pat![close, _]| close.is_written());
             let steps = steps.skip().skip();
             let (phase, steps) = steps.next(|phase| phase);
             if closing || phase != HandshakeConfirmation::Confirmed {
@@ -236,7 +236,7 @@ where
                 active.link().cloned()
             });
             let active = active?;
-            let (closing, steps) = steps.next(|close| close.is_written());
+            let (closing, steps) = steps.next(|list_pat![close, _]| close.is_written());
             if closing {
                 return None;
             }
@@ -259,7 +259,7 @@ where
                             && path.link() == Some(active)
                     })
             });
-            let (closing, steps) = steps.next(|close| close.is_written());
+            let (closing, steps) = steps.next(|list_pat![close, _]| close.is_written());
             let (present, steps) = steps.next(|entries| entries.get(active).is_some());
             let (phase, steps) = steps.skip().next(|phase| phase);
             let (addresses, steps) =
@@ -284,9 +284,11 @@ where
         if link.ended().now_or_never().is_some() {
             return Ok(None);
         }
+        let mut candidate = Some(crate::protocol::QuicBitLink::new(link));
         Ok(live(self.root::<Needs<T, P>, _>(|steps| {
             let path = P::initial_key();
-            let id = link.id();
+            let link = candidate.as_ref().expect("before submission");
+            let id = link.link().id();
             let (active, steps) = steps.next(|sides| {
                 let list_pat![ids, migration, active] = sides.get(&path)?;
                 let current = active.link()?;
@@ -312,7 +314,9 @@ where
                     .then(|| current.clone())
             });
             let active = active?;
-            let (closing, steps) = steps.next(|close| close.is_written());
+            let (closing, steps) = steps.next(|list_pat![close, bit]| {
+                close.is_written() || bit.check_capability(link).is_err()
+            });
             let (present, steps) = steps.next(|entries| {
                 // LinkId equality compares only identity. An existing entry,
                 // if shared by another path, supplies the actual transport.
@@ -356,7 +360,7 @@ where
                         path,
                         link: id,
                         start: LinkPathStart {
-                            link,
+                            link: candidate.take().expect("a single submission").commit(),
                             role: LinkPathInitialRole::Candidate {
                                 activate_on_validation: true,
                             },
@@ -396,7 +400,7 @@ where
                             && path.link() == Some(active)
                     })
             });
-            let (closing, steps) = steps.next(|close| close.is_written());
+            let (closing, steps) = steps.next(|list_pat![close, _]| close.is_written());
             let (reachable, steps) = steps.next(|entries| {
                 entries
                     .get(active)

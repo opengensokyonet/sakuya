@@ -287,7 +287,22 @@ impl PacketCursor<V1> {
     }
 }
 
+impl<P, R> IntoPackets<P, R> {
+    /// Set the receive rule for each subsequent packet independently.
+    #[must_use]
+    pub fn with_quic_bit_reception(mut self, reception: crate::header::QuicBitReception) -> Self {
+        self.cut.reception = reception;
+        self
+    }
+}
 impl<R: VersionRecognizer> PacketCursor<R> {
+    /// Set the receive rule for each subsequent packet independently.
+    #[must_use]
+    pub fn with_quic_bit_reception(mut self, reception: crate::header::QuicBitReception) -> Self {
+        self.cut.reception = reception;
+        self
+    }
+
     /// A cursor at the start of a datagram, recognizing long header versions
     /// with `recognizer`, as [`into_packets_with`] does.
     pub fn with_versions(short_dcid_len: ConnectionIdLength, recognizer: R) -> Self {
@@ -295,6 +310,11 @@ impl<R: VersionRecognizer> PacketCursor<R> {
             offset: 0,
             cut: PacketCuts::with_versions(short_dcid_len, recognizer),
         }
+    }
+
+    /// Change the rule for subsequent packets without moving the cursor.
+    pub fn set_quic_bit_reception(&mut self, reception: crate::header::QuicBitReception) {
+        self.cut.reception = reception;
     }
 
     /// Cuts the next packet from `datagram`, the whole datagram the cursor
@@ -329,6 +349,7 @@ impl<R: VersionRecognizer> PacketCursor<R> {
 /// not be read.
 #[derive(Clone, Debug)]
 struct PacketCuts<R = V1> {
+    reception: crate::header::QuicBitReception,
     short_dcid_len: ConnectionIdLength,
     recognizer: R,
     first_dcid: Option<FirstDcid>,
@@ -411,6 +432,7 @@ impl PacketCuts<V1> {
         Self {
             short_dcid_len,
             recognizer: V1,
+            reception: Default::default(),
             first_dcid: None,
             finished: false,
         }
@@ -422,6 +444,7 @@ impl<R: VersionRecognizer> PacketCuts<R> {
         Self {
             short_dcid_len,
             recognizer,
+            reception: Default::default(),
             first_dcid: None,
             finished: false,
         }
@@ -452,7 +475,9 @@ impl<R: VersionRecognizer> PacketCuts<R> {
         // so the iteration ends after it without further state.
         let admitted = if !dcid_matches {
             Err(IntoPacketsError::DcidDiffersFromFirst)
-        } else if rest[0] & FIXED_BIT == 0 && !matches!(packet, Packet::VersionNegotiation(..)) {
+        } else if !self.reception.accepts(rest[0] & FIXED_BIT != 0)
+            && !matches!(packet, Packet::VersionNegotiation(..))
+        {
             // RFC 9000 §17.2, §17.3.1: a version 1 packet whose Fixed Bit is
             // 0 is not valid in this version and is discarded. A Version
             // Negotiation packet sets that bit arbitrarily (RFC 8999 §6).

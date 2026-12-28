@@ -108,3 +108,38 @@ where
         nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
 {
 }
+
+use crate::protocol::{QuicBitStart, QuicBitState};
+#[nitori_driver::export_needs(export)]
+impl<T, P, L, Layout> Build<DriverPart<Part, T, P, Layout>, L, kind::Connection<T, P>>
+    for QuicBitState<P>
+where
+    T: Choices,
+    P: LogicalPathKeys + PartStarts<T, P> + 'static,
+    P::QuicBit: QuicBitStart<T, P>,
+    L: PartList<L>,
+    DriverPart<Part, T, P, Layout>:
+        nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
+{
+    fn build<I: Pos>(
+        start: &mut ConnectionStartOf<T, P>,
+        args: &DriverConnectionArgs<T, P>,
+        _: &ArgsOf<L>,
+        _: View<'_, List0, I>,
+    ) -> Self {
+        Self(P::QuicBit::start(start, &args.state.crypto))
+    }
+}
+
+#[nitori_driver::export_needs(export)]
+impl<T, P, L, Layout> Component<DriverPart<Part, T, P, Layout>, L, kind::Connection<T, P>>
+    for QuicBitState<P>
+where
+    T: Choices,
+    P: LogicalPathKeys + PartStarts<T, P> + 'static,
+    P::QuicBit: QuicBitStart<T, P>,
+    L: PartList<L>,
+    DriverPart<Part, T, P, Layout>:
+        nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
+{
+}

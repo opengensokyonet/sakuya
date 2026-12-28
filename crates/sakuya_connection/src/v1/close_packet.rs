@@ -447,6 +447,7 @@ fn write_close_datagram<B: CryptoBackend, O: SealObserver>(
         SoleLogicalPath,
         usage,
         observer,
+        &mut crate::protocol::FixedQuicBit,
     )
 }
 
@@ -458,13 +459,14 @@ fn write_close_datagram_for<B, O, V, K, PathKey>(
     path: PathKey,
     usage: &mut AeadUsage,
     observer: &mut O,
+    quic_bit: &mut impl crate::protocol::QuicBitSpec,
 ) -> Option<SealedClosePacket>
 where
     B: CryptoBackend,
     O: SealObserver,
     V: VersionProtection<B>,
     K: OneRttProtection<B, V, PathKey>,
-    PathKey: Clone,
+    PathKey: crate::layer::LogicalPathKey,
 {
     let next = |kind| {
         levels
@@ -517,6 +519,7 @@ where
     let mut packet_numbers = [None; 3];
     let count = levels.len();
     for (at, level) in levels.into_iter().enumerate() {
+        let kind = level.keys.kind();
         let space = level.keys.space();
         let start = match level.keys {
             ClosePacketKeys::Initial(keys) => PacketStart::Initial {
@@ -544,6 +547,15 @@ where
             framed: false,
         };
         let Ok(writer) = PacketWriter::<_, B, O, V, K, PathKey>::start(
+            |version| {
+                quic_bit.fixed_bit(crate::protocol::QuicBitContext {
+                    kind,
+                    closing: true,
+                    role: shape.role,
+                    path: &path,
+                    version: sakuya_wire_v1::header::LongHeaderVersion::version(version),
+                })
+            },
             &mut buffer,
             &mut state,
             &mut slot,

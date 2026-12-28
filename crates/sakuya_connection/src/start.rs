@@ -49,6 +49,16 @@ impl<R> From<R> for NodeStarts<R, (), ()> {
 /// What a protocol part takes when a connection is constructed and how it
 /// splits between the part's one-time start and the driver part's arguments.
 pub trait PartStart<T, P> {
+    /// Whether the configured part needs a transport accepting both QUIC Bit values.
+    fn requires_clear_quic_bit_reception(_: &Self::Input) -> bool {
+        false
+    }
+
+    /// The receive promise made by this part's root start.
+    fn accepts_clear_quic_bit(_: &Self::RootStart) -> bool {
+        false
+    }
+
     /// Where this part's application state is selected. A protocol part
     /// without such a choice needs no external participation.
     type ApplicationPlacement: crate::v1::packet_service::Placement =
@@ -118,12 +128,29 @@ pub trait PartStarts<T, P> {
     /// The driver arguments in protocol order.
     type DriverArgs: List;
 
+    /// Check the first link against the parts' unsplit inputs.
+    /// # Errors
+    /// A part needs clear QUIC Bits on a link that cannot carry them.
+    fn check_initial_link(
+        inputs: Self::Inputs,
+        _link: &impl sakuya_link::Link,
+    ) -> Result<Self::Inputs, crate::protocol::IncompatibleQuicBitError> {
+        Ok(inputs)
+    }
     /// Splits `inputs` into `(starts, driver_args)` in protocol order.
     fn split_inputs(inputs: Self::Inputs) -> (Self::Starts, Self::DriverArgs);
 
     /// Distributes starts before building the root. Each list retains
     /// every part's position, including parts that contribute `()`.
     fn split_starts(starts: Self::Starts) -> StartsByNode<T, P, Self>;
+
+    /// Collect the receive promise while distributing the root inputs.
+    fn split_with_reception(
+        starts: Self::Starts,
+        _accepts_clear: &mut bool,
+    ) -> StartsByNode<T, P, Self> {
+        Self::split_starts(starts)
+    }
 }
 
 impl<T, P> PartStarts<T, P> for List0 {
@@ -135,6 +162,13 @@ impl<T, P> PartStarts<T, P> for List0 {
     type InitialSendSideStarts = List0;
     type InitialLinkStarts = List0;
     type DriverArgs = List0;
+
+    fn check_initial_link(
+        inputs: List0,
+        _: &impl sakuya_link::Link,
+    ) -> Result<List0, crate::protocol::IncompatibleQuicBitError> {
+        Ok(inputs)
+    }
 
     fn split_inputs(_: List0) -> (List0, List0) {
         (List0, List0)
@@ -236,6 +270,16 @@ macro_rules! part_starts {
             type InitialLinkStarts = WithFirstInitialLinkStart<T, P, Self>;
             type DriverArgs = WithFirstDriverArgs<T, P, Self>;
 
+            fn check_initial_link(inputs: Self::Inputs, link: &impl sakuya_link::Link)
+                -> Result<Self::Inputs, crate::protocol::IncompatibleQuicBitError> {
+                let HeadTail { head, tail } = inputs.pop_head();
+                if <First<Self> as PartStart<T, P>>::requires_clear_quic_bit_reception(&head)
+                    && !link.allows_any_first_byte() {
+                    return Err(crate::protocol::IncompatibleQuicBitError);
+                }
+                Ok(NonEmpty::join_head(head, <Rest<Self> as PartStarts<T,P>>::check_initial_link(tail,link)?))
+            }
+
             fn split_inputs(inputs: Self::Inputs) -> (Self::Starts, Self::DriverArgs) {
                 let HeadTail { head, tail } = inputs.pop_head();
                 let (start, driver_args) = head.into_driver_inputs();
@@ -245,9 +289,14 @@ macro_rules! part_starts {
             }
 
             fn split_starts(starts: Self::Starts) -> StartsByNode<T, P, Self> {
+                <Self as PartStarts<T, P>>::split_with_reception(starts, &mut false)
+            }
+
+            fn split_with_reception(starts: Self::Starts, accepts_clear: &mut bool) -> StartsByNode<T, P, Self> {
                 let HeadTail { head, tail } = starts.pop_head();
                 let first: PartNodeStarts<T, P, First<Self>> = head.into();
-                let rest = <Rest<Self> as PartStarts<T, P>>::split_starts(tail);
+                *accepts_clear |= <First<Self> as PartStart<T, P>>::accepts_clear_quic_bit(&first.root);
+                let rest = <Rest<Self> as PartStarts<T, P>>::split_with_reception(tail, accepts_clear);
                 NodeStarts {
                     root: rest.root.prepend(first.root),
                     open: rest.open.prepend(first.open),

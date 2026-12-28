@@ -279,6 +279,12 @@ mod add_error {
         /// A link path for `(path, link)` already exists.
         #[snafu(display("a link path for this path and link already exists"))]
         LinkPathOccupied,
+        /// This link cannot meet the connection's QUIC Bit commitment.
+        #[snafu(transparent)]
+        IncompatibleQuicBit {
+            /// The incompatible link.
+            source: crate::protocol::IncompatibleQuicBitError,
+        },
         /// An active link path already exists on this logical path.
         #[snafu(display("an active link path already exists on this logical path"))]
         ActiveLinkPathExists,
@@ -304,6 +310,12 @@ mod add_candidate_error {
         /// A link path for `(path, link)` already exists.
         #[snafu(display("a link path for this path and link already exists"))]
         LinkPathOccupied,
+        /// This link cannot meet the connection's QUIC Bit commitment.
+        #[snafu(transparent)]
+        IncompatibleQuicBit {
+            /// The incompatible link.
+            source: crate::protocol::IncompatibleQuicBitError,
+        },
     }
 }
 
@@ -357,7 +369,7 @@ where
 pub type AddLinkPathCapNeeds<T, P> = SequentialNeeds<
     List![
         Under<DatagramAcceptance, Ref<HandshakeCancellation>>,
-        Ref<CloseReasonRecord<CloseCauseOf<T, P>>>,
+        List![Ref<CloseReasonRecord<CloseCauseOf<T, P>>>,Ref<crate::protocol::QuicBitState<P>>],
         Under<DatagramAcceptance, Ref<PacketNumbers>>,
         Under<
             DatagramAcceptance,
@@ -452,7 +464,8 @@ where
     ///
     /// # Errors
     ///
-    /// Returns [`AddLinkPathError`] without panicking if any precondition fails.
+    /// Returns [`AddLinkPathError`] if a precondition fails, including when
+    /// the link cannot receive all advertised QUIC Bit values.
     pub fn add(
         self,
         _admission_proof: <P::Admission as ExternalAuthority>::Authority,
@@ -463,10 +476,32 @@ where
     where
         P::Admission: ExternalAuthority,
     {
+        self.add_prepared(
+            _admission_proof,
+            path,
+            crate::protocol::QuicBitLink::admitted(link),
+            recovery,
+        )
+    }
+
+    /// Submit a link whose capability was sampled outside the loan.
+    /// # Errors
+    /// Same preconditions as [`Self::add`].
+    pub fn add_prepared(
+        self,
+        _admission_proof: <P::Admission as ExternalAuthority>::Authority,
+        path: PathKey<P>,
+        link: crate::protocol::QuicBitLink<T::Link>,
+        recovery: Option<kind::RecoveryStart>,
+    ) -> Result<(), AddLinkPathError>
+    where
+        P::Admission: ExternalAuthority,
+    {
         self.finish(
             path,
+            link,
             kind::LinkPathStart {
-                link,
+                link: (),
                 role: LinkPathInitialRole::Active,
                 peer_switched_local_id: false,
                 amplification_prepayment: 0,
@@ -494,7 +529,8 @@ where
     ///
     /// # Errors
     ///
-    /// Returns [`AddCandidateLinkError`] without panicking if any precondition fails.
+    /// Returns [`AddCandidateLinkError`] if a precondition fails, including
+    /// an incompatible link.
     pub fn add_candidate(
         self,
         _admission_proof: <P::Admission as ExternalAuthority>::Authority,
@@ -505,10 +541,32 @@ where
     where
         P::Admission: ExternalAuthority,
     {
+        self.add_candidate_prepared(
+            _admission_proof,
+            path,
+            crate::protocol::QuicBitLink::admitted(link),
+            options,
+        )
+    }
+
+    /// Submit a link whose capability was sampled outside the loan.
+    /// # Errors
+    /// Same preconditions as [`Self::add_candidate`].
+    pub fn add_candidate_prepared(
+        self,
+        _admission_proof: <P::Admission as ExternalAuthority>::Authority,
+        path: PathKey<P>,
+        link: crate::protocol::QuicBitLink<T::Link>,
+        options: CandidateLinkOptions,
+    ) -> Result<(), AddCandidateLinkError>
+    where
+        P::Admission: ExternalAuthority,
+    {
         self.finish(
             path,
+            link,
             kind::LinkPathStart {
-                link,
+                link: (),
                 role: LinkPathInitialRole::Candidate {
                     activate_on_validation: options.activate_on_validation,
                 },
@@ -524,6 +582,7 @@ where
             AddLinkPathError::NotOpen | AddLinkPathError::Closing => AddCandidateLinkError::NotOpen,
             AddLinkPathError::PathMissing => AddCandidateLinkError::PathMissing,
             AddLinkPathError::SendSideEnded => AddCandidateLinkError::SendSideEnded,
+            AddLinkPathError::IncompatibleQuicBit { source } => source.into(),
             AddLinkPathError::LinkPathOccupied => AddCandidateLinkError::LinkPathOccupied,
             AddLinkPathError::ActiveLinkPathExists => {
                 unreachable!("add_candidate does not require an absent active link")
@@ -534,16 +593,21 @@ where
     fn finish(
         self,
         path: PathKey<P>,
-        start: kind::LinkPathStart<T::Link>,
+        link: crate::protocol::QuicBitLink<T::Link>,
+        start: kind::LinkPathStart<()>,
         require_no_active: bool,
         recovery: Option<kind::RecoveryStart>,
     ) -> Result<(), AddLinkPathError> {
-        let link_id = start.link.id().clone();
+        let link_id = link.link().id().clone();
         let (open, steps) = self.steps.next(|nodes| nodes.iter().next().is_some());
         if !open {
             return Err(AddLinkPathError::NotOpen);
         }
-        let (closing, steps) = steps.next(|record| record.reason().is_some());
+        let (closing, steps) = steps.next(|list_pat![record, bit]| {
+            bit.check_capability(&link)?;
+            Ok::<_, AddLinkPathError>(record.reason().is_some())
+        });
+        let closing = closing?;
         if closing {
             return Err(AddLinkPathError::Closing);
         }
@@ -575,7 +639,14 @@ where
                 kind::ConnectionRequest::AddLinkPath {
                     path: path.clone(),
                     link: link_id.clone(),
-                    start,
+                    start: kind::LinkPathStart {
+                        link: link.commit(),
+                        role: start.role,
+                        peer_switched_local_id: start.peer_switched_local_id,
+                        amplification_prepayment: start.amplification_prepayment,
+                        validation: start.validation,
+                        peer_address_may_change: start.peer_address_may_change,
+                    },
                 },
             ));
             if let Some(recovery) = recovery {
@@ -613,7 +684,7 @@ where
     fn proof() -> <Self::Needs as AuthorizedNeed>::Proof {
         list![
             (),
-            (),
+            list![(), ()],
             (),
             list![(), (), ()],
             (),

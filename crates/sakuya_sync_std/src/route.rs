@@ -66,6 +66,7 @@ pub struct DashMapRouteIndex<Target: ?Sized, Local> {
 struct RouteIndexShared<Target: ?Sized, Local> {
     nonzero: DashMap<NonEmptyCid, NonEmptyCidRouteBucket<Target, Local>>,
     zero: DashMap<Local, ZeroCidRouteBucket<Target, Local>>,
+    clear: AtomicUsize,
     registrations: AtomicUsize,
     /// Woken when the last registration is revoked. The count is read and
     /// the waker stored under this lock, and the last revocation takes the
@@ -102,6 +103,7 @@ impl<Target: ?Sized, Local: Clone + Eq + Hash> RouteIndex<Local>
             shared: Arc::new(RouteIndexShared {
                 nonzero: DashMap::new(),
                 zero: DashMap::new(),
+                clear: AtomicUsize::new(0),
                 registrations: AtomicUsize::new(0),
                 empty_waiters: Mutex::new(Vec::new()),
             }),
@@ -123,6 +125,16 @@ impl<Target: ?Sized, Local: Clone + Eq + Hash> RouteIndex<Local>
         Poll::Pending
     }
 
+    // Only live registrations can contribute, each owns a distinct allocation.
+    fn may_accept_clear_quic_bit(&self) -> bool {
+        self.shared.clear.load(Ordering::SeqCst) != 0
+    }
+    fn publish_clear_quic_bit(&self) {
+        self.shared.clear.fetch_add(1, Ordering::SeqCst);
+    }
+    fn revoke_clear_quic_bit(&self) {
+        self.shared.clear.fetch_sub(1, Ordering::SeqCst);
+    }
     fn count_published(&self) {
         self.shared.registrations.fetch_add(1, Ordering::SeqCst);
     }

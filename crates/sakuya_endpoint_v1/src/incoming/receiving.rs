@@ -29,7 +29,11 @@ use sakuya_recovery_v1::receive_journals::MaxAckRanges;
 /// The receive queue limits the datagrams waiting for processing. What
 /// processed datagrams leave behind has a limit of its own: keeping the
 /// layout accumulates a record for each, and enabling connection events
-/// retains the opened Initial packets for reporting at startup.
+/// retains the opened Initial packets for reporting at startup. With both
+/// disabled, set Initials alone cost nothing against the retention limit.
+/// Once a compatible link delivers an authenticated clear Initial, the
+/// separate set-only history also counts its unread CRYPTO bytes and a
+/// fixed charge per unread range, even with layout and events disabled.
 #[derive(Clone, Copy, Debug)]
 pub struct InitialReceiveSettings {
     /// The checked space for the first message, in bytes beyond the read position.
@@ -45,12 +49,15 @@ pub struct InitialReceiveSettings {
     /// gives to rebuild its packets.
     pub keep_first_flight_layout: bool,
     /// Maximum total bytes of the layout and of the Initial packets retained
-    /// for connection events,
+    /// for connection events, including the separate set-only history and
+    /// its unread CRYPTO bytes and range metadata after a clear Initial
+    /// authenticates. With layout and events disabled, set Initials alone
+    /// incur no charge. The default is
     /// [`DEFAULT_MAX_RETAINED_BYTES`](sakuya_connection::v1::first_flight::DEFAULT_MAX_RETAINED_BYTES)
     /// unless there is a reason for another value. Reading fails with
     /// [`RetainedBytesExceeded`](ReadFirstFlightError::RetainedBytesExceeded)
     /// when it passes this limit and still needs more input. It does not
-    /// apply to a reading that retains neither.
+    /// apply when none of these are retained.
     pub max_retained_bytes: usize,
 }
 
@@ -333,7 +340,8 @@ impl<E: EndpointChoices, S: AcceptingServerRole<E>> PrereadInput<E, S, Reading> 
     /// decoder progress needed for the continuation in the return value.
     /// Reading never causes acknowledgments or normal server I/O to start.
     ///
-    /// The bytes the reader consumed are not read again. Give the handshake
+    /// No datagrams are saved for replay. A strict start resumes from the
+    /// set Initials alone. Give the handshake
     /// what it read with
     /// [`record_first_client_hello`](PrereadInput::record_first_client_hello).
     ///

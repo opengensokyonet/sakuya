@@ -4,8 +4,8 @@ use sakuya_wire_v1::role::Role;
 use wire_differential::{
     cases,
     parameters::{
-        DUPLICATE, RESET_STREAM_AT_VALUE, classify, compare_all, generate::parameters, quinn, s2n,
-        sakuya_written,
+        DUPLICATE, GREASE_QUIC_BIT_VALUE, RESET_STREAM_AT_VALUE, classify, compare_all,
+        generate::parameters, quinn, s2n, sakuya_written,
     },
     tally::{self, Comparison},
 };
@@ -140,11 +140,15 @@ fn categories_have_examples() {
     );
     // max_datagram_frame_size 5 in two bytes: quinn reads any width there.
     check(&tlv(0x20, &[0x40, 0x05]), Role::Client, [Agree, Agree]);
+    // Each role may advertise the empty parameter.
+    for role in [Role::Client, Role::Server] {
+        check(&[0x6a, 0xb2, 0], role, [Agree, Agree]);
+    }
     // grease_quic_bit with a value.
     check(
         &[0x80, 0x00, 0x2a, 0xb2, 0x01, 0x00],
         Role::Client,
-        [Known(quinn::EXTENSION), Agree],
+        [Agree, Known(GREASE_QUIC_BIT_VALUE)],
     );
     // mtu_probing_complete_support with a value.
     check(

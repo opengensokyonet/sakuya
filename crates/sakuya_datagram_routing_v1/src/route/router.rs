@@ -45,6 +45,8 @@ pub enum Unmatched {
         /// [`StatelessResetService`]. A response still requires the checks
         /// of RFC 9000 §10.3.
         nonempty_dcid: bool,
+        /// A clear bit may indicate unrelated traffic. Never send a reset for it.
+        fixed_bit: bool,
     },
     /// A supported long header or Version Negotiation packet found no
     /// entry and did not enter the new connection path.
@@ -74,7 +76,8 @@ impl<Payload, Link: sakuya_link::Link> VersionService<Payload, Link> for () {
 /// It is the entry point for sending a stateless reset ([RFC 9000 §10.3]),
 /// unrelated to detecting one this side receives
 /// ([`StatelessResetDetector`]). [`DatagramRouter::route`] calls it synchronously, with
-/// ownership of the datagram, when the first packet has a short header, at
+/// ownership of the datagram, when the first packet has a short header with
+/// the QUIC Bit set, at
 /// least one interpretation the recognizer yields reads a non-empty
 /// destination connection ID, and the lookups found no entry at all. Short
 /// headers read only with a zero-length destination connection ID, and those
@@ -453,11 +456,11 @@ where
     /// | First packet | Looked up | When no candidate is left |
     /// | --- | --- | --- |
     /// | Fields needed for lookup not readable | nothing | released; later bytes are not searched for another packet |
-    /// | Short header, or version 1 long header, whose Fixed Bit is 0 | nothing | released, as RFC 9000 §17.2 and §17.3.1 say to discard it |
+    /// | Recognized long header or short header with clear QUIC Bit | only entries accepting both values | new attempts require a compatible link, unmatched short headers never trigger replies |
     /// | Supported Initial or 0-RTT the domain may accept | local and Initial associations, or the zero-length one of this side's end of the arrival link; on-unclaimed | reflow, then a recheck that may publish a new receiver |
     /// | Supported Initial or 0-RTT otherwise | the same entries; last takes | released |
     /// | Supported Handshake or Retry | the local association, or the zero-length one; last takes | released |
-    /// | Short header | every interpretation the recognizer yields; last takes | released; handed to the stateless reset service instead when nothing was found and an interpretation reads a non-empty destination connection ID |
+    /// | Short header | every interpretation the recognizer yields; last takes | released; handed to the stateless reset service instead when the bit is set, nothing was found and an interpretation reads a non-empty destination connection ID |
     /// | Version Negotiation | the local association of its destination connection ID, or the zero-length one; last takes | released |
     /// | Unsupported non-zero version | nothing | handed to the version service |
     ///
@@ -474,13 +477,11 @@ where
             }
             Unmatched::Short {
                 nonempty_dcid: true,
+                fixed_bit: true,
             } => {
                 self.reset_service.unclaimed_short_header(owned(&datagram));
             }
-            Unmatched::Short {
-                nonempty_dcid: false,
-            }
-            | Unmatched::Long => {}
+            Unmatched::Short { .. } | Unmatched::Long => {}
         });
     }
 
@@ -516,7 +517,14 @@ where
     ) {
         let bytes = *datagram.payload();
         let link = datagram.link().id();
-        let classified = classify(bytes, link, &self.recognizer, &self.version_recognizer);
+        let classified = classify(
+            bytes,
+            link,
+            &self.recognizer,
+            &self.version_recognizer,
+            self.index.may_accept_clear_quic_bit(),
+            datagram.arrival().allows_any_first_byte(),
+        );
         // A short header an entry applies to goes to its deliverers without
         // the check: they make it when its first packet does not open.
         if let Classification::RouteShort { queries, .. } = &classified {
@@ -549,15 +557,28 @@ where
             }
             Classification::RouteShort {
                 queries,
+                fixed_bit,
                 nonempty_dcid,
             } => {
                 // No readable interpretation is not a lookup miss.
                 if !queries.is_empty() {
-                    unmatched(Unmatched::Short { nonempty_dcid }, datagram);
+                    unmatched(
+                        Unmatched::Short {
+                            nonempty_dcid,
+                            fixed_bit,
+                        },
+                        datagram,
+                    );
                 }
             }
             Classification::RouteInitial { queries, initial } => {
                 let frozen = self.freeze(&queries);
+                if !initial.fixed_bit() && !datagram.arrival().allows_any_first_byte() {
+                    if !frozen.is_empty() {
+                        dispatch(&datagram, DatagramFinishPolicy::LastTakes, frozen);
+                    }
+                    return;
+                }
                 let Some(finish) = self.acceptance.first_round(&initial, &datagram, &frozen) else {
                     return;
                 };

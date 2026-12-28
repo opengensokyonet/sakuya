@@ -88,6 +88,15 @@ pub enum PeerTransportParameters<S> {
 }
 
 impl<S> PeerTransportParameters<S> {
+    /// Parameters validated in this handshake, even while remembered
+    /// limits still govern 0-RTT. A ticket alone supplies no permission.
+    pub(crate) fn current(&self) -> Option<&S> {
+        match self {
+            Self::Received { received, .. } | Self::Known(received) => Some(received),
+            Self::NotYet | Self::Remembered(_) => None,
+        }
+    }
+
     /// The slots that govern now, remembered or known, if there are any.
     pub fn slots(&self) -> Option<&S> {
         match self {
@@ -1592,6 +1601,7 @@ mod tests {
             type OneRttProtection = crate::v1::keys::SingleSpaceOneRttSpec;
             type ApplicationAck = crate::v1::send::Rfc9000ApplicationAck;
             type ConnectionIdFrames = crate::connection_id::Rfc9000ConnectionIdFrames;
+            type QuicBit = crate::protocol::FixedQuicBit;
         }
 
         impl ProtocolStep<Empty> for EmptyParamPart {
@@ -1693,5 +1703,23 @@ mod tests {
             <Parts as AcceptedZeroRttParameters<Checks>>::check_accepted(&both, &missing_second),
             Err(PartsError(Sum2::V1(MultiParamError::LoweredSecond)))
         ));
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn current_parameters_never_read_a_ticket() {
+    for old in [true, false] {
+        for new in [true, false] {
+            let mut parameters = PeerTransportParameters::NotYet;
+            assert_eq!(parameters.current(), None);
+            let _ = parameters.remember(old);
+            assert_eq!(parameters.current(), None);
+            assert!(parameters.receive(new).is_none());
+            assert_eq!(parameters.slots(), Some(&old));
+            assert_eq!(parameters.current(), Some(&new));
+            assert!(parameters.settle_received().is_some());
+            assert_eq!(parameters.current(), Some(&new));
+        }
     }
 }

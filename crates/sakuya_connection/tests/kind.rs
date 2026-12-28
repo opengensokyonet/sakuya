@@ -570,6 +570,7 @@ impl Protocol for BaseProtocol {
     type OneRttProtection = NumberedOneRttProtectionSpec;
     type ApplicationAck = Rfc9000ApplicationAck;
     type ConnectionIdFrames = Rfc9000ConnectionIdFrames;
+    type QuicBit = sakuya_connection::protocol::FixedQuicBit;
 }
 
 impl ProtocolStep<Empty> for Base {

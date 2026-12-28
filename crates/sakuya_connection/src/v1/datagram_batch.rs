@@ -1004,8 +1004,30 @@ where
         V: VersionProtection<B>,
         K: OneRttProtection<B, V, PathKey>,
     {
+        self.start_initial_packet_for_selecting(|_| true, attempt, keys, largest_acked, scid, token)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn start_initial_packet_for_selecting<'d, A, B, Ipd, V, K, PathKey>(
+        &'d mut self,
+        select: impl FnOnce(V) -> bool,
+        attempt: A,
+        keys: &'d DirectionKeys<B, V>,
+        largest_acked: Option<PacketNumber>,
+        scid: ConnectionId,
+        token: Bytes,
+    ) -> Result<PacketWriter<'d, A, B, O, V, K, PathKey>, EncodePacketNumberError>
+    where
+        O: SealObserver,
+        A: PacketSendAttempt<Sealed = Si>,
+        A::Summary: InjectSummary<PaddingSummary, Ipd>,
+        B: CryptoBackend,
+        V: VersionProtection<B>,
+        K: OneRttProtection<B, V, PathKey>,
+    {
         open_slot(&self.state, &self.initial);
         PacketWriter::start_in_batch(
+            select,
             &mut *self.buffer,
             Some(self.attempt_room),
             &mut self.state,
@@ -1075,8 +1097,29 @@ where
         V: VersionProtection<B>,
         K: OneRttProtection<B, V, PathKey>,
     {
+        self.start_handshake_packet_for_selecting(|_| true, attempt, keys, largest_acked, scid)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn start_handshake_packet_for_selecting<'d, A, B, Ipd, V, K, PathKey>(
+        &'d mut self,
+        select: impl FnOnce(V) -> bool,
+        attempt: A,
+        keys: &'d DirectionKeys<B, V>,
+        largest_acked: Option<PacketNumber>,
+        scid: ConnectionId,
+    ) -> Result<PacketWriter<'d, A, B, O, V, K, PathKey>, EncodePacketNumberError>
+    where
+        O: SealObserver,
+        A: PacketSendAttempt<Sealed = Sh>,
+        A::Summary: InjectSummary<PaddingSummary, Ipd>,
+        B: CryptoBackend,
+        V: VersionProtection<B>,
+        K: OneRttProtection<B, V, PathKey>,
+    {
         open_slot(&self.state, &self.handshake);
         PacketWriter::start_in_batch(
+            select,
             &mut *self.buffer,
             Some(self.attempt_room),
             &mut self.state,
@@ -1144,9 +1187,30 @@ where
         V: VersionProtection<B>,
         K: OneRttProtection<B, V, PathKey>,
     {
+        self.start_zero_rtt_packet_for_selecting(|_| true, attempt, keys, largest_acked, scid)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn start_zero_rtt_packet_for_selecting<'d, A, B, Ipd, V, K, PathKey>(
+        &'d mut self,
+        select: impl FnOnce(V) -> bool,
+        attempt: A,
+        keys: &'d DirectionKeys<B, V>,
+        largest_acked: Option<PacketNumber>,
+        scid: ConnectionId,
+    ) -> Result<PacketWriter<'d, A, B, O, V, K, PathKey>, EncodePacketNumberError>
+    where
+        O: SealObserver,
+        A: PacketSendAttempt<Sealed = Sa>,
+        A::Summary: InjectSummary<PaddingSummary, Ipd>,
+        B: CryptoBackend,
+        V: VersionProtection<B>,
+        K: OneRttProtection<B, V, PathKey>,
+    {
         open_slot(&self.state, &self.application_data);
         self.zero_rtt = true;
         PacketWriter::start_in_batch(
+            select,
             &mut *self.buffer,
             Some(self.attempt_room),
             &mut self.state,
@@ -1213,9 +1277,31 @@ where
         V: VersionProtection<B>,
         K: OneRttProtection<B, V, PathKey>,
     {
+        self.start_one_rtt_packet_for_selecting(|_| true, attempt, keys, usage, path, largest_acked)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn start_one_rtt_packet_for_selecting<'d, A, B, Ipd, V, K, PathKey>(
+        &'d mut self,
+        select: impl FnOnce(V) -> bool,
+        attempt: A,
+        keys: &'d OneRttSendKeys<B, V, K>,
+        usage: &'d mut AeadUsage,
+        path: PathKey,
+        largest_acked: Option<PacketNumber>,
+    ) -> Result<PacketWriter<'d, A, B, O, V, K, PathKey>, EncodePacketNumberError>
+    where
+        O: SealObserver,
+        A: PacketSendAttempt<Sealed = Sa>,
+        A::Summary: InjectSummary<PaddingSummary, Ipd>,
+        B: CryptoBackend,
+        V: VersionProtection<B>,
+        K: OneRttProtection<B, V, PathKey>,
+    {
         open_slot(&self.state, &self.application_data);
         self.zero_rtt = false;
         PacketWriter::start_in_batch(
+            select,
             &mut *self.buffer,
             Some(self.attempt_room),
             &mut self.state,

@@ -263,6 +263,7 @@ crate::v1::input::driver::__v1_branch_tree! {
         events => [Mut<ConnectionEventSink<EventsOf<T, P>>>];
         now => [Clock<<T as ConnectionChoices>::Clock>];
         idle => [Under<DatagramAcceptance, Mut<IdleTimeout<InstantOf<T>>>>];
+        bit_state=>[Ref<QuicBitState<P>>];
         path_key_read => [nitori_driver::need::At<PathEntryKey<P>, OwnKey<PathKey<P>>>];
         open_packet => [List![
             Ref<InitialKeySlot<InitialKeysOf<<T as StateMakerChoices>::Crypto, P>>>,
@@ -781,12 +782,18 @@ where
         }
     }
 
+    fn quic_bit_reception(&mut self) -> sakuya_wire_v1::header::QuicBitReception {
+        self.bit_state(|s| crate::protocol::QuicBitSpec::reception(&s.0))
+    }
     fn request_link_path(
         &mut self,
-        link: <T as ConnectionChoices>::Link,
+        arrival: &sakuya_link::ArrivalFacts<<T as ConnectionChoices>::Link>,
         destination: ConnectionId,
         at: InstantOf<T>,
     ) -> CandidateRequestOutcome {
+        if self.bit_state(|s| s.check_arrival(arrival)).is_err() {
+            return CandidateRequestOutcome::Refused;
+        }
         self.admission(
             |list_pat![
                 path,
@@ -844,7 +851,7 @@ where
                         root_requests,
                         path_requests,
                     },
-                    link,
+                    arrival.link().clone(),
                     destination,
                     at,
                 );
@@ -892,3 +899,5 @@ where
         });
     }
 }
+
+use crate::protocol::QuicBitState;

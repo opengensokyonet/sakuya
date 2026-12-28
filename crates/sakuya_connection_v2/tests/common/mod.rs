@@ -235,19 +235,27 @@ pub struct Routing {
 impl Routing {
     #[allow(clippy::arc_with_non_send_sync)]
     pub fn new(ids: &[ConnectionId]) -> (Self, TestReceiver) {
+        Self::with_clear_quic_bit(ids, false)
+    }
+
+    #[allow(clippy::arc_with_non_send_sync)]
+    pub fn with_clear_quic_bit(ids: &[ConnectionId], accepts_clear: bool) -> (Self, TestReceiver) {
         let queue = RefCellDatagramDeliveryQueue::new(64 * 1024).expect("valid queue capacity");
         let index = HashMapRouteIndex::<Target, TestLocal, RandomState>::new();
         let mut registrations = Vec::new();
         for id in ids {
             let non_empty = NonEmptyCid::new(*id).expect("non-empty cid");
-            registrations.push(index.register(
-                RouteMatcher::for_versions(
-                    MatchAssociation::LocalCid(non_empty),
-                    PacketForms::ALL,
-                    [V1_VERSION, V2_VERSION],
+            registrations.push(
+                index.register(
+                    RouteMatcher::for_versions(
+                        MatchAssociation::LocalCid(non_empty),
+                        PacketForms::ALL,
+                        [V1_VERSION, V2_VERSION],
+                    )
+                    .with_clear_quic_bit(accepts_clear),
+                    Arc::new(Posting(queue.poster())) as Arc<Target>,
                 ),
-                Arc::new(Posting(queue.poster())) as Arc<Target>,
-            ));
+            );
         }
         let reset_tokens = test_common::TestResetTokenRegistry::new();
         let router = DatagramRouter::with_recognizer(

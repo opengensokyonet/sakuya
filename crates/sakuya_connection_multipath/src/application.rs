@@ -283,14 +283,14 @@ where
     fn add_link_path(
         add: AddLinkPath<'_, T, L, OpenAddPos<Self, T, L>>,
         path: PathKey<L>,
-        link: T::Link,
+        link: sakuya_connection::protocol::QuicBitLink<T::Link>,
         recovery: Option<RecoveryStart>,
     ) -> Result<(), AddLinkPathError>;
 
     fn add_candidate_link_path(
         add: AddLinkPath<'_, T, L, OpenAddPos<Self, T, L>>,
         path: PathKey<L>,
-        link: T::Link,
+        link: sakuya_connection::protocol::QuicBitLink<T::Link>,
     ) -> Result<(), AddLinkPathError>;
 
     fn abandon_path_now(
@@ -327,18 +327,18 @@ where
     fn add_link_path(
         add: AddLinkPath<'_, T, L, OpenAddPos<Self, T, L>>,
         path: PathKey<L>,
-        link: T::Link,
+        link: sakuya_connection::protocol::QuicBitLink<T::Link>,
         recovery: Option<RecoveryStart>,
     ) -> Result<(), AddLinkPathError> {
-        add.add(MULTIPATH_AUTH, path, link, recovery)
+        add.add_prepared(MULTIPATH_AUTH, path, link, recovery)
     }
 
     fn add_candidate_link_path(
         add: AddLinkPath<'_, T, L, OpenAddPos<Self, T, L>>,
         path: PathKey<L>,
-        link: T::Link,
+        link: sakuya_connection::protocol::QuicBitLink<T::Link>,
     ) -> Result<(), AddLinkPathError> {
-        add.add_candidate(
+        add.add_candidate_prepared(
             MULTIPATH_AUTH,
             path,
             link,
@@ -348,6 +348,7 @@ where
             AddCandidateLinkError::NotOpen => AddLinkPathError::NotOpen,
             AddCandidateLinkError::PathMissing => AddLinkPathError::PathMissing,
             AddCandidateLinkError::SendSideEnded => AddLinkPathError::SendSideEnded,
+            AddCandidateLinkError::IncompatibleQuicBit { source } => source.into(),
             AddCandidateLinkError::LinkPathOccupied => AddLinkPathError::LinkPathOccupied,
         })
     }

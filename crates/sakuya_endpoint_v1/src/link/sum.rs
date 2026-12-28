@@ -129,6 +129,8 @@ pub trait LinkSum: Clone {
     fn injected_id(&self) -> LinkId<Self::Local, Self::Peer>;
     /// [`Link::may_mark_ecn`] of the member.
     fn may_mark_ecn(&self) -> bool;
+    /// Whether the member accepts any first byte.
+    fn allows_any_first_byte(&self) -> bool;
     /// [`Link::max_datagram_size`] of the member.
     fn max_datagram_size(&self) -> Result<usize, Self::MaxDatagramSizeError>;
     /// [`Link::recv`] of the member.
@@ -180,6 +182,10 @@ impl<H: Link> LinkSum for Sum1<H> {
 
     fn may_mark_ecn(&self) -> bool {
         only(self).may_mark_ecn()
+    }
+    /// Whether the member accepts any first byte.
+    fn allows_any_first_byte(&self) -> bool {
+        only(self).allows_any_first_byte()
     }
 
     fn max_datagram_size(&self) -> Result<usize, Self::MaxDatagramSizeError> {
@@ -315,6 +321,13 @@ macro_rules! link_segment_impl {
                 match self {
                     $(Self::$variant(link) => link.may_mark_ecn(),)+
                     Self::Next(tail) => link_tail!(tail $(; $rest => $rest.may_mark_ecn())?),
+                }
+            }
+            /// Whether the member accepts any first byte.
+            fn allows_any_first_byte(&self) -> bool {
+                match self {
+                    $(Self::$variant(link) => link.allows_any_first_byte(),)+
+                    Self::Next(tail) => link_tail!(tail $(; $rest => $rest.allows_any_first_byte())?),
                 }
             }
 

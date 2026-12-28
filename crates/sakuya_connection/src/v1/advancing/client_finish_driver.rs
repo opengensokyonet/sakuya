@@ -120,7 +120,7 @@ where
     if early == Some(EarlyLayerFate::Rejected) {
         phases.notify_early_rejected();
     }
-    refresh_peer_parameters::<T, P, Iu, Ia>(phases, PeerTransportParameters::settle_received);
+    refresh_peer_parameters::<T, P, Iu, Ia>(phases, |parameters, _| parameters.settle_received());
     phases.with_events(|fields| {
         if let Some(events) = fields.events.active() {
             let now = fields.clock.now();

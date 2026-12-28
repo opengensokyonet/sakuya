@@ -32,6 +32,8 @@ pub enum ServerTestCase {
     /// written, with a reset at a reliable size of half the file
     /// ([`RESET_AT_CODE`]).
     ResetStreamAt,
+    /// `greasequicbit`: RFC 9287 with ordinary HQ transfers on a dedicated UDP binding.
+    GreaseQuicBit,
     /// `zerortt`: as `resumption`, with session tickets that allow 0-RTT,
     /// and accept the 0-RTT a client resumes with.
     ZeroRtt,
@@ -61,6 +63,7 @@ impl ServerTestCase {
             "zerortt" => Some(Self::ZeroRtt),
             "connectionmigration" => Some(Self::ConnectionMigration),
             "datagram" => Some(Self::Datagram),
+            "greasequicbit" => Some(Self::GreaseQuicBit),
             "resetstreamat" => Some(Self::ResetStreamAt),
             _ => None,
         }
@@ -102,6 +105,8 @@ pub enum ClientTestCase {
     /// announcing `reset_stream_at`; an answer the server resets is saved
     /// as far as it was read, and how it ended is written next to it.
     ResetStreamAt,
+    /// `greasequicbit`: RFC 9287 with ordinary HQ transfers on a dedicated UDP binding.
+    GreaseQuicBit,
 }
 
 impl ClientTestCase {
@@ -117,6 +122,7 @@ impl ClientTestCase {
             "resumption" => Some(Self::Resumption),
             "zerortt" => Some(Self::ZeroRtt),
             "datagram" => Some(Self::Datagram),
+            "greasequicbit" => Some(Self::GreaseQuicBit),
             "resetstreamat" => Some(Self::ResetStreamAt),
             _ => None,
         }
@@ -223,6 +229,14 @@ mod tests {
     /// The extensions' test cases are always supported.
     #[test]
     fn the_extensions_test_cases_are_supported() {
+        assert_eq!(
+            ClientTestCase::from_name("greasequicbit"),
+            Some(ClientTestCase::GreaseQuicBit)
+        );
+        assert_eq!(
+            ServerTestCase::from_name("greasequicbit"),
+            Some(ServerTestCase::GreaseQuicBit)
+        );
         assert_eq!(
             ServerTestCase::from_name("resetstreamat"),
             Some(ServerTestCase::ResetStreamAt)

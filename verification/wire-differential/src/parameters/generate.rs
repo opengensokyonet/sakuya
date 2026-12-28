@@ -109,9 +109,9 @@ fn reserved_id() -> impl Strategy<Value = u64> + Clone {
 pub fn parameter_id() -> impl Strategy<Value = u64> + Clone {
     prop_oneof![
         7 => 0u64..=0x10,
-        2 => select(vec![MAX_DATAGRAM_FRAME_SIZE, RESET_STREAM_AT]),
+        2 => select(vec![MAX_DATAGRAM_FRAME_SIZE, RESET_STREAM_AT, 0x2ab2]),
         2 => reserved_id(),
-        1 => select(vec![0x2ab2u64, 0xff04de1b, 0xdc0000, 0xdc0002, 0x7158]),
+        1 => select(vec![0xff04de1bu64, 0xdc0000, 0xdc0002, 0x7158]),
         1 => var_int(),
     ]
 }
@@ -119,7 +119,7 @@ pub fn parameter_id() -> impl Strategy<Value = u64> + Clone {
 /// The IDs sakuya's list claims, in the order it writes them.
 fn claimed_ids() -> Vec<u64> {
     (0u64..=0x10)
-        .chain([MAX_DATAGRAM_FRAME_SIZE, RESET_STREAM_AT])
+        .chain([MAX_DATAGRAM_FRAME_SIZE, RESET_STREAM_AT, 0x2ab2])
         .collect()
 }
 

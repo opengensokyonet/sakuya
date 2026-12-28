@@ -87,6 +87,7 @@ where
     T: Choices,
     P: ProtocolList + LogicalPathKeys + FrameFieldsErrors<P> + StreamResetsOf + 'static,
 {
+    fn quic_bit_reception(&mut self) -> sakuya_wire_v1::header::QuicBitReception;
     fn receive_now(&mut self) -> InstantOf<T>;
     fn receive_queue<R>(&mut self, run: impl FnOnce(&mut PathInput<T, P>) -> R) -> R;
     fn count_arrival(&mut self, over: &LinkIdOf<T>, size: usize) -> bool;
@@ -102,7 +103,7 @@ where
     fn apply_validation(&mut self, at: InstantOf<T>) -> Result<bool, PathValidationClose>;
     fn request_link_path(
         &mut self,
-        link: T::Link,
+        arrival: &sakuya_link::ArrivalFacts<T::Link>,
         destination: ConnectionId,
         at: InstantOf<T>,
     ) -> CandidateRequestOutcome;
@@ -244,6 +245,15 @@ where
             NextOwnedInput::Datagram(datagram) => {
                 receive_datagram::<T, P, Ie, Ik, A>(phases, application, datagram)
             }
+            // A held packet has no cursor left. Apply the final receive
+            // policy here too, including packets supplied by a prereader.
+            NextOwnedInput::Packet(packet)
+                if packet.packet().bytes()[0] & 0x40 == 0
+                    && (!packet.arrival().allows_any_first_byte()
+                        || !phases.quic_bit_reception().accepts(false)) =>
+            {
+                Next::Done
+            }
             input @ NextOwnedInput::Packet(_) => {
                 let NextOwnedInput::Packet(packet) =
                     core::mem::replace(input, NextOwnedInput::Validation)
@@ -309,6 +319,27 @@ where
     P::Kind: Alternative<FrameType, Ik>,
     <P as ConnectionErrorsOf>::ConnectionErrors: Alternative<V1ConnectionErrorOf<P>, Ie>,
 {
+    // A preread error belongs to the selected history. Report it
+    // before waiting for another packet, even with an empty queue.
+    let failed = host.with(|mut driver| {
+        let phases = driver.needs();
+        let Some(source) = phases.receive_queue(|queue| queue.first_crypto_error.take()) else {
+            return false;
+        };
+        let at = phases.receive_now();
+        finish_receive::<T, P>(
+            phases,
+            Err(v1_error::<P, Ie>(ConnectionError::Crypto { source })),
+            EncryptionLevel::Initial,
+            at,
+            false,
+        );
+        true
+    });
+    if failed {
+        host.with(|mut driver| driver.settle(ConnectionPriority::Receive))
+            .await;
+    }
     loop {
         // The datagram that stopped for the validation conclusions, while they
         // are applied in its place.
@@ -503,6 +534,10 @@ where
     // stateless reset (RFC 9000 §10.3.1). A short header routing could read is
     // always cut into a protected packet.
     let unchecked = datagram.unchecked_tail.take();
+    datagram.cursor.set_quic_bit_reception(
+        (datagram.arrival.allows_any_first_byte() && phases.quic_bit_reception().accepts(false))
+            .into(),
+    );
     match datagram.next_packet(taken, <T::Side as CommonSide>::ROLE) {
         DatagramCut::Protected(packet) => {
             let arrival = arrival_of_packet::<T, VersionOf<P>>(&packet);
@@ -535,7 +570,12 @@ where
                 Next::Wire
             }
         }
-        DatagramCut::Skipped => Next::Wire,
+        DatagramCut::Skipped => {
+            if let Some(tail) = unchecked {
+                phases.check_stateless_reset(&over, &tail);
+            }
+            Next::Wire
+        }
         DatagramCut::End => {
             // A close packet is sealed only on a link path that was already
             // closing when this lend began, so a path seen open has nothing
@@ -710,7 +750,7 @@ where
     if !phases.allows_address(arrival.link().id(), packet.number().get()) {
         return Err(DropReason::OldLocalAddress);
     }
-    match phases.request_link_path(arrival.link().clone(), packet.destination(), arrival.at()) {
+    match phases.request_link_path(arrival, packet.destination(), arrival.at()) {
         CandidateRequestOutcome::Requested => Ok(true),
         CandidateRequestOutcome::Refused => Err(DropReason::LinkPathNotAdmitted),
         CandidateRequestOutcome::Abandoned => Ok(false),

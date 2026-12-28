@@ -264,6 +264,7 @@ pub(super) fn route_info() -> DatagramRouteMatchInfo<Local> {
     DatagramRouteMatchInfo::new(
         MatchAssociation::ZeroCid(7),
         FirstPacketInterpretation::Short {
+            fixed_bit: true,
             dcid_len: ConnectionIdLength::ZERO,
         },
     )

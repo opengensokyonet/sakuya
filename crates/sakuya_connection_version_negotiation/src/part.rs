@@ -157,6 +157,7 @@ impl<VS: VersionSuite> Protocol for VnProtocol<VS> {
     type OneRttProtection = SingleSpaceOneRttSpec;
     type ApplicationAck = Rfc9000ApplicationAck;
     type ConnectionIdFrames = Rfc9000ConnectionIdFrames;
+    type QuicBit = sakuya_connection::protocol::FixedQuicBit;
 }
 
 /// [`Part<VS>`] may only step out of [`Empty`] as the parallel root part.

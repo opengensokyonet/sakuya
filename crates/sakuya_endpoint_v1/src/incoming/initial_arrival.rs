@@ -72,7 +72,11 @@ impl<E: EndpointChoices, Tk: AddressTokens<PeerOf<E>>> InitialArrival<'_, E, Tk>
                 )
                 .await;
             let datagram = InitialInputError::<LinkOf<E>>::resolve_wait(received)?;
-            match AttemptPackets::read(datagram.payload().as_ref(), &self.recognizer) {
+            match AttemptPackets::read(
+                datagram.payload().as_ref(),
+                &self.recognizer,
+                datagram.arrival().allows_any_first_byte().into(),
+            ) {
                 Some(AttemptPackets::Initial(initial)) => {
                     if let Some(token) = self.check_initial(datagram, &initial)? {
                         return Ok(token);

@@ -62,6 +62,15 @@ pub const MIN_DATAGRAM_SIZE: usize = 1200;
 /// them in storage of its own, such as the queues of
 /// [`record_queue`](crate::record_queue).
 pub trait Link: Clone {
+    /// Whether the transport can deliver datagrams with any first byte.
+    /// Leave false for first-byte multiplexing (RFC 9443).
+    /// Like [`id`](Self::id), this is a pure, constant query. It must
+    /// agree across clones and must never reenter a connection loan.
+    /// Wrappers must opt in explicitly, even when forwarding the inner ID.
+    fn allows_any_first_byte(&self) -> bool {
+        false
+    }
+
     /// This side's end of a link, chosen by the transport: for UDP, for
     /// example, the local address. It names only the end; the binding the
     /// link came from is in [`LinkId::binding`](crate::LinkId::binding).
@@ -361,6 +370,7 @@ pub struct SendAcceptance<I> {
 /// chooses, and `ecn` is what it read from the IP header. Each packet cut
 /// out of a datagram keeps a copy of its own.
 pub struct ArrivalFacts<L: Link> {
+    allows_clear: bool,
     link: L,
     at: L::Instant,
     ecn: Option<EcnCodepoint>,
@@ -374,7 +384,17 @@ impl<L: Link> ArrivalFacts<L> {
     /// `Some(EcnCodepoint::NotEct)` when it read one and the datagram was not
     /// marked.
     pub fn new(link: L, at: L::Instant, ecn: Option<EcnCodepoint>) -> Self {
-        Self { link, at, ecn }
+        Self {
+            allows_clear: link.allows_any_first_byte(),
+            link,
+            at,
+            ecn,
+        }
+    }
+
+    /// The receiving link's first-byte capability sampled at arrival.
+    pub fn allows_any_first_byte(&self) -> bool {
+        self.allows_clear
     }
 
     /// The link the datagram arrived on.
@@ -398,6 +418,7 @@ impl<L: Link> ArrivalFacts<L> {
 impl<L: Link> Clone for ArrivalFacts<L> {
     fn clone(&self) -> Self {
         Self {
+            allows_clear: self.allows_clear,
             link: self.link.clone(),
             at: self.at,
             ecn: self.ecn,

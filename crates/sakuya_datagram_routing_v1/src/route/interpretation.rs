@@ -22,6 +22,8 @@ use super::association::{MatchAssociation, PacketForms};
 pub enum FirstPacketInterpretation {
     /// A long header of a supported version.
     Long {
+        /// The actual QUIC Bit.
+        fixed_bit: bool,
         /// The version field.
         version: Version,
         /// The packet type the version defines.
@@ -32,12 +34,29 @@ pub enum FirstPacketInterpretation {
     VersionNegotiation,
     /// A short header whose destination connection ID has this length.
     Short {
+        /// The actual QUIC Bit.
+        fixed_bit: bool,
         /// The length of the destination connection ID after the first byte.
         dcid_len: ConnectionIdLength,
     },
 }
 
 impl FirstPacketInterpretation {
+    /// Whether a strict receiver must decline this packet. Version
+    /// Negotiation has no fixed bit.
+    pub fn requires_clear_quic_bit(&self) -> bool {
+        matches!(
+            self,
+            Self::Long {
+                fixed_bit: false,
+                ..
+            } | Self::Short {
+                fixed_bit: false,
+                ..
+            }
+        )
+    }
+
     /// The packet form of this interpretation.
     pub fn form(&self) -> PacketForms {
         match self {
@@ -61,6 +80,7 @@ impl FirstPacketInterpretation {
 /// [RFC 9000 §7.2]: https://www.rfc-editor.org/rfc/rfc9000.html#section-7.2
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RecognizedInitial<Local> {
+    fixed_bit: bool,
     version: Version,
     packet_type: LongPacketType,
     dcid: ConnectionId,
@@ -69,9 +89,12 @@ pub struct RecognizedInitial<Local> {
 }
 
 impl<Local> RecognizedInitial<Local> {
-    /// `packet_type` is [`LongPacketType::Initial`] or
-    /// [`LongPacketType::ZeroRtt`].
+    /// The actual QUIC Bit of the first packet.
+    pub fn fixed_bit(&self) -> bool {
+        self.fixed_bit
+    }
     pub(crate) fn new(
+        fixed_bit: bool,
         version: Version,
         packet_type: LongPacketType,
         dcid: ConnectionId,
@@ -83,6 +106,7 @@ impl<Local> RecognizedInitial<Local> {
             LongPacketType::Initial | LongPacketType::ZeroRtt
         ));
         Self {
+            fixed_bit,
             version,
             packet_type,
             dcid,
@@ -119,6 +143,7 @@ impl<Local> RecognizedInitial<Local> {
     /// The interpretation of the first packet.
     pub fn interpretation(&self) -> FirstPacketInterpretation {
         FirstPacketInterpretation::Long {
+            fixed_bit: self.fixed_bit,
             version: self.version,
             packet_type: self.packet_type,
         }

@@ -19,7 +19,7 @@ use crate::{
     clock::{ConnectionChoices, InstantOf, LinkIdOf},
     error::ConnectionErrorsOf,
     kind,
-    protocol::{InitialKeysOf, OneRttKeyOf, ProtocolList, VersionOf},
+    protocol::{InitialKeysOf, OneRttKeyOf, ProtocolList, QuicBitState, VersionOf},
     role::ActiveLinkPath,
     share::LogicalPathKeys,
     start::PartStarts,
@@ -183,7 +183,7 @@ handshake_branches! {
     ]];
     peer_parameters => [List![
         Mut<PeerTransportParameters<TransportParameterSlots<P>>>,
-        Mut<RecoveryPeerLimits>
+        Mut<RecoveryPeerLimits>, Mut<QuicBitState<P>>
     ]];
     events => [List![
         Mut<ConnectionEventSink<EventsOf<T, P>>>,
@@ -391,7 +391,11 @@ where
         with_peer_parameters,
         PeerParametersFields<'_, P>,
         peer_parameters,
-        PeerParametersFields { parameters, limits }
+        PeerParametersFields {
+            parameters,
+            limits,
+            quic_bit
+        }
     );
     field_method!(
         with_events,

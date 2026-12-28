@@ -1,0 +1,13 @@
+[package]
+name = "sakuya_wire_grease_quic_bit"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+description = "QUIC Bit greasing (RFC 9287) for sakuya wires"
+
+[dependencies]
+bytes.workspace = true
+sakuya_var_int.workspace = true
+sakuya_wire.workspace = true
+sakuya_wire_v1.workspace = true

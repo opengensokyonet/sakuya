@@ -284,6 +284,14 @@ pub trait RouteIndex<Local>: Clone {
     /// across threads is raised in sequentially consistent order, as
     /// [`poll_empty`](Self::poll_empty) says.
     fn count_published(&self);
+    /// A conservative fast-path hint. False guarantees no dual-value registrations.
+    fn may_accept_clear_quic_bit(&self) -> bool {
+        true
+    }
+    /// Count an entry that can receive either value before publication.
+    fn publish_clear_quic_bit(&self) {}
+    /// Remove the count after revocation.
+    fn revoke_clear_quic_bit(&self) {}
 
     /// Counts a revoked registration; only this crate calls it, outside
     /// every access. The last one wakes the tasks
@@ -348,10 +356,16 @@ pub trait RouteIndex<Local>: Clone {
         match Location::of(entry.matcher.association()) {
             Location::Zero(local) => self.update_zero(local, |bucket| {
                 self.count_published();
+                if entry.matcher.accepts_clear_quic_bit {
+                    self.publish_clear_quic_bit();
+                }
                 bucket.entries.push(inserted);
             }),
             Location::Nonzero(cid, kind) => self.update_nonzero(cid, |bucket| {
                 self.count_published();
+                if entry.matcher.accepts_clear_quic_bit {
+                    self.publish_clear_quic_bit();
+                }
                 bucket.list_mut(kind).push(inserted);
             }),
         }
@@ -382,6 +396,9 @@ pub trait RouteIndex<Local>: Clone {
             }
         };
         if let Some(removed) = removed {
+            if removed.matcher.accepts_clear_quic_bit {
+                self.revoke_clear_quic_bit();
+            }
             drop(removed);
             self.count_revoked();
         }
@@ -502,6 +519,14 @@ pub(crate) fn recheck_initial<Local: Clone, Index: RouteIndex<Local>, Receiver>(
             if prepared.as_ref()?.publication_stopped() {
                 return None;
             }
+            let flag = prepared.as_ref()?.clear_until.clone();
+            if !initial.fixed_bit()
+                && flag
+                    .as_ref()
+                    .is_none_or(|revoked| revoked.load(core::sync::atomic::Ordering::Acquire))
+            {
+                return None;
+            }
             let (deliverer, receiver, versions) = prepared.take()?.into_parts();
             let forms = PacketForms::INITIAL | PacketForms::ZERO_RTT;
             let matcher = match versions {
@@ -509,9 +534,14 @@ pub(crate) fn recheck_initial<Local: Clone, Index: RouteIndex<Local>, Receiver>(
                     RouteMatcher::for_versions(initial.association(), forms, versions)
                 }
                 None => RouteMatcher::new(initial.association(), forms, initial.version()),
-            };
+            }
+            .with_clear_quic_bit(flag.is_some())
+            .until_revoked(flag);
             let entry = DatagramRouteEntry::new(matcher, deliverer);
             index.count_published();
+            if entry.matcher.accepts_clear_quic_bit {
+                index.publish_clear_quic_bit();
+            }
             list.push(Arc::clone(&entry));
             Some((entry, receiver))
         };
@@ -573,6 +603,7 @@ pub struct HashMapRouteIndex<Target: ?Sized, Local, S> {
 struct HashMapRouteIndexShared<Target: ?Sized, Local, S> {
     nonzero: RefCell<HashMap<NonEmptyCid, NonEmptyCidRouteBucket<Target, Local>, S>>,
     zero: RefCell<HashMap<Local, ZeroCidRouteBucket<Target, Local>, S>>,
+    clear: Cell<usize>,
     registrations: Cell<usize>,
     /// Woken when the last registration is revoked.
     empty_waiters: RefCell<SmallVec<[Waker; 2]>>,
@@ -626,6 +657,7 @@ where
             shared: Rc::new(HashMapRouteIndexShared {
                 nonzero: RefCell::new(HashMap::with_hasher(S::default())),
                 zero: RefCell::new(HashMap::with_hasher(S::default())),
+                clear: Cell::new(0),
                 registrations: Cell::new(0),
                 empty_waiters: RefCell::new(SmallVec::new()),
             }),
@@ -647,6 +679,16 @@ where
         Poll::Pending
     }
 
+    // Bounded by live, separately allocated registrations.
+    fn may_accept_clear_quic_bit(&self) -> bool {
+        self.shared.clear.get() != 0
+    }
+    fn publish_clear_quic_bit(&self) {
+        self.shared.clear.set(self.shared.clear.get() + 1)
+    }
+    fn revoke_clear_quic_bit(&self) {
+        self.shared.clear.set(self.shared.clear.get() - 1)
+    }
     fn count_published(&self) {
         self.shared
             .registrations

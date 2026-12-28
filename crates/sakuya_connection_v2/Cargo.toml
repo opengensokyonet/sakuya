@@ -19,6 +19,7 @@ smallvec.workspace = true
 snafu.workspace = true
 
 [dev-dependencies]
+sakuya_connection_grease_quic_bit.workspace = true
 sakuya_connection_handshake.workspace = true
 bytes.workspace = true
 kasen_handshake.workspace = true

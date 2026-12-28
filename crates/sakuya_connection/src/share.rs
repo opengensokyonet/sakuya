@@ -69,6 +69,8 @@ impl LogicalPathSpec for SingleLogicalPath {
 
 /// The key of a logical path, from the folded [`Protocol::LogicalPath`].
 pub trait LogicalPathKeys {
+    /// Connection-wide QUIC Bit rules used when adding a link path.
+    type QuicBit: crate::protocol::QuicBitSpec;
     /// The key of a logical path.
     type Key: LogicalPathKey;
     /// State for checking deferred path creation requests.
@@ -87,6 +89,7 @@ pub trait LogicalPathKeys {
 }
 
 impl<L: ProtocolList> LogicalPathKeys for L {
+    type QuicBit = <ProtocolOf<L> as Protocol>::QuicBit;
     type Key = <<ProtocolOf<L> as Protocol>::LogicalPath as LogicalPathSpec>::Key;
     type Admission = <<ProtocolOf<L> as Protocol>::LogicalPath as LogicalPathSpec>::Admission;
     type LinkPathIdentifier<Id: Clone + Eq + Debug + 'static> =

@@ -36,6 +36,11 @@ pub trait LocalTransportParametersArgs<O: ParametersPart<TransportParameterSpace
     /// The slots of this side's transport parameters as configured.
     fn configured(&self) -> PartSlots<O>;
 
+    /// Include commitments made by the connection root.
+    fn configured_for(&self, _reception: sakuya_wire_v1::header::QuicBitReception) -> PartSlots<O> {
+        self.configured()
+    }
+
     /// The policy the part's component holds when the connection is made.
     fn resumed_parameters_policy(&self) -> Self::ResumedParametersPolicy;
 }
@@ -92,13 +97,15 @@ where
     Owner: nitori_driver::component::Part<L>,
     Owner::Args: LocalTransportParametersArgs<O>,
 {
+    type BuildNeeds = ::nitori_driver::need::Ref<crate::protocol::QuicBitState<P>>;
     fn build<I: Pos>(
         _: &mut OpenStartOf<T, P>,
         own: &Owner::Args,
         _: &ArgsOf<L>,
-        _: View<'_, Self::BuildNeeds, I>,
+        bit: View<'_, Self::BuildNeeds, I>,
     ) -> Self {
-        Self::Configured(own.configured())
+        use crate::protocol::QuicBitSpec as _;
+        Self::Configured(own.configured_for(bit.0.reception()))
     }
 }
 

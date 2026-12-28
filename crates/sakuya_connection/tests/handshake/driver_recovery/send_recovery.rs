@@ -107,6 +107,7 @@ impl<Prev: Protocol> Protocol for WithU32LogicalPath<Prev> {
     type OneRttProtection = U32OneRttProtectionSpec;
     type ApplicationAck = Prev::ApplicationAck;
     type ConnectionIdFrames = Prev::ConnectionIdFrames;
+    type QuicBit = Prev::QuicBit;
 }
 
 impl<Prev: Protocol> ProtocolStep<Prev> for crate::watch::Part<List![u32]> {

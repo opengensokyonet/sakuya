@@ -256,19 +256,37 @@ impl CryptoSendBuffer for OffsetMapCryptoSendBuffer {
 
 /// Disjoint, non-adjacent ranges of offsets, by their start.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-struct RangeSet(BTreeMap<u64, u64>);
+pub(super) struct RangeSet(BTreeMap<u64, u64>);
+
+#[cfg(test)]
+std::thread_local! {
+    pub(super) static RANGE_VISITS: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
+}
 
 impl RangeSet {
+    pub(super) fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    pub(super) fn ranges(&self) -> impl Iterator<Item = Range<u64>> {
+        self.0.iter().map(|(&start, &end)| {
+            #[cfg(test)]
+            RANGE_VISITS.update(|n| n + 1);
+            start..end
+        })
+    }
+
     /// The range with the lowest offsets.
     fn first(&self) -> Option<Range<u64>> {
         self.0.first_key_value().map(|(&start, &end)| start..end)
     }
 
-    /// Adds `range`, joining what it overlaps or touches.
-    fn insert(&mut self, range: Range<u64>) {
+    /// Join touching ranges and return the number of newly covered bytes.
+    pub(super) fn insert(&mut self, range: Range<u64>) -> u64 {
         if range.is_empty() {
-            return;
+            return 0;
         }
+        let mut covered = 0;
         let (mut start, mut end) = (range.start, range.end);
         let touching: Vec<u64> = self
             .0
@@ -279,14 +297,16 @@ impl RangeSet {
             .collect();
         for s in touching {
             let e = self.0.remove(&s).unwrap_or(s);
+            covered += e - s;
             start = start.min(s);
             end = end.max(e);
         }
         self.0.insert(start, end);
+        end - start - covered
     }
 
     /// Takes `range` out, splitting what it cuts through.
-    fn remove(&mut self, range: Range<u64>) {
+    pub(super) fn remove(&mut self, range: Range<u64>) {
         if range.is_empty() {
             return;
         }

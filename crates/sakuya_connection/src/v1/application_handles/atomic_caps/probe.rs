@@ -116,6 +116,12 @@ mod probe_error {
         /// A link path for `(path, link)` already exists.
         #[snafu(display("a link path for this path and link already exists"))]
         LinkPathOccupied,
+        /// This link cannot meet the connection's QUIC Bit commitment.
+        #[snafu(transparent)]
+        IncompatibleQuicBit {
+            /// The incompatible link.
+            source: crate::protocol::IncompatibleQuicBitError,
+        },
     }
 }
 
@@ -182,7 +188,7 @@ where
 pub type ProbeLinkPathCapNeeds<T, P> = SequentialNeeds<
     List![
         Under<DatagramAcceptance, Ref<HandshakeCancellation>>,
-        Ref<CloseReasonRecord<CloseCauseOf<T, P>>>,
+        List![Ref<CloseReasonRecord<CloseCauseOf<T, P>>>,Ref<crate::protocol::QuicBitState<P>>],
         Cap<HandshakeConfirmation>,
         Under<DatagramAcceptance, Ref<PeerTransportParameters<TransportParameterSlots<P>>>>,
         Ref<MigrationObservers<T, P>>,
@@ -229,6 +235,10 @@ where
 {
     /// Starts a client-initiated active migration probe on `path` over `link`
     /// that automatically switches the active link path once validation completes.
+    ///
+    /// Takes ownership of the link. Success commits it to the path request.
+    /// On rejection the outermost link loan releases it after shared borrows
+    /// end. The error does not return the link.
     ///
     /// Only available to client endpoints (`T::Side: ClientSide`), since
     /// RFC 9000 §9 prohibits server-initiated active migration.
@@ -284,6 +294,7 @@ where
     /// closing, the handshake is unconfirmed, `path` is missing, its send side
     /// has ended or been abandoned, the logical path has not opened an active
     /// link path yet, the peer's `disable_active_migration` forbids the link,
+    /// the link cannot receive clear QUIC Bits as advertised,
     /// or `(path, link.id())` already has a link path.
     pub fn probe_and_switch(self, path: PathKey<P>, link: T::Link) -> Result<(), ProbeLinkPathError>
     where
@@ -295,11 +306,17 @@ where
                 <P as BaseTransportParameterPosition<DisableActiveMigration>>::Index,
             >,
     {
+        let candidate = crate::protocol::QuicBitLink::admitted(link);
+        let link = candidate.link();
         let (open, steps) = self.steps.next(|nodes| nodes.iter().next().is_some());
         if !open {
             return Err(ProbeLinkPathError::NotOpen);
         }
-        let (closing, steps) = steps.next(|record| record.reason().is_some());
+        let (closing, steps) = steps.next(|list_pat![record, bit]| {
+            bit.check_capability(&candidate)?;
+            Ok::<_, ProbeLinkPathError>(record.reason().is_some())
+        });
+        let closing = closing?;
         if closing {
             return Err(ProbeLinkPathError::Closing);
         }
@@ -359,7 +376,7 @@ where
                     path,
                     link: link_id,
                     start: kind::LinkPathStart {
-                        link,
+                        link: candidate.commit(),
                         role: LinkPathInitialRole::Candidate {
                             activate_on_validation: true,
                         },
@@ -404,6 +421,16 @@ where
         + 'static,
 {
     fn proof() -> <Self::Needs as AuthorizedNeed>::Proof {
-        list![(), (), (), (), (), (), list![(), ()], (), SAKUYA_AUTH]
+        list![
+            (),
+            list![(), ()],
+            (),
+            (),
+            (),
+            (),
+            list![(), ()],
+            (),
+            SAKUYA_AUTH
+        ]
     }
 }

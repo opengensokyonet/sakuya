@@ -92,6 +92,7 @@ where
         + BaseTransportParameterPosition<InitialSourceConnectionId>
         + BaseTransportParameterPosition<MaxAckDelay>
         + BaseTransportParameterPosition<MaxUdpPayloadSize>,
+    P::QuicBit: crate::protocol::PeerQuicBit<P, TransportParameterSlots<P>>,
     VersionOf<P>: VersionProtection<T::Crypto>,
     VersionParameters<P>: VersionExchange<T, P>,
     OneRttKeyOf<T::Crypto, P>: OneRttProtection<T::Crypto, VersionOf<P>, PathKey<P>>,

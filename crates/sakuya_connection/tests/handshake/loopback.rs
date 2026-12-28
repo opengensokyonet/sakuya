@@ -9,7 +9,7 @@ use std::{
 };
 
 use bytes::Bytes;
-use kasen_handshake::message::MessageLimits;
+use kasen_handshake::{message::MessageLimits, server::handshake::FirstMessage};
 use nitori_crypto_aws_lc::AwsLcBackend;
 use nitori_driver::structure::KeyAddress;
 use nitori_hetero::{List, list_pat};
@@ -66,6 +66,20 @@ type ClientHandle = ConnectionHandle<ClientShared>;
 type ServerHandle = ConnectionHandle<ServerShared>;
 pub(super) type ServerLayer = EstablishedLayerHandle<ServerShared>;
 
+#[derive(Clone, Copy)]
+pub(super) enum Preread {
+    None,
+    Whole,
+    ClearSuffix(
+        fn(
+            &Run,
+            &mut FirstFlightReadState<ServerChoices>,
+            &mut common::TestReceiver,
+            &Routing,
+        ) -> Bytes,
+    ),
+}
+
 pub(super) struct Options {
     pub(super) root_seed: u8,
     pub(super) initial_token: Bytes,
@@ -73,7 +87,7 @@ pub(super) struct Options {
     pub(super) server_loss: usize,
     pub(super) server_delay: Duration,
     pub(super) server_validation: AddressValidation,
-    pub(super) preread: bool,
+    pub(super) preread: Preread,
     /// How much the client first lets the server send on the connection;
     /// as the fixtures' parameters say when `None`.
     pub(super) client_max_data: Option<VarInt>,
@@ -93,7 +107,7 @@ impl Default for Options {
             server_loss: 0,
             server_delay: Duration::ZERO,
             server_validation: AddressValidation::NotValidated,
-            preread: false,
+            preread: Preread::None,
             client_max_data: None,
             server_max_streams_uni: None,
             server_preferred_address_without_id: None,
@@ -250,7 +264,12 @@ pub(super) fn handshake(options: Options, mut done: impl FnMut(&Run) -> bool) ->
     common::reset_links();
     advance_to(ms(0));
 
-    let (client_link, server_link) = (link(), link());
+    let client_link = link();
+    let server_link = if matches!(options.preread, Preread::ClearSuffix(_)) {
+        fixtures::compatible_link()
+    } else {
+        link()
+    };
     let (client_routing, client_receiver) = Routing::new(&[cid(&CLIENT_CID)]);
     let started = make_client(
         options.initial_token,
@@ -259,7 +278,13 @@ pub(super) fn handshake(options: Options, mut done: impl FnMut(&Run) -> bool) ->
         &client_link,
         options.client_max_data,
     );
-    let (server_routing, receiver) = Routing::new(&[cid(&CLIENT_DCID), cid(&SERVER_CID)]);
+    let (server_routing, receiver) = Routing::with_reception(
+        &[cid(&CLIENT_DCID), cid(&SERVER_CID)],
+        &[8],
+        sakuya_wire_v1::header::V1,
+        [sakuya_wire_v1::header::VERSION],
+        matches!(options.preread, Preread::ClearSuffix(_)),
+    );
     let mut server_receiver = Some(receiver);
 
     let outer = Outer::new();
@@ -311,7 +336,8 @@ pub(super) fn handshake(options: Options, mut done: impl FnMut(&Run) -> bool) ->
                 let datagrams = pending_first_flight
                     .drain(..)
                     .map(|payload| arrived(payload, &run.server_link));
-                let flight = if options.preread {
+                let mut retransmission = None;
+                let flight = if !matches!(options.preread, Preread::None) {
                     let mut read = FirstFlightReadState::<ServerChoices>::new(
                         &AwsLcBackend,
                         &cid(&CLIENT_DCID),
@@ -320,15 +346,21 @@ pub(super) fn handshake(options: Options, mut done: impl FnMut(&Run) -> bool) ->
                         16,
                         64 << 10,
                     );
-                    assert!(matches!(
-                        poll_now(read_first_flight::<ServerChoices, Parts, _, _>(
-                            &mut read,
-                            datagrams,
-                            &mut receiver,
-                            limits,
-                        )),
-                        Poll::Ready(Ok(()))
-                    ));
+                    if let Preread::ClearSuffix(preread) = options.preread {
+                        drop(datagrams);
+                        retransmission =
+                            Some(preread(&run, &mut read, &mut receiver, &server_routing));
+                    } else {
+                        assert!(matches!(
+                            poll_now(read_first_flight::<ServerChoices, Parts, _, _>(
+                                &mut read,
+                                datagrams,
+                                &mut receiver,
+                                limits,
+                            )),
+                            Poll::Ready(Ok(()))
+                        ));
+                    }
                     FirstFlight::Read(read)
                 } else {
                     FirstFlight::Datagrams(datagrams.collect())
@@ -359,7 +391,14 @@ pub(super) fn handshake(options: Options, mut done: impl FnMut(&Run) -> bool) ->
                         None,
                     );
                 }
-                let started = new_server(args, TestLink(run.server_link.clone()));
+                let mut started = new_server(args, TestLink(run.server_link.clone()));
+                if let Some(suffix) = retransmission {
+                    assert!(matches!(
+                        started.handshake.take_first_message(),
+                        FirstMessage::NotRead
+                    ));
+                    server_routing.deliver(suffix, &run.server_link);
+                }
                 let sakuya_test_support::driving::SharedStart {
                     connection: server,
                     driver,

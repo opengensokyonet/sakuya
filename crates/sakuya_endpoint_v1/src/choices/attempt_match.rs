@@ -62,21 +62,21 @@ pub(crate) enum ReaderKind {
 /// the reader forwards.
 ///
 /// The deliverer reads it once for each datagram, so each is judged one way
-/// or the other. Either is right while the switch happens: a reader takes a
-/// datagram claimed before it like one claimed by itself, and nothing but the
-/// reader reads after it. A datagram declined just before the switch is one
+/// or the other. The connection checks all earlier deliveries again at
+/// packet boundaries, while a delivery judged after handover must already
+/// match the new reader's QUIC Bit policy. A datagram declined just before the switch is one
 /// that would have been declined had it arrived a moment earlier.
 #[derive(Clone, Default)]
-pub(super) struct AttemptReader(Arc<OnceLock<ReaderKind>>);
+pub(super) struct AttemptReader(Arc<OnceLock<(ReaderKind, bool)>>);
 
 impl AttemptReader {
     /// The attempt is over, and `reader` reads from now on.
-    pub(super) fn set(&self, reader: ReaderKind) {
+    pub(super) fn set(&self, reader: ReaderKind, accepts_clear: bool) {
         // the first stands: a receiver leaves its attempt once
-        let _ = self.0.set(reader);
+        let _ = self.0.set((reader, accepts_clear));
     }
 
-    fn get(&self) -> Option<ReaderKind> {
+    fn get(&self) -> Option<(ReaderKind, bool)> {
         self.0.get().copied()
     }
 }
@@ -109,7 +109,11 @@ impl<E: EndpointChoices> AttemptMatch<E> {
             .ok()
             .map(|header| header.scid().as_bytes() == self.scid.as_bytes());
         let same_link = datagram.link().id() == &self.link;
-        if let Some(reader) = self.reader.get() {
+        if let Some((reader, accepts_clear)) = self.reader.get() {
+            // A route frozen before handover can reach the new reader.
+            if !accepts_clear && interpretation.requires_clear_quic_bit() {
+                return Judgment::Decline;
+            }
             return match reader {
                 // a short header states no source to compare
                 ReaderKind::Connection if same_source.unwrap_or(true) => Judgment::LeaveToReader,
@@ -121,7 +125,7 @@ impl<E: EndpointChoices> AttemptMatch<E> {
             interpretation,
             FirstPacketInterpretation::Long {
                 version,
-                packet_type: LongPacketType::Initial | LongPacketType::ZeroRtt,
+                packet_type: LongPacketType::Initial | LongPacketType::ZeroRtt,..
             } if version == self.version
         );
         if may_start && same_source == Some(true) && same_link {

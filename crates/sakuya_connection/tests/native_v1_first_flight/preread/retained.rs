@@ -162,3 +162,240 @@ fn empty_crypto_frames_count_as_the_ranges_they_leave() {
     assert!(ranges < retained, "{ranges} of {retained}");
     assert!(retained < DEFAULT_MAX_RETAINED_BYTES + 8 * MIN_DATAGRAM_SIZE);
 }
+
+mod without_events {
+    use super::*;
+    use crate::common::{self, TestClock, TestLink, TestReceiver};
+    use sakuya_connection::{clock::ConnectionChoices, v1};
+    include!("../../common/choices.rs");
+    choices!(
+        Quiet,
+        <ServerChoices as v1::common_choices::V1Choices>::Side,
+        v1::events::NoEvents
+    );
+
+    #[test]
+    fn compatible_set_packets_need_no_retention_budget() {
+        let keys = PacketKeys::new();
+        let link = crate::fixtures::compatible_link();
+        let (_, mut receiver) = Routing::new(&[cid(&CLIENT_DCID)]);
+        let mut state = FirstFlightReadState::<Quiet>::new(
+            &AwsLcBackend,
+            &cid(&CLIENT_DCID),
+            &server_capacities(),
+            MaxAckRanges::DEFAULT,
+            0,
+            0,
+        );
+        state.set_max_retained_bytes(0);
+        let input = (0..4).map(|number| arrived(ping(number, &keys), &link));
+        let result = Outer::new().poll(&mut pin!(read_initial_with_for::<
+            Quiet,
+            Parts,
+            _,
+            _,
+            _,
+            _,
+            (),
+        >(
+            &mut state,
+            V1,
+            input,
+            &mut receiver,
+            |_, _| Poll::Pending
+        )));
+        assert!(result.is_pending(), "{result:?}");
+        assert_eq!(state.received_bytes(), 4 * MIN_DATAGRAM_SIZE);
+        assert!(state.layout().is_none());
+    }
+
+    #[test]
+    fn a_reader_panic_leaves_no_consumed_crypto_to_charge_at_the_fork() {
+        use std::{
+            panic::{AssertUnwindSafe, catch_unwind, panic_any},
+            sync::Arc,
+            task::{Context, Waker},
+        };
+
+        struct ReaderPanic;
+        let keys = &PacketKeys::new().client_initial;
+        let link = crate::fixtures::compatible_link();
+        let (_, mut receiver) = Routing::new(&[cid(&CLIENT_DCID)]);
+        let mut state = FirstFlightReadState::<Quiet>::new(
+            &AwsLcBackend,
+            &cid(&CLIENT_DCID),
+            &server_capacities(),
+            MaxAckRanges::DEFAULT,
+            0,
+            0,
+        );
+        state.set_max_retained_bytes(0);
+        let outer = Outer::new();
+        let prefix = padded_initial(0, &crypto(0, b"abcd"), keys);
+        let counter = Arc::new(common::Counter::default());
+        let panic = catch_unwind(AssertUnwindSafe(|| {
+            let mut reading = pin!(read_initial_with_for::<Quiet, Parts, _, _, _, _, ()>(
+                &mut state,
+                V1,
+                [arrived(prefix, &link)],
+                &mut receiver,
+                |mut input, cx| {
+                    let mut bytes = Vec::new();
+                    assert_eq!(input.poll_read(cx, &mut bytes), Poll::Ready(4));
+                    assert_eq!(bytes, b"abcd");
+                    let waker = Waker::from(Arc::clone(&counter));
+                    let mut waiting = Context::from_waker(&waker);
+                    assert!(input.poll_read(&mut waiting, &mut bytes).is_pending());
+                    panic_any(ReaderPanic)
+                },
+            ));
+            outer.poll(&mut reading)
+        }))
+        .expect_err("the reader panics after consuming the prefix");
+        assert!(panic.is::<ReaderPanic>());
+        assert_eq!(Arc::strong_count(&counter), 1, "reader retained its waker");
+
+        let mut resume = |packet| {
+            outer.poll(&mut pin!(read_initial_with_for::<
+                Quiet,
+                Parts,
+                _,
+                _,
+                _,
+                _,
+                (),
+            >(
+                &mut state,
+                V1,
+                [arrived(packet, &link)],
+                &mut receiver,
+                |_, _| Poll::Pending,
+            )))
+        };
+        // With a zero budget, even one unread byte or range would stop the read.
+        let result = resume(crate::packets::clear_ping(1, keys));
+        assert!(result.is_pending(), "{result:?}");
+        // Prove that the clear PING actually forked the history. Only the
+        // new byte and its one range should be charged.
+        let result = resume(padded_initial(2, &crypto(4, b"e"), keys));
+        assert!(
+            matches!(
+                result,
+                Poll::Ready(Err(ReadFirstFlightError::RetainedBytesExceeded {
+                    retained_bytes: 33,
+                    max_retained_bytes: 0,
+                }))
+            ),
+            "{result:?}"
+        );
+        assert!(state.layout().is_none());
+    }
+
+    #[test]
+    fn only_authenticated_clear_initial_forks_the_retained_crypto() {
+        let keys = PacketKeys::new();
+        let link = crate::fixtures::compatible_link();
+        for valid in [false, true] {
+            let (_, mut receiver) = Routing::new(&[cid(&CLIENT_DCID)]);
+            let mut state = FirstFlightReadState::<Quiet>::new(
+                &AwsLcBackend,
+                &cid(&CLIENT_DCID),
+                &server_capacities(),
+                MaxAckRanges::DEFAULT,
+                0,
+                0,
+            );
+            state.set_max_retained_bytes(0);
+            let mut clear = crate::packets::clear_ping(0, &keys.client_initial).to_vec();
+            if !valid {
+                *clear.last_mut().unwrap() ^= 1;
+            }
+            let set = padded_initial(
+                1,
+                &crate::packets::crypto(10, b"tail"),
+                &keys.client_initial,
+            );
+            let input = [arrived(clear.into(), &link), arrived(set, &link)];
+            let result = Outer::new().poll(&mut pin!(read_initial_with_for::<
+                Quiet,
+                Parts,
+                _,
+                _,
+                _,
+                _,
+                (),
+            >(
+                &mut state,
+                V1,
+                input,
+                &mut receiver,
+                |_, _| Poll::Pending
+            )));
+            if valid {
+                assert!(
+                    matches!(
+                        result,
+                        Poll::Ready(Err(ReadFirstFlightError::RetainedBytesExceeded {
+                            retained_bytes: 36,
+                            ..
+                        }))
+                    ),
+                    "{result:?}"
+                );
+            } else {
+                assert!(result.is_pending(), "{result:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn sparse_strict_ranges_exceed_the_contiguous_budget() {
+        let keys = PacketKeys::new();
+        let link = crate::fixtures::compatible_link();
+        for stride in [1, 2] {
+            let (_, mut receiver) = Routing::new(&[cid(&CLIENT_DCID)]);
+            let mut state = FirstFlightReadState::<Quiet>::new(
+                &AwsLcBackend,
+                &cid(&CLIENT_DCID),
+                &server_capacities(),
+                MaxAckRanges::DEFAULT,
+                0,
+                0,
+            );
+            state.set_max_retained_bytes(16 + 32);
+            let frames: Vec<_> = (1..=16).flat_map(|n| crypto(n * stride, b"x")).collect();
+            let clear = crate::packets::clear_ping(0, &keys.client_initial);
+            let set = padded_initial(1, &frames, &keys.client_initial);
+            let input = [arrived(clear, &link), arrived(set, &link)];
+            let result = Outer::new().poll(&mut pin!(read_initial_with_for::<
+                Quiet,
+                Parts,
+                _,
+                _,
+                _,
+                _,
+                (),
+            >(
+                &mut state,
+                V1,
+                input,
+                &mut receiver,
+                |_, _| Poll::Pending
+            )));
+            if stride == 1 {
+                assert!(result.is_pending(), "{result:?}");
+            } else {
+                assert!(
+                    matches!(
+                        result,
+                        Poll::Ready(Err(ReadFirstFlightError::RetainedBytesExceeded {
+                            retained_bytes: 528,
+                            max_retained_bytes: 48,
+                        }))
+                    ),
+                    "{result:?}"
+                );
+            }
+        }
+    }
+}

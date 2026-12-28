@@ -131,7 +131,7 @@ use crate::v1::state_choices::StateHostChoices;
 pub(in crate::v1) mod accepted;
 #[doc(hidden)]
 pub mod accepted_driver;
-mod close_copies;
+pub(in crate::v1) mod close_copies;
 #[doc(hidden)]
 pub mod close_copies_driver;
 #[doc(hidden)]

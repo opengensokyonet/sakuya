@@ -202,6 +202,7 @@ impl<E: EndpointChoices> Endpoint<E> {
             check_offered_versions(&E::VersionRecognizer::default(), offered)
                 .context(BindingOfferedVersionsSnafu)?;
         }
+        let accepts_clear = declarations.accepts_clear_quic_bit;
         let declarations = self
             .domain
             .births
@@ -212,6 +213,7 @@ impl<E: EndpointChoices> Endpoint<E> {
             binding,
             registration,
             self.domain.closed_flag(),
+            accepts_clear,
         ));
         let driver = BindingDriver::new(
             Arc::clone(&shared),

@@ -55,7 +55,7 @@ fn taken_by_a_connection(datagram: &[u8]) -> Vec<Vec<u8>> {
 }
 
 fn read_by_the_endpoint(datagram: &[u8]) -> Option<Vec<u8>> {
-    match AttemptPackets::read(datagram, &V1) {
+    match AttemptPackets::read(datagram, &V1, Default::default()) {
         Some(AttemptPackets::Initial(initial)) => Some(initial.token.to_vec()),
         Some(AttemptPackets::ZeroRtt { .. } | AttemptPackets::SmallInitial { .. }) => None,
         None => panic!("the first packet names the attempt"),

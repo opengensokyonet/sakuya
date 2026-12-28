@@ -23,6 +23,10 @@ pub type Datagram = ReceivedDatagram<Vec<u8>, TestLink>;
 pub struct TestLink(LinkId<Local, Peer>);
 
 impl Link for TestLink {
+    fn allows_any_first_byte(&self) -> bool {
+        true
+    }
+
     type Local = Local;
     type Peer = Peer;
     type LentPayload<'a> = Box<[u8]>;

@@ -41,6 +41,8 @@ pub use crate::v1::application_handles::connection::ConnectionHandleStateOf;
 pub use crate::v1::close::CloseReasonRecord;
 
 #[nitori_driver::reexport_declarations(Build, Component, from = crate::v1::close_packet::driver)]
+pub use crate::protocol::QuicBitState;
+#[nitori_driver::reexport_declarations(Build, Component, from = crate::v1::close_packet::driver)]
 pub use crate::v1::close_packet::{ClosePacket, ConnectionImmediateClosePolicy};
 
 #[nitori_driver::reexport_declarations(Build, Component, from = crate::v1::close_request::driver)]

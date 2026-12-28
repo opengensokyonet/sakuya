@@ -1,7 +1,7 @@
 //! The adapter of sakuya.
 //!
-//! sakuya reads with the parameter types of version 1, DATAGRAM and
-//! reset_stream_at ([`Parts`]). Integer values are read in any width and
+//! sakuya reads with the parameter types of version 1, DATAGRAM,
+//! reset_stream_at and grease_quic_bit ([`Parts`]). Integer values are read in any width and
 //! written in their shortest encoding; the parameters that a type claims are
 //! written in the order of the list, then the unknown parameters in the
 //! order they were read, with their values as read.
@@ -29,7 +29,12 @@ use sakuya_wire_v1::{
 };
 
 /// The parts the comparisons read with.
-pub type Parts = List![v1::Part, datagram::Part, reset_stream_at::Part];
+pub type Parts = List![
+    v1::Part,
+    datagram::Part,
+    reset_stream_at::Part,
+    sakuya_wire_grease_quic_bit::Part
+];
 
 /// Version 1 alone.
 pub type V1 = List![v1::Part];

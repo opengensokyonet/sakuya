@@ -84,6 +84,7 @@ pub(crate) struct DatagramCheck<P, B, G: ConnectionIdGenerator, R> {
     generator: G::Config,
     incoming_capacity: NonZeroUsize,
     zero_rtt_incoming_limit: Option<usize>,
+    reception: sakuya_wire_v1::header::QuicBitReception,
     version_recognizer: R,
     generator_type: PhantomData<fn() -> G>,
 }
@@ -138,6 +139,15 @@ where
         }
     }
 
+    /// Select the receive rule of the binding for first and late packets.
+    #[must_use]
+    pub fn with_quic_bit_reception(
+        mut self,
+        reception: sakuya_wire_v1::header::QuicBitReception,
+    ) -> Self {
+        self.datagrams.reception = reception;
+        self
+    }
     /// The token component, whose NEW_TOKEN issuer each connection takes.
     pub fn tokens(&self) -> &T {
         &self.tokens
@@ -232,6 +242,7 @@ where
             incoming_capacity: quotas.incoming_queue_capacity,
             zero_rtt_incoming_limit: Some(quotas.zero_rtt_incoming_limit),
             version_recognizer,
+            reception: Default::default(),
             generator_type: PhantomData,
         }
     }
@@ -250,17 +261,20 @@ where
             incoming_capacity,
             zero_rtt_incoming_limit: None,
             version_recognizer,
+            reception: Default::default(),
             generator_type: PhantomData,
         }
     }
 
     fn token_check<'a, T>(&'a self, tokens: &'a T) -> TokenCheck<'a, T, B, G, R> {
-        TokenCheck::new(
+        let mut check = TokenCheck::new(
             tokens,
             &self.backend,
             &self.generator,
             self.version_recognizer,
-        )
+        );
+        check.reception = self.reception;
+        check
     }
 
     /// Consult the record only for a valid NEW_TOKEN. Admission, if it
@@ -278,7 +292,9 @@ where
         T: AddressTokens<Peer>,
         P: StatelessRetryPolicy<Peer>,
     {
-        let Some(packets) = AttemptPackets::read(datagram, &self.version_recognizer) else {
+        let Some(packets) =
+            AttemptPackets::read(datagram, &self.version_recognizer, self.reception)
+        else {
             return CheckedDatagram::without_new_token(FirstDatagramOutcome::Release(
                 ReleaseReason::Unreadable,
             ));
@@ -414,6 +430,7 @@ pub(crate) struct TokenCheck<'a, T, B, G: ConnectionIdGenerator, R> {
     tokens: &'a T,
     backend: &'a B,
     generator: &'a G::Config,
+    reception: sakuya_wire_v1::header::QuicBitReception,
     version_recognizer: R,
 }
 
@@ -434,6 +451,7 @@ where
             tokens,
             backend,
             generator,
+            reception: Default::default(),
             version_recognizer,
         }
     }
@@ -450,7 +468,7 @@ where
     {
         let release =
             |reason| CheckedDatagram::without_new_token(LateInitialOutcome::Release(reason));
-        match AttemptPackets::read(datagram, &self.version_recognizer) {
+        match AttemptPackets::read(datagram, &self.version_recognizer, self.reception) {
             Some(AttemptPackets::Initial(initial)) => {
                 self.late_initial_unrecorded(datagram, &initial, peer, now, available)
             }

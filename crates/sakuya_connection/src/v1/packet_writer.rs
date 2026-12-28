@@ -321,6 +321,7 @@ where
     /// sealed.
     #[allow(clippy::too_many_arguments)] // the borrows of the datagram writer's parts
     pub(super) fn start(
+        select: impl FnOnce(V) -> bool,
         buffer: &'d mut BytesMut,
         datagram: &'d mut DatagramState,
         slot: &'d mut Option<SealedInDatagram<A::Sealed>>,
@@ -331,6 +332,7 @@ where
         observer: &'d mut O,
     ) -> Result<Self, EncodePacketNumberError> {
         Self::start_in_batch(
+            select,
             buffer,
             None,
             datagram,
@@ -345,6 +347,7 @@ where
 
     #[allow(clippy::too_many_arguments)] // the borrows of the datagram writer's parts
     pub(super) fn start_in_batch(
+        select: impl FnOnce(V) -> bool,
         buffer: &'d mut BytesMut,
         mut attempt_room: Option<&'d mut AttemptRoom>,
         datagram: &'d mut DatagramState,
@@ -357,6 +360,12 @@ where
     ) -> Result<Self, EncodePacketNumberError> {
         let number = attempt.packet_number();
         let truncated = TruncatedPacketNumber::encode(number, largest_acked)?;
+        let fixed_bit = select(match &start {
+            PacketStart::Initial { keys, .. }
+            | PacketStart::Handshake { keys, .. }
+            | PacketStart::ZeroRtt { keys, .. } => keys.version(),
+            PacketStart::OneRtt { keys, .. } => keys.packet().version(),
+        });
         let pn_length = truncated.encoded_len();
         let packet_start = buffer.len();
         let dcid = datagram.dcid;
@@ -374,7 +383,7 @@ where
                 width,
             };
             let pn_offset = header.packet_number_offset();
-            write_long_packet_header(buffer, header);
+            write_long_packet_header(buffer, header.with_fixed_bit(fixed_bit));
             (form, pn_offset)
         };
         let (level, keys, (form, pn_offset)) = match start {
@@ -425,7 +434,7 @@ where
             PacketStart::OneRtt { keys, usage, path } => {
                 let header = ShortPacketHeader::new(SPIN, keys.key_phase(), pn_length, dcid);
                 let pn_offset = header.packet_number_offset();
-                write_short_packet_header(buffer, header);
+                write_short_packet_header(buffer, header.with_fixed_bit(fixed_bit));
                 (
                     EncryptionLevel::OneRtt,
                     SealingKeys::OneRtt { keys, usage, path },

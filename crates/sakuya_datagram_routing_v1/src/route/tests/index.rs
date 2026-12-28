@@ -65,6 +65,7 @@ fn many_zero_and_local_entries_share_one_short_header() {
             .iter()
             .filter(|interpretation| **interpretation
                 == FirstPacketInterpretation::Short {
+                    fixed_bit: true,
                     dcid_len: dcid_len(0)
                 })
             .count(),
@@ -399,6 +400,7 @@ fn every_generated_length_is_recognized_by_routing() {
         assert_eq!(
             recorder.interpretations(),
             [FirstPacketInterpretation::Short {
+                fixed_bit: true,
                 dcid_len: dcid_len(length)
             }]
         );
@@ -548,10 +550,12 @@ fn a_bucket_with_hundreds_of_entries_is_collected_once_per_entry_and_interpretat
         })
         .collect();
     let first = FirstPacketInterpretation::Long {
+        fixed_bit: true,
         version: VERSION,
         packet_type: LongPacketType::Initial,
     };
     let second = FirstPacketInterpretation::Long {
+        fixed_bit: true,
         version: VERSION,
         packet_type: LongPacketType::ZeroRtt,
     };
@@ -597,6 +601,7 @@ fn an_offered_history_remembers_each_entry_under_each_interpretation() {
     let entries: Vec<_> = {
         let mut frozen = FrozenEntries::new();
         let interpretation = FirstPacketInterpretation::Long {
+            fixed_bit: true,
             version: VERSION,
             packet_type: LongPacketType::Initial,
         };
@@ -610,10 +615,12 @@ fn an_offered_history_remembers_each_entry_under_each_interpretation() {
     };
     assert_eq!(entries.len(), registrations.len());
     let initial = FirstPacketInterpretation::Long {
+        fixed_bit: true,
         version: VERSION,
         packet_type: LongPacketType::Initial,
     };
     let zero_rtt = FirstPacketInterpretation::Long {
+        fixed_bit: true,
         version: VERSION,
         packet_type: LongPacketType::ZeroRtt,
     };

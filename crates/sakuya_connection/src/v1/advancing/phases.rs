@@ -50,7 +50,8 @@ pub struct PeerIdFields<'a> {
 }
 
 /// Peer parameters and the recovery limits derived from them.
-pub struct PeerParametersFields<'a, P: ParametersOf<TransportParameterSpace>> {
+pub struct PeerParametersFields<'a, P: ParametersOf<TransportParameterSpace> + LogicalPathKeys> {
+    pub quic_bit: &'a mut crate::protocol::QuicBitState<P>,
     pub parameters: &'a mut PeerTransportParameters<TransportParameterSlots<P>>,
     pub limits: &'a mut RecoveryPeerLimits,
 }

@@ -17,6 +17,10 @@
 //! the server handshake; when a reader took bytes and recorded no message,
 //! the handshake is told that they do not come again.
 //!
+//! A strict connection filters held 0-RTT packets individually. After
+//! the first authenticated clear Initial, a separate receive history
+//! tracks only set Initials. Both share the attempt and datagram credit.
+//!
 //! Before the root is built, each node gets its own start. The initial
 //! send side gets the peer's handshake connection ID, the first link
 //! entry gets the received byte count, the open node gets the latest
@@ -38,7 +42,8 @@
 //!
 //! The layout and the plaintext kept for the connection's events grow with
 //! every datagram, and a client can send Initial packets forever without
-//! completing its ClientHello. The reading stops once both hold more than
+//! completing its ClientHello. These records and the separate set-only
+//! history's unread CRYPTO bytes and ranges share
 //! [a limit](FirstFlightReadState::set_max_retained_bytes).
 
 pub(in crate::v1) mod driver;
@@ -74,8 +79,8 @@ use snafu::Snafu;
 use super::{
     AckObligationOf, Choices, CryptoReceiveBufferOf, ServerSide,
     crypto::{
-        CryptoReceiveCapacities, CryptoReceiver, CryptoWindowError, FirstFlightCrypto,
-        InitialWindow,
+        CryptoFrameError, CryptoReceiveCapacities, CryptoReceiver, CryptoWindowError,
+        FirstFlightCrypto, InitialWindow,
     },
     input::{HeldInput, LogicalPathDatagramReceiver},
     keys::{LevelKeys, initial_level_keys},
@@ -166,18 +171,24 @@ impl<T: Choices, V: VersionProtection<T::Crypto>> FirstFlight<T, V> {
                 },
                 read: None,
             },
-            Self::Read(state) => FirstFlightInputs {
-                path: state.start,
-                read: Some(InitialInput {
-                    keys: state.keys,
-                    first: match state.first {
-                        Some(first) => FirstMessage::Read(first),
-                        None if state.crypto.was_read() => FirstMessage::ReadElsewhere,
-                        None => FirstMessage::NotRead,
-                    },
-                    crypto: state.crypto.into_receiver(capacities),
-                }),
-            },
+            Self::Read(mut state) => {
+                state.start.crypto_error = state.initial.crypto_error;
+                let first = state.initial.message();
+                let crypto = state.initial.crypto.into_receiver(capacities);
+                state.start.journals = Some(state.initial.journals);
+                state.start.ack = Some(state.initial.ack);
+                state.start.handshake_connection_id = state.initial.source;
+                state.start.last_processed_at = state.initial.last;
+                state.start.received = state.initial.received;
+                FirstFlightInputs {
+                    path: state.start,
+                    read: Some(InitialInput {
+                        keys: state.keys,
+                        first,
+                        crypto,
+                    }),
+                }
+            }
         }
     }
 }
@@ -204,22 +215,66 @@ impl<T: Choices, V: VersionProtection<T::Crypto>> fmt::Debug for FirstFlight<T, 
 /// the handshake decides on them, and the first ClientHello once it was
 /// read.
 pub struct FirstFlightReadState<T: Choices, V: VersionProtection<T::Crypto> = V1> {
-    // Split between the root, the open node and the initial path before construction.
-    crypto: FirstFlightCrypto<CryptoReceiveBufferOf<T>>,
-    first: Option<FirstClientHello>,
+    initial: InitialProgress<T>,
+    // An ACK strategy need not implement Clone. Until the histories
+    // diverge, feed both obligations the same records.
+    fixed_ack: Option<AckObligationOf<T>>,
     keys: Box<LevelKeys<T::Crypto, V>>,
     start: FirstFlightStart<T, V>,
     max_ack_ranges: MaxAckRanges,
     max_held_inputs: usize,
     max_held_input_bytes: usize,
-    /// The bytes the 0-RTT packets held count for, each as the size of its
-    /// own allocation.
+    /// Total length of the independently allocated 0-RTT packets.
     held_bytes: usize,
-    layout: Option<FirstFlightLayout>,
-    /// What the layout and the packets kept for the connection's events
-    /// hold.
-    retained_bytes: usize,
     max_retained_bytes: usize,
+}
+
+struct InitialProgress<T: Choices> {
+    crypto: FirstFlightCrypto<CryptoReceiveBufferOf<T>>,
+    // A failed set-only history can still be selected at startup.
+    crypto_error: Option<CryptoFrameError>,
+    first: Option<FirstClientHello>,
+    journals: ReceiveJournals<InstantOf<T>>,
+    ack: AckObligationOf<T>,
+    source: Option<ConnectionId>,
+    last: Option<InstantOf<T>>,
+    received: Vec<FirstFlightPacket<InstantOf<T>>>,
+    layout: Option<FirstFlightLayout>,
+    retained_bytes: usize,
+}
+
+impl<T: Choices> InitialProgress<T> {
+    fn fail_crypto(&mut self, error: CryptoFrameError) {
+        self.crypto_error = Some(error);
+        self.crypto.clear();
+        self.first = None;
+        self.layout = None;
+        self.received = Vec::new();
+        self.retained_bytes = 0;
+    }
+
+    fn message(&mut self) -> FirstMessage {
+        match self.first.take() {
+            Some(first) => FirstMessage::Read(first),
+            None if self.crypto.was_read() => FirstMessage::ReadElsewhere,
+            None => FirstMessage::NotRead,
+        }
+    }
+
+    fn fork(&mut self, ack: AckObligationOf<T>) -> Box<Self> {
+        Box::new(Self {
+            crypto: self.crypto.fork(None),
+            crypto_error: None,
+            first: self.first.clone(),
+            journals: self.journals.clone(),
+            ack,
+            source: self.source,
+            last: self.last,
+            received: self.received.clone(),
+            layout: self.layout.clone(),
+            retained_bytes: self.retained_bytes,
+        })
+    }
 }
 
 impl<T> FirstFlightReadState<T, V1>
@@ -275,21 +330,25 @@ where
     ) -> Self {
         let keys = initial_level_keys::<T, V>(version, crypto, client_dcid);
         Self {
-            crypto: FirstFlightCrypto::new(capacities),
-            first: None,
-            keys,
-            start: FirstFlightStart {
-                journals: Some(ReceiveJournals::new()),
-                // the Initial space acknowledges at once (RFC 9000 §13.2.1)
-                ack: Some(<AckObligationOf<T>>::new(None)),
-                ..FirstFlightStart::empty(client_dcid.length())
+            initial: InitialProgress {
+                crypto: FirstFlightCrypto::new(capacities),
+                crypto_error: None,
+                journals: ReceiveJournals::new(),
+                ack: AckObligationOf::<T>::new(None),
+                source: None,
+                last: None,
+                first: None,
+                received: Vec::new(),
+                layout: None,
+                retained_bytes: 0,
             },
+            fixed_ack: Some(AckObligationOf::<T>::new(None)),
+            keys,
+            start: FirstFlightStart::empty(client_dcid.length()),
             max_ack_ranges,
             max_held_inputs,
             max_held_input_bytes,
             held_bytes: 0,
-            layout: None,
-            retained_bytes: 0,
             max_retained_bytes: DEFAULT_MAX_RETAINED_BYTES,
         }
     }
@@ -300,11 +359,48 @@ where
     /// [its limit](Self::set_max_retained_bytes). It is independent of the
     /// limits on packets held for later decryption.
     pub fn keep_layout(&mut self) {
-        self.layout.get_or_insert_with(FirstFlightLayout::default);
+        for progress in self.histories() {
+            progress
+                .layout
+                .get_or_insert_with(FirstFlightLayout::default);
+        }
     }
 }
 
 impl<T: Choices, V: VersionProtection<T::Crypto>> FirstFlightReadState<T, V> {
+    fn histories(&mut self) -> impl Iterator<Item = &mut InitialProgress<T>> {
+        core::iter::once(&mut self.initial).chain(
+            self.start
+                .strict
+                .as_deref_mut()
+                .filter(|strict| strict.crypto_error.is_none()),
+        )
+    }
+
+    fn retained_bytes(&self) -> usize {
+        self.initial.retained_bytes
+            + self
+                .start
+                .strict
+                .as_ref()
+                .map_or(0, |strict| strict.retained_bytes + strict.crypto.retained())
+    }
+
+    /// Pass the flight to a connection, optionally selecting only set
+    /// packets. The returned state can resume prereading under that rule. Construction
+    /// enforces the final receive policy even for a direct [`FirstFlight::Read`].
+    pub fn into_first_flight(mut self, accepts_clear: bool) -> FirstFlight<T, V> {
+        if !accepts_clear {
+            self.fixed_ack = None;
+            if let Some(strict) = self.start.strict.take() {
+                self.initial = *strict;
+            }
+            self.start.filter_held(Some(&mut self.initial));
+            self.held_bytes = self.start.held.iter().map(HeldInput::held_bytes).sum();
+        }
+        FirstFlight::Read(self)
+    }
+
     /// Raise the Initial CRYPTO receive window in place. Returns whether
     /// the window grew. Read offsets, buffered fragments, datagram layout,
     /// receive journals and held input accounting stay with this flight.
@@ -316,7 +412,11 @@ impl<T: Choices, V: VersionProtection<T::Crypto>> FirstFlightReadState<T, V> {
         &mut self,
         window: InitialWindow,
     ) -> Result<bool, CryptoWindowError> {
-        self.crypto.ensure_initial_window(window)
+        let mut grew = false;
+        for progress in self.histories() {
+            grew |= progress.crypto.ensure_initial_window(window)?;
+        }
+        Ok(grew)
     }
 
     /// Makes the reading stop when it needs another datagram while it
@@ -328,8 +428,10 @@ impl<T: Choices, V: VersionProtection<T::Crypto>> FirstFlightReadState<T, V> {
     /// kept for the connection's events. Each datagram, packet and range of
     /// CRYPTO data in the layout counts its fixed size, and each packet kept
     /// for the events its bytes and a fixed size. The spare room of the lists
-    /// they are in is not counted. A reading that keeps neither retains
-    /// nothing here.
+    /// they are in is not counted. After a clear Initial authenticates,
+    /// the separate set-only history also counts its records and unread
+    /// CRYPTO bytes plus a fixed charge for each unread range.
+    /// No protected datagram is retained for replay.
     ///
     /// The limit is checked between datagrams, so the last one read can pass
     /// it. The datagrams a reading is given at its start are all read before
@@ -342,7 +444,7 @@ impl<T: Choices, V: VersionProtection<T::Crypto>> FirstFlightReadState<T, V> {
 
     /// The first ClientHello, once it was read.
     pub fn first_client_hello(&self) -> Option<&FirstClientHello> {
-        self.first.as_ref()
+        self.initial.first.as_ref()
     }
 
     /// Keep the first ClientHello read from this flight for the server
@@ -353,7 +455,28 @@ impl<T: Choices, V: VersionProtection<T::Crypto>> FirstFlightReadState<T, V> {
     /// Moving the state into [`FirstFlight::Read`] transfers the message and
     /// the receive progress together. No bytes are consumed here.
     pub fn record_first_client_hello(&mut self, first: FirstClientHello) -> &FirstClientHello {
-        self.first.get_or_insert(first)
+        if self.initial.first.is_none()
+            && let Some(strict) = self.start.strict.as_deref_mut()
+            && strict.crypto_error.is_none()
+            && strict.first.is_none()
+        {
+            let encoded = first.encoded().encoded();
+            // Only the bytes consumed before the fork are known to
+            // come from set Initials. Leave them readable if the rest
+            // is missing or differs in the set-only history.
+            if let Ok(offset) = usize::try_from(strict.crypto.offset())
+                && let Some((prefix, rest)) = encoded.split_at_checked(offset)
+            {
+                let mut candidate = strict.crypto.fork(Some(prefix));
+                let mut bytes = vec![0; rest.len()];
+                let read = candidate.with_reader(|reader| reader.read_into(&mut &mut bytes[..]));
+                if read == rest.len() && bytes == rest {
+                    strict.crypto = candidate;
+                    strict.first = Some(first.clone());
+                }
+            }
+        }
+        self.initial.first.get_or_insert(first)
     }
 
     /// The bytes the datagrams read so far held in all.
@@ -364,7 +487,7 @@ impl<T: Choices, V: VersionProtection<T::Crypto>> FirstFlightReadState<T, V> {
     /// The layout of the first flight read so far; `None` when the reading
     /// was not asked to [keep one](Self::keep_layout).
     pub fn layout(&self) -> Option<&FirstFlightLayout> {
-        self.layout.as_ref()
+        self.initial.layout.as_ref()
     }
 
     /// Ends the reading without making a connection of it, as a server that
@@ -382,7 +505,7 @@ impl<T: Choices, V: VersionProtection<T::Crypto>> FirstFlightReadState<T, V> {
         Vec<HeldInputOf<T, V>>,
         Option<FirstFlightLayout>,
     ) {
-        (self.first, self.start.held, self.layout)
+        (self.initial.first, self.start.held, self.initial.layout)
     }
 }
 
@@ -391,8 +514,8 @@ impl<T: Choices, V: VersionProtection<T::Crypto>> fmt::Debug for FirstFlightRead
         f.debug_struct("FirstFlightReadState")
             .field("received_bytes", &self.start.received_bytes)
             .field("held", &self.start.held.len())
-            .field("first_client_hello", &self.first.is_some())
-            .field("layout", &self.layout.is_some())
+            .field("first_client_hello", &self.initial.first.is_some())
+            .field("layout", &self.initial.layout.is_some())
             .finish_non_exhaustive()
     }
 }
@@ -508,6 +631,8 @@ pub struct FirstFlightStart<T: Choices, V: VersionProtection<T::Crypto> = V1> {
     datagrams: Vec<DatagramOf<T::Link>>,
     dcid_len: ConnectionIdLength,
     held: Vec<HeldInputOf<T, V>>,
+    strict: Option<Box<InitialProgress<T>>>,
+    pub(super) crypto_error: Option<CryptoFrameError>,
     journals: Option<ReceiveJournals<InstantOf<T>>>,
     ack: Option<AckObligationOf<T>>,
     pub(super) last_processed_at: Option<InstantOf<T>>,
@@ -525,6 +650,7 @@ pub struct FirstFlightStart<T: Choices, V: VersionProtection<T::Crypto> = V1> {
 /// connection's events when its receiver records anything: they hear of it
 /// when the first logical path starts receiving, after the connection
 /// started.
+#[derive(Clone)]
 pub(super) struct FirstFlightPacket<I> {
     /// When it arrived.
     pub(super) at: I,
@@ -540,12 +666,63 @@ pub(super) struct FirstFlightPacket<I> {
 }
 
 impl<T: Choices, V: VersionProtection<T::Crypto>> FirstFlightStart<T, V> {
+    fn filter_held(&mut self, progress: Option<&mut InitialProgress<T>>) {
+        let mut indices = Vec::new();
+        let mut next = 0;
+        self.held.retain(|held| {
+            let keep = !matches!(held, HeldInput::Packet(packet) if packet.packet().bytes()[0] & 0x40 == 0);
+            if progress.is_some() {
+                indices.push(keep.then_some(next));
+                next += usize::from(keep);
+            }
+            keep
+        });
+        if let Some(progress) = progress
+            && let Some(layout) = &mut progress.layout
+        {
+            for datagram in &mut layout.datagrams {
+                datagram.packets.retain_mut(|packet| {
+                    if let PacketLayout::ZeroRtt(index) = packet {
+                        let Some(new) = indices[*index] else {
+                            progress.retained_bytes -= size_of::<PacketLayout>();
+                            return false;
+                        };
+                        *index = new;
+                    }
+                    true
+                });
+            }
+        }
+    }
+
+    pub(crate) fn require_fixed_bit(
+        &mut self,
+        open: &mut super::connection_start::OpenStart<T>,
+        source: &mut Option<ConnectionId>,
+    ) {
+        self.filter_held(None);
+        if let Some(mut strict) = self.strict.take() {
+            self.crypto_error = strict.crypto_error;
+            open.first_message = strict.message();
+            open.last_processed_at = strict.last;
+            if let Some(receiver) = &mut open.crypto_receiver {
+                strict.crypto.install(receiver);
+            }
+            *source = strict.source;
+            self.journals = Some(strict.journals);
+            self.ack = Some(strict.ack);
+            self.received = strict.received;
+        }
+    }
+
     /// Nothing given; datagrams would be cut with `dcid_len`.
     fn empty(dcid_len: ConnectionIdLength) -> Self {
         Self {
             datagrams: Vec::new(),
             dcid_len,
             held: Vec::new(),
+            strict: None,
+            crypto_error: None,
             journals: None,
             ack: None,
             last_processed_at: None,

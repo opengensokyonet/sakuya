@@ -96,8 +96,8 @@ where
 /// The initial path entry's two children, created together.
 #[doc(hidden)]
 pub struct InitialLogicalPath<T, P: PartStarts<T, P>> {
-    pub(super) path: P::InitialPathStarts,
-    pub(super) send_side: P::InitialSendSideStarts,
+    pub(crate) path: P::InitialPathStarts,
+    pub(crate) send_side: P::InitialSendSideStarts,
 }
 
 /// The inputs for the first logical link only.
@@ -150,6 +150,7 @@ impl<T: ConnectionChoices, P: LogicalPathKeys + PartStarts<T, P> + 'static> Init
 }
 
 pub(crate) struct Startup<T: ConnectionChoices, P: LogicalPathKeys + PartStarts<T, P> + 'static> {
+    pub(crate) accepts_clear: bool,
     pub(crate) root: <Connection<T, P> as NodeKind>::Start,
     pub(crate) open: P::OpenStarts,
     pub(crate) initial: InitialPathInputs<T, P>,
@@ -160,14 +161,16 @@ where
     T: ConnectionChoices,
     P: LogicalPathKeys + PartStarts<T, P> + 'static,
 {
+    let mut accepts_clear = false;
     let NodeStarts {
         root,
         open,
         initial_path,
         initial_send_side,
         initial_link,
-    } = P::split_starts(start);
+    } = P::split_with_reception(start, &mut accepts_clear);
     Startup {
+        accepts_clear,
         root,
         open,
         initial: InitialPathInputs {

@@ -242,6 +242,7 @@ fn check_compatible_deployment(deployed: Option<Vec<Version>>, second: BindingDe
             .add_accepting_binding(
                 sock1,
                 BindingDeclarations {
+                    accepts_clear_quic_bit: false,
                     transport_validated: false,
                     offered_versions: None,
                     fully_deployed_versions: Some(binding_override_deployed.clone()),

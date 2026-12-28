@@ -337,7 +337,7 @@ with_send_path_pos! {
             zero_rtt,
             one_rtt,
             sent,
-            usage,
+            list_pat![usage,quic_bit],
             mut factories,
             events,
             mut entries,
@@ -407,7 +407,7 @@ with_send_path_pos! {
                         zero_rtt,
                         one_rtt,
                         sent,
-                        usage
+                        usage,quic_bit
                     ],
                     recovery,
                     events,
@@ -1216,7 +1216,7 @@ batch_impl! {
             zero_rtt,
             one_rtt,
             sent,
-            usage,
+            list_pat![usage,quic_bit],
             mut factories,
             events,
             mut entries,
@@ -1425,7 +1425,7 @@ batch_impl! {
                                         &*zero_rtt,
                                         &*one_rtt,
                                         &mut *sent,
-                                        &mut *usage
+                                        &mut *usage,&mut *quic_bit
                                     ],
                                     events: &mut *events,
                                     amplification,

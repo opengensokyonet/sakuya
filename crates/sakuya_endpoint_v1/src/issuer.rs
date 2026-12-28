@@ -28,6 +28,7 @@ use crate::{
 pub struct EndpointConnectionIdIssuer<E: EndpointChoices> {
     domain: Arc<Domain<E>>,
     generator: <E::ConnectionIds as IntoConnectionIdSequence>::Sequence,
+    accepts_clear: bool,
     poster: ReceivePosterOf<E>,
     receive_queue_byte_capacity: usize,
     versions: SmallVec<[Version; 2]>,
@@ -44,6 +45,7 @@ impl<E: EndpointChoices> EndpointConnectionIdIssuer<E> {
         Self {
             domain,
             generator,
+            accepts_clear: receiver.accepts_clear,
             poster: receiver.poster(),
             receive_queue_byte_capacity: receiver.byte_capacity(),
             versions,
@@ -83,6 +85,7 @@ impl<E: EndpointChoices> EndpointConnectionIdIssuer<E> {
         let registration = self.domain.register_posting(
             MatchAssociation::LocalCid(id),
             poster,
+            self.accepts_clear,
             self.versions.iter().copied(),
         );
         Ok(IssuedConnectionId {

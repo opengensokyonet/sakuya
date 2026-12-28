@@ -285,12 +285,12 @@ macro_rules! __native_composition {
 
                     /// The driver of a new connection; see
                     /// `ConnectionComposition::connection`.
-                    pub fn connection(
+                    pub fn try_connection(
                         clock: CompositionClock,
                         connection: $crate::start::ConnectionArgsOf<Choices, Protocol>,
                         path: $crate::share::PathKey<Protocol>,
                         link: <Choices as $crate::clock::ConnectionChoices>::Link,
-                    ) -> $crate::v1::handshake::Started<Target> {
+                    ) -> ::core::result::Result<$crate::v1::handshake::Started<Target>, $crate::protocol::IncompatibleQuicBitError> {
                         $crate::__native_composition! {
                             @build_connection $base_kind, clock, connection, path, link
                         }
@@ -314,7 +314,20 @@ macro_rules! __native_composition {
                     path: $crate::share::PathKey<composition::Protocol>,
                     link: <composition::Choices as $crate::clock::ConnectionChoices>::Link,
                 ) -> $crate::v1::handshake::Started<Self> {
-                    composition::connection(clock, connection, path, link)
+                    <Self as $crate::connection_driver::ConnectionComposition>::try_connection(clock, connection, path, link)
+                        .expect("initial link cannot receive the advertised QUIC Bit values")
+                }
+
+                fn try_connection(
+                    clock: <composition::Choices as $crate::clock::ConnectionChoices>::Clock,
+                    connection: $crate::start::ConnectionArgsOf<
+                        composition::Choices,
+                        composition::Protocol,
+                    >,
+                    path: $crate::share::PathKey<composition::Protocol>,
+                    link: <composition::Choices as $crate::clock::ConnectionChoices>::Link,
+                ) -> ::core::result::Result<$crate::v1::handshake::Started<Self>, $crate::protocol::IncompatibleQuicBitError> {
+                    composition::try_connection(clock, connection, path, link)
                 }
 
                 fn drop_driver(
@@ -348,7 +361,7 @@ macro_rules! __native_composition {
                 $connection,
             );
         let args = args.append(());
-        $crate::connection_driver::ConnectionDriver::<Target>::start(
+        $crate::connection_driver::ConnectionDriver::<Target>::try_start(
             $clock, starts, args, $path, $link,
         )
     }};
@@ -370,7 +383,7 @@ macro_rules! __native_composition {
         } = args.pop_head();
         let (v1_args, extra_args) = ($($split_fn)+)(root_args);
         let args = ext_args.concat(extra_args).prepend(v1_args).append(());
-        $crate::connection_driver::ConnectionDriver::<Target>::start(
+        $crate::connection_driver::ConnectionDriver::<Target>::try_start(
             $clock, starts, args, $path, $link,
         )
     }};

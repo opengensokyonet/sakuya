@@ -194,3 +194,51 @@ pub(crate) macro apply_multipath_item($($tt:tt)*) {}
 
 #[cfg(not(feature = "multipath"))]
 pub(crate) macro finish_multipath($($tt:tt)*) {}
+// ---- grease_quic_bit group ----
+
+#[cfg(feature = "grease_quic_bit")]
+pub(crate) macro emit_grease_quic_bit {
+    ($host:ty, [none]) => {
+        emit_grease_quic_bit!($host, [some {}]);
+    },
+    ($host:ty, [some { $($body:tt)* }]) => {
+        $crate::parse::parse_items!(grease_quic_bit, $host, [[none]], $($body)*);
+    },
+}
+
+#[cfg(feature = "grease_quic_bit")]
+pub(crate) macro apply_grease_quic_bit_item {
+    (plain, $host:ty, [[none]], QuicBitPolicy, [], $ty:ty, $($tail:tt)*) => {
+        $crate::parse::parse_items!(grease_quic_bit, $host, [[some(type QuicBitPolicy = $ty;)]], $($tail)*);
+    },
+    (plain, $host:ty, [[some $prev:tt]], QuicBitPolicy, [], $ty:ty, $($tail:tt)*) => {
+        compile_error!("duplicate `QuicBitPolicy` in `grease_quic_bit` group");
+    },
+    ($kind:ident, $host:ty, $slots:tt, $item:ident, $params:tt, $ty:ty, $($tail:tt)*) => {
+        compile_error!(concat!("unknown or invalid associated type `", stringify!($item), "` in `grease_quic_bit` group"));
+    },
+}
+
+#[cfg(feature = "grease_quic_bit")]
+pub(crate) macro finish_grease_quic_bit($host:ty, [$rpp:tt]) {
+    impl $crate::__private::sakuya_connection_grease_quic_bit::GreaseQuicBitChoices for $host {
+        $crate::parse::emit_slot_or!(
+            $rpp,
+            type QuicBitPolicy = <$crate::WithDefaults<Self> as $crate::__private::sakuya_connection_grease_quic_bit::GreaseQuicBitChoices>::QuicBitPolicy;
+        );
+    }
+}
+
+#[cfg(not(feature = "grease_quic_bit"))]
+pub(crate) macro emit_grease_quic_bit {
+    ($host:ty, [none]) => {},
+    ($host:ty, [some $group:tt]) => {
+        compile_error!("enable the `grease_quic_bit` feature to choose QUIC Bit implementations");
+    },
+}
+
+#[cfg(not(feature = "grease_quic_bit"))]
+pub(crate) macro apply_grease_quic_bit_item($($tt:tt)*) {}
+
+#[cfg(not(feature = "grease_quic_bit"))]
+pub(crate) macro finish_grease_quic_bit($($tt:tt)*) {}

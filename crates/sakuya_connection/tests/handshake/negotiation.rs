@@ -367,7 +367,7 @@ fn a_connection_dropped_before_its_first_poll_records_nothing() {
 fn a_server_that_read_its_first_flight_first_records_the_packets_it_read() {
     handshake(
         Options {
-            preread: true,
+            preread: super::loopback::Preread::Whole,
             ..Options::default()
         },
         Run::confirmed,

@@ -258,3 +258,63 @@ fn a_servers_second_probe_carries_its_initial_and_handshake_crypto_data_again() 
     );
     assert!(!run.server_ended && !run.client_ended());
 }
+
+fn preread_clear_suffix(
+    run: &Run,
+    state: &mut sakuya_connection::v1::first_flight::FirstFlightReadState<super::ServerChoices>,
+    receiver: &mut common::TestReceiver,
+    routing: &super::fixtures::Routing,
+) -> Bytes {
+    use super::{
+        Parts, ServerChoices,
+        fixtures::arrived,
+        packets::{PacketKeys, clear_initial, crypto, padded_initial},
+    };
+    use core::{marker::PhantomData, pin::pin, task::Poll};
+    use sakuya_connection_handshake::first_flight::read_first_flight;
+    use sakuya_wire_v1::frame::{FrameRun, set::Frames};
+
+    // Let the client send its probes so ACKs for 0 and 1 both name
+    // packets it has sent. Deliver only the split CRYPTO data below.
+    assert!(run.client_sent.len() >= 2);
+    let payload = client_initial_payload(&run.client_sent[0]);
+    let frame = Frames::new(&payload[..], PhantomData::<Parts>)
+        .next()
+        .unwrap()
+        .unwrap();
+    let Some(FrameRun::Crypto(frame)) = sakuya_wire::parts::get::<FrameRun<&[u8]>, _, _>(&frame)
+    else {
+        panic!("the first frame carries the ClientHello")
+    };
+    let hello = frame.data();
+    let keys = &PacketKeys::new().client_initial;
+    let prefix = padded_initial(0, &crypto(0, &hello[..4]), keys);
+    let suffix = crypto(4, &hello[4..]);
+    let outer = common::Outer::new();
+    let mut reading = pin!(read_first_flight::<ServerChoices, Parts, _, _>(
+        state,
+        [arrived(prefix, &run.server_link)],
+        receiver,
+        Default::default(),
+    ));
+    assert!(outer.poll(&mut reading).is_pending());
+    routing.deliver(clear_initial(9, &suffix, keys), &run.server_link);
+    let result = outer.poll(&mut reading);
+    assert!(matches!(result, Poll::Ready(Ok(()))), "{result:?}");
+    padded_initial(1, &suffix, keys)
+}
+
+#[test]
+fn strict_kasen_handshake_recovers_a_consumed_prefix_after_a_clear_suffix() {
+    let run = handshake(
+        Options {
+            preread: super::loopback::Preread::ClearSuffix(preread_clear_suffix),
+            server_delay: ms(1000),
+            ..Options::default()
+        },
+        Run::confirmed,
+    );
+    assert!(run.completed_both());
+    ready(run.server_handle().unwrap().handshake_completed()).unwrap();
+    ready(run.client_handle.handshake_completed()).unwrap();
+}

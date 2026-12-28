@@ -146,6 +146,7 @@ impl Routing {
             binding,
             registration.clone(),
             domain.closed_flag(),
+            declarations.accepts_clear_quic_bit,
         ));
         let link = shared.admit_connected(member).unwrap();
         domain.declare(
@@ -372,6 +373,7 @@ fn interleaved_attempts_keep_their_own_registration_and_first_datagram() {
 #[test]
 fn a_birth_keeps_its_declaration_and_a_late_decline_still_rechecks_existing_entries() {
     let original = BindingDeclarations {
+        accepts_clear_quic_bit: false,
         transport_validated: true,
         offered_versions: Some(vec![VERSION]),
         fully_deployed_versions: Some(vec![sakuya_wire_v2::VERSION, VERSION]),

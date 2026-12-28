@@ -44,6 +44,7 @@ pub struct BindingShared<B: LinkBinding, M: LinkSum, Y: EndpointSynchronization>
 /// it: the cycle is broken when the driver lets go of every link.
 pub(crate) struct LinkRegistry<M: LinkSum, Y: EndpointSynchronization> {
     links: Y::SharedState<BindingLinks<M, Y>>,
+    pub(crate) accepts_clear: bool,
     generation: BindingGeneration,
     /// Set once under the admission lock, before releasing this generation's links.
     stopped: Arc<AtomicBool>,
@@ -56,6 +57,7 @@ impl<M: LinkSum, Y: EndpointSynchronization> Clone for LinkRegistry<M, Y> {
         Self {
             links: self.links.clone(),
             generation: self.generation,
+            accepts_clear: self.accepts_clear,
             stopped: Arc::clone(&self.stopped),
             closed: Arc::clone(&self.closed),
         }
@@ -83,7 +85,7 @@ pub(crate) struct DriverEnded;
 impl<M: LinkSum, Y: EndpointSynchronization> LinkRegistry<M, Y> {
     /// The registry of a binding of `generation`, in an endpoint that is
     /// closed when `closed` is set.
-    fn new(generation: BindingGeneration, closed: Arc<AtomicBool>) -> Self {
+    fn new(generation: BindingGeneration, closed: Arc<AtomicBool>, accepts_clear: bool) -> Self {
         Self {
             links: Y::share(BindingLinks {
                 inbox: Vec::new(),
@@ -92,6 +94,7 @@ impl<M: LinkSum, Y: EndpointSynchronization> LinkRegistry<M, Y> {
             }),
             stopped: Arc::new(AtomicBool::new(false)),
             generation,
+            accepts_clear,
             closed,
         }
     }
@@ -100,7 +103,7 @@ impl<M: LinkSum, Y: EndpointSynchronization> LinkRegistry<M, Y> {
     /// link.
     #[cfg(test)]
     pub(crate) fn detached() -> Self {
-        let registry = Self::new(BindingGeneration::default(), Arc::default());
+        let registry = Self::new(BindingGeneration::default(), Arc::default(), false);
         registry.release_all();
         registry
     }
@@ -144,6 +147,7 @@ impl<M: LinkSum, Y: EndpointSynchronization> LinkRegistry<M, Y> {
         admitted: Admitted,
     ) -> Result<EndpointLink<M, Y>, DriverEnded> {
         let id = member.injected_id();
+        let accepts_clear = self.accepts_clear && member.allows_any_first_byte();
         // The member is dropped, and the driver woken, outside the borrow.
         let (link, unused, waker) = self.links.with(|links| {
             if self.driver_ended() {
@@ -152,7 +156,7 @@ impl<M: LinkSum, Y: EndpointSynchronization> LinkRegistry<M, Y> {
             if let Some(core) = links.dispatched.get(&id) {
                 return (Ok(core.endpoint_link()), Some(member), None);
             }
-            let core = LinkCore::on_binding(member, self.clone());
+            let core = LinkCore::on_binding(member, self.clone(), accepts_clear);
             let link = core.endpoint_link();
             links.dispatched.insert(id, core.clone());
             links.inbox.push(NewLink { core, admitted });
@@ -195,7 +199,7 @@ impl<B: LinkBinding, M: LinkSum, Y: EndpointSynchronization> BindingShared<B, M,
             id: binding.id().clone(),
             generation: Default::default(),
         };
-        Self::registered::<I>(binding, registration, Arc::default())
+        Self::registered::<I>(binding, registration, Arc::default(), false)
     }
 
     /// The shared state of `binding`, registered as `registration` in an
@@ -204,13 +208,14 @@ impl<B: LinkBinding, M: LinkSum, Y: EndpointSynchronization> BindingShared<B, M,
         binding: B,
         registration: BindingRegistration,
         closed: Arc<AtomicBool>,
+        accepts_clear: bool,
     ) -> Self
     where
         M: Alternative<B::Link, I>,
     {
         Self {
             binding,
-            registry: LinkRegistry::new(registration.generation, closed),
+            registry: LinkRegistry::new(registration.generation, closed, accepts_clear),
             registration,
             inject: M::inject,
         }

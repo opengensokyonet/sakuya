@@ -58,6 +58,7 @@ struct Shared<M: LinkSum, Y: EndpointSynchronization> {
     id: LinkId<M::Local, M::Peer>,
     /// Where the binding's links are admitted, which the link gets links
     /// beside itself in.
+    accepts_clear: bool,
     registry: LinkRegistry<M, Y>,
     /// How many uses of the link exist: how many [`EndpointLink`]s.
     uses: AtomicUsize,
@@ -70,17 +71,20 @@ impl<M: LinkSum, Y: EndpointSynchronization> LinkCore<M, Y> {
     /// the sum, with no use yet, of a binding whose driver has ended.
     #[cfg(test)]
     pub(crate) fn from_member(member: M) -> Self {
-        Self::on_binding(member, LinkRegistry::detached())
+        let registry = LinkRegistry::detached();
+        let accepts_clear = registry.accepts_clear && member.allows_any_first_byte();
+        Self::on_binding(member, registry, accepts_clear)
     }
 
     /// The core of `member`, a link of the binding whose links are
     /// admitted in `registry`, with no use yet.
-    pub(crate) fn on_binding(member: M, registry: LinkRegistry<M, Y>) -> Self {
+    pub(crate) fn on_binding(member: M, registry: LinkRegistry<M, Y>, accepts_clear: bool) -> Self {
         let id = member.injected_id();
         Self {
             member,
             shared: Arc::new(Shared {
                 id,
+                accepts_clear,
                 registry,
                 uses: AtomicUsize::new(0),
                 unused: AtomicWaker::new(),
@@ -95,8 +99,9 @@ impl<M: LinkSum, Y: EndpointSynchronization> LinkCore<M, Y> {
 
     /// A new use of the link.
     pub(crate) fn endpoint_link(&self) -> EndpointLink<M, Y> {
+        let core = self.clone();
         self.shared.uses.fetch_add(1, Ordering::AcqRel);
-        EndpointLink { core: self.clone() }
+        EndpointLink { core }
     }
 
     /// How many uses of the link exist.
@@ -276,6 +281,9 @@ impl<M: LinkSum, Y: EndpointSynchronization> Link for EndpointLink<M, Y> {
         self.core.id()
     }
 
+    fn allows_any_first_byte(&self) -> bool {
+        self.core.shared.accepts_clear
+    }
     fn may_mark_ecn(&self) -> bool {
         self.core.member.may_mark_ecn()
     }

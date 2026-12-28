@@ -142,14 +142,17 @@ fn route_matcher_for_versions_deduplicates_and_filters_family() {
     assert!(!matcher.matches_version(V3_UNLISTED));
 
     assert!(matcher.applies(&FirstPacketInterpretation::Long {
+        fixed_bit: true,
         version: V1_VERSION,
         packet_type: LongPacketType::Initial,
     }));
     assert!(matcher.applies(&FirstPacketInterpretation::Long {
+        fixed_bit: true,
         version: V2_VERSION,
         packet_type: LongPacketType::Handshake,
     }));
     assert!(!matcher.applies(&FirstPacketInterpretation::Long {
+        fixed_bit: true,
         version: V3_UNLISTED,
         packet_type: LongPacketType::Initial,
     }));
@@ -160,6 +163,7 @@ fn route_matcher_for_versions_deduplicates_and_filters_family() {
     assert_eq!(empty.version(), Version::NEGOTIATION);
     assert!(!empty.matches_version(V1_VERSION));
     assert!(!empty.applies(&FirstPacketInterpretation::Long {
+        fixed_bit: true,
         version: V1_VERSION,
         packet_type: LongPacketType::Initial,
     }));
@@ -253,10 +257,12 @@ fn router_with_recognizer_decodes_all_v2_long_packet_types() {
         initial_rec.interpretations(),
         [
             FirstPacketInterpretation::Long {
+                fixed_bit: true,
                 version: V2_VERSION,
                 packet_type: LongPacketType::Initial,
             },
             FirstPacketInterpretation::Long {
+                fixed_bit: true,
                 version: V2_VERSION,
                 packet_type: LongPacketType::ZeroRtt,
             },
@@ -266,10 +272,12 @@ fn router_with_recognizer_decodes_all_v2_long_packet_types() {
         local_rec.interpretations(),
         [
             FirstPacketInterpretation::Long {
+                fixed_bit: true,
                 version: V2_VERSION,
                 packet_type: LongPacketType::Handshake,
             },
             FirstPacketInterpretation::Long {
+                fixed_bit: true,
                 version: V2_VERSION,
                 packet_type: LongPacketType::Retry,
             },
@@ -363,6 +371,7 @@ fn compatible_family_matcher_routes_v1_and_v2_and_rejects_unlisted_version() {
     assert_eq!(
         *v1_only.seen.lock().unwrap(),
         [FirstPacketInterpretation::Long {
+            fixed_bit: true,
             version: V1_VERSION,
             packet_type: LongPacketType::Handshake,
         }]
@@ -371,10 +380,12 @@ fn compatible_family_matcher_routes_v1_and_v2_and_rejects_unlisted_version() {
         *family.seen.lock().unwrap(),
         [
             FirstPacketInterpretation::Long {
+                fixed_bit: true,
                 version: V1_VERSION,
                 packet_type: LongPacketType::Handshake,
             },
             FirstPacketInterpretation::Long {
+                fixed_bit: true,
                 version: V2_VERSION,
                 packet_type: LongPacketType::Handshake,
             },

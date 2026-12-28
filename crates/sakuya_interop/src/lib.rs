@@ -11,8 +11,8 @@
 //! - [`key_log::KeyLogFile`] appends the TLS secrets to the file
 //!   `SSLKEYLOGFILE` names, in the NSS key log format.
 //!
-//! Besides the runner's test cases, both programs run two of their own,
-//! for the extensions the runner does not test: `datagram` (RFC 9221) and
+//! Besides the runner's test cases, both programs run three of their own,
+//! for extensions including `greasequicbit` (RFC 9287), `datagram` (RFC 9221) and
 //! `resetstreamat` (draft-ietf-quic-reliable-stream-reset); see
 //! [`environment::ServerTestCase`] and [`environment::ClientTestCase`]. In
 //! each of them both programs announce the extension's transport parameter,
@@ -21,6 +21,7 @@
 //! datagrams comes back; under `resetstreamat` the server ends each answer
 //! with RESET_STREAM_AT at half the file, and the client saves what it read
 //! and how the answer ended.
+//! Only `greasequicbit` uses the extra QUIC Bit part and enables both bit values.
 //! A test case either program does not support ends it with exit code 127,
 //! as the runner requires. Each connection writes its qlog into
 //! `QLOGDIR` through `sakuya_qlog_v1`.

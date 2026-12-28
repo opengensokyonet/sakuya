@@ -13,8 +13,8 @@ use super::{
 use quinn_proto::{Side, transport_parameters::TransportParameters};
 use sakuya_wire_v1::role::Role;
 
-/// The IDs outside RFC 9000 and RFC 9221 that quinn-proto interprets.
-pub const EXTENSIONS: [u64; 2] = [0x2ab2, 0xff04de1b];
+/// The parameters only quinn-proto interprets in this comparison.
+pub const EXTENSIONS: [u64; 1] = [0xff04de1b];
 
 /// The side that reads parameters an endpoint in role `sender` sent.
 fn side_reading(sender: Role) -> Side {
@@ -82,7 +82,7 @@ fn is_integer(id: u64) -> bool {
 }
 
 /// An extension parameter that quinn-proto interprets and sakuya does not.
-pub const EXTENSION: &str = "parameter of an extension quinn implements and sakuya does not (0x2ab2 grease_quic_bit, 0xff04de1b min_ack_delay): quinn rejects its value, sakuya ignores it as RFC 9000 7.4.2 requires";
+pub const EXTENSION: &str = "parameter of an extension quinn implements and sakuya does not (0xff04de1b min_ack_delay): quinn rejects its value, sakuya ignores it as RFC 9000 7.4.2 requires";
 
 /// An integer value longer than its shortest encoding.
 pub const LONG_INTEGER: &str = "integer parameter value longer than its shortest encoding: quinn rejects it, RFC 9000 16 permits any length";

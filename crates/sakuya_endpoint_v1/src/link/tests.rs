@@ -193,3 +193,28 @@ fn a_peer_of_another_member_of_the_sum_gives_no_link_beside() {
     );
     assert!(link.connect_beside(Sum2::V0(other)).is_none());
 }
+
+#[test]
+fn member_clone_panic_leaves_uses_and_last_wake_intact() {
+    let (member, _peer) = MemoryLink::<First>::new(4433, peer(), &BindingId::new());
+    let core = LinkCore::<Two, Synchronization>::from_member(Two::inject(member));
+    let link = core.endpoint_link();
+    let flag = Arc::new(Flag::default());
+    let wake = Waker::from(flag.clone());
+    let mut unused = pin!(core.unused());
+    assert!(
+        unused
+            .as_mut()
+            .poll(&mut Context::from_waker(&wake))
+            .is_pending()
+    );
+    crate::memory_link::PANIC_ON_CLONE.set(true);
+    assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| link.clone())).is_err());
+    assert_eq!(core.uses(), 1);
+    drop(link.clone());
+    assert!(!flag.take());
+    drop(link);
+    assert_eq!(core.uses(), 0);
+    assert!(flag.take());
+    assert!(poll_once(unused).is_ready());
+}

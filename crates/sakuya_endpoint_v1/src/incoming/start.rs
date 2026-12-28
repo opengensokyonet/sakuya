@@ -11,7 +11,7 @@ use crate::{
     config::{PreferredAddressConfig, encodes_no_address, thresholds_against_clock},
     connection::{RegisterFirstLocalError, make_connection, register_first_local},
     endpoint::BindingStoppedError,
-    part::{ConnectionFacts, CoreFacts, EndpointRootConfig},
+    part::{ConnectionFacts, CoreFacts, EndpointRootConfig, PartConfigs},
     zero_length::{ZeroLengthLocalCidInUseError, ZeroLengthLocals as _},
 };
 use sakuya_connection::{
@@ -162,7 +162,8 @@ impl<E: EndpointChoices, Tk: AddressTokens<PeerOf<E>>> ReadyInput<E, Tk> {
     ///
     /// # Errors
     ///
-    /// [`StartIncomingError`]. A closed endpoint, a stopped original binding
+    /// [`StartIncomingError`]. An incompatible first link for the advertised QUIC Bit
+    /// capability, a closed endpoint, a stopped original binding
     /// driver, a timer granularity finer than the endpoint's clock, and a
     /// required address that is missing or goes with a zero-length ID return
     /// this input, with its registration, and `config`: the host can start
@@ -218,8 +219,9 @@ impl<E: EndpointChoices, S: AcceptingServerRole<E>> PrereadInput<E, S, MessageRe
     /// A [shared driver](sakuya_connection::shared::SharedConnection)
     /// also gives the application access through handles.
     ///
-    /// What was read is not read again: the first ClientHello goes to the
-    /// handshake. The connection's Initial window is the larger one of
+    /// A strict connection removes clear 0-RTT packets from the held inputs.
+    /// It resumes from the set Initials alone, keeping a recorded ClientHello
+    /// when their ordered CRYPTO bytes supply it. The Initial window is the larger one of
     /// `config` and of [`settings`](Self::settings). Its limits on the packets
     /// that wait for keys are those of `config`, higher or lower than during
     /// the reading: the packets held already stay and count toward them, and
@@ -227,7 +229,8 @@ impl<E: EndpointChoices, S: AcceptingServerRole<E>> PrereadInput<E, S, MessageRe
     ///
     /// # Errors
     ///
-    /// [`StartIncomingError`]. A closed endpoint, a stopped original binding
+    /// [`StartIncomingError`]. An incompatible first link for the advertised QUIC Bit
+    /// capability, a closed endpoint, a stopped original binding
     /// driver, a timer granularity finer than the endpoint's clock, and a
     /// required address that is missing or goes with a zero-length ID return
     /// this input, with its registration, and `config`: the host can start
@@ -272,6 +275,15 @@ fn start<E: EndpointChoices, S: AcceptingServerRole<E>, H: StartSource<E, S>>(
             source: BindingStoppedError,
         });
     }
+    let accepts_clear = S::Parts::requires_clear_quic_bit_reception(&config.parts);
+    if accepts_clear && !route.link.allows_any_first_byte() {
+        return Err(StartIncomingError::IncompatibleQuicBit {
+            input,
+            config,
+            source: sakuya_connection::protocol::IncompatibleQuicBitError,
+        });
+    }
+
     let loss_thresholds =
         match thresholds_against_clock(config.loss_thresholds(), &route.domain.clock) {
             Ok(thresholds) => thresholds,
@@ -320,6 +332,7 @@ fn start<E: EndpointChoices, S: AcceptingServerRole<E>, H: StartSource<E, S>>(
         }
         (false, configured) => configured,
     };
+    route.receiver.accepts_clear = accepts_clear;
     let mut first_local = match register_first_local(
         &route.domain,
         &mut route.receiver,
@@ -473,6 +486,15 @@ pub enum StartIncomingError<H, C> {
         /// Why the link no longer receives.
         source: BindingStoppedError,
     },
+    /// This connection requires a link accepting both QUIC Bit values.
+    IncompatibleQuicBit {
+        /// The original, reusable input.
+        input: H,
+        /// Original configuration.
+        config: C,
+        /// Why the link is incompatible.
+        source: sakuya_connection::protocol::IncompatibleQuicBitError,
+    },
     /// The timer granularity of the loss detection thresholds in the
     /// configuration is finer than the endpoint's clock (RFC 9002 §6.1.2).
     TimerGranularity {
@@ -510,6 +532,10 @@ impl<H, C> fmt::Debug for StartIncomingError<H, C> {
                 .debug_struct("BindingStopped")
                 .field("source", source)
                 .finish_non_exhaustive(),
+            Self::IncompatibleQuicBit { source, .. } => f
+                .debug_struct("IncompatibleQuicBit")
+                .field("source", source)
+                .finish_non_exhaustive(),
             Self::TimerGranularity { source, .. } => f
                 .debug_struct("TimerGranularity")
                 .field("source", source)
@@ -542,6 +568,7 @@ impl<H, C> core::error::Error for StartIncomingError<H, C> {
             | Self::PreferredAddressConnectionId { source } => Some(source),
             Self::EndpointClosed { source, .. } => Some(source),
             Self::BindingStopped { source, .. } => Some(source),
+            Self::IncompatibleQuicBit { source, .. } => Some(source),
             Self::TimerGranularity { source, .. } => Some(source),
         }
     }

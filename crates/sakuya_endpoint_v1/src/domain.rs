@@ -412,7 +412,12 @@ impl<E: EndpointChoices> Domain<E> {
         receiver: &ConnectionDatagramReceiver<E>,
         versions: impl IntoIterator<Item = Version>,
     ) -> RegistrationOf<E> {
-        self.register_posting(association, receiver.poster(), versions)
+        self.register_posting(
+            association,
+            receiver.poster(),
+            receiver.accepts_clear,
+            versions,
+        )
     }
 
     /// Registers `association` matching `versions` for the datagram receiver
@@ -421,10 +426,12 @@ impl<E: EndpointChoices> Domain<E> {
         &self,
         association: MatchAssociation<LocalOf<E>>,
         poster: ReceivePosterOf<E>,
+        accepts_clear: bool,
         versions: impl IntoIterator<Item = Version>,
     ) -> RegistrationOf<E> {
         self.router.index().register(
-            RouteMatcher::for_versions(association, PacketForms::ALL, versions),
+            RouteMatcher::for_versions(association, PacketForms::ALL, versions)
+                .with_clear_quic_bit(accepts_clear),
             Arc::new(self.deliverer(poster)),
         )
     }
@@ -435,10 +442,12 @@ impl<E: EndpointChoices> Domain<E> {
         &self,
         association: MatchAssociation<LocalOf<E>>,
         poster: ReceivePosterOf<E>,
+        accepts_clear: bool,
         versions: impl IntoIterator<Item = Version>,
     ) -> RegistrationOf<E> {
         self.router.index().register(
-            RouteMatcher::for_versions(association, PacketForms::ALL, versions),
+            RouteMatcher::for_versions(association, PacketForms::ALL, versions)
+                .with_clear_quic_bit(accepts_clear),
             Arc::new(self.deliverer(poster).for_forwarding()),
         )
     }
@@ -733,6 +742,14 @@ impl<E: EndpointChoices> InitialReceiverFactory<CopiedPayload, LinkOf<E>, RouteI
             initial,
             Arc::clone(&self.births.accounts),
         ));
+        receiver.accepts_clear = sakuya_link::Link::allows_any_first_byte(link);
+        if !initial.fixed_bit() && !receiver.accepts_clear {
+            return None;
+        }
+        let flag = receiver
+            .accepts_clear
+            .then(|| Arc::new(AtomicBool::new(false)));
+        receiver.clear_until = flag.clone();
         let mut prepared = PreparedReceiver::new(
             deliverer,
             PreparedBirth {
@@ -741,6 +758,9 @@ impl<E: EndpointChoices> InitialReceiverFactory<CopiedPayload, LinkOf<E>, RouteI
             },
         )
         .with_versions(versions);
+        if let Some(flag) = flag {
+            prepared = prepared.with_clear_quic_bit_until(flag);
+        }
         for stop in link.publication_stops() {
             prepared = prepared.with_publication_stop(Arc::clone(stop));
         }

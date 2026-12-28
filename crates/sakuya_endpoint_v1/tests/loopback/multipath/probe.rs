@@ -27,6 +27,54 @@ use sakuya_wire_v1::{
     packet_number::{PacketNumber, PacketNumberLength},
 };
 
+macro_rules! read_server_links {
+    ($server:expr,$path:expr) => {{
+        let (server, path) = ($server, $path);
+        type ReadLinks = Under<
+            PacketNumbers,
+            List![
+                Ref<LinkPathExpiry<InstantOf<ServerChoices>>>,
+                Ref<PendingPathResponse>,
+            ],
+        >;
+        type Root = Connection<ServerChoices, Parts>;
+        let mut driver = server.borrow_mut();
+        let members = driver
+            .lend::<ServerPath, ReadLinks, _>(&ServerPath::at(path), |links| {
+                links
+                    .iter()
+                    .map(|(link, list_pat![expiry, response])| {
+                        let responses = response.data().collect();
+                        (link.clone(), expiry.is_settling(), responses)
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .unwrap()?;
+        let seen = members
+            .into_iter()
+            .map(|(link, is_settling, responses)| {
+                let role = derive_path_link_role!(driver, ServerChoices, path, &link, is_settling);
+                let peer = link.peer.extract();
+                let entry =
+                    KeyAddress::<Root, _>::child::<LinkEntry<ServerChoices, Parts>, _>(link);
+                let validation = driver
+                    .operate(&entry, |view| {
+                        ViewField::<LinkFacts>::field(&view).validation
+                    })
+                    .unwrap()
+                    .unwrap();
+                SeenLink {
+                    peer,
+                    role,
+                    responses,
+                    validation,
+                }
+            })
+            .collect();
+        Some(seen)
+    }};
+}
+
 #[path = "probe/abandonment.rs"]
 mod abandonment;
 #[path = "probe/migration.rs"]
@@ -84,47 +132,7 @@ fn links(server: &RefCell<ServerDriver>, path: PathId) -> Vec<SeenLink> {
 
 // The link paths of the logical path, if it has not ended.
 fn links_if_any(server: &RefCell<ServerDriver>, path: PathId) -> Option<Vec<SeenLink>> {
-    type ReadLinks = Under<
-        PacketNumbers,
-        List![
-            Ref<LinkPathExpiry<InstantOf<ServerChoices>>>,
-            Ref<PendingPathResponse>,
-        ],
-    >;
-    type Root = Connection<ServerChoices, Parts>;
-    let mut driver = server.borrow_mut();
-    let members = driver
-        .lend::<ServerPath, ReadLinks, _>(&ServerPath::at(path), |links| {
-            links
-                .iter()
-                .map(|(link, list_pat![expiry, response])| {
-                    let responses = response.data().collect();
-                    (link.clone(), expiry.is_settling(), responses)
-                })
-                .collect::<Vec<_>>()
-        })
-        .unwrap()?;
-    let seen = members
-        .into_iter()
-        .map(|(link, is_settling, responses)| {
-            let role = derive_path_link_role!(driver, ServerChoices, path, &link, is_settling);
-            let peer = link.peer.extract();
-            let entry = KeyAddress::<Root, _>::child::<LinkEntry<ServerChoices, Parts>, _>(link);
-            let validation = driver
-                .operate(&entry, |view| {
-                    ViewField::<LinkFacts>::field(&view).validation
-                })
-                .unwrap()
-                .unwrap();
-            SeenLink {
-                peer,
-                role,
-                responses,
-                validation,
-            }
-        })
-        .collect();
-    Some(seen)
+    read_server_links!(server, path)
 }
 
 fn check_table(server: &RefCell<ServerDriver>, extra: State) {

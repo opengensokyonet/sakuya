@@ -263,3 +263,89 @@ fn nothing_is_sealed_without_a_level() {
         .is_none()
     );
 }
+
+#[test]
+fn fresh_close_selects_per_level_and_reuses_authenticated_bytes() {
+    #[derive(Default)]
+    struct Alternate(usize);
+    impl crate::protocol::QuicBitSpec for Alternate {
+        fn reception(&self) -> sakuya_wire_v1::header::QuicBitReception {
+            sakuya_wire_v1::header::QuicBitReception::Either
+        }
+        fn fixed_bit<K: crate::layer::LogicalPathKey>(
+            &mut self,
+            context: crate::protocol::QuicBitContext<'_, K>,
+        ) -> bool {
+            assert!(context.closing);
+            assert_eq!(context.role, Role::Server);
+            assert_eq!(
+                context.kind,
+                [PlannedPacketKind::Initial, PlannedPacketKind::Handshake][self.0]
+            );
+            self.0 += 1;
+            self.0 == 2
+        }
+    }
+    let keys = keys();
+    let mut policy = Alternate::default();
+    let levels = vec![
+        level(ClosePacketKeys::Initial(&keys), 1, transport(b"one")),
+        level(ClosePacketKeys::Handshake(&keys), 0, transport(b"two")),
+    ];
+    let sealed = write_close_datagram_for::<
+        AwsLcBackend,
+        _,
+        V1,
+        SingleSpaceOneRtt<AwsLcBackend, V1>,
+        SoleLogicalPath,
+    >(
+        levels,
+        shape(Role::Server, 1200, 1200),
+        SoleLogicalPath,
+        &mut AeadUsage::new(),
+        &mut (),
+        &mut policy,
+    )
+    .unwrap();
+    let bytes = sealed.datagram();
+    let (_, _, len) = open_long(bytes, &keys);
+    assert_eq!(bytes[0] & 0x40, 0);
+    assert_eq!(bytes[len] & 0x40, 0x40);
+    assert_eq!(open_long(&bytes[len..], &keys).0, 0);
+    let mut batch = crate::v1::datagram_batch::DatagramBatch::<(), (), (), ()>::new(
+        core::num::NonZeroUsize::new(2).unwrap(),
+    );
+    let calls = policy.0;
+    for _ in 0..2 {
+        use core::task::Poll;
+        assert_eq!(
+            crate::v1::sending::close_copies::apply_close_plan(
+                Poll::Ready(crate::send_strategy::PlannedDatagram::<()>::ResendClose),
+                &sealed,
+                &mut batch,
+                &mut |size| size == bytes.len(),
+            ),
+            Poll::Ready(true)
+        );
+        assert_eq!(policy.0, calls);
+    }
+    assert_eq!(
+        batch.datagrams().collect::<Vec<_>>(),
+        [bytes.as_ref(), bytes.as_ref()]
+    );
+    // The QUIC Bit is authenticated. Changing it on sealed bytes must fail.
+    let mut tampered = bytes[..len].to_vec();
+    tampered[0] ^= 0x40;
+    let pn_offset = 5 + 1 + 8 + 1 + 8 + 1 + 2;
+    let truncated = keys.header.remove(&mut tampered, pn_offset).unwrap();
+    assert!(
+        keys.packet
+            .open(
+                truncated.decode(None),
+                &mut tampered,
+                pn_offset + truncated.encoded_len().get()
+            )
+            .is_err()
+    );
+    assert_eq!(policy.0, 2);
+}

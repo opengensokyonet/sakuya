@@ -9,12 +9,14 @@ description = "One-stop host choices and defaults macros for sakuya connections"
 [features]
 datagram = ["dep:sakuya_connection_datagram"]
 reset_stream_at = ["dep:sakuya_connection_reset_stream_at"]
+grease_quic_bit = ["dep:sakuya_connection_grease_quic_bit"]
 multipath = ["dep:sakuya_connection_multipath"]
 
 [dependencies]
 sakuya_connection.workspace = true
 sakuya_connection_datagram = { workspace = true, optional = true }
 sakuya_connection_reset_stream_at = { workspace = true, optional = true }
+sakuya_connection_grease_quic_bit = { workspace = true, optional = true }
 sakuya_connection_multipath = { workspace = true, optional = true }
 
 [dev-dependencies]

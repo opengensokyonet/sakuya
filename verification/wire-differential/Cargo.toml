@@ -28,6 +28,7 @@ sakuya_var_int = { path = "../../crates/sakuya_var_int" }
 sakuya_wire = { path = "../../crates/sakuya_wire" }
 sakuya_wire_v1 = { path = "../../crates/sakuya_wire_v1" }
 sakuya_wire_datagram = { path = "../../crates/sakuya_wire_datagram" }
+sakuya_wire_grease_quic_bit = { path = "../../crates/sakuya_wire_grease_quic_bit" }
 sakuya_wire_reset_stream_at = { path = "../../crates/sakuya_wire_reset_stream_at" }
 
 [patch.crates-io]

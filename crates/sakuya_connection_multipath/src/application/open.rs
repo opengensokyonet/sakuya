@@ -130,6 +130,12 @@ pub enum TryOpenPathError<C> {
         /// The failure, with the obstacle.
         source: OpenPathBlockedError,
     },
+    /// The new link cannot receive clear QUIC Bits as advertised.
+    #[snafu(transparent)]
+    IncompatibleQuicBit {
+        /// The incompatible link.
+        source: sakuya_connection::protocol::IncompatibleQuicBitError,
+    },
     /// The connection did not negotiate multipath, so it has no additional
     /// path (RFC 10069 §2).
     #[snafu(transparent)]
@@ -171,6 +177,12 @@ pub enum TryOpenPathError<C> {
 /// close reason carries.
 #[derive(Debug, Clone, PartialEq, Eq, Snafu)]
 pub enum OpenPathWaitError<C> {
+    /// The new link cannot receive clear QUIC Bits as advertised.
+    #[snafu(transparent)]
+    IncompatibleQuicBit {
+        /// The incompatible link.
+        source: sakuya_connection::protocol::IncompatibleQuicBitError,
+    },
     /// The connection did not negotiate multipath, so it has no additional
     /// path (RFC 10069 §2).
     #[snafu(transparent)]
@@ -215,7 +227,7 @@ pub enum OpenPathWaitError<C> {
 #[doc(hidden)]
 pub type OpenPathNeeds<T, L> = SequentialNeeds<
     List![
-        Ref<CloseReasonRecord<CloseCauseOf<T, L>>>,
+        List![Ref<CloseReasonRecord<CloseCauseOf<T, L>>>,Ref<sakuya_connection::protocol::QuicBitState<L>>],
         Cap<HandshakeConfirmation>,
         LiveLinksNeed<T>,
         Under<
@@ -255,11 +267,12 @@ where
         Self: 'a;
 
     fn open_path(&self, link: LinkOf<ChoicesOf<S>>) -> Self::OpenPath<'_> {
-        let mut link = Some(link);
+        let mut link = Some(sakuya_connection::protocol::QuicBitLink::new(link));
         wait_for::<S, _>(self, None, move |waiter| {
             assert!(link.is_some(), "an open path is polled after it opened");
             Poll::Ready(match open::<S>(self, &mut link, Some(waiter)) {
                 Ok(path) => Ok(path_handle(self, path)),
+                Err(TryOpenPathError::IncompatibleQuicBit { source }) => Err(source.into()),
                 Err(TryOpenPathError::Blocked { .. }) => return Poll::Pending,
                 Err(TryOpenPathError::HandshakeAddressForbidden { source }) => {
                     Err(OpenPathWaitError::HandshakeAddressForbidden { source })
@@ -280,7 +293,12 @@ where
         &self,
         link: LinkOf<ChoicesOf<S>>,
     ) -> Result<PathHandle<Self>, TryOpenPathError<CloseCauseOf<ChoicesOf<S>, ProtocolOf<S>>>> {
-        open::<S>(self, &mut Some(link), None).map(|path| path_handle(self, path))
+        open::<S>(
+            self,
+            &mut Some(sakuya_connection::protocol::QuicBitLink::new(link)),
+            None,
+        )
+        .map(|path| path_handle(self, path))
     }
 }
 
@@ -291,7 +309,7 @@ type TryOpenResult<S> = Result<PathId, TryOpenPathError<CloseCauseOf<ChoicesOf<S
 /// now, `waiter` is kept to be woken once one may be, and `link` stays.
 fn open<S>(
     handle: &ConnectionHandle<S>,
-    link: &mut Option<LinkOf<ChoicesOf<S>>>,
+    link: &mut Option<sakuya_connection::protocol::QuicBitLink<LinkOf<ChoicesOf<S>>>>,
     waiter: Option<Waiter<'_>>,
 ) -> TryOpenResult<S>
 where
@@ -304,7 +322,7 @@ where
 {
     handle.lend_connection_with::<OpenPathNeeds<ChoicesOf<S>, ProtocolOf<S>>, (), _>(
         list![
-            (),
+            list![(), ()],
             (),
             list![(), ()],
             list![MULTIPATH_AUTH, (), (), ()],
@@ -314,7 +332,10 @@ where
         (),
         |loan| match loan {
             ConnectionLoan::Live(steps) => {
-                let (reason, next) = steps.next(|record| record.reason().cloned());
+                let candidate = link.as_ref().expect("the link of an open");
+                let ((reason, compatible), next) = steps.next(|list_pat![record, bit]| {
+                    (record.reason().cloned(), bit.check_capability(candidate))
+                });
                 if let Some(reason) = reason {
                     if let Some(waiter) = waiter {
                         next.skip()
@@ -333,7 +354,8 @@ where
                     let (_, list_pat![table, admissions, address, preferred]) =
                         tables.iter_mut().next().expect("an open connection");
                     // The link is taken only on success, which ends this open.
-                    let target = link.as_ref().expect("the link of an open").id();
+                    let target = candidate.link().id();
+                    compatible?;
                     address.check(&target.peer)?;
                     let first_use = preferred.check(target, initial.as_ref())?;
                     let path = table
@@ -367,7 +389,9 @@ where
                 match claimed {
                     Ok((path, first_use)) => {
                         // invariant: the caller gives the link until a path opens
-                        let link = link.take().expect("the link of an open");
+                        let link = link
+                            .take()
+                            .expect("only the successful claim takes the link");
                         let (added, _) = next.next(|add| match first_use {
                             FirstUse::AtOnce => DriverOf::<S>::add_link_path(
                                 add,

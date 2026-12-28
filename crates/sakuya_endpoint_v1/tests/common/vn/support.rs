@@ -8,6 +8,8 @@ use super::*;
 
 #[derive(Clone, Debug, Default)]
 pub struct ObservedEventsLog {
+    pub sent_bits: Vec<(EncryptionLevel, bool, bool)>,
+    pub received_bits: Vec<(EncryptionLevel, bool)>,
     pub local_vi: Vec<Option<VersionInformation>>,
     pub remote_vi: Vec<Option<VersionInformation>>,
     pub sent_long_packets: Vec<(EncryptionLevel, Version)>,
@@ -210,6 +212,12 @@ fn long_header_version(bytes: &[u8]) -> Option<Version> {
 
 impl<I, L: ExtractVersionInfo> PacketEvents<I, L> for ObservedEvents<L> {
     fn packet_sent(&mut self, _: I, packet: &PlainPacket<'_>) {
+        if let Some(log) = &self.log {
+            let mut log = log.lock().unwrap();
+            let received = !log.remote_vi.is_empty();
+            log.sent_bits
+                .push((packet.level, packet.bytes[0] & 0x40 != 0, received));
+        }
         if let (Some(log), Some(version)) = (&self.log, long_header_version(packet.bytes)) {
             self.sent.push((packet.level, version));
             log.lock()
@@ -238,6 +246,12 @@ impl<I, L: ExtractVersionInfo> PacketEvents<I, L> for ObservedEvents<L> {
     }
 
     fn packet_received(&mut self, _: I, packet: &PlainPacket<'_>) {
+        if let Some(log) = &self.log {
+            log.lock()
+                .unwrap()
+                .received_bits
+                .push((packet.level, packet.bytes[0] & 0x40 != 0));
+        }
         if let (Some(log), Some(version)) = (&self.log, long_header_version(packet.bytes)) {
             let mut log = log.lock().unwrap_or_else(PoisonError::into_inner);
             let sent_before_receipt = log.sent_long_packets.len();

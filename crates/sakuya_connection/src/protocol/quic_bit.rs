@@ -1,0 +1,194 @@
+//! The packet header bit negotiated independently of version and path.
+use crate::{
+    send_strategy::PlannedPacketKind,
+    share::LogicalPathKeys,
+    start::{ConnectionStartOf, PartStarts},
+    v1::Choices,
+};
+use sakuya_wire::version::Version;
+use sakuya_wire_v1::{header::QuicBitReception, role::Role};
+
+/// A link that cannot deliver every first byte cannot meet this connection's promise.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, snafu::Snafu)]
+#[snafu(display("link cannot receive packets with a clear QUIC Bit"))]
+pub struct IncompatibleQuicBitError;
+
+/// Public header facts at the start of a new packet.
+#[derive(Clone, Copy, Debug)]
+pub struct QuicBitContext<'a, K> {
+    /// Packet type, including the distinction between ordinary and probing packets.
+    pub kind: PlannedPacketKind,
+    /// Whether this is a newly sealed close packet.
+    pub closing: bool,
+    /// The sending endpoint.
+    pub role: Role,
+    /// The version of the keys actually used.
+    pub version: Version,
+    /// Logical path on which the packet is sent.
+    pub path: &'a K,
+}
+/// QUIC Bit behavior retained through closing.
+pub trait QuicBitSpec: 'static {
+    /// Receive rule promised locally.
+    fn reception(&self) -> QuicBitReception;
+    /// Choose the bit at packet start, including any required permission check.
+    fn fixed_bit<K: crate::layer::LogicalPathKey>(
+        &mut self,
+        context: QuicBitContext<'_, K>,
+    ) -> bool;
+}
+/// Initialize the connection-wide state from its part's inputs.
+pub trait QuicBitStart<T: Choices, P: PartStarts<T, P>>: QuicBitSpec {
+    /// Take the configured policy, using the explicitly configured crypto backend.
+    fn start(input: &mut ConnectionStartOf<T, P>, crypto: &T::Crypto) -> Self;
+}
+/// Consume only fully validated, current peer parameters.
+pub trait PeerQuicBit<P, S>: QuicBitSpec {
+    /// Called on acceptance, including while remembered limits are still active.
+    fn received(&mut self, slots: &S);
+}
+/// Strict RFC 9000 behavior.
+#[derive(Default, Debug)]
+pub struct FixedQuicBit;
+impl QuicBitSpec for FixedQuicBit {
+    fn reception(&self) -> QuicBitReception {
+        QuicBitReception::SetOnly
+    }
+    fn fixed_bit<K: crate::layer::LogicalPathKey>(&mut self, _: QuicBitContext<'_, K>) -> bool {
+        true
+    }
+}
+impl<T: Choices, P: PartStarts<T, P>> QuicBitStart<T, P> for FixedQuicBit {
+    fn start(_: &mut ConnectionStartOf<T, P>, _: &T::Crypto) -> Self {
+        Self
+    }
+}
+impl<P, S> PeerQuicBit<P, S> for FixedQuicBit {
+    fn received(&mut self, _: &S) {}
+}
+/// A link waiting to be committed to a path request. Prepare it outside
+/// the loan when the transport supplies its capability dynamically.
+pub struct QuicBitLink<L: 'static> {
+    link: Option<L>,
+    allows_clear: bool,
+}
+
+impl<L: sakuya_link::Link + 'static> QuicBitLink<L> {
+    /// Sample the transport before entering the connection.
+    pub fn new(link: L) -> Self {
+        Self::admitted(link)
+    }
+
+    /// Take ownership before querying the link so even an unwinding
+    /// guard defers destruction until the outermost loan ends.
+    pub fn admitted(link: L) -> Self {
+        let mut candidate = Self {
+            link: Some(link),
+            allows_clear: false,
+        };
+        candidate.allows_clear = candidate.link().allows_any_first_byte();
+        candidate
+    }
+
+    /// The link before submission.
+    pub fn link(&self) -> &L {
+        self.link.as_ref().expect("a pending request owns its link")
+    }
+
+    pub(crate) fn commit(mut self) -> L {
+        self.link.take().expect("a request commits once")
+    }
+}
+
+// A by-value guard may be given the last handle *inside* a shared loan.
+// Keep rejected handles until the outermost synchronous lender has
+// unlocked, even during unwinding. Only rejection needs type erasure:
+// nested loans may involve unrelated link types, including !Send ones.
+std::thread_local! {
+    static REJECTED: core::cell::RefCell<Option<Vec<Box<dyn core::any::Any>>>> = const {core::cell::RefCell::new(None)};
+}
+
+pub(crate) struct LinkLoan(bool);
+impl LinkLoan {
+    pub(crate) fn enter() -> Self {
+        Self(REJECTED.with_borrow_mut(|pending| {
+            let outer = pending.is_none();
+            pending.get_or_insert_with(Vec::new);
+            outer
+        }))
+    }
+}
+impl Drop for LinkLoan {
+    fn drop(&mut self) {
+        if self.0 {
+            drop(REJECTED.with_borrow_mut(Option::take));
+        }
+    }
+}
+impl<L> Drop for QuicBitLink<L> {
+    fn drop(&mut self) {
+        if self.link.is_some() {
+            REJECTED.with_borrow_mut(|pending| {
+                if let Some(pending) = pending
+                    && let Some(link) = self.link.take()
+                {
+                    pending.push(Box::new(link));
+                }
+            });
+        }
+    }
+}
+
+/// Root state shared by ordinary packet processing and closing.
+pub struct QuicBitState<P: LogicalPathKeys>(pub(crate) P::QuicBit);
+impl<P: LogicalPathKeys> QuicBitState<P> {
+    /// Check the actual transport before constructing a driver.
+    /// # Errors
+    /// The link cannot receive the bit values in the initial commitment.
+    pub fn check_initial(
+        accepts_clear: bool,
+        link: &impl sakuya_link::Link,
+    ) -> Result<(), IncompatibleQuicBitError> {
+        if accepts_clear && !link.allows_any_first_byte() {
+            Err(IncompatibleQuicBitError)
+        } else {
+            Ok(())
+        }
+    }
+
+    /// Check the receiving transport without calling it during migration.
+    /// # Errors
+    /// The receiving link cannot meet the connection's commitment.
+    pub fn check_arrival<L: sakuya_link::Link>(
+        &self,
+        arrival: &sakuya_link::ArrivalFacts<L>,
+    ) -> Result<(), IncompatibleQuicBitError> {
+        self.check_reception(arrival.allows_any_first_byte())
+    }
+
+    /// Validate a capability sampled before a path claim.
+    /// # Errors
+    /// The link cannot receive all advertised bit values.
+    pub fn check_capability<L>(
+        &self,
+        link: &QuicBitLink<L>,
+    ) -> Result<(), IncompatibleQuicBitError> {
+        self.check_reception(link.allows_clear)
+    }
+
+    fn check_reception(&self, allows_clear: bool) -> Result<(), IncompatibleQuicBitError> {
+        if self.0.reception().accepts(false) && !allows_clear {
+            Err(IncompatibleQuicBitError)
+        } else {
+            Ok(())
+        }
+    }
+}
+
+mod number {
+    #[derive(nitori_driver::id::Numbered)]
+    pub struct QuicBitState;
+}
+impl<P: LogicalPathKeys> nitori_driver::id::Numbered for QuicBitState<P> {
+    type Number = <number::QuicBitState as nitori_driver::id::Numbered>::Number;
+}

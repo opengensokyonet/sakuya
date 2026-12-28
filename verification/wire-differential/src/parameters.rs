@@ -159,12 +159,13 @@ pub fn encode(list: &[Entry]) -> Vec<u8> {
 }
 
 /// The position of each ID that sakuya's parameter list claims, in the
-/// order sakuya writes them: version 1, then DATAGRAM, then reset_stream_at.
+/// order sakuya writes them: version 1, DATAGRAM, reset_stream_at, grease_quic_bit.
 fn list_position(id: u64) -> Option<usize> {
     match id {
         0x00..=0x10 => Some(id as usize),
         MAX_DATAGRAM_FRAME_SIZE => Some(0x11),
         RESET_STREAM_AT => Some(0x12),
+        0x2ab2 => Some(0x13),
         _ => None,
     }
 }
@@ -232,6 +233,10 @@ pub struct ErrorRepair {
 /// them as RFC 9000 §7.4 recommends, and the repair keeps the first.
 pub const DUPLICATE: &str = "duplicate of a parameter the reference ignores or does not check: sakuya rejects it, RFC 9000 7.4 SHOULD treat it as TRANSPORT_PARAMETER_ERROR";
 
+/// RFC 9287 requires an empty value. s2n ignores the unknown extension.
+pub const GREASE_QUIC_BIT_VALUE: &str =
+    "non-empty grease_quic_bit rejected by sakuya under RFC 9287 section 3 and ignored by s2n";
+
 /// reset_stream_at with a value: sakuya rejects it as the draft requires,
 /// and neither reference implements the extension.
 pub const RESET_STREAM_AT_VALUE: &str = "reset_stream_at with a non-empty value: sakuya rejects it, draft-ietf-quic-reliable-stream-reset-11 3 MUST; the reference does not implement the extension";
@@ -273,6 +278,12 @@ fn shared_repair(
         {
             remove_duplicates(list, source.id().get());
             Some(DUPLICATE)
+        }
+        ReadParametersError::InvalidValue { id, .. }
+            if id.get() == 0x2ab2 && reference.name == s2n::REFERENCE.name =>
+        {
+            set_first(list, 0x2ab2, Vec::new());
+            Some(GREASE_QUIC_BIT_VALUE)
         }
         ReadParametersError::InvalidValue { id, .. } if id.get() == RESET_STREAM_AT => {
             set_first(list, RESET_STREAM_AT, Vec::new());

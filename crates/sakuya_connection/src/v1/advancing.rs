@@ -324,6 +324,7 @@ pub fn accept_peer_parameters<T, P, Iu, Ia>(
         + PartStarts<T, P>
         + ParametersOf<TransportParameterSpace>
         + 'static,
+    P::QuicBit: crate::protocol::PeerQuicBit<P, TransportParameterSlots<P>>,
     VersionOf<P>: VersionProtection<T::Crypto>,
     TransportParameterSlots<P>:
         Lookup<Option<MaxUdpPayloadSize>, Iu> + Lookup<Option<MaxAckDelay>, Ia> + 'static,
@@ -334,7 +335,14 @@ pub fn accept_peer_parameters<T, P, Iu, Ia>(
             events.parameters_set(fields.clock.now(), EventInitiator::Remote, &slots);
         }
     });
-    refresh_peer_parameters::<T, P, Iu, Ia>(phases, |parameters| parameters.receive(slots));
+    refresh_peer_parameters::<T, P, Iu, Ia>(phases, |parameters, bit| {
+        let changed = parameters.receive(slots);
+        // Remembered -> Received publishes no change in 0-RTT limits.
+        if let Some(current) = parameters.current() {
+            crate::protocol::PeerQuicBit::<P, _>::received(&mut bit.0, current);
+        }
+        changed
+    });
 }
 
 /// Apply `transition` to `PeerTransportParameters`; when it reports that the
@@ -344,6 +352,7 @@ pub fn refresh_peer_parameters<T, P, Iu, Ia>(
     phases: &mut impl phases::HandshakeInputs<T, P>,
     transition: impl FnOnce(
         &mut PeerTransportParameters<TransportParameterSlots<P>>,
+        &mut crate::protocol::QuicBitState<P>,
     ) -> Option<Happened<PeerTransportParametersKnown>>,
 ) where
     T: Choices,
@@ -359,7 +368,7 @@ pub fn refresh_peer_parameters<T, P, Iu, Ia>(
     EventsOf<T, P>: 'static,
 {
     let changed = phases.with_peer_parameters(|fields| {
-        let happened = transition(fields.parameters)?;
+        let happened = transition(fields.parameters, fields.quic_bit)?;
         *fields.limits = RecoveryPeerLimits::read::<P, Iu, Ia>(fields.parameters);
         Some(happened)
     });

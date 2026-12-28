@@ -48,6 +48,7 @@ where
     type Composition = C;
 
     fn with<R>(&self, op: impl FnOnce(&mut ConnectionDriver<C>) -> R) -> R {
+        let _links = crate::protocol::LinkLoan::enter();
         SharedState::with(self, op)
     }
 }
@@ -59,6 +60,7 @@ pub(crate) fn borrow<S: SharedConnection, R>(
     connection: &S,
     op: impl FnOnce(&mut ConnectionDriver<S::Composition>) -> R,
 ) -> R {
+    let _links = crate::protocol::LinkLoan::enter();
     crate::v1::streams::delivery::within(
         crate::v1::streams::delivery::connection_scope::<S::Composition>(),
         || {

@@ -120,10 +120,16 @@ pub fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    if test_case == ServerTestCase::GreaseQuicBit {
+        return crate::run_local(serve_greased(starts, test_case, environment.qlog_dir));
+    }
     crate::run_local(serve(starts, test_case, environment.qlog_dir))
 }
 
-async fn serve(
+// Instantiate the same HQ transfer with two distinct static protocol lists.
+macro_rules! transfer {
+    ($run:ident, $role:ty, $configure:path, $dual:literal) => {
+async fn $run(
     starts: ServerStarts,
     test_case: ServerTestCase,
     qlog_dir: Option<PathBuf>,
@@ -133,7 +139,7 @@ async fn serve(
         reset_stream_at: test_case == ServerTestCase::ResetStreamAt,
     };
     let reset_at = extensions.reset_stream_at;
-    let settings = server_config(
+    let settings = $configure(
         test_case == ServerTestCase::Retry,
         extensions,
         (test_case == ServerTestCase::ConnectionMigration).then_some(PREFERRED_ADDRESS),
@@ -166,7 +172,7 @@ async fn serve(
         }
     };
     let (_binding, driver) =
-        match server.add_accepting_binding(socket, BindingDeclarations::default()) {
+        match server.add_accepting_binding(socket, BindingDeclarations { accepts_clear_quic_bit: $dual, ..Default::default() }) {
             Ok(added) => added,
             Err(error) => {
                 eprintln!(
@@ -194,7 +200,7 @@ async fn serve(
             }
         };
         let (_preferred_binding, driver) =
-            match server.add_accepting_binding(socket, BindingDeclarations::default()) {
+            match server.add_accepting_binding(socket, BindingDeclarations { accepts_clear_quic_bit: $dual, ..Default::default() }) {
                 Ok(added) => added,
                 Err(error) => {
                     eprintln!(
@@ -257,7 +263,7 @@ async fn serve(
         let facts = input.facts().clone();
         let peer = facts.peer;
         let configuration = starts.start();
-        let started = match input.start::<Server>(settings.connection.clone()) {
+        let started = match input.start::<$role>(settings.connection.clone()) {
             Ok(started) => started,
             Err(error) => {
                 eprintln!(
@@ -469,6 +475,16 @@ async fn serve(
     eprintln!("sakuya server: the endpoint takes no more connections");
     ExitCode::FAILURE
 }
+
+    };
+}
+transfer!(serve, Server, server_config, false);
+transfer!(
+    serve_greased,
+    crate::composition::grease::Server,
+    crate::composition::grease::server_config,
+    true
+);
 
 fn code(code: u32) -> ApplicationErrorCode {
     ApplicationErrorCode::new(VarInt::from_u32(code))

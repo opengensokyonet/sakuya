@@ -144,6 +144,7 @@ pub mod mock_ext {
         type OneRttProtection = Prev::OneRttProtection;
         type ApplicationAck = Prev::ApplicationAck;
         type ConnectionIdFrames = Prev::ConnectionIdFrames;
+        type QuicBit = Prev::QuicBit;
     }
 
     impl<Prev: Protocol> ProtocolStep<Prev> for Part {

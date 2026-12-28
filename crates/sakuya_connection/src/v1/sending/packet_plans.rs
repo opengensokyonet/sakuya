@@ -141,6 +141,7 @@ where
     pub(super) one_rtt: &'a OneRttKeysOf<T, P>,
     pub(super) journals: &'a mut SendJournalsOf<T, P>,
     pub(super) usage: &'a mut AeadUsage,
+    quic_bit: &'a mut crate::protocol::QuicBitState<P>,
 }
 
 /// Keys, packet numbers and journals borrowed for the selected fill.
@@ -154,12 +155,13 @@ pub type PacketStateNeeds<T, P> = ::nitori_driver::nitori_hetero::List![
     Ref<OneRttKeysOf<T, P>>,
     Mut<PathSendJournalsOf<T, P>>,
     Mut<AeadUsage>,
+    Mut<crate::protocol::QuicBitState<P>>,
 ];
 
 /// Keep the current packet state and the header values fixed for this fill.
 pub fn packet_state<'a, T, P, I: Pos>(
     ::nitori_driver::nitori_hetero::list_pat![
-        path, link, numbers, initial, handshake, early, one_rtt, journals, usage
+        path, link, numbers, initial, handshake, early, one_rtt, journals, usage, quic_bit
     ]: View<'a, PacketStateNeeds<T, P>, I>,
     scid: ConnectionId,
     initial_token: Bytes,
@@ -183,6 +185,7 @@ where
         one_rtt,
         journals: &mut journals.spaces,
         usage,
+        quic_bit,
     }
 }
 
@@ -339,8 +342,24 @@ where
             }
         };
     }
+    macro_rules! select {
+        ($kind:expr) => {
+            |version: VersionOf<P>| {
+                crate::protocol::QuicBitSpec::fixed_bit(
+                    &mut state.quic_bit.0,
+                    crate::protocol::QuicBitContext {
+                        kind: $kind,
+                        closing: false,
+                        role: <T::Side as crate::v1::common_choices::CommonSide>::ROLE,
+                        path: &state.path_key,
+                        version: sakuya_wire_v1::header::LongHeaderVersion::version(version),
+                    },
+                )
+            }
+        };
+    }
     macro_rules! short {
-        ($kind:ty, $cursor:ident, $check:expr) => {{
+        ($planned:expr,$kind:ty, $cursor:ident, $check:expr) => {{
             let Some(keys) = state.one_rtt.send() else {
                 result.blocked = true;
                 break;
@@ -356,7 +375,8 @@ where
                 .journals
                 .application_data
                 .start_attempt(state.path.clone());
-            let Ok(mut writer) = datagram.start_one_rtt_packet_for(
+            let Ok(mut writer) = datagram.start_one_rtt_packet_for_selecting(
+                select!($planned),
                 attempt,
                 keys,
                 state.usage,
@@ -403,7 +423,8 @@ where
                     let attempt = journals.start_attempt(state.path.clone());
                     fill!(
                         InitialPacket,
-                        datagram.start_initial_packet_for(
+                        datagram.start_initial_packet_for_selecting(
+                            select!(kind),
                             attempt,
                             keys,
                             largest(PacketNumberSpaceKind::Initial),
@@ -425,7 +446,8 @@ where
                     let attempt = journals.start_attempt(state.path.clone());
                     fill!(
                         HandshakePacket,
-                        datagram.start_handshake_packet_for(
+                        datagram.start_handshake_packet_for_selecting(
+                            select!(kind),
                             attempt,
                             keys,
                             largest(PacketNumberSpaceKind::Handshake),
@@ -447,7 +469,8 @@ where
                         .start_attempt(state.path.clone());
                     fill!(
                         ZeroRttPacket,
-                        datagram.start_zero_rtt_packet_for(
+                        datagram.start_zero_rtt_packet_for_selecting(
+                            select!(kind),
                             attempt,
                             keys,
                             largest(PacketNumberSpaceKind::ApplicationData),
@@ -457,12 +480,14 @@ where
                         |_| false
                     )
                 }
-                PlannedPacket::OneRtt(mut cursor) => short!(OneRttPacket, cursor, &mut check_probe),
+                PlannedPacket::OneRtt(mut cursor) => {
+                    short!(kind, OneRttPacket, cursor, &mut check_probe)
+                }
                 PlannedPacket::OneRttProbe(mut cursor) => {
-                    short!(OneRttProbePacket, cursor, |_| false)
+                    short!(kind, OneRttProbePacket, cursor, |_| false)
                 }
                 PlannedPacket::SettlingProbe(mut cursor) => {
-                    short!(SettlingProbePacket, cursor, |_| false)
+                    short!(kind, SettlingProbePacket, cursor, |_| false)
                 }
             }
         };

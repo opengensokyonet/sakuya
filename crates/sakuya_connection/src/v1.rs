@@ -195,6 +195,7 @@ impl Protocol for V1Protocol {
     type OneRttProtection = keys::SingleSpaceOneRttSpec;
     type ApplicationAck = send::Rfc9000ApplicationAck;
     type ConnectionIdFrames = Rfc9000ConnectionIdFrames;
+    type QuicBit = crate::protocol::FixedQuicBit;
 }
 
 /// Version 1 starts a composition from [`Empty`] and produces [`V1Protocol`].

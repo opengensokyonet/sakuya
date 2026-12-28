@@ -630,6 +630,7 @@ impl<S: SharedConnection<Composition: ConnectionAccess>> SharedEstablishedLayer<
     {
         let _ = kept_proof;
         N::authorize(proof);
+        let _links = crate::protocol::LinkLoan::enter();
         crate::v1::streams::delivery::within(
             crate::v1::streams::delivery::connection_scope::<S::Composition>(),
             || {

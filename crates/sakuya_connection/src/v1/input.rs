@@ -232,7 +232,7 @@ pub enum HeldInput<Lk: Link, H: UnclaimedHandoff<DatagramOf<Lk>>, V = V1> {
 impl<Lk: Link, H: UnclaimedHandoff<DatagramOf<Lk>>, V> HeldInput<Lk, H, V> {
     /// How many bytes the input counts for against the limit of bytes held:
     /// the size of its allocation, a packet's or a datagram's.
-    fn held_bytes(&self) -> usize {
+    pub(super) fn held_bytes(&self) -> usize {
         match self {
             Self::Packet(packet) => packet.packet().bytes().len(),
             Self::Candidate(delivery) => delivery.bytes().len(),
@@ -387,6 +387,7 @@ pub struct LogicalPathInput<Lk: Link, R: LogicalPathDatagramReceiver<Lk>, V = V1
     /// connection was made, which the connection's events hear of when the
     /// receiving call first looks for an input.
     first_read: Vec<FirstFlightPacket<Lk::Instant>>,
+    first_crypto_error: Option<super::crypto::CryptoFrameError>,
     /// The records taken out of the receiver's receive area, not handled
     /// yet, oldest first; the first is the datagram being received while
     /// one is.
@@ -443,6 +444,7 @@ pub(super) fn initial_path_input<T: Choices, V: VersionProtection<T::Crypto>>(
         first_dcid_len: start.dcid_len(),
         attempt: start.take_attempt(),
         first_read: start.take_received(),
+        first_crypto_error: start.crypto_error.take(),
         held: held.into(),
         held_bytes,
         ..LogicalPathInput::new(receiver, limits)
@@ -615,6 +617,18 @@ impl<Lk: Link, H: UnclaimedHandoff<DatagramOf<Lk>>, R: VersionRecognizer + Copy>
         // A server ignores Initial packets in a datagram too short to
         // have carried a client's first flight (RFC 9000 §14.1).
         let initial_allowed = role == Role::Client || self.size >= MIN_DATAGRAM_SIZE;
+        // The strict cursor reports only FixedBitClear for the first
+        // packet. Keep its source before advancing past that boundary.
+        // The normal set-bit path uses the header decoded below.
+        if role == Role::Server
+            && self.first_source.is_none()
+            && bytes.first().is_some_and(|byte| byte & 0xc0 == 0x80)
+        {
+            let mut header = &bytes[..];
+            self.first_source = sakuya_wire::header::codec::read_long_header(&mut header)
+                .ok()
+                .and_then(|long| ConnectionId::new(long.scid().as_bytes()).ok());
+        }
         match self.cursor.next_packet(bytes) {
             None | Some(Err(IntoPacketsError::UnreadableBoundary { .. })) => DatagramCut::End,
             Some(Ok(Packet::Protected(ProtectedPacket::Initial(..)))) if !initial_allowed => {
@@ -723,6 +737,7 @@ impl<Lk: Link, R: LogicalPathDatagramReceiver<Lk>, V> LogicalPathInput<Lk, R, V>
             first_dcid_len: ConnectionIdLength::ZERO,
             attempt: None,
             first_read: Vec::new(),
+            first_crypto_error: None,
             taken: None,
             held: VecDeque::new(),
             held_bytes: 0,
@@ -881,7 +896,7 @@ where
 /// every packet of the datagram carries (RFC 9000 §12.2).
 pub(super) fn short_dcid_len<Local>(route: &DatagramRouteMatchInfo<Local>) -> ConnectionIdLength {
     match route.interpretation() {
-        FirstPacketInterpretation::Short { dcid_len } => dcid_len,
+        FirstPacketInterpretation::Short { dcid_len, .. } => dcid_len,
         FirstPacketInterpretation::Long { .. } | FirstPacketInterpretation::VersionNegotiation => {
             match route.association() {
                 MatchAssociation::LocalCid(cid) | MatchAssociation::InitialDcid(cid) => {
@@ -916,7 +931,7 @@ pub struct StoppedDatagram<Lk: Link, H: UnclaimedHandoff<DatagramOf<Lk>>, R: Ver
     arrival: ArrivalFacts<Lk>,
     size: usize,
     counted: bool,
-    /// The Source Connection ID of the first long header packet cut.
+    /// The first long header names the source even if its bit is clear.
     first_source: Option<ConnectionId>,
     /// The link path's role was read, and was not closing, at the last
     /// packet since the datagram stopped or the structure last settled.

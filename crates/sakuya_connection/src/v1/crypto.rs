@@ -494,7 +494,11 @@ pub struct CryptoReceiver<B> {
 }
 
 /// Only Initial is enabled. A server can stay here while prereading.
-pub(super) struct FirstFlightCrypto<B>(CryptoReceiver<B>);
+pub(super) struct FirstFlightCrypto<B> {
+    receiver: CryptoReceiver<B>,
+    unread: send::RangeSet,
+    unread_bytes: usize,
+}
 
 impl<B: CryptoReceiveBuffer + Default> FirstFlightCrypto<B> {
     pub(super) fn new(capacities: &CryptoReceiveCapacities) -> Self {
@@ -502,16 +506,18 @@ impl<B: CryptoReceiveBuffer + Default> FirstFlightCrypto<B> {
     }
 
     fn start(initial: InitialWindow) -> Self {
-        Self(CryptoReceiver::new(
-            &CryptoReceiveCapacities::server_initial(initial),
-        ))
+        Self {
+            receiver: CryptoReceiver::new(&CryptoReceiveCapacities::server_initial(initial)),
+            unread: send::RangeSet::default(),
+            unread_bytes: 0,
+        }
     }
 
     pub(super) fn ensure_initial_window(
         &mut self,
         window: InitialWindow,
     ) -> Result<bool, CryptoWindowError> {
-        self.0.ensure_initial_window(window)
+        self.receiver.ensure_initial_window(window)
     }
 
     pub(super) fn receive_frame(
@@ -519,20 +525,148 @@ impl<B: CryptoReceiveBuffer + Default> FirstFlightCrypto<B> {
         offset: VarInt,
         data: &[u8],
     ) -> Result<(), CryptoFrameError> {
-        self.0.receive_frame(CryptoLevel::Initial, offset, data)
+        self.receiver
+            .receive_frame(CryptoLevel::Initial, offset, data)?;
+        let start = offset.get().max(self.offset());
+        let end = offset.get() + data.len() as u64;
+        self.unread_bytes += self.unread.insert(start..end) as usize;
+        Ok(())
     }
 
     /// Only this task feeds the receiver. Between polls it waits on the
     /// datagram queue, so the CRYPTO buffer need not retain its waker.
     pub(super) fn with_reader<R>(&mut self, read: impl FnOnce(&mut CryptoReceiver<B>) -> R) -> R {
-        let result = read(&mut self.0);
-        self.0.reader = None;
-        result
+        // The host can catch a reader panic and resume this flight.
+        // Account for bytes already consumed even if the loan unwinds.
+        struct ReadGuard<'a, B: CryptoReceiveBuffer + Default> {
+            crypto: &'a mut FirstFlightCrypto<B>,
+            before: u64,
+        }
+
+        impl<B: CryptoReceiveBuffer + Default> Drop for ReadGuard<'_, B> {
+            fn drop(&mut self) {
+                let after = self.crypto.offset();
+                if after > self.before {
+                    self.crypto.unread.remove(self.before..after);
+                    self.crypto.unread_bytes -= (after - self.before) as usize;
+                }
+                self.crypto.receiver.reader = None;
+            }
+        }
+
+        let guard = ReadGuard {
+            before: self.offset(),
+            crypto: self,
+        };
+        read(&mut guard.crypto.receiver)
+    }
+
+    pub(super) fn offset(&self) -> u64 {
+        match &self.receiver.initial {
+            LevelInput::Open { buffer, .. } => buffer.read_end().get(),
+            _ => unreachable!("prereading never leaves Initial"),
+        }
+    }
+
+    pub(super) fn clear(&mut self) {
+        let LevelInput::Open { capacity, .. } = self.receiver.initial else {
+            unreachable!("prereading never leaves Initial")
+        };
+        *self = Self::start(InitialWindow(capacity));
+    }
+
+    /// Until the strict history has a complete first message it may
+    /// have to read the consumed prefix again, starting at zero.
+    pub(super) fn check_from_zero(&self, end: u64) -> Result<(), CryptoFrameError> {
+        let LevelInput::Open { buffer, capacity } = &self.receiver.initial else {
+            unreachable!("prereading never leaves Initial")
+        };
+        ensure!(
+            buffer.received_end().get().max(end) <= capacity.get() as u64,
+            BufferExceededSnafu {
+                level: CryptoLevel::Initial
+            }
+        );
+        Ok(())
+    }
+
+    /// Fork only after authenticating a clear Initial. Host buffers need
+    /// not be Clone. Drain each unread run once, skipping holes in the
+    /// source without introducing those bytes in either destination.
+    /// When matching a recorded hello, restore its shared set-only
+    /// prefix in the original while the copy tries to consume the rest.
+    pub(super) fn fork(&mut self, restore: Option<&[u8]>) -> Self {
+        fn advance<B: CryptoReceiveBuffer>(buffer: &mut B, end: u64) {
+            let mut scratch = [0; 4096];
+            while buffer.read_end().get() < end {
+                let start = buffer.read_end();
+                let n = (end - start.get()).min(scratch.len() as u64) as usize;
+                buffer.receive(start, &scratch[..n]);
+                buffer.read_into(
+                    VarInt::new(end).expect("bounded CRYPTO offset"),
+                    &mut &mut scratch[..n],
+                );
+            }
+        }
+        let offset = self.offset();
+        let LevelInput::Open { buffer, capacity } = &mut self.receiver.initial else {
+            unreachable!("prereading never leaves Initial")
+        };
+        let mut other = Self::start(InitialWindow(*capacity));
+        let LevelInput::Open { buffer: second, .. } = &mut other.receiver.initial else {
+            unreachable!("Initial opens at construction")
+        };
+        let mut source = core::mem::take(buffer);
+        let received_end = source.received_end();
+        if let Some(prefix) = restore {
+            debug_assert_eq!(prefix.len() as u64, offset);
+            buffer.receive(VarInt::from_u32(0), prefix);
+        } else {
+            advance(buffer, offset);
+        }
+        advance(second, offset);
+        let mut scratch = [0; 4096];
+        for range in self.unread.ranges() {
+            let (start, end) = (range.start, range.end);
+            advance(&mut source, start);
+            let end = VarInt::new(end).expect("bounded CRYPTO offset");
+            while source.read_end() < end {
+                let at = source.read_end();
+                let n = source.read_into(end, &mut &mut scratch[..]);
+                assert_ne!(n, 0, "a recorded CRYPTO range is present");
+                buffer.receive(at, &scratch[..n]);
+                second.receive(at, &scratch[..n]);
+            }
+        }
+        // Empty frames can extend the accounted end without adding a run.
+        buffer.receive(received_end, &[]);
+        second.receive(received_end, &[]);
+        other.unread = self.unread.clone();
+        other.unread_bytes = self.unread_bytes;
+        if restore.is_some() {
+            self.unread_bytes += self.unread.insert(0..offset) as usize;
+        }
+        other
+    }
+
+    pub(super) fn retained(&self) -> usize {
+        // Estimate a BTreeMap entry as the two u64 offsets plus the
+        // same space again for links, node headers and unfilled slots.
+        const RANGE_BYTES: usize = 2 * size_of::<(u64, u64)>();
+        self.unread_bytes + self.unread.len() * RANGE_BYTES
+    }
+
+    pub(super) fn install(self, receiver: &mut CryptoReceiver<B>) {
+        if let (LevelInput::Open { buffer, .. }, LevelInput::Open { buffer: strict, .. }) =
+            (&mut receiver.initial, self.receiver.initial)
+        {
+            *buffer = strict;
+        }
     }
 
     /// Whether a reader took any byte of the stream.
     pub(super) fn was_read(&self) -> bool {
-        match &self.0.initial {
+        match &self.receiver.initial {
             LevelInput::Open { buffer, .. } => buffer.read_end() != VarInt::from_u32(0),
             // This stream never leaves Initial.
             _ => false,
@@ -546,7 +680,7 @@ impl<B: CryptoReceiveBuffer + Default> FirstFlightCrypto<B> {
         self,
         capacities: &mut CryptoReceiveCapacities,
     ) -> CryptoReceiver<B> {
-        capacities.resume_server(self.0.initial)
+        capacities.resume_server(self.receiver.initial)
     }
 }
 

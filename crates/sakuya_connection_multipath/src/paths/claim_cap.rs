@@ -211,7 +211,7 @@ where
 #[doc(hidden)]
 pub type ClaimPathCapNeeds<T, P> = SequentialNeeds<
     List![
-        Ref<CloseReasonRecord<CloseCauseOf<T, P>>>,
+        List![Ref<CloseReasonRecord<CloseCauseOf<T, P>>>,Ref<sakuya_connection::protocol::QuicBitState<P>>],
         Cap<HandshakeConfirmation>,
         LiveLinksNeed<T>,
         Under<
@@ -388,7 +388,10 @@ where
         O: ExternalAuthority + PartKeeps<T, P>,
         P: FindPartRetained<O, T, P> + FindPartRetained<crate::Part, T, P>,
     {
-        let (reason, next) = self.steps.next(|record| record.reason().cloned());
+        let candidate = sakuya_connection::protocol::QuicBitLink::admitted(link);
+        let ((reason, check), next) = self.steps.next(|list_pat![record, bit]| {
+            (record.reason().cloned(), bit.check_capability(&candidate))
+        });
         if let Some(reason) = reason {
             return Err(ConnectionClosedError::new(reason).into());
         }
@@ -397,7 +400,10 @@ where
             let list_pat![migration, active] = sides.get(&PathId::ZERO)?;
             live_link::<T>(migration, active)
         });
-        let link_id = link.id().clone();
+        check.map_err(|source| ClaimNextAndAddError::AddLink {
+            source: source.into(),
+        })?;
+        let link_id = candidate.link().id().clone();
         let (check_path, next) = next.next(|open_nodes| {
             let Some((_, list_pat![_, address, preferred, table, admissions])) =
                 open_nodes.iter().next()
@@ -464,7 +470,7 @@ where
             }
         });
         let path = claimed?;
-        next.next(|add| add.add_candidate(MULTIPATH_AUTH, path, link, options))
+        next.next(|add| add.add_candidate_prepared(MULTIPATH_AUTH, path, candidate, options))
             .0
             .context(claim_next_and_add_error::AddLinkSnafu)?;
         Ok(path)
@@ -545,7 +551,10 @@ where
         O: ExternalAuthority + PartKeeps<T, P>,
         P: FindPartRetained<O, T, P>,
     {
-        let (reason, next) = self.steps.next(|record| record.reason().cloned());
+        let candidate = sakuya_connection::protocol::QuicBitLink::admitted(link);
+        let ((reason, check), next) = self.steps.next(|list_pat![record, bit]| {
+            (record.reason().cloned(), bit.check_capability(&candidate))
+        });
         if let Some(reason) = reason {
             return Err(ConnectionClosedError::new(reason).into());
         }
@@ -554,7 +563,10 @@ where
             let list_pat![migration, active] = sides.get(&PathId::ZERO)?;
             live_link::<T>(migration, active)
         });
-        let link_id = link.id().clone();
+        check.map_err(|source| ClaimAndAddError::AddLink {
+            source: source.into(),
+        })?;
+        let link_id = candidate.link().id().clone();
         let (can_claim, next) = next.next(|open_nodes| {
             let Some((_, list_pat![_, address, preferred, table, admissions])) =
                 open_nodes.iter().next()
@@ -609,7 +621,7 @@ where
         // A claim by ID can take the smallest prepared path even while
         // opens are waiting for its first peer ID.
         let (_, next) = next.next(|list_pat![states, _]| states.wake_openers());
-        next.next(|add| add.add_candidate(MULTIPATH_AUTH, path, link, options))
+        next.next(|add| add.add_candidate_prepared(MULTIPATH_AUTH, path, candidate, options))
             .0
             .context(claim_and_add_error::AddLinkSnafu)
     }
@@ -641,7 +653,7 @@ where
 {
     fn proof() -> <Self::Needs as AuthorizedNeed>::Proof {
         list![
-            (),
+            list![(), ()],
             (),
             list![(), ()],
             list![(), (), (), (), ()],

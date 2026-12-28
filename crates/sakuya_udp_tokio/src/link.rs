@@ -562,6 +562,10 @@ impl<C: MonotonicClock + 'static> fmt::Debug for UdpLink<C> {
 }
 
 impl<C: MonotonicClock + 'static> Link for UdpLink<C> {
+    fn allows_any_first_byte(&self) -> bool {
+        true
+    }
+
     // Only the address: the socket the link belongs to is named by
     // `LinkId::binding`.
     type Local = SocketAddr;

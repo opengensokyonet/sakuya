@@ -59,14 +59,14 @@ pub struct OpenStart<T: Choices> {
     /// The CRYPTO receiver with what was read before accepting.
     pub crypto_receiver: Option<CryptoReceiver<CryptoReceiveBufferOf<T>>>,
     pub(crate) handshake_cancellation: HandshakeCancellationStart,
-    pub(super) last_processed_at: Option<InstantOf<T>>,
+    pub(crate) last_processed_at: Option<InstantOf<T>>,
     /// Where a server's first ClientHello is, for the handshake owner.
     pub first_message: FirstMessage,
 }
 
 /// Inputs supplied only when building the initial path.
 pub struct InitialPathStart<T: Choices, V: VersionProtection<T::Crypto> = V1> {
-    pub(super) first_flight: FirstFlightStart<T, V>,
+    pub(crate) first_flight: FirstFlightStart<T, V>,
     pub(super) initial_receiver: InitialPathReceiver<T::Receiver>,
 }
 

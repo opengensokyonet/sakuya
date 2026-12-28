@@ -327,6 +327,7 @@ impl<Prev: Protocol> Protocol for WithReliableStreamResets<Prev> {
     type OneRttProtection = Prev::OneRttProtection;
     type ApplicationAck = Prev::ApplicationAck;
     type ConnectionIdFrames = Prev::ConnectionIdFrames;
+    type QuicBit = Prev::QuicBit;
 }
 
 /// The streams of the composition reset reliably.

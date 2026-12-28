@@ -385,6 +385,12 @@ fn a_datagram_delivered_after_the_attempt_was_dropped_starts_the_next() {
 
 #[test]
 fn admission_and_late_initial_share_the_first_flight_budget_and_binding() {
+    for clear in [false, true] {
+        check_late_initial(clear);
+    }
+}
+
+fn check_late_initial(clear: bool) {
     use crate::{
         address_token::{
             AddressTokenKey, AddressTokenLifetimes, AeadAddressTokens, ExactTokenAddressPolicy,
@@ -397,6 +403,7 @@ fn admission_and_late_initial_share_the_first_flight_budget_and_binding() {
     let (routing, mut queue) = Routing::configured(
         MemoryBinding::new(),
         BindingDeclarations {
+            accepts_clear_quic_bit: clear,
             fully_deployed_versions: Some(deployment.clone()),
             ..Default::default()
         },
@@ -426,7 +433,14 @@ fn admission_and_late_initial_share_the_first_flight_budget_and_binding() {
         };
         checked
     };
-    let early = packet(LongPacketType::ZeroRtt, SCID, 100);
+    assert_eq!(
+        sakuya_link::Link::allows_any_first_byte(&routing.link),
+        clear
+    );
+    let mut early = packet(LongPacketType::ZeroRtt, SCID, 100);
+    if clear {
+        early[0] &= !0x40;
+    }
     let overhead = taken_datagram_overhead::<RoutingChoices>();
     let charge = early.len() + overhead;
     let quota = routing.domain.births.accounts().incoming();
@@ -455,7 +469,10 @@ fn admission_and_late_initial_share_the_first_flight_budget_and_binding() {
     let mut arrived = pin!(registered.initial_arrived());
     assert!(arrived.as_mut().poll(&mut cx).is_pending());
     assert_eq!(quota.used(), 16 * charge);
-    let initial = initial(1200);
+    let mut initial = initial(1200);
+    if clear {
+        initial[0] &= !0x40;
+    }
     routing.route(&initial);
     let Poll::Ready(Ok(ready)) = arrived.as_mut().poll(&mut cx) else {
         panic!("the Initial completes the wait")
@@ -465,4 +482,96 @@ fn admission_and_late_initial_share_the_first_flight_budget_and_binding() {
     assert_eq!(quota.refused(), 1);
     drop(ready);
     assert_eq!(quota.used(), 0);
+}
+
+#[test]
+fn a_clear_retransmission_obeys_the_owner_after_preread() {
+    for dcid in [&[0x83; 8][..], &[]] {
+        let (routing, mut queue) = Routing::configured(
+            MemoryBinding::new(),
+            BindingDeclarations {
+                accepts_clear_quic_bit: true,
+                ..Default::default()
+            },
+            64 << 10,
+        );
+        let mut first = packet_to(dcid, LongPacketType::Initial, SCID, 1200);
+        first[0] &= !0x40;
+        let mut born = registered_with(&routing, &mut queue, &first);
+        assert_eq!(born.datagram.payload().as_ref(), first);
+        routing.route(&first);
+        let mut delivered = born.receiver.lock().box_front().expect("retransmission");
+        assert_eq!(delivered.delivery().claim(), first);
+        drop(delivered);
+        born.receiver.accepts_clear = false;
+        let _registration = born.receiver.leave_incoming(ReaderKind::Connection);
+        routing.route(&first);
+        assert!(born.receiver.lock().is_empty());
+        let fresh = routing.current(&mut queue);
+        assert_eq!(fresh.datagram().payload().as_ref(), first);
+        fresh.discard();
+    }
+}
+
+#[test]
+fn forwarding_retains_a_clear_first_packet_verbatim() {
+    let (routing, mut queue) = Routing::configured(
+        MemoryBinding::new(),
+        BindingDeclarations {
+            accepts_clear_quic_bit: true,
+            ..Default::default()
+        },
+        64 << 10,
+    );
+    let mut born = registered(&routing, &mut queue);
+    let registration = born.receiver.leave_incoming(ReaderKind::Forwarder);
+    let mut receiver = PassthroughReceiver::new(
+        Arc::clone(&routing.domain),
+        born.receiver,
+        registration,
+        routing.link.id().clone(),
+        ConnectionId::new(&SCID).unwrap(),
+        smallvec![VERSION],
+    );
+    let mut bytes = packet(LongPacketType::ZeroRtt, SCID, 100);
+    bytes[0] &= !0x40;
+    routing.route(&bytes);
+    let Poll::Ready(delivery) = pin!(receiver.recv()).poll(&mut Context::from_waker(Waker::noop()))
+    else {
+        panic!("forwarded 0-RTT")
+    };
+    assert_eq!(delivery.payload().as_ref(), bytes);
+    assert_nothing_for_the_host(&routing, &mut queue);
+}
+
+#[test]
+fn frozen_clear_candidate_is_declined_after_strict_handover() {
+    use std::{cell::RefCell, rc::Rc};
+    for dcid in [&[0x83; 8][..], &[]] {
+        let (routing, mut queue) = Routing::configured(
+            MemoryBinding::new(),
+            BindingDeclarations {
+                accepts_clear_quic_bit: true,
+                ..Default::default()
+            },
+            64 << 10,
+        );
+        let mut first = packet_to(dcid, LongPacketType::Initial, SCID, 1200);
+        first[0] &= !0x40;
+        let born = Rc::new(RefCell::new(registered_with(&routing, &mut queue, &first)));
+        let held = Rc::new(RefCell::new(None));
+        let (receiver, registration) = (born.clone(), held.clone());
+        crate::choices::BEFORE_POST.set(Some(Box::new(move || {
+            let mut born = receiver.borrow_mut();
+            born.receiver.accepts_clear = false;
+            *registration.borrow_mut() = born.receiver.leave_incoming(ReaderKind::Connection);
+        })));
+        routing.route(&first);
+        assert!(held.borrow().is_some());
+        assert!(born.borrow_mut().receiver.lock().is_empty());
+        routing.current(&mut queue).discard();
+        first[0] |= 0x40;
+        routing.route(&first);
+        assert!(!born.borrow_mut().receiver.lock().is_empty());
+    }
 }

@@ -1,41 +1,48 @@
 //! Shared TT-muncher parsers for host and extension choice groups.
 
 pub(crate) macro parse_host_groups {
-    ($host:ty, [$common:tt, $state:tt, $dg:tt, $rsa:tt, $mp:tt],) => {
+    ($host:ty, [$common:tt, $state:tt, $dg:tt, $gb:tt, $rsa:tt, $mp:tt],) => {
         $crate::core_groups::emit_common!($host, $common);
         $crate::core_groups::emit_state!($host, $state);
         $crate::extension_groups::emit_datagram!($host, $dg);
+        $crate::extension_groups::emit_grease_quic_bit!($host, $gb);
         $crate::extension_groups::emit_reset_stream_at!($host, $rsa);
         $crate::extension_groups::emit_multipath!($host, $mp);
     },
-    ($host:ty, [[none], $state:tt, $dg:tt, $rsa:tt, $mp:tt], common { $($body:tt)* } $($rest:tt)*) => {
-        parse_host_groups!($host, [[some { $($body)* }], $state, $dg, $rsa, $mp], $($rest)*);
+    ($host:ty, [[none], $state:tt, $dg:tt, $gb:tt, $rsa:tt, $mp:tt], common { $($body:tt)* } $($rest:tt)*) => {
+        parse_host_groups!($host, [[some { $($body)* }], $state, $dg, $gb, $rsa, $mp], $($rest)*);
     },
-    ($host:ty, [[some $prev:tt], $state:tt, $dg:tt, $rsa:tt, $mp:tt], common { $($body:tt)* } $($rest:tt)*) => {
+    ($host:ty, [[some $prev:tt], $state:tt, $dg:tt, $gb:tt, $rsa:tt, $mp:tt], common { $($body:tt)* } $($rest:tt)*) => {
         compile_error!("duplicate `common` group in host_choices!");
     },
-    ($host:ty, [$common:tt, [none], $dg:tt, $rsa:tt, $mp:tt], state { $($body:tt)* } $($rest:tt)*) => {
-        parse_host_groups!($host, [$common, [some { $($body)* }], $dg, $rsa, $mp], $($rest)*);
+    ($host:ty, [$common:tt, [none], $dg:tt, $gb:tt, $rsa:tt, $mp:tt], state { $($body:tt)* } $($rest:tt)*) => {
+        parse_host_groups!($host, [$common, [some { $($body)* }], $dg, $gb, $rsa, $mp], $($rest)*);
     },
-    ($host:ty, [$common:tt, [some $prev:tt], $dg:tt, $rsa:tt, $mp:tt], state { $($body:tt)* } $($rest:tt)*) => {
+    ($host:ty, [$common:tt, [some $prev:tt], $dg:tt, $gb:tt, $rsa:tt, $mp:tt], state { $($body:tt)* } $($rest:tt)*) => {
         compile_error!("duplicate `state` group in host_choices!");
     },
-    ($host:ty, [$common:tt, $state:tt, [none], $rsa:tt, $mp:tt], datagram { $($body:tt)* } $($rest:tt)*) => {
-        parse_host_groups!($host, [$common, $state, [some { $($body)* }], $rsa, $mp], $($rest)*);
+    ($host:ty, [$common:tt, $state:tt, [none], $gb:tt, $rsa:tt, $mp:tt], datagram { $($body:tt)* } $($rest:tt)*) => {
+        parse_host_groups!($host, [$common, $state, [some { $($body)* }], $gb, $rsa, $mp], $($rest)*);
     },
-    ($host:ty, [$common:tt, $state:tt, [some $prev:tt], $rsa:tt, $mp:tt], datagram { $($body:tt)* } $($rest:tt)*) => {
+    ($host:ty, [$common:tt, $state:tt, [some $prev:tt], $gb:tt, $rsa:tt, $mp:tt], datagram { $($body:tt)* } $($rest:tt)*) => {
         compile_error!("duplicate `datagram` group in host_choices!");
     },
-    ($host:ty, [$common:tt, $state:tt, $dg:tt, [none], $mp:tt], reset_stream_at { $($body:tt)* } $($rest:tt)*) => {
-        parse_host_groups!($host, [$common, $state, $dg, [some { $($body)* }], $mp], $($rest)*);
+    ($host:ty, [$common:tt, $state:tt, $dg:tt, $gb:tt, [none], $mp:tt], reset_stream_at { $($body:tt)* } $($rest:tt)*) => {
+        parse_host_groups!($host, [$common, $state, $dg, $gb, [some { $($body)* }], $mp], $($rest)*);
     },
-    ($host:ty, [$common:tt, $state:tt, $dg:tt, [some $prev:tt], $mp:tt], reset_stream_at { $($body:tt)* } $($rest:tt)*) => {
+    ($host:ty, [$common:tt, $state:tt, $dg:tt, [none], $rsa:tt, $mp:tt], grease_quic_bit { $($body:tt)* } $($rest:tt)*) => {
+        parse_host_groups!($host, [$common, $state, $dg, [some { $($body)* }], $rsa, $mp], $($rest)*);
+    },
+    ($host:ty, [$common:tt, $state:tt, $dg:tt, $gb:tt, [some $prev:tt], $mp:tt], reset_stream_at { $($body:tt)* } $($rest:tt)*) => {
         compile_error!("duplicate `reset_stream_at` group in host_choices!");
     },
-    ($host:ty, [$common:tt, $state:tt, $dg:tt, $rsa:tt, [none]], multipath { $($body:tt)* } $($rest:tt)*) => {
-        parse_host_groups!($host, [$common, $state, $dg, $rsa, [some { $($body)* }]], $($rest)*);
+    ($host:ty, [$common:tt, $state:tt, $dg:tt, [some $prev:tt], $rsa:tt, $mp:tt], grease_quic_bit { $($body:tt)* } $($rest:tt)*) => {
+        compile_error!("duplicate `grease_quic_bit` group in host_choices!");
     },
-    ($host:ty, [$common:tt, $state:tt, $dg:tt, $rsa:tt, [some $prev:tt]], multipath { $($body:tt)* } $($rest:tt)*) => {
+    ($host:ty, [$common:tt, $state:tt, $dg:tt, $gb:tt, $rsa:tt, [none]], multipath { $($body:tt)* } $($rest:tt)*) => {
+        parse_host_groups!($host, [$common, $state, $dg, $gb, $rsa, [some { $($body)* }]], $($rest)*);
+    },
+    ($host:ty, [$common:tt, $state:tt, $dg:tt, $gb:tt, $rsa:tt, [some $prev:tt]], multipath { $($body:tt)* } $($rest:tt)*) => {
         compile_error!("duplicate `multipath` group in host_choices!");
     },
     ($host:ty, $slots:tt, $unknown:ident { $($body:tt)* } $($rest:tt)*) => {
@@ -47,27 +54,34 @@ pub(crate) macro parse_host_groups {
 }
 
 pub(crate) macro parse_extension_groups {
-    ($host:ty, [$dg:tt, $rsa:tt, $mp:tt],) => {
+    ($host:ty, [$dg:tt, $gb:tt, $rsa:tt, $mp:tt],) => {
         $crate::extension_groups::emit_datagram!($host, $dg);
+        $crate::extension_groups::emit_grease_quic_bit!($host, $gb);
         $crate::extension_groups::emit_reset_stream_at!($host, $rsa);
         $crate::extension_groups::emit_multipath!($host, $mp);
     },
-    ($host:ty, [[none], $rsa:tt, $mp:tt], datagram { $($body:tt)* } $($rest:tt)*) => {
-        parse_extension_groups!($host, [[some { $($body)* }], $rsa, $mp], $($rest)*);
+    ($host:ty, [[none], $gb:tt, $rsa:tt, $mp:tt], datagram { $($body:tt)* } $($rest:tt)*) => {
+        parse_extension_groups!($host, [[some { $($body)* }], $gb, $rsa, $mp], $($rest)*);
     },
-    ($host:ty, [[some $prev:tt], $rsa:tt, $mp:tt], datagram { $($body:tt)* } $($rest:tt)*) => {
+    ($host:ty, [[some $prev:tt], $gb:tt, $rsa:tt, $mp:tt], datagram { $($body:tt)* } $($rest:tt)*) => {
         compile_error!("duplicate `datagram` group in extension_choices!");
     },
-    ($host:ty, [$dg:tt, [none], $mp:tt], reset_stream_at { $($body:tt)* } $($rest:tt)*) => {
-        parse_extension_groups!($host, [$dg, [some { $($body)* }], $mp], $($rest)*);
+    ($host:ty, [$dg:tt, $gb:tt, [none], $mp:tt], reset_stream_at { $($body:tt)* } $($rest:tt)*) => {
+        parse_extension_groups!($host, [$dg, $gb, [some { $($body)* }], $mp], $($rest)*);
     },
-    ($host:ty, [$dg:tt, [some $prev:tt], $mp:tt], reset_stream_at { $($body:tt)* } $($rest:tt)*) => {
+    ($host:ty, [$dg:tt, [none], $rsa:tt, $mp:tt], grease_quic_bit { $($body:tt)* } $($rest:tt)*) => {
+        parse_extension_groups!($host, [$dg, [some { $($body)* }], $rsa, $mp], $($rest)*);
+    },
+    ($host:ty, [$dg:tt, $gb:tt, [some $prev:tt], $mp:tt], reset_stream_at { $($body:tt)* } $($rest:tt)*) => {
         compile_error!("duplicate `reset_stream_at` group in extension_choices!");
     },
-    ($host:ty, [$dg:tt, $rsa:tt, [none]], multipath { $($body:tt)* } $($rest:tt)*) => {
-        parse_extension_groups!($host, [$dg, $rsa, [some { $($body)* }]], $($rest)*);
+    ($host:ty, [$dg:tt, [some $prev:tt], $rsa:tt, $mp:tt], grease_quic_bit { $($body:tt)* } $($rest:tt)*) => {
+        compile_error!("duplicate `grease_quic_bit` group in extension_choices!");
     },
-    ($host:ty, [$dg:tt, $rsa:tt, [some $prev:tt]], multipath { $($body:tt)* } $($rest:tt)*) => {
+    ($host:ty, [$dg:tt, $gb:tt, $rsa:tt, [none]], multipath { $($body:tt)* } $($rest:tt)*) => {
+        parse_extension_groups!($host, [$dg, $gb, $rsa, [some { $($body)* }]], $($rest)*);
+    },
+    ($host:ty, [$dg:tt, $gb:tt, $rsa:tt, [some $prev:tt]], multipath { $($body:tt)* } $($rest:tt)*) => {
         compile_error!("duplicate `multipath` group in extension_choices!");
     },
     ($host:ty, $slots:tt, $unknown:ident { $($body:tt)* } $($rest:tt)*) => {
@@ -131,6 +145,7 @@ macro dispatch_item {
     (state, $($args:tt)*) => { $crate::core_groups::apply_state_item!($($args)*); },
     (datagram, $($args:tt)*) => { $crate::extension_groups::apply_datagram_item!($($args)*); },
     (reset_stream_at, $($args:tt)*) => { $crate::extension_groups::apply_reset_stream_at_item!($($args)*); },
+    (grease_quic_bit, $($args:tt)*) => { $crate::extension_groups::apply_grease_quic_bit_item!($($args)*); },
     (multipath, $($args:tt)*) => { $crate::extension_groups::apply_multipath_item!($($args)*); },
 }
 
@@ -139,6 +154,7 @@ macro finish_group {
     (state, $host:ty, $slots:tt) => { $crate::core_groups::finish_state!($host, $slots); },
     (datagram, $host:ty, $slots:tt) => { $crate::extension_groups::finish_datagram!($host, $slots); },
     (reset_stream_at, $host:ty, $slots:tt) => { $crate::extension_groups::finish_reset_stream_at!($host, $slots); },
+    (grease_quic_bit, $host:ty, $slots:tt) => { $crate::extension_groups::finish_grease_quic_bit!($host, $slots); },
     (multipath, $host:ty, $slots:tt) => { $crate::extension_groups::finish_multipath!($host, $slots); },
 }
 

@@ -163,15 +163,25 @@ impl Routing {
 impl<R> Routing<R> {
     /// As [`Routing::with_id_lengths`], for the long headers of `versions`,
     /// which `recognizer` recognizes.
-    #[allow(
-        clippy::arc_with_non_send_sync,
-        reason = "the in-memory routing domain runs on the test thread"
-    )]
     pub(crate) fn with_recognizer(
         ids: &[ConnectionId],
         lengths: &[usize],
         recognizer: R,
         versions: impl IntoIterator<Item = Version>,
+    ) -> (Self, TestReceiver) {
+        Self::with_reception(ids, lengths, recognizer, versions, false)
+    }
+
+    #[allow(
+        clippy::arc_with_non_send_sync,
+        reason = "the in-memory routing domain runs on the test thread"
+    )]
+    pub(crate) fn with_reception(
+        ids: &[ConnectionId],
+        lengths: &[usize],
+        recognizer: R,
+        versions: impl IntoIterator<Item = Version>,
+        accepts_clear: bool,
     ) -> (Self, TestReceiver) {
         let versions: Vec<Version> = versions.into_iter().collect();
         let queue = RefCellDatagramDeliveryQueue::new(RECEIVE_AREA_BYTES)
@@ -187,7 +197,8 @@ impl<R> Routing<R> {
                             .map_or(MatchAssociation::ZeroCid(0), MatchAssociation::LocalCid),
                         PacketForms::ALL,
                         versions.iter().copied(),
-                    ),
+                    )
+                    .with_clear_quic_bit(accepts_clear),
                     Arc::new(Posting(queue.poster())) as Arc<Target>,
                 )
             })
@@ -230,6 +241,10 @@ pub(crate) fn arrived(payload: Bytes, link: &common::TestLinkId) -> Datagram {
         BytesMut::from(&payload[..]),
         ArrivalFacts::new(TestLink(link.clone()), now(), None),
     )
+}
+
+pub(crate) fn compatible_link() -> common::TestLinkId {
+    LinkId::new::<()>(u8::MAX, common::no_address(), &BindingId::new())
 }
 
 pub(crate) fn link() -> common::TestLinkId {

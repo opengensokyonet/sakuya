@@ -28,6 +28,8 @@ use sakuya_connection::{
 };
 #[cfg(feature = "datagram")]
 use sakuya_connection_datagram::DatagramChoices;
+#[cfg(feature = "grease_quic_bit")]
+use sakuya_connection_grease_quic_bit::GreaseQuicBitChoices;
 #[cfg(feature = "multipath")]
 use sakuya_connection_multipath::MultipathChoices;
 #[cfg(feature = "reset_stream_at")]
@@ -38,6 +40,8 @@ pub mod __private {
     pub use sakuya_connection;
     #[cfg(feature = "datagram")]
     pub use sakuya_connection_datagram;
+    #[cfg(feature = "grease_quic_bit")]
+    pub use sakuya_connection_grease_quic_bit;
     #[cfg(feature = "multipath")]
     pub use sakuya_connection_multipath;
     #[cfg(feature = "reset_stream_at")]
@@ -55,6 +59,8 @@ impl<H: 'static> DatagramChoices for WithDefaults<H> {}
 
 #[cfg(feature = "reset_stream_at")]
 impl<H: 'static> ResetStreamAtChoices for WithDefaults<H> {}
+#[cfg(feature = "grease_quic_bit")]
+impl<H: 'static> GreaseQuicBitChoices for WithDefaults<H> {}
 
 #[cfg(feature = "multipath")]
 impl<H: 'static> MultipathChoices for WithDefaults<H> {}
@@ -77,7 +83,7 @@ impl<T: ConnectionChoices + ?Sized, A: ApplicationClose + 'static> CommonHostCho
 /// require manual trait implementations.
 ///
 /// Groups may appear in any order: `common`, `state`, `datagram`,
-/// `reset_stream_at`, and `multipath`.
+/// `reset_stream_at`, `grease_quic_bit`, and `multipath`.
 ///
 /// - `common { ... }`: when present, `type ApplicationError = ...;` is required;
 ///   any of `ImmediateClosePolicy`, `ResumedParametersPolicy`,
@@ -88,7 +94,7 @@ impl<T: ConnectionChoices + ?Sized, A: ApplicationClose + 'static> CommonHostCho
 ///   `Recovery<V>`, `AckObligation`, `SendJournals<S, P>`,
 ///   `ConnectionIdFactory`, `NoViablePathPolicy<K>`, `MigrationPolicy`) take
 ///   their defaults.
-/// - `datagram { ... }`, `reset_stream_at { ... }`, `multipath { ... }`: require
+/// - `datagram { ... }`, `reset_stream_at { ... }`, `grease_quic_bit { ... }`, `multipath { ... }`: require
 ///   the matching crate feature when written; when omitted, enabled extensions
 ///   still take all of their defaults.
 ///
@@ -226,7 +232,7 @@ host_choices!(impl for Host { multipath {} });
 )]
 pub macro host_choices {
     (impl for $host:ty { $($groups:tt)* }) => {
-        parse::parse_host_groups!($host, [[none], [none], [none], [none], [none]], $($groups)*);
+        parse::parse_host_groups!($host, [[none], [none], [none], [none], [none], [none]], $($groups)*);
     },
 }
 
@@ -237,7 +243,7 @@ pub macro host_choices {
 /// The `$host` type must be a concrete non-generic type; generic host types
 /// require manual trait implementations.
 ///
-/// Groups (`datagram`, `reset_stream_at`, `multipath`) may appear in any order;
+/// Groups (`datagram`, `reset_stream_at`, `grease_quic_bit`, `multipath`) may appear in any order;
 /// omit a group to take all of its defaults. The connection's protocol list
 /// still determines which extensions take part.
 ///
@@ -326,6 +332,6 @@ extension_choices!(impl for Host { multipath {} });
 )]
 pub macro extension_choices {
     (impl for $host:ty { $($groups:tt)* }) => {
-        parse::parse_extension_groups!($host, [[none], [none], [none]], $($groups)*);
+        parse::parse_extension_groups!($host, [[none], [none], [none], [none]], $($groups)*);
     },
 }

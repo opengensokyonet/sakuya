@@ -901,3 +901,262 @@ fn the_receive_queue_yields_at_its_poll_limit_and_wakes_for_the_next_datagram() 
     // read empty, nothing is held
     assert_eq!(held_bytes(&mut driver), 0);
 }
+
+#[test]
+fn strict_start_checks_direct_read_and_permissive_handoff() {
+    use kasen_handshake::server::handshake::FirstMessage;
+    advance_to(ms(1));
+    let keys = PacketKeys::new();
+    let hello = client_hello();
+    let link = super::fixtures::compatible_link();
+    for set in [false, true] {
+        let bytes = super::packets::mixed_flight(&hello, set, &keys.client_initial);
+        for direct in [false, true] {
+            let (routing, mut receiver) = Routing::new(&[cid(&CLIENT_DCID), cid(&SERVER_CID)]);
+            let mut state = preread::state();
+            state.keep_layout();
+            assert!(matches!(
+                Outer::new().poll(&mut pin!(read_first_flight::<ServerChoices, Parts, _, _>(
+                    &mut state,
+                    [arrived(bytes.clone(), &link)],
+                    &mut receiver,
+                    MessageLimits::default()
+                ))),
+                Poll::Ready(Ok(()))
+            ));
+            assert_eq!(state.received_bytes(), bytes.len());
+            assert_eq!(
+                state.first_client_hello().unwrap().encoded().encoded(),
+                hello.as_slice()
+            );
+            let layout = state.layout().unwrap();
+            assert_eq!(layout.token().unwrap(), b"token".as_slice());
+            assert_eq!(layout.datagrams()[0].packets().len(), 2);
+            let flight = if direct {
+                FirstFlight::Read(state)
+            } else {
+                state.into_first_flight(true)
+            };
+            let mut driver = start_server(flight, receiver, &routing, &link, 16);
+            match driver.0.handshake.take_first_message() {
+                FirstMessage::Read(first) => {
+                    assert!(set);
+                    assert_eq!(first.encoded().encoded(), hello.as_slice());
+                }
+                FirstMessage::NotRead => assert!(!set),
+                FirstMessage::ReadElsewhere => panic!("no partial reader"),
+            }
+            assert!(Outer::new().poll(&mut driver).is_pending());
+            assert!(crypto_bytes(&mut driver).is_empty());
+            assert_eq!(held(&mut driver), 0);
+            assert_eq!(received().len(), usize::from(set));
+            if set {
+                assert_initial_ack_and_credit(
+                    &mut driver,
+                    &link,
+                    bytes.len(),
+                    &keys.server_initial,
+                    0..=0,
+                );
+            } else {
+                assert!(common::take_sent().is_empty());
+                assert_eq!(credit(&mut driver, &link), Some(3 * bytes.len() as u64));
+            }
+        }
+    }
+}
+
+#[test]
+fn strict_start_keeps_preread_window_and_set_zero_rtt_above_new_limit() {
+    use v1::crypto::{CryptoReceiveCapacities, InitialWindow};
+    let keys = PacketKeys::new();
+    let link = super::fixtures::compatible_link();
+    let (routing, mut receiver) = Routing::new(&[cid(&CLIENT_DCID), cid(&SERVER_CID)]);
+    let mut state = preread::state();
+    state
+        .ensure_initial_window(InitialWindow::check(16384, 0).unwrap())
+        .unwrap();
+    let early = zero_rtt(&[1, 0, 0], &keys.client_initial);
+    let mut hello = client_hello();
+    // Extend the last private extension by 5 KiB.
+    let len = hello.len();
+    hello[len - 2..].copy_from_slice(&5120u16.to_be_bytes());
+    hello[2] += 20;
+    hello[45] += 20;
+    hello.resize(len + 5120, 0);
+    let bytes = super::packets::mixed_flight(&hello, true, &keys.client_initial);
+    let input = [arrived(early.clone(), &link), arrived(bytes, &link)];
+    let result = Outer::new().poll(&mut pin!(read_first_flight::<ServerChoices, Parts, _, _>(
+        &mut state,
+        input,
+        &mut receiver,
+        MessageLimits::default()
+    )));
+    assert!(matches!(result, Poll::Ready(Ok(()))), "{result:?}");
+    let mut args = server_args(FirstFlight::Read(state), receiver, &routing);
+    args.state.crypto_receive =
+        CryptoReceiveCapacities::server_initial(InitialWindow::check(4096, 0).unwrap());
+    args.max_held_inputs = 0;
+    args.max_held_input_bytes = 0;
+    let mut driver = build_server(args, &link);
+    let kasen_handshake::server::handshake::FirstMessage::Read(first) =
+        driver.0.handshake.take_first_message()
+    else {
+        panic!("lost set Initial")
+    };
+    assert_eq!(first.encoded().encoded(), hello.as_slice());
+    assert!(Outer::new().poll(&mut driver).is_pending());
+    assert_eq!(held(&mut driver), 1);
+    assert_eq!(held_bytes(&mut driver), early.len());
+    driver.operate(&sakuya_connection::kind::Open::<ServerChoices,Parts>::at(), |view| {
+        let crypto = ViewField::<CryptoReceiver<CryptoReceiveBufferOf<ServerChoices>>>::field(&view);
+        assert!(matches!(crypto.window_state(kasen_handshake::crypto_stream::CryptoLevel::Initial),v1::crypto::CryptoWindowState::Open {capacity} if capacity >= 16384));
+    }).unwrap().unwrap();
+}
+
+#[test]
+fn strict_start_keeps_source_of_discarded_clear_first_packet() {
+    let keys = PacketKeys::new();
+    let link = super::fixtures::compatible_link();
+    for same in [true, false] {
+        let mut first = padded_initial(0, &[1], &keys.client_initial).to_vec();
+        first[0] &= !0x40;
+        let source = if same {
+            cid(&CLIENT_CID)
+        } else {
+            cid(&[0x99; 8])
+        };
+        first.extend_from_slice(&initial(
+            source,
+            1,
+            &crypto(0, b"second"),
+            0,
+            &keys.client_initial,
+        ));
+        let (routing, receiver) = Routing::new(&[cid(&CLIENT_DCID), cid(&SERVER_CID)]);
+        let mut driver = start_server(
+            FirstFlight::Datagrams(vec![arrived(first.into(), &link)]),
+            receiver,
+            &routing,
+            &link,
+            16,
+        );
+        assert!(Outer::new().poll(&mut driver).is_pending());
+        assert_eq!(
+            crypto_bytes(&mut driver),
+            if same { &b"second"[..] } else { &[] }
+        );
+        assert_eq!(received().len(), usize::from(same));
+    }
+}
+
+fn check_mixed_initials(split: bool) {
+    use kasen_handshake::server::handshake::FirstMessage;
+    use v1::crypto::{CryptoReceiveCapacities, CryptoWindowState, InitialWindow};
+    advance_to(ms(1));
+    let keys = PacketKeys::new();
+    let link = super::fixtures::compatible_link();
+    let hello = client_hello();
+    let early = zero_rtt(&[1], &keys.client_initial);
+    for direct in [true, false] {
+        let (routing, mut receiver) = Routing::new(&[cid(&CLIENT_DCID), cid(&SERVER_CID)]);
+        let mut state = preread::state();
+        state.keep_layout();
+        state
+            .ensure_initial_window(InitialWindow::check(16384, 0).unwrap())
+            .unwrap();
+        let mut input = Vec::new();
+        let offset = if split {
+            input.push(padded_initial(
+                0,
+                &crypto(0, &hello[..20]),
+                &keys.client_initial,
+            ));
+            20
+        } else {
+            0
+        };
+        input.push(super::packets::clear_ping(9, &keys.client_initial));
+        input.push(padded_initial(
+            1,
+            &crypto(offset, &hello[offset..]),
+            &keys.client_initial,
+        ));
+        input.push(early.clone());
+        let size = input.iter().map(Bytes::len).sum();
+        let result = Outer::new().poll(&mut pin!(read_first_flight::<ServerChoices, Parts, _, _>(
+            &mut state,
+            input.into_iter().map(|bytes| arrived(bytes, &link)),
+            &mut receiver,
+            MessageLimits::default()
+        )));
+        assert!(matches!(result, Poll::Ready(Ok(()))), "{result:?}");
+        let flight = if direct {
+            FirstFlight::Read(state)
+        } else {
+            state.into_first_flight(false)
+        };
+        let mut args = server_args(flight, receiver, &routing);
+        args.max_held_inputs = 0;
+        args.state.crypto_receive =
+            CryptoReceiveCapacities::server_initial(InitialWindow::check(4096, 0).unwrap());
+        let mut driver = build_server(args, &link);
+        let FirstMessage::Read(first) = driver.0.handshake.take_first_message() else {
+            panic!("lost set ClientHello")
+        };
+        assert_eq!(first.encoded().encoded(), hello.as_slice());
+        assert!(Outer::new().poll(&mut driver).is_pending());
+        let range = if split { 0..=1 } else { 1..=1 };
+        assert_eq!(
+            received(),
+            range
+                .clone()
+                .map(|pn| (EncryptionLevel::Initial, pn))
+                .collect::<Vec<_>>()
+        );
+        assert!(crypto_bytes(&mut driver).is_empty());
+        assert_eq!(held(&mut driver), 1);
+        assert_eq!(held_bytes(&mut driver), early.len());
+        driver.operate(&sakuya_connection::kind::Open::<ServerChoices,Parts>::at(), |view| {
+            let crypto = ViewField::<CryptoReceiver<CryptoReceiveBufferOf<ServerChoices>>>::field(&view);
+            assert!(matches!(crypto.window_state(kasen_handshake::crypto_stream::CryptoLevel::Initial),CryptoWindowState::Open {capacity} if capacity >= 16384));
+        }).unwrap().unwrap();
+        assert_initial_ack_and_credit(&mut driver, &link, size, &keys.server_initial, range);
+    }
+}
+
+#[test]
+fn clear_ping_before_set_client_hello_keeps_strict_progress() {
+    check_mixed_initials(false);
+}
+
+#[test]
+fn clear_ping_between_set_fragments_keeps_strict_progress() {
+    check_mixed_initials(true);
+}
+
+#[test]
+fn strict_start_reports_preread_overflow_without_waiting_for_another_datagram() {
+    use sakuya_wire_v1::transport_error::TransportErrorCode;
+    use v1::close::TransportClose as _;
+    for direct in [true, false] {
+        let link = crate::fixtures::compatible_link();
+        let (routing, mut receiver) = Routing::new(&[cid(&CLIENT_DCID), cid(&SERVER_CID)]);
+        let state = preread::read_past_strict_window(&routing, &mut receiver, &link);
+        let flight = if direct {
+            FirstFlight::Read(state)
+        } else {
+            state.into_first_flight(false)
+        };
+        let mut driver = start_server(flight, receiver, &routing, &link, 16);
+        let _ = Outer::new().poll(&mut driver);
+        let Some(CloseReason::Local(cause)) = driver.0.handshake.close_reason() else {
+            panic!("strict start must close on the first poll");
+        };
+        let LocalCloseCause::Connection(error) = cause.as_ref() else {
+            panic!("expected a connection error, got {cause:?}");
+        };
+        let error = get::<V1ConnectionErrorOf<Parts>, _, _>(&error.0).unwrap();
+        assert_eq!(error.code(), TransportErrorCode::CRYPTO_BUFFER_EXCEEDED);
+    }
+}

@@ -125,6 +125,31 @@ pub const RETRY_INTEGRITY_TAG_LEN: usize = 16;
 /// [RFC 9000 §17.2]: https://www.rfc-editor.org/rfc/rfc9000.html#section-17.2
 pub const FIXED_BIT: u8 = 0x40;
 
+/// Receive rule for recognized QUIC versions (RFC 9287 §3).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum QuicBitReception {
+    /// Only packets with the bit set.
+    #[default]
+    SetOnly,
+    /// Either value is accepted.
+    Either,
+}
+impl QuicBitReception {
+    /// Whether to admit a recognized packet with this bit value.
+    pub const fn accepts(self, fixed_bit: bool) -> bool {
+        fixed_bit || matches!(self, Self::Either)
+    }
+}
+impl From<bool> for QuicBitReception {
+    fn from(accepts_clear: bool) -> Self {
+        if accepts_clear {
+            Self::Either
+        } else {
+            Self::SetOnly
+        }
+    }
+}
+
 /// A QUIC long-header version in the v1 family: its 32-bit wire version and
 /// how it maps the two Long Packet Type bits of the first header byte
 /// ([RFC 9000 §17.2], [RFC 9369 §3.2]).
@@ -223,7 +248,7 @@ impl LongPacketType {
 }
 
 /// The packet type and source connection ID read from the unencrypted start
-/// of a QUIC long header whose Fixed Bit is set.
+/// of a QUIC long header admitted by the configured QUIC Bit rule.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LongHeaderIdentity<V = V1> {
     version: V,
@@ -278,6 +303,7 @@ impl<V: LongHeaderVersion> LongHeaderIdentity<V> {
 /// [RFC 9000 §17.2]: https://www.rfc-editor.org/rfc/rfc9000.html#section-17.2
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LongPacketHeader<V = V1> {
+    fixed_bit: bool,
     version: V,
     pn_length: PacketNumberLength,
     dcid: ConnectionId,
@@ -346,6 +372,13 @@ impl LongPacketHeader<V1> {
 }
 
 impl<V: LongHeaderVersion> LongPacketHeader<V> {
+    /// Choose the QUIC Bit before protecting this packet. Defaults to one.
+    #[must_use]
+    pub const fn with_fixed_bit(mut self, fixed_bit: bool) -> Self {
+        self.fixed_bit = fixed_bit;
+        self
+    }
+
     /// The header of an Initial packet for `version`.
     ///
     /// # Errors
@@ -363,6 +396,7 @@ impl<V: LongHeaderVersion> LongPacketHeader<V> {
     ) -> Result<Self, LengthError> {
         LengthError::check(token.len(), token_length_width)?;
         Ok(Self {
+            fixed_bit: true,
             version,
             pn_length,
             dcid,
@@ -413,6 +447,7 @@ impl<V: LongHeaderVersion> LongPacketHeader<V> {
         length: VarIntField<VarInt>,
     ) -> Self {
         Self {
+            fixed_bit: true,
             version,
             pn_length,
             dcid,
@@ -437,7 +472,10 @@ impl<V: LongHeaderVersion> LongPacketHeader<V> {
     /// reserved bits and the packet number length.
     pub fn first_byte(&self) -> u8 {
         let type_bits = self.version.encode_long_packet_type(self.packet_type()) & 0b11;
-        FORM_BIT | FIXED_BIT | (type_bits << 4) | self.pn_length.first_byte_bits()
+        FORM_BIT
+            | (u8::from(self.fixed_bit) * FIXED_BIT)
+            | (type_bits << 4)
+            | self.pn_length.first_byte_bits()
     }
 }
 
@@ -789,6 +827,7 @@ const SPIN_BIT: u8 = 0x20;
 /// [RFC 9000 §17.3.1]: https://www.rfc-editor.org/rfc/rfc9000.html#section-17.3.1
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ShortPacketHeader {
+    fixed_bit: bool,
     spin: bool,
     key_phase: KeyPhase,
     pn_length: PacketNumberLength,
@@ -796,6 +835,13 @@ pub struct ShortPacketHeader {
 }
 
 impl ShortPacketHeader {
+    /// Choose the QUIC Bit before protecting this packet. Defaults to one.
+    #[must_use]
+    pub const fn with_fixed_bit(mut self, fixed_bit: bool) -> Self {
+        self.fixed_bit = fixed_bit;
+        self
+    }
+
     /// The header with this Spin Bit, Key Phase, packet number length and
     /// destination connection ID.
     pub const fn new(
@@ -805,6 +851,7 @@ impl ShortPacketHeader {
         dcid: ConnectionId,
     ) -> Self {
         Self {
+            fixed_bit: true,
             spin,
             key_phase,
             pn_length,
@@ -820,7 +867,7 @@ impl ShortPacketHeader {
             KeyPhase::Zero => 0,
             KeyPhase::One => KeyPhase::MASK,
         };
-        FIXED_BIT | spin | key_phase | self.pn_length.first_byte_bits()
+        (u8::from(self.fixed_bit) * FIXED_BIT) | spin | key_phase | self.pn_length.first_byte_bits()
     }
 
     /// The Spin Bit.

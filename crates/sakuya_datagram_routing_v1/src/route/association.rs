@@ -113,8 +113,10 @@ impl fmt::Debug for PacketForms {
 /// form is in [`forms`](Self::forms) and, for a long header of a supported
 /// version, the version is in [`versions`](Self::versions). Version
 /// Negotiation and short headers carry no version to compare.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug)]
 pub struct RouteMatcher<Local> {
+    pub(super) accepts_clear_quic_bit: bool,
+    revoked: Option<alloc::sync::Arc<core::sync::atomic::AtomicBool>>,
     association: MatchAssociation<Local>,
     forms: PacketForms,
     versions: SmallVec<[Version; 2]>,
@@ -124,6 +126,8 @@ impl<Local> RouteMatcher<Local> {
     /// Matches `association` for the packets in `forms` of `version`.
     pub fn new(association: MatchAssociation<Local>, forms: PacketForms, version: Version) -> Self {
         Self {
+            accepts_clear_quic_bit: false,
+            revoked: None,
             association,
             forms,
             versions: smallvec![version],
@@ -147,10 +151,34 @@ impl<Local> RouteMatcher<Local> {
             }
         }
         Self {
+            accepts_clear_quic_bit: false,
+            revoked: None,
             association,
             forms,
             versions: deduped,
         }
+    }
+
+    /// Allow clear packets on this entry, independently of other entries.
+    #[must_use]
+    pub fn with_clear_quic_bit(mut self, accept: bool) -> Self {
+        self.accepts_clear_quic_bit = accept;
+        self
+    }
+    /// Whether the entry currently accepts both values.
+    pub fn accepts_clear_quic_bit(&self) -> bool {
+        self.accepts_clear_quic_bit
+            && !self
+                .revoked
+                .as_ref()
+                .is_some_and(|r| r.load(core::sync::atomic::Ordering::Acquire))
+    }
+    pub(super) fn until_revoked(
+        mut self,
+        flag: Option<alloc::sync::Arc<core::sync::atomic::AtomicBool>>,
+    ) -> Self {
+        self.revoked = flag;
+        self
     }
 
     /// The association the entry is registered under.
@@ -187,6 +215,19 @@ impl<Local> RouteMatcher<Local> {
         if !self.forms.contains(interpretation.form()) {
             return false;
         }
+        if matches!(
+            interpretation,
+            FirstPacketInterpretation::Long {
+                fixed_bit: false,
+                ..
+            } | FirstPacketInterpretation::Short {
+                fixed_bit: false,
+                ..
+            }
+        ) && !self.accepts_clear_quic_bit()
+        {
+            return false;
+        }
         match interpretation {
             FirstPacketInterpretation::Long { version, .. } => self.matches_version(*version),
             FirstPacketInterpretation::VersionNegotiation
@@ -194,3 +235,18 @@ impl<Local> RouteMatcher<Local> {
         }
     }
 }
+
+impl<L: PartialEq> PartialEq for RouteMatcher<L> {
+    fn eq(&self, o: &Self) -> bool {
+        self.association == o.association
+            && self.forms == o.forms
+            && self.versions == o.versions
+            && self.accepts_clear_quic_bit == o.accepts_clear_quic_bit
+            && match (&self.revoked, &o.revoked) {
+                (Some(a), Some(b)) => alloc::sync::Arc::ptr_eq(a, b),
+                (None, None) => true,
+                _ => false,
+            }
+    }
+}
+impl<L: Eq> Eq for RouteMatcher<L> {}

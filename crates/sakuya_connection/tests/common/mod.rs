@@ -414,7 +414,18 @@ pub fn address(address: std::net::SocketAddr) -> TestPeer {
     sakuya_wire::parts::Sum2::V1(address)
 }
 
+thread_local! {
+    pub static ON_CAPABILITY: core::cell::Cell<Option<Box<dyn FnOnce()>>> = const {core::cell::Cell::new(None)};
+}
+
 impl Link for TestLink {
+    fn allows_any_first_byte(&self) -> bool {
+        if let Some(check) = ON_CAPABILITY.take() {
+            check();
+        }
+        self.0.local == u8::MAX
+    }
+
     type Local = TestLocal;
     type Peer = TestPeer;
     type LentPayload<'a> = Box<[u8]>;

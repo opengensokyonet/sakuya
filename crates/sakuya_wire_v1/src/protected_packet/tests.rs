@@ -682,3 +682,41 @@ fn long_and_short_and_oversized_version_negotiation_dcids_are_checked() {
         Err(IntoPacketsError::DcidDiffersFromFirst)
     ));
 }
+
+#[test]
+fn either_bit_is_independent_per_packet_for_cursor_iterator_and_identity() {
+    use crate::header::{
+        QuicBitReception::Either,
+        V1,
+        codec::{read_long_header_identity, read_long_header_identity_with},
+    };
+    for first in [false, true] {
+        let header = LongPacketHeader::handshake(
+            cid(&DCID),
+            cid(&SCID),
+            PacketNumberLength::Two,
+            reserved(VarIntWidth::One),
+        )
+        .with_fixed_bit(first);
+        let mut datagram = finish_long(&header, &[1; 20]);
+        let short =
+            ShortPacketHeader::new(false, KeyPhase::Zero, PacketNumberLength::One, cid(&DCID))
+                .with_fixed_bit(!first);
+        write_short_packet_header(&mut datagram, short);
+        datagram.extend([2; 20]);
+        assert_eq!(read_long_header_identity(&datagram).is_some(), first);
+        assert!(read_long_header_identity_with(&datagram, &V1, Either).is_some());
+        let mut bytes = datagram.clone();
+        let mut cursor = PacketCursor::new(dcid_len(4)).with_quic_bit_reception(Either);
+        let mut iter =
+            into_packets(datagram.as_slice(), dcid_len(4)).with_quic_bit_reception(Either);
+        for bit in [first, !first] {
+            let item = iter.next().unwrap().unwrap();
+            assert_eq!(item.bytes()[0] & 0x40 != 0, bit);
+            let cut = cursor.next_packet(&mut bytes).unwrap().unwrap();
+            assert_eq!(&**cut.bytes(), *item.bytes());
+        }
+        assert!(iter.next().is_none());
+        assert!(cursor.next_packet(&mut bytes).is_none());
+    }
+}

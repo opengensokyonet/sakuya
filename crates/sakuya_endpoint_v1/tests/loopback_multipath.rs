@@ -8,6 +8,8 @@
 #![recursion_limit = "512"]
 
 mod common;
+#[path = "../../sakuya_connection/tests/common/first_byte.rs"]
+mod first_byte;
 
 use common::loopback::*;
 

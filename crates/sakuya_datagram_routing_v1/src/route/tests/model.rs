@@ -235,6 +235,7 @@ impl Model {
         let dcid_of =
             |cid_index: Option<usize>| cid_index.map_or(Vec::new(), |i| cid(CIDS[i]).to_vec());
         let long_interpretation = |packet_type| FirstPacketInterpretation::Long {
+            fixed_bit: true,
             version: VERSION,
             packet_type,
         };
@@ -284,12 +285,14 @@ impl Model {
                     (
                         Assoc::Zero(end_index),
                         FirstPacketInterpretation::Short {
+                            fixed_bit: true,
                             dcid_len: dcid_len(0),
                         },
                     ),
                     (
                         Assoc::Local(cid_index),
                         FirstPacketInterpretation::Short {
+                            fixed_bit: true,
                             dcid_len: dcid_len(8),
                         },
                     ),

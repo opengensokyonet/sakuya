@@ -28,6 +28,7 @@ pub(super) enum Classification<Local> {
     /// reads a non-empty destination connection ID.
     RouteShort {
         queries: Queries<Local>,
+        fixed_bit: bool,
         nonempty_dcid: bool,
     },
     /// A supported Initial or 0-RTT first packet: look these up, and keep
@@ -43,6 +44,8 @@ pub(super) fn classify<Local: Clone, Peer, R: VersionRecognizer>(
     link: &LinkId<Local, Peer>,
     recognizer: &impl ConnectionIdRecognizer<Local, Peer>,
     version_recognizer: &R,
+    dual: bool,
+    admit: bool,
 ) -> Classification<Local> {
     let Some(&first) = bytes.first() else {
         return Classification::Release;
@@ -58,12 +61,9 @@ pub(super) fn classify<Local: Clone, Peer, R: VersionRecognizer>(
         queries.push((lookup, interpretation));
         queries
     };
-    // RFC 9000 §17.2, §17.3.1: a packet whose Fixed Bit is 0 is not a
-    // v1-family packet, and is discarded; a Version Negotiation packet may
-    // carry any value there.
-    let fixed_bit_clear = first & FIXED_BIT == 0;
+    let fixed_bit = first & FIXED_BIT != 0;
     match HeaderForm::of(first) {
-        HeaderForm::Short if fixed_bit_clear => Classification::Release,
+        HeaderForm::Short if !fixed_bit && !dual => Classification::Release,
         HeaderForm::Short => {
             let mut queries = Queries::new();
             let mut nonempty_dcid = false;
@@ -75,7 +75,10 @@ pub(super) fn classify<Local: Clone, Peer, R: VersionRecognizer>(
                 let Ok(dcid) = ConnectionId::try_from(*short.dcid()) else {
                     continue;
                 };
-                let interpretation = FirstPacketInterpretation::Short { dcid_len };
+                let interpretation = FirstPacketInterpretation::Short {
+                    dcid_len,
+                    fixed_bit,
+                };
                 if queries.iter().any(|(_, seen)| *seen == interpretation) {
                     continue;
                 }
@@ -84,6 +87,7 @@ pub(super) fn classify<Local: Clone, Peer, R: VersionRecognizer>(
             }
             Classification::RouteShort {
                 queries,
+                fixed_bit,
                 nonempty_dcid,
             }
         }
@@ -109,7 +113,7 @@ pub(super) fn classify<Local: Clone, Peer, R: VersionRecognizer>(
             if version_recognizer.recognize(version).is_none() {
                 return Classification::Unsupported(version);
             }
-            if fixed_bit_clear {
+            if !fixed_bit && !dual && !admit {
                 return Classification::Release;
             }
             let Ok(packet) = read_long_packet_for(&mut input, long, version_recognizer) else {
@@ -117,6 +121,7 @@ pub(super) fn classify<Local: Clone, Peer, R: VersionRecognizer>(
             };
             let packet_type = packet.packet_type();
             let interpretation = FirstPacketInterpretation::Long {
+                fixed_bit,
                 version,
                 packet_type,
             };
@@ -125,6 +130,7 @@ pub(super) fn classify<Local: Clone, Peer, R: VersionRecognizer>(
                 LongPacketType::Initial | LongPacketType::ZeroRtt => Classification::RouteInitial {
                     queries: by_dcid(dcid, interpretation, true),
                     initial: RecognizedInitial::new(
+                        fixed_bit,
                         version,
                         packet_type,
                         dcid,
@@ -132,6 +138,7 @@ pub(super) fn classify<Local: Clone, Peer, R: VersionRecognizer>(
                         local.clone(),
                     ),
                 },
+                _ if !fixed_bit && !dual => Classification::Release,
                 LongPacketType::Handshake | LongPacketType::Retry => {
                     Classification::Route(by_dcid(dcid, interpretation, false))
                 }

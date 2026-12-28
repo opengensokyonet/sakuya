@@ -346,7 +346,7 @@ crate::v1::input::driver::__v1_branch_tree! {
             >,
             Ref<PathSendJournalsOf<T, P>>, Ref<PacketNumbers>, Cap<HandshakePhase>,
             Ref<Own>, Ref<LocalHandshakeConnectionId>, Ref<ConnectionHandleStateOf<T, P>>,
-            Mut<ConnectionImmediateClosePolicy<ImmediateClosePolicyOf<T>>>, Mut<AeadUsage>,
+            Mut<ConnectionImmediateClosePolicy<ImmediateClosePolicyOf<T>>>, Mut<AeadUsage>,Mut<QuicBitState<P>>,
         ]];
         reports => [Mut<ConnectionEventSink<EventsOf<T, P>>>];
         seal_store => [List![
@@ -463,7 +463,7 @@ crate::v1::input::driver::__v1_branch_tree! {
                     OneRttKeyOf<<T as StateMakerChoices>::Crypto, P>,
                 >,
             >,
-            Mut<PathSendJournalsOf<T, P>>, Mut<AeadUsage>,
+            Mut<PathSendJournalsOf<T, P>>, List![Mut<AeadUsage>,Mut<QuicBitState<P>>],
             Under<DatagramAcceptance, Mut<ConnectionRecoveryFactory<RecoveryFactoryOf<T, P>>>>,
             Mut<ConnectionEventSink<EventsOf<T, P>>>,
             Under<DatagramAcceptance, List![
@@ -722,3 +722,5 @@ macro_rules! with_send_path_pos {
     };
 }
 pub(super) use with_send_path_pos;
+
+use crate::protocol::QuicBitState;

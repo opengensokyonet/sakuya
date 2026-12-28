@@ -26,6 +26,63 @@ use sakuya_endpoint_v1::{choices::LinkOf, endpoint::BindingHandle};
 use sakuya_wire_multipath::error::APPLICATION_ABANDON_PATH;
 use tokio::net::UdpSocket;
 
+use sakuya_connection_grease_quic_bit as grease;
+#[derive(Default)]
+pub struct Clear;
+impl grease::QuicBitPolicy for Clear {
+    fn select_quic_bit<K: sakuya_connection::layer::LogicalPathKey>(
+        &mut self,
+        _: &grease::QuicBitContext<'_, K>,
+        _: &impl nitori_crypto::Random,
+    ) -> Result<bool, nitori_crypto::RandomError> {
+        Ok(false)
+    }
+}
+impl grease::GreaseQuicBitChoices for Host {
+    type QuicBitPolicy = Clear;
+}
+
+type BitParts<T> = List![v1::Part, mp::Part, grease::Part<T>];
+type Parts = BitParts<ClientChoices>;
+type EndpointParts<T> = List![
+    v1::Part,
+    PassThroughPart<mp::Part>,
+    PassThroughPart<grease::Part<T>>
+];
+type Server = AcceptingServer<
+    ServerComposition,
+    EndpointParts<ServerChoices>,
+    AeadAddressTokens<AwsLcBackend>,
+>;
+type Client = ConnectingClient<
+    ClientComposition,
+    EndpointParts<ClientChoices>,
+    ClientTokens,
+    ContinueOnRetry,
+>;
+struct ClientComposition;
+struct ServerComposition;
+sakuya_connection::composition!(impl Send for ClientComposition: client ClientChoices, [v1::Part,mp::Part,grease::Part<ClientChoices>]);
+sakuya_connection::composition!(impl Send for ServerComposition: server ServerChoices, [v1::Part,mp::Part,grease::Part<ServerChoices>]);
+type ClientDriver = ConnectionDriver<ClientComposition>;
+type ServerDriver = ConnectionDriver<ServerComposition>;
+
+fn links(server: &RefCell<ServerDriver>, path: PathId) -> Vec<SeenLink> {
+    fn read(server: &RefCell<ServerDriver>, path: PathId) -> Option<Vec<SeenLink>> {
+        type Parts = BitParts<ServerChoices>;
+        type ServerPath = LogicalPath<ServerChoices, Parts>;
+        read_server_links!(server, path)
+    }
+    read(server, path).expect("the logical path is prepared")
+}
+
+fn compatible_binding() -> BindingDeclarations {
+    BindingDeclarations {
+        accepts_clear_quic_bit: true,
+        ..Default::default()
+    }
+}
+
 type ServerKeys = OneRttKeys<
     AwsLcBackend,
     InstantOf<ServerChoices>,
@@ -50,7 +107,7 @@ fn loopback() -> SocketAddr {
 fn client_config(
     paths: MultipathConnectionArgs,
 ) -> Configured<
-    ClientConfig<ClientChoices, EndpointParts, ClientTokens, ContinueOnRetry>,
+    ClientConfig<ClientChoices, EndpointParts<ClientChoices>, ClientTokens, ContinueOnRetry>,
     ClientStarts,
 > {
     Configured::new(
@@ -62,7 +119,11 @@ fn client_config(
                 one_rtt: 16 * 1024 + 4,
             },
             thresholds(),
-            list![v1_config_flowing!(ClientChoices, 16 << 20), paths],
+            list![
+                v1_config_flowing!(ClientChoices, 16 << 20),
+                paths,
+                grease::GreaseQuicBitConnectionArgs::default()
+            ],
             ClientTokens::new(),
             ContinueOnRetry,
         )
@@ -226,10 +287,11 @@ struct Read {
 macro_rules! open_relayed {
     ($state:expr, $choices:ty, $keys:ty, $datagram:expr, $largest:expr) => {{
         use core::marker::PhantomData;
-        use nitori_hetero::sum::Sum2;
+        use nitori_hetero::sum::Sum3;
         use sakuya_wire_multipath::frame::Frame as MultipathFrame;
         use sakuya_wire_v1::frame::{FrameRun, set::Frames};
 
+        type Parts = BitParts<$choices>;
         type Root = Connection<$choices, Parts>;
         let datagram: &[u8] = $datagram;
         let largest: &mut [Option<PacketNumber>; PATHS] = $largest;
@@ -254,11 +316,11 @@ macro_rules! open_relayed {
                             .ok()?;
                         let frames = Frames::new(&*payload, PhantomData::<Parts>)
                             .map(|frame| match frame.unwrap() {
-                                Sum2::V0(FrameRun::PathChallenge(_)) => Seen::PathChallenge,
-                                Sum2::V0(FrameRun::PathResponse(_)) => Seen::PathResponse,
-                                Sum2::V0(FrameRun::Ping(_)) => Seen::Ping,
-                                Sum2::V0(FrameRun::Stream(_)) => Seen::Stream,
-                                Sum2::V1(MultipathFrame::PathAbandon(abandon)) => {
+                                Sum3::V0(FrameRun::PathChallenge(_)) => Seen::PathChallenge,
+                                Sum3::V0(FrameRun::PathResponse(_)) => Seen::PathResponse,
+                                Sum3::V0(FrameRun::Ping(_)) => Seen::Ping,
+                                Sum3::V0(FrameRun::Stream(_)) => Seen::Stream,
+                                Sum3::V1(MultipathFrame::PathAbandon(abandon)) => {
                                     Seen::PathAbandon {
                                         path: abandon.path_id().get(),
                                         error: abandon.error_code().get(),
@@ -316,6 +378,7 @@ fn has(reads: &[Read], path: PathId, frame: Seen) -> bool {
 /// `$path`, which it can open the path with.
 macro_rules! peer_ids_known {
     ($state:expr, $choices:ty, $path:expr) => {{
+        type Parts = BitParts<$choices>;
         type PathOf = LogicalPath<$choices, Parts>;
         type Side = sakuya_connection::kind::SendSide<$choices, Parts>;
         type Links = Under<PacketNumbers, List![Ref<LinkPathExpiry<InstantOf<$choices>>>]>;
@@ -392,6 +455,7 @@ fn client_links(client: &RefCell<ClientDriver>, path: PathId) -> Vec<ClientLinkP
 /// When the server's wait for a usable path ends, if it waits.
 fn server_waits_until(server: &RefCell<ServerDriver>) -> Option<InstantOf<ServerChoices>> {
     use sakuya_connection::v1::path_availability::driver::PathAvailabilityOf;
+    type Parts = BitParts<ServerChoices>;
     server
         .borrow_mut()
         .operate(
@@ -432,6 +496,7 @@ macro_rules! claim_with_link_path {
             kind::{LinkPath, LogicalPathAdmissions, Open},
             v1::driver_declarations::{Mut, Ref, Requests},
         };
+        type Parts = BitParts<$choices>;
         type Root = Connection<$choices, Parts>;
         type Claim = List![
             Mut<PathTableOf<$choices>>,
@@ -504,15 +569,20 @@ struct Ends {
 
 impl Ends {
     async fn start(server_paths: MultipathConnectionArgs) -> Self {
+        type Parts = BitParts<ServerChoices>;
         let server_config = Configured::new(
             ServerStarts::new(false),
-            ServerConnectionConfig::<ServerChoices, EndpointParts>::new(
+            ServerConnectionConfig::<ServerChoices, EndpointParts<ServerChoices>>::new(
                 ServerCryptoReceiveCapacities {
                     initial: 16 * 1024 + 4,
                     handshake: 4096,
                 },
                 thresholds(),
-                list![v1_config_flowing!(ServerChoices, 16 << 20), server_paths],
+                list![
+                    v1_config_flowing!(ServerChoices, 16 << 20),
+                    server_paths,
+                    grease::GreaseQuicBitConnectionArgs::default()
+                ],
             )
             .unwrap(),
         );
@@ -533,7 +603,7 @@ impl Ends {
         let socket = bind();
         let address = socket.local_address();
         let (server_binding, server_driver) = server
-            .add_accepting_binding(socket, BindingDeclarations::default())
+            .add_accepting_binding(socket, compatible_binding())
             .unwrap();
         tasks.push(tokio::task::spawn_local(async move {
             let _ = server_driver.await;
@@ -542,7 +612,7 @@ impl Ends {
         let socket = bind();
         let local = socket.local_address();
         let (handle, client_driver) = client
-            .add_connect_only_binding(socket, BindingDeclarations::default())
+            .add_connect_only_binding(socket, compatible_binding())
             .unwrap();
         tasks.push(tokio::task::spawn_local(async move {
             let _ = client_driver.await;
@@ -614,7 +684,7 @@ impl Ends {
         let local = socket.local_address();
         let (handle, driver) = self
             .client
-            .add_connect_only_binding(socket, BindingDeclarations::default())
+            .add_connect_only_binding(socket, compatible_binding())
             .unwrap();
         // The binding receives until the endpoint closes; the test ends
         // first.

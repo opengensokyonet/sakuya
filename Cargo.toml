@@ -7,6 +7,7 @@ members = [
     "crates/sakuya_wire_version_negotiation",
     "crates/sakuya_wire_datagram",
     "crates/sakuya_wire_reset_stream_at",
+    "crates/sakuya_wire_grease_quic_bit",
     "crates/sakuya_wire_multipath",
     "crates/sakuya_wire_address_discovery",
     "crates/sakuya_packet_protection_v1",
@@ -30,6 +31,7 @@ members = [
     "crates/sakuya_connection_datagram",
     "crates/sakuya_connection_defaults",
     "crates/sakuya_connection_reset_stream_at",
+    "crates/sakuya_connection_grease_quic_bit",
     "crates/sakuya_connection_address_discovery",
     "crates/sakuya_connection_keep_alive",
     "crates/sakuya_qlog_v1",
@@ -88,6 +90,7 @@ sakuya_wire_version_negotiation = { path = "crates/sakuya_wire_version_negotiati
 sakuya_wire_datagram = { path = "crates/sakuya_wire_datagram" }
 sakuya_wire_address_discovery = { path = "crates/sakuya_wire_address_discovery" }
 sakuya_wire_reset_stream_at = { path = "crates/sakuya_wire_reset_stream_at" }
+sakuya_wire_grease_quic_bit = { path = "crates/sakuya_wire_grease_quic_bit" }
 sakuya_wire_multipath = { path = "crates/sakuya_wire_multipath" }
 sakuya_packet_protection_v1 = { path = "crates/sakuya_packet_protection_v1" }
 sakuya_packet_protection_multipath = { path = "crates/sakuya_packet_protection_multipath" }
@@ -109,6 +112,7 @@ sakuya_connection_version_negotiation = { path = "crates/sakuya_connection_versi
 sakuya_connection_datagram = { path = "crates/sakuya_connection_datagram" }
 sakuya_connection_defaults = { path = "crates/sakuya_connection_defaults" }
 sakuya_connection_reset_stream_at = { path = "crates/sakuya_connection_reset_stream_at" }
+sakuya_connection_grease_quic_bit = { path = "crates/sakuya_connection_grease_quic_bit" }
 sakuya_qlog_v1 = { path = "crates/sakuya_qlog_v1" }
 sakuya_udp_tokio = { path = "crates/sakuya_udp_tokio" }
 sakuya_udp_macos = { path = "crates/sakuya_udp_macos" }

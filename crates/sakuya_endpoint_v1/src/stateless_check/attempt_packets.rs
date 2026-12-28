@@ -21,8 +21,9 @@ use sakuya_wire_v1::{
 /// The first packet, an Initial or 0-RTT packet, names the attempt: its
 /// version and both its connection IDs. The packets after it are found by
 /// the Length field of the long headers. Those that differ in any of the
-/// three are ignored (RFC 9000 §7.2, §12.2), and so are those whose Fixed
-/// Bit is 0 (§17.2) and an Initial too short to sample for header protection
+/// three are ignored (RFC 9000 §7.2, §12.2). A clear QUIC Bit is accepted
+/// only on a compatible binding (RFC 9287). An Initial is also ignored
+/// if too short to sample for header protection
 /// (RFC 9001 §5.4.2). Reading stops at the first packet that tells no
 /// boundary. This is how a connection cuts the same datagram, so both read
 /// the same Initial first; the connection cuts out one too short to sample as
@@ -63,9 +64,10 @@ impl<V: LongHeaderVersion> AttemptPackets<V> {
     pub(crate) fn read<R: VersionRecognizer<Version = V>>(
         datagram: &[u8],
         recognizer: &R,
+        reception: sakuya_wire_v1::header::QuicBitReception,
     ) -> Option<Self> {
         let mut input = datagram;
-        let first = LongPacketFields::read(&mut input, datagram.len(), recognizer)?;
+        let first = LongPacketFields::read(&mut input, datagram.len(), recognizer, reception)?;
         let (version, dcid, scid) = (first.version, first.dcid, first.scid);
         let mut zero_rtt = false;
         let mut next = match first.kind {
@@ -91,7 +93,7 @@ impl<V: LongHeaderVersion> AttemptPackets<V> {
                     PacketKind::Initial { .. } | PacketKind::Other => {}
                 }
             }
-            next = LongPacketFields::read(&mut input, datagram.len(), recognizer);
+            next = LongPacketFields::read(&mut input, datagram.len(), recognizer, reception);
         }
         Some(if zero_rtt {
             Self::ZeroRtt { version, dcid }
@@ -128,6 +130,7 @@ impl<'a, V: LongHeaderVersion> LongPacketFields<'a, V> {
         input: &mut &'a [u8],
         datagram_len: usize,
         recognizer: &R,
+        reception: sakuya_wire_v1::header::QuicBitReception,
     ) -> Option<Self> {
         let start = datagram_len - input.len();
         let header = read_long_header(input).ok()?;
@@ -137,7 +140,7 @@ impl<'a, V: LongHeaderVersion> LongPacketFields<'a, V> {
         let (dcid, scid) = (*packet.dcid(), *packet.scid());
         let fixed_bit = packet.fixed_bit();
         let kind = match packet.into_fields() {
-            _ if !fixed_bit => PacketKind::Other,
+            _ if !reception.accepts(fixed_bit) => PacketKind::Other,
             TypeFields::Initial { bounds, .. }
                 if end - start
                     < bounds.packet_number_offset()

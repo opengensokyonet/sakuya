@@ -34,7 +34,7 @@ use crate::{
     connection::{make_connection, register_first_local},
     domain::Domain,
     endpoint::{BindingStoppedError, EndpointClosedError, receive_area_capacity},
-    part::{ConnectionFacts, CoreFacts, EndpointRootConfig},
+    part::{ConnectionFacts, CoreFacts, EndpointRootConfig, PartConfigs},
     role::ConnectingClientRole,
     zero_length::{ZeroLengthLocalCidInUseError, ZeroLengthLocals as _},
 };
@@ -180,7 +180,8 @@ impl<E: EndpointChoices, C: ConnectingClientRole<E>> Outgoing<E, C> {
     /// # Errors
     ///
     /// [`StartOutgoingError`] ends the attempt if the first local ID cannot
-    /// be generated. A closed endpoint, a stopped original binding driver,
+    /// be generated. An incompatible link for the advertised QUIC Bit capability,
+    /// a closed endpoint, a stopped original binding driver,
     /// a timer granularity finer than its
     /// clock, or failure to draw the initial destination ID returns the
     /// outgoing connection with nothing registered.
@@ -202,6 +203,14 @@ impl<E: EndpointChoices, C: ConnectingClientRole<E>> Outgoing<E, C> {
                 source: BindingStoppedError,
             });
         }
+        let accepts_clear = C::Parts::requires_clear_quic_bit_reception(&self.config.parts);
+        if accepts_clear && !self.link.allows_any_first_byte() {
+            return Err(StartOutgoingError::IncompatibleQuicBit {
+                input: self,
+                source: sakuya_connection::protocol::IncompatibleQuicBitError,
+            });
+        }
+
         let loss_thresholds =
             match thresholds_against_clock(self.config.loss_thresholds(), &self.domain.clock) {
                 Ok(thresholds) => thresholds,
@@ -231,6 +240,7 @@ impl<E: EndpointChoices, C: ConnectingClientRole<E>> Outgoing<E, C> {
         let mut receiver = receiver.expect("the capacity is within the bound");
         let original_version = C::Parts::original_version(&self.config.parts);
         let route_versions = C::Parts::route_versions(&self.config.parts);
+        receiver.accepts_clear = accepts_clear;
         let first_local = match register_first_local(
             &self.domain,
             &mut receiver,
@@ -331,6 +341,13 @@ pub enum StartOutgoingError<H> {
         /// Why the link no longer receives.
         source: BindingStoppedError,
     },
+    /// This connection requires a link accepting both QUIC Bit values.
+    IncompatibleQuicBit {
+        /// The original, reusable input.
+        input: H,
+        /// Why the link is incompatible.
+        source: sakuya_connection::protocol::IncompatibleQuicBitError,
+    },
     /// The timer granularity of the loss detection thresholds in the
     /// configuration is finer than the endpoint's clock (RFC 9002 §6.1.2).
     TimerGranularity {
@@ -355,6 +372,7 @@ impl<H> fmt::Debug for StartOutgoingError<H> {
             Self::FirstLocalConnectionId { source } => ("FirstLocalConnectionId", source),
             Self::EndpointClosed { source, .. } => ("EndpointClosed", source),
             Self::BindingStopped { source, .. } => ("BindingStopped", source),
+            Self::IncompatibleQuicBit { source, .. } => ("IncompatibleQuicBit", source),
             Self::TimerGranularity { source, .. } => ("TimerGranularity", source),
             Self::Random { source, .. } => ("Random", source),
         };
@@ -376,6 +394,7 @@ impl<H> core::error::Error for StartOutgoingError<H> {
             Self::FirstLocalConnectionId { source } => Some(source),
             Self::EndpointClosed { source, .. } => Some(source),
             Self::BindingStopped { source, .. } => Some(source),
+            Self::IncompatibleQuicBit { source, .. } => Some(source),
             Self::TimerGranularity { source, .. } => Some(source),
             Self::Random { source, .. } => Some(source),
         }

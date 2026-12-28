@@ -467,6 +467,15 @@ fn connection_ids_share_a_generator_and_route_to_the_selected_receivers() {
 // never sees it.
 #[test]
 fn a_reset_no_connection_reads_is_still_received() {
+    reset_when_not_read(false);
+}
+
+#[test]
+fn clear_reset_is_detected_on_forwarding_full_and_closed_queues() {
+    reset_when_not_read(true);
+}
+
+fn reset_when_not_read(clear: bool) {
     use crate::passthrough::PassthroughReceiver;
     use core::{
         pin::pin,
@@ -482,13 +491,19 @@ fn a_reset_no_connection_reads_is_still_received() {
     let domain = endpoint.domain();
     let binding = MemoryBinding::new();
     let (handle, _driver) = endpoint
-        .add_accepting_binding(binding.clone(), BindingDeclarations::default())
+        .add_accepting_binding(
+            binding.clone(),
+            BindingDeclarations {
+                accepts_clear_quic_bit: clear,
+                ..Default::default()
+            },
+        )
         .unwrap();
     let (link, _far) = link_on_handle(&handle, &binding);
     let token = StatelessResetToken::new([0xa5; 16]);
     let route = |cid: NonEmptyCid, tail: [u8; 16]| {
         let mut packet = [0x5b; 1200];
-        packet[0] = 0x40;
+        packet[0] = if clear { 0 } else { 0x40 };
         packet[1..9].copy_from_slice(cid.as_bytes());
         packet[1184..].copy_from_slice(&tail);
         domain.route(ReceivedDatagram::new(
@@ -510,9 +525,11 @@ fn a_reset_no_connection_reads_is_still_received() {
     };
 
     let cid = NonEmptyCid::try_from(&[7; 8][..]).unwrap();
+    let mut receiver = ConnectionDatagramReceiver::<TestChoices>::new(64 << 10).unwrap();
+    receiver.accepts_clear = clear;
     let mut forwarding = PassthroughReceiver::new(
         Arc::clone(domain),
-        ConnectionDatagramReceiver::<TestChoices>::new(64 << 10).unwrap(),
+        receiver,
         None,
         link.id().clone(),
         ConnectionId::new(&[9; 8]).unwrap(),
@@ -529,6 +546,7 @@ fn a_reset_no_connection_reads_is_still_received() {
     drop(forwarding);
 
     let mut connection = ConnectionDatagramReceiver::<TestChoices>::new(64 << 10).unwrap();
+    connection.accepts_clear = clear;
     let _registration = domain.register(MatchAssociation::LocalCid(cid), &connection, [VERSION]);
     assert!(!received(cid), "the connection checks what it takes");
     assert_eq!(connection.lock().dropped(), 0);

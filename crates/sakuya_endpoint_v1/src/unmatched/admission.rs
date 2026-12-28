@@ -184,7 +184,11 @@ impl<E: EndpointChoices, Tk: AddressTokens<PeerOf<E>>> Admission<E, Tk> {
         let peer = self.tokens.binds(peer).then_some(peer);
         let now = domain.wall_clock.now();
         let recognizer = E::VersionRecognizer::default();
-        let Some(packets) = AttemptPackets::read(datagram.as_ref(), &recognizer) else {
+        let Some(packets) = AttemptPackets::read(
+            datagram.as_ref(),
+            &recognizer,
+            datagram.arrival().allows_any_first_byte().into(),
+        ) else {
             return Ok(InitialDisposition::Released(ReleaseReason::Unreadable));
         };
         let version = AdmittedVersion::<E> {

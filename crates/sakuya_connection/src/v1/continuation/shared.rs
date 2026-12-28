@@ -212,6 +212,7 @@ where
     H: SharedState<State = ApplicationSlot<X>>,
 {
     pub(super) fn with_current<O>(&self, op: impl FnOnce(&mut X) -> O) -> Option<O> {
+        let _links = crate::protocol::LinkLoan::enter();
         crate::v1::streams::delivery::within(
             X::STREAM_EVENTS.then(crate::v1::streams::delivery::scope),
             || {
@@ -243,6 +244,7 @@ where
         proof: D::Authority,
         op: impl FnOnce(&mut <Application<S, D> as Layer<R::Composition>>::ExtensionRecords) -> O,
     ) -> Option<O> {
+        let _links = crate::protocol::LinkLoan::enter();
         crate::v1::streams::delivery::within(
             crate::v1::streams::delivery::connection_scope::<R::Composition>(),
             || {
@@ -288,6 +290,7 @@ where
         &mut self,
         op: impl FnOnce(&mut ConnectionDriver<R::Composition>) -> O,
     ) -> Option<O> {
+        let _links = crate::protocol::LinkLoan::enter();
         crate::v1::streams::delivery::within(
             crate::v1::streams::delivery::connection_scope::<R::Composition>(),
             || {
@@ -328,6 +331,7 @@ where
         // Declared in reverse drop order: `ended` drops before `finished`,
         // both after the slot is let go, also when `poll_step` or `end`
         // unwinds.
+        let _links = crate::protocol::LinkLoan::enter();
         crate::v1::streams::delivery::within(
             crate::v1::streams::delivery::connection_scope::<R::Composition>(),
             || {
@@ -366,6 +370,7 @@ where
     fn drop(&mut self) {
         // Declared in reverse drop order: `ended` drops before `finished`,
         // both after the slot is let go, also when `end` unwinds.
+        let _links = crate::protocol::LinkLoan::enter();
         crate::v1::streams::delivery::within(
             D::STREAM_EVENTS.then(crate::v1::streams::delivery::scope),
             || {

@@ -20,6 +20,7 @@ use crate::route::reset::StatelessResetTokens;
 
 fn long_interpretation(packet_type: LongPacketType) -> FirstPacketInterpretation {
     FirstPacketInterpretation::Long {
+        fixed_bit: true,
         version: VERSION,
         packet_type,
     }
@@ -442,12 +443,14 @@ fn short_header_offers_zero_length_and_non_empty_readings_side_by_side() {
     assert_eq!(
         entries.local.interpretations(),
         [FirstPacketInterpretation::Short {
+            fixed_bit: true,
             dcid_len: dcid_len(8)
         }]
     );
     assert_eq!(
         entries.zero.interpretations(),
         [FirstPacketInterpretation::Short {
+            fixed_bit: true,
             dcid_len: dcid_len(0)
         }]
     );
@@ -611,6 +614,7 @@ fn direct_misses_keep_the_lent_bytes_and_the_arrival() {
         (
             short(&cid(1), 35),
             Unmatched::Short {
+                fixed_bit: true,
                 nonempty_dcid: true,
             },
         ),
@@ -646,12 +650,14 @@ fn a_short_header_requires_a_readable_destination_even_if_its_length_is_zero() {
         (
             vec![0, 8],
             Some(Unmatched::Short {
+                fixed_bit: true,
                 nonempty_dcid: false,
             }),
         ),
         (
             vec![0],
             Some(Unmatched::Short {
+                fixed_bit: true,
                 nonempty_dcid: false,
             }),
         ),
@@ -739,4 +745,76 @@ fn unsupported_version_with_long_connection_ids_goes_to_the_version_service() {
         *domain.versions.0.lock().unwrap(),
         [long_cid_version, max_cid_version, coalesced_first]
     );
+}
+
+#[test]
+fn clear_short_filters_before_freezing_and_retains_reset_detection() {
+    use crate::route::association::RouteMatcher;
+    let domain = Domain::new(&[8]);
+    let end = local_end();
+    let strict = entries(&domain, 1, &end);
+    let arrival = link(&end);
+    let mut packet = short(&cid(1), 30);
+    packet[0] = 0;
+    let probe = ResetProbe::default();
+    let registration = domain.resets.register(
+        arrival.id().peer,
+        StatelessResetToken::new(*packet.last_chunk().unwrap()),
+        probe.clone(),
+    );
+    domain.route(packet.clone(), &arrival);
+    assert_eq!(probe.0.load(Ordering::SeqCst), 1);
+    let dual = Recorder::new(4, Judging::Accept);
+    let entry = domain.index().register(
+        RouteMatcher::new(
+            MatchAssociation::LocalCid(nonempty(&cid(1))),
+            PacketForms::ALL,
+            VERSION,
+        )
+        .with_clear_quic_bit(true),
+        dual.clone(),
+    );
+    domain.route(packet.clone(), &arrival);
+    assert_eq!(counts(&strict), [0, 0, 0]);
+    assert_eq!(
+        dual.interpretations(),
+        [FirstPacketInterpretation::Short {
+            dcid_len: dcid_len(8),
+            fixed_bit: false
+        }]
+    );
+    assert_eq!(probe.0.load(Ordering::SeqCst), 1);
+    drop(registration);
+    let mut other = short(&cid(2), 30);
+    other[0] = 0;
+    domain.route(other, &arrival);
+    assert!(domain.unclaimed.0.lock().unwrap().is_empty());
+    drop(entry);
+    assert!(!domain.index().may_accept_clear_quic_bit());
+    domain.route(packet, &arrival);
+    assert_eq!(counts(&strict), [0, 0, 0]);
+}
+#[test]
+fn either_value_on_every_association_and_narrowing_after_preread() {
+    use crate::route::association::RouteMatcher;
+    for association in [
+        MatchAssociation::LocalCid(nonempty(&cid(1))),
+        MatchAssociation::InitialDcid(nonempty(&cid(1))),
+        MatchAssociation::ZeroCid(local_end()),
+    ] {
+        let flag = Arc::default();
+        let matcher = RouteMatcher::new(association, PacketForms::ALL, VERSION)
+            .with_clear_quic_bit(true)
+            .until_revoked(Some(Arc::clone(&flag)));
+        let clear = FirstPacketInterpretation::Long {
+            fixed_bit: false,
+            version: VERSION,
+            packet_type: LongPacketType::Initial,
+        };
+        assert!(matcher.applies(&clear));
+        flag.store(true, Ordering::Release);
+        assert!(!matcher.applies(&clear));
+        assert!(matcher.applies(&long_interpretation(LongPacketType::Initial)));
+        assert!(matcher.applies(&FirstPacketInterpretation::VersionNegotiation));
+    }
 }

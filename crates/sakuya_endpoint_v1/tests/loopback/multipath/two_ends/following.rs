@@ -28,7 +28,7 @@ fn sent_from_alt(relay: &Relay) -> usize {
 }
 
 #[test]
-fn a_path_that_follows_the_server_validates_its_new_address_and_switches() {
+fn clear_path_follows_the_server_validates_and_switches() {
     run(async {
         let ends = Ends::start(paths()).await;
         let (near, _alt, relay) = both_links(&ends).await;
@@ -52,6 +52,13 @@ fn a_path_that_follows_the_server_validates_its_new_address_and_switches() {
             .abandon_path(PathId::ZERO, APPLICATION_ABANDON_PATH);
         ends.exchange().await;
         assert!(sent_from_alt(&relay) > 0);
+        assert!(
+            relay
+                .down()
+                .iter()
+                .filter(|(_, via)| *via == Via::Alt)
+                .all(|(bytes, _)| bytes[0] & 0x40 == 0)
+        );
         until("the client switches to the new address", || {
             client_links(&ends.client_state, EXTRA).iter().any(|link| {
                 link.peer == relay.alt

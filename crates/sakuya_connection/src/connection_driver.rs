@@ -53,6 +53,7 @@ use core::{
     task::{Context, Poll, Waker},
 };
 
+use crate::protocol::IncompatibleQuicBitError;
 use crate::v1::continuation::Attachment;
 use ended::EndedInEntry;
 use nitori_driver::{
@@ -121,12 +122,32 @@ pub trait ConnectionComposition: Sized + 'static {
     /// not: it starts when a packet is processed or an ack-eliciting one is
     /// sent, so a server that receives no packet it can open stays until the
     /// host ends it.
+    ///
+    /// # Panics
+    /// If the initial link cannot receive the configured QUIC Bit values.
+    /// Use [`Self::try_connection`] for fallible admission.
     fn connection(
         clock: <Self::Choices as ConnectionChoices>::Clock,
         connection: ConnectionArgsOf<Self::Choices, Self::Protocol>,
         path: PathKey<Self::Protocol>,
         link: <Self::Choices as ConnectionChoices>::Link,
     ) -> v1::handshake::Started<Self>;
+
+    /// Construct a connection after checking its first link.
+    ///
+    /// # Errors
+    /// Returns [`IncompatibleQuicBitError`] before constructing any nodes if
+    /// the connection would advertise support for packets the link cannot deliver.
+    fn try_connection(
+        clock: <Self::Choices as ConnectionChoices>::Clock,
+        connection: ConnectionArgsOf<Self::Choices, Self::Protocol>,
+        path: PathKey<Self::Protocol>,
+        link: <Self::Choices as ConnectionChoices>::Link,
+    ) -> Result<v1::handshake::Started<Self>, IncompatibleQuicBitError> {
+        // Hand-written compositions can keep their original constructor.
+        let connection = Self::Protocol::check_initial_link(connection, &link)?;
+        Ok(Self::connection(clock, connection, path, link))
+    }
 
     /// Drops the live driver tree without forcing generic callers to re-prove
     /// `KindFor` on the normalized root kind.
@@ -197,6 +218,9 @@ where
     /// the parts' arguments `args`, read on `clock`, with the logical path
     /// `path` and its active link path over `link` asked for before the
     /// first poll.
+    ///
+    /// # Panics
+    /// If the link cannot receive the advertised QUIC Bit values.
     pub fn start(
         clock: ClockOf<C::Driver>,
         start: P::Starts,
@@ -209,7 +233,37 @@ where
         crate::protocol::VersionOf<P>:
             sakuya_packet_protection_v1::version::VersionProtection<T::Crypto>,
     {
+        Self::try_start(clock, start, args, path, link)
+            .expect("initial link cannot receive the advertised QUIC Bit values")
+    }
+
+    /// Check the initial link before constructing any driver nodes.
+    ///
+    /// # Errors
+    /// Returns [`IncompatibleQuicBitError`] if the configured receive
+    /// commitment exceeds the link's capabilities. The inputs are dropped.
+    pub fn try_start(
+        clock: ClockOf<C::Driver>,
+        start: P::Starts,
+        args: ArgsOf<PartsOf<C::Driver>>,
+        path: PathKey<P>,
+        link: T::Link,
+    ) -> Result<v1::handshake::Started<C>, IncompatibleQuicBitError>
+    where
+        P: v1::BaseConnectionStart<T, P> + crate::protocol::ProtocolList,
+        crate::protocol::VersionOf<P>:
+            sakuya_packet_protection_v1::version::VersionProtection<T::Crypto>,
+    {
         let mut starts = kind::split_for_root::<T, P>(start);
+        crate::protocol::QuicBitState::<P>::check_initial(starts.accepts_clear, &link)?;
+        if !starts.accepts_clear {
+            P::initial_path_start_mut(&mut starts.initial.path.path)
+                .first_flight
+                .require_fixed_bit(
+                    P::open_start_mut(&mut starts.open),
+                    P::initial_send_side_start_mut(&mut starts.initial.path.send_side),
+                );
+        }
         let mut driver = Driver::new(clock, starts.root, args, ConnectionPriority::Normal);
         let root = KeyAddress::here();
         let outside = Arc::new(P::retain(&mut driver));
@@ -244,7 +298,7 @@ where
             handshake_watch: Some(watch),
             attachment: Attachment::Transport,
         };
-        v1::handshake::Started { driver, handshake }
+        Ok(v1::handshake::Started { driver, handshake })
     }
 }
 
@@ -466,6 +520,7 @@ impl<C: ConnectionComposition> ConnectionDriver<C> {
     where
         C::Driver: Lend<K, N>,
     {
+        let _links = crate::protocol::LinkLoan::enter();
         self.enter(|driver| driver.lend::<K, N, R>(at, f))
     }
 

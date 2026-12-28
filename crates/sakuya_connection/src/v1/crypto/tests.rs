@@ -44,7 +44,7 @@ fn preread_consumes_only_the_ordered_bytes_requested_each_time() {
     let mut read = |first: &mut super::FirstFlightCrypto<FragmentedCryptoReceiveBuffer>,
                     mut into: &mut [u8]| {
         let result = first.with_reader(|input| input.poll_read(&mut cx, &mut into));
-        assert!(first.0.reader.is_none());
+        assert!(first.receiver.reader.is_none());
         result
     };
     assert_eq!(read(&mut first, &mut bytes[..1]), Poll::Ready(1));
@@ -69,10 +69,10 @@ fn first_flight_grows_initial_in_place_and_opens_handshake_at_acceptance() {
         CryptoReceiveCapacities::server(MessageLimits::default(), false, 32_000, 8192).unwrap();
     let mut first = super::FirstFlightCrypto::<FragmentedCryptoReceiveBuffer>::new(&before);
     assert!(matches!(
-        first.0.handshake,
+        first.receiver.handshake,
         super::LevelInput::Pending { .. }
     ));
-    assert!(matches!(first.0.one_rtt, super::LevelInput::Refused));
+    assert!(matches!(first.receiver.one_rtt, super::LevelInput::Refused));
     first.receive_frame(v(0), b"abc").unwrap();
     first.receive_frame(v(5), b"fg").unwrap();
     let mut cx = Context::from_waker(Waker::noop());
@@ -82,7 +82,7 @@ fn first_flight_grows_initial_in_place_and_opens_handshake_at_acceptance() {
         assert_eq!(receiver.poll_read(&mut cx, &mut out), Poll::Pending);
     });
     assert_eq!(out, b"abc");
-    assert!(first.0.reader.is_none());
+    assert!(first.receiver.reader.is_none());
 
     // A peer cannot enlarge the window by sending a faraway byte.
     assert_eq!(
@@ -610,4 +610,62 @@ mod windows {
         );
         assert_eq!(BUILT.with(Cell::get), 2);
     }
+}
+
+#[test]
+fn sparse_preread_retention_never_walks_ranges_on_pending() {
+    use super::{FirstFlightCrypto, send::RANGE_VISITS};
+    use core::task::{Context, Poll, Waker};
+    let capacities =
+        CryptoReceiveCapacities::server_initial(super::InitialWindow::check(4096, 0).unwrap());
+    let mut first = FirstFlightCrypto::<FragmentedCryptoReceiveBuffer>::new(&capacities);
+    let mut cx = Context::from_waker(Waker::noop());
+    RANGE_VISITS.set(0);
+    for n in 1..=512 {
+        let offset = v(2 * n - 1);
+        first.receive_frame(offset, b"x").unwrap();
+        first.receive_frame(offset, b"x").unwrap();
+        for _ in 0..4 {
+            assert_eq!(
+                first.with_reader(|r| r.poll_read(&mut cx, &mut Vec::new())),
+                Poll::Pending
+            );
+            assert_eq!(first.retained(), n as usize * 33);
+        }
+    }
+    assert_eq!(RANGE_VISITS.get(), 0);
+    let mut strict = first.fork(None);
+    assert_eq!(RANGE_VISITS.get(), 512);
+    strict.receive_frame(v(0), &[1; 1024]).unwrap();
+    assert_eq!(strict.retained(), 1024 + 32);
+    strict.with_reader(|r| assert_eq!(r.read_into(&mut &mut [0; 4][..]), 4));
+    assert_eq!(strict.retained(), 1020 + 32);
+    strict.receive_frame(v(0), &[1; 10]).unwrap();
+    assert_eq!(strict.retained(), 1020 + 32);
+    strict.with_reader(|r| assert_eq!(r.read_into(&mut Vec::new()), 1020));
+    assert_eq!(strict.retained(), 0);
+}
+
+#[test]
+fn restoring_a_shared_prefix_keeps_unread_runs_inside_the_strict_window() {
+    let capacities =
+        CryptoReceiveCapacities::server_initial(super::InitialWindow::check(4096, 0).unwrap());
+    let mut first = super::FirstFlightCrypto::<FragmentedCryptoReceiveBuffer>::new(&capacities);
+    first.receive_frame(v(0), b"abcdef").unwrap();
+    first.receive_frame(v(8), b"ijk").unwrap();
+    first.with_reader(|r| assert_eq!(r.read_into(&mut &mut [0; 4][..]), 4));
+    let mut strict = first.fork(None);
+    assert!(matches!(
+        strict.check_from_zero(4097),
+        Err(CryptoFrameError::BufferExceeded { .. })
+    ));
+    strict.check_from_zero(4096).unwrap();
+    let mut candidate = strict.fork(Some(b"abcd"));
+    assert_eq!(candidate.with_reader(read_all), b"ef");
+    assert_eq!(candidate.retained(), 3 + 32);
+    assert!(!strict.was_read());
+    assert_eq!(strict.retained(), 9 + 2 * 32);
+    strict.receive_frame(v(6), b"gh").unwrap();
+    assert_eq!(strict.with_reader(read_all), b"abcdefghijk");
+    assert_eq!(strict.retained(), 0);
 }

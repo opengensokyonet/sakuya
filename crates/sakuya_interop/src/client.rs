@@ -159,8 +159,17 @@ pub fn main() -> ExitCode {
         ClientTestCase::OneConnection
         | ClientTestCase::ChaCha20
         | ClientTestCase::KeyUpdate
-        | ClientTestCase::ResetStreamAt => vec![environment.requests],
+        | ClientTestCase::ResetStreamAt
+        | ClientTestCase::GreaseQuicBit => vec![environment.requests],
     };
+    if test_case == ClientTestCase::GreaseQuicBit {
+        return crate::run_local(fetch_all_greased(
+            starts,
+            test_case,
+            batches,
+            environment.qlog_dir,
+        ));
+    }
     crate::run_local(fetch_all(starts, test_case, batches, environment.qlog_dir))
 }
 
@@ -178,7 +187,10 @@ fn route_source(peer: SocketAddr) -> std::io::Result<IpAddr> {
     Ok(probe.local_addr()?.ip())
 }
 
-async fn fetch_all(
+// Instantiate the same HQ transfer with two distinct static protocol lists.
+macro_rules! transfer {
+    ($run:ident, $role:ty, $configure:path, $dual:literal) => {
+async fn $run(
     starts: ClientStarts,
     test_case: ClientTestCase,
     batches: Vec<Vec<Url>>,
@@ -214,7 +226,7 @@ async fn fetch_all(
             return ExitCode::FAILURE;
         }
     };
-    let config = client_config(extensions, test_case == ClientTestCase::KeyUpdate, qlog_dir);
+    let config = $configure(extensions, test_case == ClientTestCase::KeyUpdate, qlog_dir);
     // The client only originates connections. Never retain unsolicited input.
     let queues = queued::<Udp>(NonZeroUsize::MIN);
     queues.control.pause();
@@ -240,7 +252,7 @@ async fn fetch_all(
         }
     };
     let (binding, driver) =
-        match client.add_connect_only_binding(socket, BindingDeclarations::default()) {
+        match client.add_connect_only_binding(socket, BindingDeclarations { accepts_clear_quic_bit: $dual, ..Default::default() }) {
             Ok(added) => added,
             Err(error) => {
                 eprintln!(
@@ -272,7 +284,7 @@ async fn fetch_all(
         };
         let configuration = starts.start(&target);
         let outgoing = match tokio::time::timeout(STEP, binding.connect_link(server)).await {
-            Ok(Ok(link)) => link.configure::<Client>(config.clone(), target),
+            Ok(Ok(link)) => link.configure::<$role>(config.clone(), target),
             Ok(Err(error)) => {
                 eprintln!(
                     "sakuya client: connection {number} cannot get a link: {}",
@@ -537,6 +549,16 @@ async fn fetch_all(
     }
     outcome
 }
+
+    };
+}
+transfer!(fetch_all, Client, client_config, false);
+transfer!(
+    fetch_all_greased,
+    crate::composition::grease::Client,
+    crate::composition::grease::client_config,
+    true
+);
 
 /// Writes how the answer saved at `path` ended next to it.
 fn write_end(path: &Path, end: &str) -> Result<(), Failed> {

@@ -342,8 +342,10 @@ type CountedIndex = DashMapRouteIndex<CountedTarget, Local>;
 /// Lets every Initial be handed off, and makes no receiver.
 struct NoReceivers;
 
-impl InitialReceiverFactory<Vec<u8>, TestLink, CountedIndex> for NoReceivers {
-    type Receiver = !;
+impl<I: RouteIndex<Local, Target = CountedTarget>> InitialReceiverFactory<Vec<u8>, TestLink, I>
+    for NoReceivers
+{
+    type Receiver = Self;
 
     fn admits(
         &self,
@@ -356,21 +358,23 @@ impl InitialReceiverFactory<Vec<u8>, TestLink, CountedIndex> for NoReceivers {
     fn prepare(
         &self,
         _initial: &RecognizedInitial<Local>,
-    ) -> Option<PreparedReceiver<CountedTarget, !>> {
+    ) -> Option<PreparedReceiver<CountedTarget, Self>> {
         None
     }
 }
 
-impl InitialDatagramReceiver<Vec<u8>, TestLink, CountedIndex> for ! {
+impl<I: RouteIndex<Local, Target = CountedTarget>> InitialDatagramReceiver<Vec<u8>, TestLink, I>
+    for NoReceivers
+{
     type Output = !;
 
     fn receive_first(
         self,
-        _registration: <CountedIndex as RouteIndex<Local>>::Registration,
+        _registration: I::Registration,
         _datagram: Datagram,
         _initial: RecognizedInitial<Local>,
     ) -> ! {
-        self
+        unreachable!("no receiver is prepared")
     }
 }
 
@@ -560,4 +564,145 @@ fn a_datagram_posted_as_the_queue_closes_is_queued_claimed_or_handed_off() {
             "round {round}"
         );
     }
+}
+
+#[test]
+fn reflow_rechecks_clear_permission_in_both_indexes() {
+    use sakuya_datagram_routing_v1::route::index::HashMapRouteIndex;
+    struct Pending(std::sync::Mutex<Option<UnclaimedWork<Vec<u8>, TestLink>>>);
+    impl ReflowProvider<Vec<u8>, TestLink> for Pending {
+        type Ticket = ();
+        fn admit_copy(&self, _: usize) -> Option<()> {
+            Some(())
+        }
+        fn hand_off(&self, work: UnclaimedWork<Vec<u8>, TestLink>) {
+            *self.0.lock().unwrap() = Some(work);
+        }
+    }
+    type Handoff = ReflowHandoff<Pending, Local>;
+    type Target = dyn SendDatagramDeliverer<Datagram, TestLink, Handoff>;
+    struct Factory(Arc<AtomicBool>);
+    struct Receiver;
+    impl DatagramDeliverer<Datagram, TestLink> for Receiver {
+        type Handoff = Handoff;
+        fn deliver(
+            &self,
+            _: &ReceivedDatagram<&[u8], TestLink>,
+            _: DatagramClaimCandidate<Datagram, Local, Handoff>,
+        ) {
+        }
+    }
+    impl<I: RouteIndex<Local, Target = Target>> InitialReceiverFactory<Vec<u8>, TestLink, I>
+        for Factory
+    {
+        type Receiver = Receiver;
+        fn admits(
+            &self,
+            _: &RecognizedInitial<Local>,
+            _: &ReceivedDatagram<&[u8], TestLink>,
+        ) -> bool {
+            true
+        }
+        fn prepare(
+            &self,
+            _: &RecognizedInitial<Local>,
+        ) -> Option<PreparedReceiver<Target, Receiver>> {
+            Some(
+                PreparedReceiver::new(Arc::new(Receiver) as Arc<Target>, Receiver)
+                    .with_clear_quic_bit_until(self.0.clone()),
+            )
+        }
+    }
+    impl<I: RouteIndex<Local, Target = Target>> InitialDatagramReceiver<Vec<u8>, TestLink, I>
+        for Receiver
+    {
+        type Output = I::Registration;
+        fn receive_first(
+            self,
+            registration: I::Registration,
+            _: Datagram,
+            _: RecognizedInitial<Local>,
+        ) -> Self::Output {
+            registration
+        }
+    }
+    fn run<I: RouteIndex<Local, Target = Target>>() {
+        for revoked in [true, false] {
+            let pending = Arc::new(Pending(std::sync::Mutex::new(None)));
+            let flag = Arc::new(AtomicBool::new(false));
+            let router = DatagramRouter::new(
+                I::new(),
+                ConnectionIdLengths::new([ConnectionIdLength::new(8).unwrap()]),
+            )
+            .with_initial_acceptance(InitialAcceptance::new(
+                Factory(flag.clone()),
+                pending.clone(),
+            ));
+            let mut packet = initial([1; 8]);
+            packet[0] &= !0x40;
+            router.route(datagram(&packet, &link(1)));
+            let work = pending.0.lock().unwrap().take().unwrap();
+            flag.store(revoked, Ordering::Release);
+            let registration = router.resume(work);
+            assert_eq!(registration.is_some(), !revoked);
+            assert_eq!(router.index().registration_count(), usize::from(!revoked));
+        }
+    }
+    run::<DashMapRouteIndex<Target, Local>>();
+    run::<HashMapRouteIndex<Target, Local, std::hash::RandomState>>();
+}
+
+#[test]
+fn strict_handover_between_decision_and_post_reflows_in_both_indexes() {
+    use sakuya_datagram_routing_v1::route::index::HashMapRouteIndex;
+    fn run<I: RouteIndex<Local, Target = CountedTarget>>() {
+        let dcid = [0x55; 8];
+        let index = I::new();
+        let (tx, rx) = mpsc::channel();
+        let _registration = index.register(
+            RouteMatcher::new(
+                MatchAssociation::InitialDcid(NonEmptyCid::try_from(&dcid[..]).unwrap()),
+                PacketForms::ALL,
+                VERSION,
+            )
+            .with_clear_quic_bit(true),
+            Arc::new(SendingDeliverer(tx)) as Arc<CountedTarget>,
+        );
+        let handoffs = Arc::new(CountHandOffs::default());
+        let router = DatagramRouter::new(
+            index,
+            ConnectionIdLengths::new([ConnectionIdLength::new(8).unwrap()]),
+        )
+        .with_initial_acceptance(InitialAcceptance::new(NoReceivers, handoffs.clone()));
+        let arrival = link(1);
+        let mut packet = initial(dcid);
+        packet[0] &= !0x40;
+        for (round, size) in [MIN_DATAGRAM_SIZE, AREA + 1].into_iter().enumerate() {
+            packet.resize(size, 0);
+            let mut queue =
+                MutexDatagramDeliveryQueue::<Datagram, TestLink, CountedHandoff>::new(AREA)
+                    .unwrap();
+            let poster = queue.poster();
+            router.route(datagram(&packet, &arrival));
+            let mut candidate = rx.try_recv().unwrap();
+            let decision = candidate.take_decision();
+            std::thread::scope(|scope| {
+                scope.spawn(|| {
+                    let mut state = queue.lock();
+                    state.require_fixed_bit();
+                    state.stop_charging();
+                });
+            });
+            assert_eq!(
+                poster.post(&datagram(&packet, &arrival), candidate),
+                Err(PostRefusedError::Closed)
+            );
+            drop(decision);
+            assert_eq!(handoffs.0.load(Ordering::Relaxed), round + 1);
+            assert!(queue.lock().is_empty());
+            assert_eq!(queue.lock().dropped(), 0);
+        }
+    }
+    run::<DashMapRouteIndex<CountedTarget, Local>>();
+    run::<HashMapRouteIndex<CountedTarget, Local, std::hash::RandomState>>();
 }

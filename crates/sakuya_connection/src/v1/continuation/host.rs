@@ -60,6 +60,7 @@ impl<C: ConnectionComposition> DriverOwner for ConnectionDriver<C> {
         ended: &mut EndedNodesOf<C>,
         op: impl FnOnce(&mut ConnectionDriver<C>) -> O,
     ) -> O {
+        let _links = crate::protocol::LinkLoan::enter();
         let mut take = TakeEnded {
             discarded: Discarded::default(),
             ended,
@@ -79,6 +80,7 @@ impl<S: SharedConnection> DriverOwner for SharedConnectionDriver<S> {
         ended: &mut EndedNodesOf<S::Composition>,
         op: impl FnOnce(&mut ConnectionDriver<S::Composition>) -> O,
     ) -> O {
+        let _links = crate::protocol::LinkLoan::enter();
         crate::v1::streams::delivery::within(
             crate::v1::streams::delivery::connection_scope::<S::Composition>(),
             || {

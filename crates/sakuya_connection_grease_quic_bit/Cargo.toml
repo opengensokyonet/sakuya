@@ -1,0 +1,43 @@
+[package]
+name = "sakuya_connection_grease_quic_bit"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+description = "QUIC Bit greasing (RFC 9287) for sakuya connections"
+
+[features]
+qlog = ["dep:sakuya_qlog_v1"]
+
+[dependencies]
+bytes.workspace = true
+nitori_bytes.workspace = true
+nitori_driver.workspace = true
+sakuya_connection.workspace = true
+sakuya_qlog_v1 = { workspace = true, optional = true }
+sakuya_var_int.workspace = true
+sakuya_wire.workspace = true
+sakuya_wire_v1.workspace = true
+sakuya_wire_grease_quic_bit.workspace = true
+snafu.workspace = true
+nitori_crypto.workspace = true
+
+[dev-dependencies]
+sakuya_stream_v1.workspace = true
+nitori_io.workspace = true
+sakuya_connection_handshake.workspace = true
+kasen_handshake.workspace = true
+futures-util.workspace = true
+nitori_crypto_aws_lc.workspace = true
+nitori_driver_timer.workspace = true
+nitori_sync = { workspace = true, features = ["std"] }
+nitori_clock.workspace = true
+sakuya_connection = { workspace = true, features = ["test-util"] }
+sakuya_datagram_routing_v1.workspace = true
+sakuya_link.workspace = true
+sakuya_recovery_v1.workspace = true
+sakuya_test_support = { path = "../sakuya_test_support", features = ["driving"] }
+smallvec.workspace = true
+time.workspace = true
+sakuya_connection_multipath.workspace = true
+sakuya_connection_reset_stream_at.workspace = true

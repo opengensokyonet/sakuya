@@ -247,6 +247,7 @@ where
     type OneRttProtection = Part;
     type ApplicationAck = frames::MultipathApplicationAck<Prev::ApplicationAck>;
     type ConnectionIdFrames = frames::MultipathConnectionIdFrames<Prev::ConnectionIdFrames>;
+    type QuicBit = Prev::QuicBit;
 }
 
 /// A logical link within one logical path. A migration changes the link

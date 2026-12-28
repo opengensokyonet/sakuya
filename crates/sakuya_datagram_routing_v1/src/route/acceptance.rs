@@ -377,6 +377,7 @@ pub struct PreparedReceiver<Target: ?Sized, Receiver> {
     deliverer: Arc<Target>,
     receiver: Receiver,
     versions: Option<SmallVec<[Version; 2]>>,
+    pub(super) clear_until: Option<Arc<AtomicBool>>,
     publication_stops: SmallVec<[Arc<AtomicBool>; 2]>,
 }
 
@@ -391,8 +392,17 @@ impl<Target: ?Sized, Receiver> PreparedReceiver<Target, Receiver> {
             deliverer,
             receiver,
             versions: None,
+            clear_until: None,
             publication_stops: SmallVec::new(),
         }
+    }
+
+    /// Allow both values during preread. Set the flag once to narrow
+    /// the registration when a strict connection takes over.
+    #[must_use]
+    pub fn with_clear_quic_bit_until(mut self, revoked: Arc<AtomicBool>) -> Self {
+        self.clear_until = Some(revoked);
+        self
     }
 
     /// Prevents publication once `stopped` is set. Each call adds another

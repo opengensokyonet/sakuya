@@ -567,7 +567,7 @@ impl ClientTicketStore for WatchedTicketStore {
 /// seconds (mvfst's HTTP/0.9 server resets the stream after 5 s), and the
 /// stream set raises a stream's limit only once half of it was read.
 macro_rules! v1_config {
-    ($t:ty, $qlog:expr) => {{
+    ($t:ty,$qlog:expr,$parts:ty) => {{
         let mut parameters = TransportParameters::<Vec<u8>>::new();
         parameters.set(MaxIdleTimeout::new(VarInt::from_u32(30_000)));
         parameters.set(InitialMaxData::new(VarInt::from_u32(16 << 20)));
@@ -582,7 +582,7 @@ macro_rules! v1_config {
         parameters.set(InitialMaxStreamsBidi::new(
             StreamCount::new(100).expect("a stream count"),
         ));
-        sakuya_endpoint_v1::v1::ConnectionConfig::<$t, Parts> {
+        sakuya_endpoint_v1::v1::ConnectionConfig::<$t, $parts> {
             transport_parameters: parameters.known,
             events: QlogConfig {
                 dir: $qlog,
@@ -630,14 +630,6 @@ impl Extensions {
     }
 }
 
-/// The configurations of the parts ([`Parts`]): version 1's `$v1`, and
-/// the extensions' from `$extensions`.
-macro_rules! part_configs {
-    ($v1:expr, $extensions:expr) => {
-        list![$v1, $extensions.datagram(), $extensions.reset_stream_at()]
-    };
-}
-
 fn thresholds() -> LossThresholds {
     // invariant: the recommended thresholds hold for a granularity of 1 ms
     LossThresholds::recommended(Duration::from_millis(1)).expect("thresholds")
@@ -665,90 +657,97 @@ pub(crate) fn endpoint_config() -> EndpointConfig<Udp> {
     }
 }
 
-/// The host keeps the admission policy apart from the connection settings.
-pub(crate) struct ServerSettings {
-    pub(crate) connection: ServerConnectionConfig<ServerChoices, EndpointParts>,
-    pub(crate) tokens: ServerTokens,
-    pub(crate) retry_policy: RetryPolicy,
-}
-
-/// The server's configuration.
-///
-/// With `preferred`, the server gives that preferred address; the server
-/// binds it as well.
-pub(crate) fn server_config(
-    always_retry: bool,
-    extensions: Extensions,
-    preferred: Option<PreferredAddressFamilies>,
-    qlog_dir: Option<PathBuf>,
-) -> ServerSettings {
-    // invariant: the system's generator gives a key, and the defaults are
-    // consistent
-    let tokens = AeadAddressTokens::new(
-        AwsLcBackend,
-        AddressTokenKey::generate(&AwsLcBackend).expect("a token key"),
-        AddressTokenLifetimes::default(),
-        Default::default(),
-    )
-    .expect("an address token component");
-    let load = LoadStatelessRetryPolicy::new(
-        sakuya_endpoint_v1::retry::CapacityFraction::new(1, NonZeroU32::new(2).expect("two"))
-            .expect("a half"),
-    );
-    let mut connection = ServerConnectionConfig::<ServerChoices, EndpointParts>::new(
-        ServerCryptoReceiveCapacities {
-            initial: 16 * 1024 + 4,
-            handshake: 4096,
-        },
-        thresholds(),
-        part_configs!(v1_config!(ServerChoices, qlog_dir), extensions),
-    )
-    .expect("a consistent server configuration");
-    connection.preferred_address =
-        preferred.map(sakuya_endpoint_v1::config::PreferredAddressConfig::Required);
-    ServerSettings {
-        connection,
-        tokens,
-        retry_policy: RetryPolicy {
-            always: always_retry,
-            load,
-        },
-    }
-}
-
 /// How many packets sealed with one generation of 1-RTT keys make the
 /// client initiate a key update under `keyupdate`: the runner's transfer of
 /// 3 MB has the client seal far more ACK packets than that.
 pub(crate) const KEY_UPDATE_AFTER: NonZeroU64 = NonZeroU64::new(100).unwrap();
 
-/// The client role's configuration; with `update_keys`, the client
-/// initiates a 1-RTT key update once [`KEY_UPDATE_AFTER`] packets were
-/// sealed with a generation.
-pub(crate) fn client_config(
-    extensions: Extensions,
-    update_keys: bool,
-    qlog_dir: Option<PathBuf>,
-) -> ClientConfig<ClientChoices, EndpointParts, ClientTokens, ContinueOnRetry> {
-    let mut v1 = v1_config!(ClientChoices, qlog_dir);
-    if update_keys {
-        v1.key_update = KeyUpdateThreshold {
-            after_packets: Some(KEY_UPDATE_AFTER),
-        };
-    }
-    ClientConfig::new(
-        ClientCryptoReceiveCapacities {
-            initial: 16 * 1024 + 4,
-            // the amplificationlimit test's chain of nine certificates
-            handshake: 64 * 1024 + 4,
-            one_rtt: 16 * 1024 + 4,
-        },
-        thresholds(),
-        part_configs!(v1, extensions),
-        ClientTokens::new(),
-        ContinueOnRetry,
-    )
-    .expect("a consistent client configuration")
+// Keep transport limits and admission identical for both protocol lists.
+macro_rules! connection_configs {
+    ($server_parts:ty, $server_endpoint:ty, $client_parts:ty, $client_endpoint:ty $(, $extra:expr)?) => {
+        /// The host keeps the admission policy apart from the connection settings.
+        pub(crate) struct ServerSettings {
+            pub(crate) connection: ServerConnectionConfig<ServerChoices, $server_endpoint>,
+            pub(crate) tokens: ServerTokens,
+            pub(crate) retry_policy: RetryPolicy,
+        }
+
+        /// The server's configuration.
+        ///
+        /// With `preferred`, the server gives that preferred address; the server
+        /// binds it as well.
+        pub(crate) fn server_config(
+            always_retry: bool,
+            extensions: Extensions,
+            preferred: Option<PreferredAddressFamilies>,
+            qlog_dir: Option<PathBuf>,
+        ) -> ServerSettings {
+            // invariant: the system's generator gives a key, and the defaults are
+            // consistent
+            let tokens = AeadAddressTokens::new(
+                AwsLcBackend,
+                AddressTokenKey::generate(&AwsLcBackend).expect("a token key"),
+                AddressTokenLifetimes::default(),
+                Default::default(),
+            )
+            .expect("an address token component");
+            let load = LoadStatelessRetryPolicy::new(
+                sakuya_endpoint_v1::retry::CapacityFraction::new(1, NonZeroU32::new(2).expect("two"))
+                    .expect("a half"),
+            );
+            let mut connection = ServerConnectionConfig::<ServerChoices, $server_endpoint>::new(
+                ServerCryptoReceiveCapacities {
+                    initial: 16 * 1024 + 4,
+                    handshake: 4096,
+                },
+                thresholds(),
+                list![v1_config!(ServerChoices, qlog_dir, $server_parts), extensions.datagram(), extensions.reset_stream_at() $(,$extra)?],
+            )
+            .expect("a consistent server configuration");
+            connection.preferred_address =
+                preferred.map(sakuya_endpoint_v1::config::PreferredAddressConfig::Required);
+            ServerSettings {
+                connection,
+                tokens,
+                retry_policy: RetryPolicy {
+                    always: always_retry,
+                    load,
+                },
+            }
+        }
+
+        /// The client role's configuration; with `update_keys`, the client
+        /// initiates a 1-RTT key update once [`KEY_UPDATE_AFTER`] packets were
+        /// sealed with a generation.
+        pub(crate) fn client_config(
+            extensions: Extensions,
+            update_keys: bool,
+            qlog_dir: Option<PathBuf>,
+        ) -> ClientConfig<ClientChoices, $client_endpoint, ClientTokens, ContinueOnRetry> {
+            let mut v1 = v1_config!(ClientChoices, qlog_dir, $client_parts);
+            if update_keys {
+                v1.key_update = KeyUpdateThreshold {
+                    after_packets: Some(KEY_UPDATE_AFTER),
+                };
+            }
+            ClientConfig::new(
+                ClientCryptoReceiveCapacities {
+                    initial: 16 * 1024 + 4,
+                    // the amplificationlimit test's chain of nine certificates
+                    handshake: 64 * 1024 + 4,
+                    one_rtt: 16 * 1024 + 4,
+                },
+                thresholds(),
+                list![v1, extensions.datagram(), extensions.reset_stream_at() $(,$extra)?],
+                ClientTokens::new(),
+                ContinueOnRetry,
+            )
+            .expect("a consistent client configuration")
+        }
+    };
 }
+
+connection_configs!(Parts, EndpointParts, Parts, EndpointParts);
 
 /// A UDP binding cannot be made.
 #[derive(Debug, Snafu)]
@@ -782,3 +781,5 @@ pub(crate) fn bind(address: SocketAddr) -> Result<UdpBinding<TokioClock>, OpenBi
     let driver = UdpLinkDriver::new(TokioClock)?;
     Ok(driver.bind(&request, UdpBindingConfig::default())?)
 }
+
+pub(crate) mod grease;

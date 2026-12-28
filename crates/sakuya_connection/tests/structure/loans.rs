@@ -371,6 +371,7 @@ pub mod test_kept {
         type OneRttProtection = NumberedOneRttProtectionSpec;
         type ApplicationAck = Prev::ApplicationAck;
         type ConnectionIdFrames = Prev::ConnectionIdFrames;
+        type QuicBit = Prev::QuicBit;
     }
 
     impl<Prev: Protocol> ProtocolStep<Prev> for Part {

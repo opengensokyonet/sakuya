@@ -137,6 +137,8 @@ where
     /// The configuration of each part, in the order of the list of parts.
     pub parts: L::Configs,
     /// The preferred address to advertise. The connection supplies the ID and token.
+    /// When advertising grease_quic_bit, the host must ensure the binding
+    /// at every advertised address accepts either QUIC Bit.
     pub preferred_address: Option<PreferredAddressConfig>,
 }
 
@@ -674,6 +676,9 @@ pub enum OfferedVersionsError {
 /// every link of the binding.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct BindingDeclarations {
+    /// Permit clear QUIC Bits if the underlying link supports them.
+    /// Keep false on sockets multiplexed by first byte (RFC 9443).
+    pub accepts_clear_quic_bit: bool,
     /// Whether the transport itself has validated the peer's address of
     /// every link of the binding, so that the first logical link of a new
     /// connection on it starts validated; `false` for UDP.

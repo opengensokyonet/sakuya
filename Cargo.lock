@@ -939,6 +939,7 @@ dependencies = [
  "kasen_handshake",
  "sakuya_connection",
  "sakuya_connection_datagram",
+ "sakuya_connection_grease_quic_bit",
  "sakuya_connection_multipath",
  "sakuya_connection_reset_stream_at",
  "sakuya_link",
@@ -948,6 +949,40 @@ dependencies = [
  "sakuya_wire",
  "sakuya_wire_multipath",
  "sakuya_wire_v1",
+]
+
+[[package]]
+name = "sakuya_connection_grease_quic_bit"
+version = "0.0.0"
+dependencies = [
+ "bytes",
+ "futures-util",
+ "kasen_handshake",
+ "nitori_bytes",
+ "nitori_clock",
+ "nitori_crypto",
+ "nitori_crypto_aws_lc",
+ "nitori_driver",
+ "nitori_driver_timer",
+ "nitori_io",
+ "nitori_sync",
+ "sakuya_connection",
+ "sakuya_connection_handshake",
+ "sakuya_connection_multipath",
+ "sakuya_connection_reset_stream_at",
+ "sakuya_datagram_routing_v1",
+ "sakuya_link",
+ "sakuya_qlog_v1",
+ "sakuya_recovery_v1",
+ "sakuya_stream_v1",
+ "sakuya_test_support",
+ "sakuya_var_int",
+ "sakuya_wire",
+ "sakuya_wire_grease_quic_bit",
+ "sakuya_wire_v1",
+ "smallvec",
+ "snafu",
+ "time",
 ]
 
 [[package]]
@@ -1110,6 +1145,7 @@ dependencies = [
  "nitori_sync",
  "sakuya_connection",
  "sakuya_connection_datagram",
+ "sakuya_connection_grease_quic_bit",
  "sakuya_connection_handshake",
  "sakuya_connection_version_negotiation",
  "sakuya_datagram_routing_v1",
@@ -1190,6 +1226,7 @@ dependencies = [
  "nitori_io",
  "nitori_sync",
  "sakuya_connection",
+ "sakuya_connection_grease_quic_bit",
  "sakuya_connection_handshake",
  "sakuya_connection_multipath",
  "sakuya_connection_v2",
@@ -1236,6 +1273,7 @@ dependencies = [
  "sakuya_connection",
  "sakuya_connection_datagram",
  "sakuya_connection_defaults",
+ "sakuya_connection_grease_quic_bit",
  "sakuya_connection_handshake",
  "sakuya_connection_migration",
  "sakuya_connection_reset_stream_at",
@@ -1601,6 +1639,16 @@ dependencies = [
  "sakuya_wire_reset_stream_at",
  "sakuya_wire_v1",
  "snafu",
+]
+
+[[package]]
+name = "sakuya_wire_grease_quic_bit"
+version = "0.0.0"
+dependencies = [
+ "bytes",
+ "sakuya_var_int",
+ "sakuya_wire",
+ "sakuya_wire_v1",
 ]
 
 [[package]]

@@ -100,6 +100,7 @@
 //!     type OneRttProtection = SingleSpaceOneRttSpec;
 //!     type ApplicationAck = Rfc9000ApplicationAck;
 //!     type ConnectionIdFrames = Rfc9000ConnectionIdFrames;
+//!     type QuicBit = sakuya_connection::protocol::FixedQuicBit;
 //! }
 //! ```
 
@@ -203,6 +204,8 @@ pub trait PacketVersionSpec: 'static {
 /// The protocol capabilities accumulated by folding a valid composition's
 /// parts.
 pub trait Protocol: 'static {
+    /// Receive commitment and per-packet QUIC Bit selection.
+    type QuicBit: QuicBitSpec;
     /// How the composition recognizes long-header versions and tracks Initial
     /// keys.
     type Version: PacketVersionSpec;
@@ -294,6 +297,7 @@ mod tests {
         type OneRttProtection = Prev::OneRttProtection;
         type ApplicationAck = Prev::ApplicationAck;
         type ConnectionIdFrames = Prev::ConnectionIdFrames;
+        type QuicBit = Prev::QuicBit;
     }
 
     struct Wrapper;
@@ -321,3 +325,6 @@ mod tests {
         let _: fn() -> StreamResetsOfParts<List![v1::Part, Wrapper]> = || Rfc9000StreamResets;
     }
 }
+
+mod quic_bit;
+pub use quic_bit::*;

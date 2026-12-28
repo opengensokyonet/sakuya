@@ -116,11 +116,20 @@ pub fn read_long_header_identity(src: &[u8]) -> Option<LongHeaderIdentity> {
 /// its Fixed Bit clear, has a malformed or unrecognized long header, or has
 /// a source connection ID longer than [`ConnectionId::MAX_LEN`].
 pub fn read_long_header_identity_for<R: VersionRecognizer>(
-    mut src: &[u8],
+    src: &[u8],
     recognizer: &R,
 ) -> Option<LongHeaderIdentity<R::Version>> {
+    read_long_header_identity_with(src, recognizer, super::QuicBitReception::SetOnly)
+}
+
+/// Read a recognized long header under the supplied receive rule.
+pub fn read_long_header_identity_with<R: VersionRecognizer>(
+    mut src: &[u8],
+    recognizer: &R,
+    reception: super::QuicBitReception,
+) -> Option<LongHeaderIdentity<R::Version>> {
     let &first = src.first()?;
-    if HeaderForm::of(first) != HeaderForm::Long || first & FIXED_BIT == 0 {
+    if HeaderForm::of(first) != HeaderForm::Long || !reception.accepts(first & FIXED_BIT != 0) {
         return None;
     }
     let header = read_long_header(&mut src).ok()?;
@@ -506,8 +515,26 @@ pub fn write_retry_packet_without_tag_for<V: LongHeaderVersion>(
     scid: ConnectionId,
     token: &[u8],
 ) {
+    write_retry_packet_without_tag_with_fixed_bit(dst, version, unused, dcid, scid, token, true)
+}
+
+/// Write a Retry with the given QUIC Bit before computing its integrity tag.
+///
+/// # Panics
+/// Panics if the destination has insufficient space.
+pub fn write_retry_packet_without_tag_with_fixed_bit<V: LongHeaderVersion>(
+    dst: &mut impl BufMut,
+    version: V,
+    unused: u8,
+    dcid: ConnectionId,
+    scid: ConnectionId,
+    token: &[u8],
+    fixed_bit: bool,
+) {
     let type_bits = (version.encode_long_packet_type(LongPacketType::Retry) & 0b11) << 4;
-    dst.put_u8(FORM_BIT | FIXED_BIT | type_bits | (unused & RETRY_UNUSED_MASK));
+    dst.put_u8(
+        FORM_BIT | (u8::from(fixed_bit) * FIXED_BIT) | type_bits | (unused & RETRY_UNUSED_MASK),
+    );
     dst.put_slice(&version.version().to_be_bytes());
     dst.put_u8(u8::from(dcid.length()));
     dst.put_slice(dcid.as_bytes());
