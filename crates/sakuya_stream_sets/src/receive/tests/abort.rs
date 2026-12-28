@@ -109,7 +109,13 @@ fn a_committed_result_stays() {
         .unwrap();
     let (_, end) = read_all(&mut receiver);
     assert_eq!(end, Ok(ReadOutcome::End));
+    assert_eq!(receiver.reset_received(), None);
     receiver.abort_reading(c(7));
+    receiver.abort_reading(c(8));
+    assert_eq!(
+        receiver.reset_received(),
+        Some(ReadError::Abandoned { code: c(7) })
+    );
     assert_eq!(receiver.pending_stop(), None);
     assert_eq!(receiver.read_chunk(NonZeroUsize::MAX), Ok(ReadOutcome::End));
 }
@@ -144,4 +150,22 @@ fn an_ended_layer_keeps_its_error() {
     receiver.abort_reading(c(7));
     receiver.layer_ended(LayerEnd::ConnectionClosed(close_reason()));
     assert_eq!(receiver.read_chunk(NonZeroUsize::MAX), ended);
+}
+
+#[test]
+fn empty_eof_remains_readable_while_reset_wait_reports_abandonment() {
+    let (mut receiver, mut connection) = new_receiver(keep_all());
+    receiver
+        .on_stream_frame(stream(0, 0, true).lent(), &mut connection)
+        .unwrap();
+    assert_eq!(receiver.read_chunk(NonZeroUsize::MIN), Ok(ReadOutcome::End));
+    assert_eq!(receiver.reset_received(), None);
+    receiver.abort_reading(c(17));
+    for _ in 0..2 {
+        assert_eq!(receiver.read_chunk(NonZeroUsize::MIN), Ok(ReadOutcome::End));
+        assert_eq!(
+            receiver.reset_received(),
+            Some(ReadError::Abandoned { code: c(17) })
+        );
+    }
 }

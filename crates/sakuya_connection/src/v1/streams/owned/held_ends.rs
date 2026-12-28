@@ -60,7 +60,7 @@ where
     I: HostSendStrategyTypes,
     StrategyPublisherOf<I>: PublishOutcome<StreamIntent<P>, AnyActiveLinkPath>,
     P: Clone + PartialEq + Default + SendUrgency,
-    E: SharedEvents,
+    E: SharedEvents + 'static,
     OffsetMapStreamSendBuffer<Bytes, AtomicConnectionCreditReservation, MarkerOf<P>>:
         StreamSendBuffer<Bytes, AtomicConnectionCreditReservation, MarkerOf<P>>,
 {
@@ -122,7 +122,7 @@ where
         publish: &mut StrategyPublisherOf<I>,
         id: StreamId,
         cx: &mut Context<'_>,
-        back: Option<LoanOf>,
+        back: &mut Option<LoanOf<MarkerOf<P>>>,
         input: &mut B,
         options: &MarkerOf<P>,
     ) -> Poll<Result<WriteReport, WriteError<WriteLimitReasonOf<Rs, P>, Lc>>>
@@ -139,7 +139,7 @@ where
         publish: &mut StrategyPublisherOf<I>,
         id: StreamId,
         cx: &mut Context<'_>,
-        loan: &mut LoanExchange<'_>,
+        loan: &mut LoanExchange<'_, MarkerOf<P>>,
         options: &MarkerOf<P>,
         wanted: NonZeroUsize,
     ) -> Poll<Result<(), WriteError<WriteLimitReasonOf<Rs, P>, Lc>>>
@@ -152,14 +152,15 @@ where
     }
 
     fn finish_exchange(&mut self, id: StreamId, deferred: Deferred) {
-        self.finish_exchange(id, deferred);
+        drop(deferred);
+        self.finish_exchange(id);
     }
 
     fn give_loan_back<Ij, Kp>(
         &mut self,
         publish: &mut StrategyPublisherOf<I>,
         id: StreamId,
-        loan: LoanOf,
+        loan: &mut Option<LoanOf<MarkerOf<P>>>,
         options: &MarkerOf<P>,
     ) where
         StrategyPublisherOf<I>: StrategyPublisherForTicket<StreamIntent<P>, Ij, Kp>,
@@ -201,7 +202,9 @@ where
         registration: &mut Option<WakerRegistration>,
         cx: &mut Context<'_>,
     ) -> Poll<Result<(), AllAcknowledgedError<Lc>>> {
-        self.poll_held_all_acknowledged(id, registration, cx.waker())
+        drop(registration.take());
+        let task = self.writers.terminal_task(cx.waker());
+        self.poll_held_all_acknowledged(id, registration, &task)
     }
 
     fn poll_local_final_size(
@@ -209,10 +212,11 @@ where
         id: StreamId,
         cx: &mut Context<'_>,
     ) -> Poll<Result<VarInt, LayerEndedError<Lc>>> {
-        let (polled, earlier) = self
-            .held_sending(id)?
-            .poll_borrowed_local_final_size(cx.waker());
-        drop(earlier);
+        let task = self.writers.terminal_task(cx.waker());
+        let (polled, earlier) = self.held_sending(id)?.poll_borrowed_local_final_size(&task);
+        for old in earlier {
+            self.writers.release(old);
+        }
         polled
     }
 
@@ -225,7 +229,9 @@ where
         let (polled, earlier) = self
             .held_receiving(id)?
             .poll_borrowed_remote_final_size(cx.waker(), known);
-        drop(earlier);
+        for old in earlier {
+            self.writers.release(old);
+        }
         polled
     }
 
@@ -242,7 +248,9 @@ where
         let (polled, earlier) = self
             .held_receiving(id)?
             .poll_borrowed_accounted_beyond(cx.waker(), offset);
-        drop(earlier);
+        for old in earlier {
+            self.writers.release(old);
+        }
         polled
     }
 

@@ -79,15 +79,20 @@ impl<S: SharedConnection> DriverOwner for SharedConnectionDriver<S> {
         ended: &mut EndedNodesOf<S::Composition>,
         op: impl FnOnce(&mut ConnectionDriver<S::Composition>) -> O,
     ) -> O {
-        // Lock order: callers inside an `ApplicationSlot` borrow already hold
-        // that slot when entering here and borrow `SharedConnection` second
-        // (`ApplicationSlot` -> `SharedConnection`). `ConnectionDriver` never
-        // borrows `ApplicationSlot`.
-        let mut take = TakeEnded {
-            discarded: Discarded::default(),
-            ended,
-        };
-        self.connection()
-            .with(|driver| driver.deferring(&mut take.discarded, op))
+        crate::v1::streams::delivery::within(
+            crate::v1::streams::delivery::connection_scope::<S::Composition>(),
+            || {
+                // Lock order: callers inside an `ApplicationSlot` borrow already hold
+                // that slot when entering here and borrow `SharedConnection` second
+                // (`ApplicationSlot` -> `SharedConnection`). `ConnectionDriver` never
+                // borrows `ApplicationSlot`.
+                let mut take = TakeEnded {
+                    discarded: Discarded::default(),
+                    ended,
+                };
+                self.connection()
+                    .with(|driver| driver.deferring(&mut take.discarded, op))
+            },
+        )
     }
 }

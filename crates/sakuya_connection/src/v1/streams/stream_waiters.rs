@@ -46,6 +46,8 @@ impl<'a> StreamWaiter<'a> {
     /// A wait is for one operation and one directionality. A `token` is not
     /// used for another before its wait is over: its registration would stay
     /// in the queue it is in, with nothing left to withdraw it.
+    /// When passed directly to a borrowed set, prepare the waker before
+    /// borrowing. Its clone callback must not reenter that set or connection.
     pub fn new(token: &'a mut Option<StreamWaiterToken>, waker: &'a Waker) -> Self {
         Self { token, waker }
     }
@@ -161,7 +163,10 @@ impl StreamWaiters {
 
     fn push_back(&mut self, waker: Waker) -> WaiterKey {
         let generation = self.next_generation;
-        self.next_generation = self.next_generation.wrapping_add(1);
+        let Some(next) = generation.checked_add(1) else {
+            panic!("stream waiter identifiers exhausted")
+        };
+        self.next_generation = next;
         let prev = self.tail;
         let slot = Slot::Occupied {
             generation,

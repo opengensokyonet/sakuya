@@ -5,6 +5,7 @@
 //! that panic. The waker that a new wait to open replaces is dropped with no
 //! lock held.
 
+use crate::v1::streams::comparison_tests::{visit, write_segment};
 use alloc::{sync::Arc, vec::Vec};
 use core::{
     future::Future as _,
@@ -39,7 +40,7 @@ use crate::v1::application_handles::{
     layer_call::{LayerCall, LayerLender as _},
     stream::{
         AbortReading as _, AccountedEnd as _, CloseStream as _, LocalFinalSize as _,
-        RemoteFinalSize as _, ResetReceived as _, ResetStream as _, StreamWrite as _,
+        RemoteFinalSize as _, ResetReceived as _, ResetStream as _,
     },
 };
 
@@ -199,7 +200,7 @@ fn the_sendings_waits_are_woken<S: ComparedSet>(
     let options = SendOptions::new(Urgency::default(), AnyActiveLinkPath);
     let write = |writer: &mut Writer<S>, task: &Task, len| {
         let mut input = Bytes::from(vec![1; len]);
-        <Writer<S>>::poll_write(&mut writer.write_view(&options), &mut task.cx(), &mut input)
+        write_segment::<Writer<S>>(&mut visit(writer, &options), &mut task.cx(), &mut input)
     };
     let [writing, size, acknowledged] = core::array::from_fn(|_| Task::new(&harness));
     // the peer's limit of the stream

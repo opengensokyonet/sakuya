@@ -67,6 +67,10 @@ where
     /// Borrow this layer's stream operations. An opened or accepted half
     /// can be kept past the callback and used again with this activation.
     /// Returns `None` at a selection boundary or after the layer ended.
+    ///
+    /// Polling a borrowed half or registering a stream waiter in `op`
+    /// may clone the task waker during this exclusive borrow. Its clone
+    /// callback must not reenter this connection or its application slot.
     pub fn with_stream_access<O>(
         &mut self,
         op: impl FnOnce(&mut SelectedStreamAccess<'_, T, P, F>) -> O,
@@ -123,6 +127,10 @@ where
     /// Work with this connection's selected stream set. A clone of the
     /// handle can use or give back halves obtained through another clone.
     /// The driver may no longer exist, in which case the callback is skipped.
+    ///
+    /// Polling a borrowed half or registering a stream waiter in `op`
+    /// may clone the task waker during this exclusive borrow. Its clone
+    /// callback must not reenter this connection or its application slot.
     pub fn with_stream_access<O>(
         &self,
         op: impl FnOnce(&mut SelectedStreamAccess<'_, T, P, F>) -> O,

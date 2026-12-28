@@ -88,11 +88,17 @@ fn first_stream(stream: HeldStream<LateChoices, Parts>) -> Held {
     Held { writer, reader }
 }
 
-fn write(
-    writer: &mut impl StreamWrite<Parameters = Urgency, Destination = AnyActiveLinkPath>,
-    mut bytes: &[u8],
-    finish: bool,
-) {
+fn write<W>(writer: &mut W, mut bytes: &[u8], finish: bool)
+where
+    W: StreamSendOptions<Parameters = Urgency, Destination = AnyActiveLinkPath>
+        + CloseStream
+        + Unpin
+        + nitori_call::Receiver<Family = W>
+        + nitori_io::Write<
+            sakuya_stream_v1::send_options::SendOptions<Urgency, AnyActiveLinkPath>,
+            Report = (),
+        >,
+{
     let mut writer = StreamWriter::new(writer);
     let mut cx = Context::from_waker(std::task::Waker::noop());
     assert!(matches!(

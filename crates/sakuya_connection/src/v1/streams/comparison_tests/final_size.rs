@@ -2,6 +2,7 @@
 //! size and how it was stated, the accounted end, and the final size of this
 //! side's sending.
 
+use crate::v1::streams::comparison_tests::{lend_segment, visit, write_segment};
 use alloc::sync::Arc;
 use core::{
     future::Future as _,
@@ -50,7 +51,7 @@ use crate::v1::application_handles::{
     stream::{
         AbortReading as _, AccountedEnd, CloseStream as _, IsReadingEnded as _,
         LocalFinalSize as _, RemoteFinalSize, RemoteTermination, ResetReceived as _,
-        ResetStream as _, StopStream as _, StreamWrite as _, lending::StreamWriteLent as _,
+        ResetStream as _, StopStream as _,
     },
     stream_layer::ApplicationStreams,
 };
@@ -82,6 +83,7 @@ macro_rules! on_both_sets {
 
 pub(super) use on_both_sets;
 
+mod observations;
 on_both_sets!(
     a_fin_behind_a_gap_is_told_and_leaves_the_reading_as_it_is,
     a_reset_after_the_fin_changes_the_answer,
@@ -415,8 +417,8 @@ where
 pub(super) fn write<W: ComparedWriter>(writer: &mut W, len: usize) {
     let options = SendOptions::new(Urgency::default(), AnyActiveLinkPath);
     let mut input = Bytes::from(vec![1; len]);
-    let written = W::poll_write(
-        &mut writer.write_view(&options),
+    let written = write_segment::<W>(
+        &mut visit(writer, &options),
         &mut Context::from_waker(Waker::noop()),
         &mut input,
     );
@@ -713,8 +715,8 @@ fn a_close_with_storage_lent_out_fixes_the_final_size_once_it_is_back<S: Compare
     let mut other = writer.clone();
     let task = Task::new();
     let options = SendOptions::new(Urgency::default(), AnyActiveLinkPath);
-    let written = <Writer<S>>::poll_write_lent(
-        &mut writer.write_view(&options),
+    let written = lend_segment::<Writer<S>, _, _>(
+        &mut visit(&mut writer, &options),
         &mut Context::from_waker(Waker::noop()),
         core::num::NonZeroUsize::new(7).expect("not zero"),
         |lent| {
@@ -742,8 +744,8 @@ fn a_reset_with_storage_lent_out_fixes_the_final_size_of_a_close_at_once<S: Comp
     let mut other = writer.clone();
     let task = Task::new();
     let options = SendOptions::new(Urgency::default(), AnyActiveLinkPath);
-    let written = <Writer<S>>::poll_write_lent(
-        &mut writer.write_view(&options),
+    let written = lend_segment::<Writer<S>, _, _>(
+        &mut visit(&mut writer, &options),
         &mut Context::from_waker(Waker::noop()),
         core::num::NonZeroUsize::new(7).expect("not zero"),
         |lent| {
@@ -1014,7 +1016,7 @@ where
             publish,
             sending,
             &mut task.cx(),
-            None,
+            &mut None,
             &mut Bytes::from_static(b"sealed"),
             &SendOptions::default(),
         );

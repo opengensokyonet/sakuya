@@ -206,25 +206,29 @@ mod in_flight;
 /// rest into storage it lends.
 fn write_through_a_view<W>(writer: &mut W, cx: &mut Context<'_>, data: &[u8])
 where
-    W: StreamWriteLent<
+    W: StreamSendOptions<
             Parameters: Default,
             Destination = sakuya_stream_v1::send_options::destination::AnyActiveLinkPath,
+        > + nitori_call::Receiver<Family = W>
+        + Unpin
+        + nitori_io::WriteLent<
+            sakuya_stream_v1::send_options::SendOptions<W::Parameters, W::Destination>,
         >,
 {
     let (mut first, rest) = data.split_at(7);
     let options = Default::default();
-    let mut view = writer.write_view(&options);
-    let written = W::poll_write(&mut view, cx, &mut first);
+    let mut view = core::pin::pin!(core::pin::Pin::new(writer).view());
+    let written = W::poll_write(view.as_mut(), cx, &mut first, &options);
     assert!(matches!(written, Poll::Ready(Ok(_))));
     assert!(first.is_empty());
     let wanted = std::num::NonZeroUsize::new(rest.len()).expect("there is a rest");
-    let lent = W::poll_write_lent(&mut view, cx, wanted, |lent| {
+    let lent = W::poll_write_lent(view.as_mut(), cx, wanted, |lent| {
         bytes::BufMut::put_slice(lent.buffer(), rest);
-        Ok::<_, std::convert::Infallible>(())
+        Ok::<_, !>(nitori_io::Filled { value: (), options })
     });
     assert!(matches!(
         lent,
-        Poll::Ready(Ok(nitori_io::LentOutcome::Kept(kept))) if kept.count == wanted
+        Poll::Ready(Ok(Some(nitori_io::LentOutcome::Kept(kept)))) if kept.count == wanted
     ));
 }
 
@@ -367,14 +371,20 @@ fn a_direct_client_selects_owned_streams_and_answers_the_servers_first_stream() 
             let mut reader = access
                 .reader(&reader)
                 .expect("the reader belongs to this layer");
-            let Poll::Ready(Ok(Some(data))) =
-                reader.poll_read_chunk(&mut cx, NonZeroUsize::new(DATA.len()).unwrap())
-            else {
+            let Poll::Ready(Ok(Some(data))) = nitori_io::PollReadExt::poll_read_chunk(
+                core::pin::Pin::new(&mut reader),
+                &mut cx,
+                NonZeroUsize::new(DATA.len()).unwrap(),
+            ) else {
                 panic!("the client must have the acknowledged bytes");
             };
-            assert_eq!(bytes::Buf::chunk(&data), DATA);
+            assert_eq!(bytes::Buf::chunk(&data.chunk), DATA);
             assert!(matches!(
-                reader.poll_read_chunk(&mut cx, NonZeroUsize::MIN),
+                nitori_io::PollReadExt::poll_read_chunk(
+                    core::pin::Pin::new(&mut reader),
+                    &mut cx,
+                    NonZeroUsize::MIN
+                ),
                 Poll::Ready(Ok(None))
             ));
             let mut writer = access

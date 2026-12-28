@@ -15,7 +15,6 @@ use std::{
 use bytes::{Buf, Bytes};
 use nitori_crypto_aws_lc::AwsLcBackend;
 use nitori_hetero::list;
-use nitori_io::PollWriteExt as _;
 use sakuya_connection::{
     clock::ConnectionChoices,
     connection_driver::{ConnectionComposition, ConnectionDriver},
@@ -24,11 +23,7 @@ use sakuya_connection::{
     v1::{
         self, MakerChoices,
         amplification::AddressValidation,
-        application_handles::{
-            connection::ConnectionHandle,
-            established_layer::OpenStreams,
-            stream::{StreamWrite, StreamWriter},
-        },
+        application_handles::{connection::ConnectionHandle, established_layer::OpenStreams},
         common_choices::{CommonHostChoices, V1Choices},
         first_flight::FirstFlight,
         handshake_done::ClientOnlyStart,
@@ -418,8 +413,7 @@ impl Pair {
     /// The server's bidirectional streams, as many as the client allows.
     fn open_streams(
         &self,
-    ) -> Vec<StreamWriter<impl StreamWrite<Parameters: Unpin, Destination: Unpin> + Unpin + use<>>>
-    {
+    ) -> Vec<impl nitori_io::PollWriteExt<(), Family: nitori_io::Write<()>> + Unpin + use<>> {
         let Poll::Ready(Ok(layer)) = poll_now(self.server_handle.established()) else {
             panic!("the server's handshake completed");
         };
@@ -443,9 +437,9 @@ fn sent() -> Vec<Bytes> {
 
 /// Offers `len` bytes to `writer` once; the bytes it took, `None` if it
 /// waits.
-fn offer<E>(writer: &mut StreamWriter<E>, len: usize) -> Option<usize>
+fn offer<E>(writer: &mut E, len: usize) -> Option<usize>
 where
-    E: StreamWrite<Parameters: Unpin, Destination: Unpin> + Unpin,
+    E: nitori_io::PollWriteExt<(), Family: nitori_io::Write<()>> + Unpin,
 {
     let mut input = Bytes::from(vec![0; len]);
     match Pin::new(writer).poll_write(&mut Context::from_waker(Waker::noop()), &mut input, &()) {

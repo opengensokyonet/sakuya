@@ -217,3 +217,22 @@ fn a_waker_is_dropped_outside_the_lock() {
     drop(outer);
     assert_eq!(registry.len(), 0);
 }
+
+#[test]
+fn constant_live_observers_recycle_entries_and_reject_exhaustion() {
+    let registry = WakerRegistry::default();
+    let (count, waker) = counting();
+    let mut live = [registry.register(&waker), registry.register(&waker)];
+    for i in 0..4096 {
+        live[i % 2] = registry.register(&waker);
+        assert_eq!(registry.len(), 2);
+        assert_eq!(Arc::strong_count(&count), 4);
+    }
+    super::lock(&registry.waiting).next = u64::MAX - 1;
+    live[0] = registry.register(&waker);
+    assert!(std::panic::catch_unwind(|| registry.register(&waker)).is_err());
+    assert_eq!(registry.len(), 2);
+    drop(live);
+    assert_eq!(registry.len(), 0);
+    assert_eq!(Arc::strong_count(&count), 2);
+}

@@ -251,7 +251,9 @@ enum CommittedBeforeDrop {
 
 #[derive(Clone, Debug)]
 enum Committed<R, Lc, F: RemoteResetFacts> {
-    End,
+    End {
+        abandoned: Option<ApplicationErrorCode>,
+    },
     Error(ReadError<R, Lc, F>),
 }
 
@@ -429,7 +431,7 @@ where
     /// The state of the receive direction ([`ReceiveStreamState`]).
     pub fn receive_state(&self) -> ReceiveStreamState {
         match &self.reading {
-            Reading::Committed(Committed::End)
+            Reading::Committed(Committed::End { .. })
             | Reading::ReaderDropped {
                 committed: CommittedBeforeDrop::DataRead,
             } => return ReceiveStreamState::DataRead,
@@ -602,7 +604,7 @@ where
     pub fn reader_dropped(&mut self) {
         let committed = match &self.reading {
             Reading::Open => CommittedBeforeDrop::None,
-            Reading::Committed(Committed::End) => CommittedBeforeDrop::DataRead,
+            Reading::Committed(Committed::End { .. }) => CommittedBeforeDrop::DataRead,
             Reading::Committed(Committed::Error(ReadError::Reset { reset, .. })) => {
                 if reset.owed_end() > VarInt::ZERO || reset.acts_as_fin() {
                     CommittedBeforeDrop::DataRead

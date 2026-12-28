@@ -61,7 +61,7 @@ where
     K: IntentTicketWithdraw,
     H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K> + HoldWakes + Clone,
     P: Clone + PartialEq + Default + SendUrgency,
-    E: SharedEvents,
+    E: SharedEvents + 'static,
     OffsetMapStreamSendBuffer<Bytes, AtomicConnectionCreditReservation, MarkerOf<P>>:
         StreamSendBuffer<Bytes, AtomicConnectionCreditReservation, MarkerOf<P>>,
 {
@@ -109,21 +109,19 @@ where
 
     fn reclaim_writer<Ij, Kp>(&mut self, _: &mut StrategyPublisherOf<I>, id: StreamId) {
         if let Some(part) = self.shared.held_sender_of(id, true) {
-            self.shared.sending_access(&part).give_up();
+            self.shared.abandon_writer(&part, &mut self.intake);
         }
     }
 
     fn reclaim_reader<Ij, Kp>(&mut self, _: &mut StrategyPublisherOf<I>, id: StreamId) {
         if let Some(part) = self.shared.held_receiver_of(id, true) {
-            self.shared.receiving_access(&part, id).give_up();
+            self.shared.abandon_reader(&part, id, &mut self.intake);
         }
     }
 
     fn withdraw_write(&mut self, id: StreamId) {
         if let Some(part) = self.shared.held_sending(id) {
-            self.shared
-                .sending_access(&part)
-                .stop_waiting(WaitSlot::BORROWED);
+            self.shared.withdraw_writer(&part, WaitSlot::BORROWED);
         }
     }
 
@@ -132,18 +130,15 @@ where
         _: &mut StrategyPublisherOf<I>,
         id: StreamId,
         cx: &mut Context<'_>,
-        back: Option<LoanOf>,
+        back: &mut Option<LoanOf<MarkerOf<P>>>,
         input: &mut B,
         options: &MarkerOf<P>,
     ) -> Poll<Result<WriteReport, WriteError<WriteLimitReasonOf<Rs, P>, Lc>>> {
         match self.shared.held_sending(id) {
-            Some(part) => self.shared.sending_access(&part).poll_write_after(
-                &mut Some(WaitSlot::BORROWED),
-                cx,
-                back,
-                options,
-                input,
-            ),
+            Some(part) => self
+                .shared
+                .write_access(&part, &mut Some(WaitSlot::BORROWED))
+                .poll_write_after(&mut Some(WaitSlot::BORROWED), cx, back, options, input),
             None => Poll::Ready(Err(held_part_gone(id).into())),
         }
     }
@@ -153,18 +148,15 @@ where
         _: &mut StrategyPublisherOf<I>,
         id: StreamId,
         cx: &mut Context<'_>,
-        loan: &mut LoanExchange<'_>,
+        loan: &mut LoanExchange<'_, MarkerOf<P>>,
         options: &MarkerOf<P>,
         wanted: NonZeroUsize,
     ) -> Poll<Result<(), WriteError<WriteLimitReasonOf<Rs, P>, Lc>>> {
         match self.shared.held_sending(id) {
-            Some(part) => self.shared.sending_access(&part).poll_lend(
-                &mut Some(WaitSlot::BORROWED),
-                cx,
-                loan,
-                options,
-                wanted,
-            ),
+            Some(part) => self
+                .shared
+                .write_access(&part, &mut Some(WaitSlot::BORROWED))
+                .poll_lend(&mut Some(WaitSlot::BORROWED), cx, loan, options, wanted),
             None => Poll::Ready(Err(held_part_gone(id).into())),
         }
     }
@@ -179,13 +171,32 @@ where
         &mut self,
         _: &mut StrategyPublisherOf<I>,
         id: StreamId,
-        loan: LoanOf,
+        loan: &mut Option<LoanOf<MarkerOf<P>>>,
         options: &MarkerOf<P>,
     ) {
         if let Some(part) = self.shared.held_sending(id) {
-            self.shared
-                .sending_access(&part)
-                .give_loan_back(loan, options);
+            if self.shared.panic_end().is_some() {
+                return;
+            }
+            let _hold = (!std::thread::panicking()).then(|| super::hold_publication(&self.intake));
+            let end = part.lock();
+            if self.shared.panic_end().is_none() {
+                self.shared.change_sending_end(
+                    &part,
+                    end,
+                    id,
+                    &mut self.intake,
+                    crate::v1::events::EventInitiator::Local,
+                    |end, _, _, wakes| {
+                        end.give_loan_back(
+                            &self.shared.events,
+                            loan.take().expect("one loan"),
+                            options,
+                            wakes,
+                        )
+                    },
+                );
+            }
         }
     }
 
@@ -225,6 +236,7 @@ where
         registration: &mut Option<WakerRegistration>,
         cx: &mut Context<'_>,
     ) -> Poll<Result<(), AllAcknowledgedError<Lc>>> {
+        drop(registration.take());
         match self.shared.held_sending(id) {
             Some(part) => self
                 .shared

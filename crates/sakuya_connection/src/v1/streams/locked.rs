@@ -116,8 +116,9 @@
 //! The events of the streams keep the same order. A part's state is read
 //! under its own lock before and after each change, and its change recorded
 //! there; that a part was made is recorded before anyone else has it. They are
-//! given under the part's lock alone. The set keeps each reclaimed part
-//! until its last event is given. Whoever gets the part's lock first,
+//! transferred to a single drainer under that lock. Delivery waits for
+//! the lock and the enclosing borrow to end. A reclaimed part stays until
+//! its last event is transferred. Whoever gets the part's lock first,
 //! the reclaimer or the driver ending the layer, queues that event.
 
 use sakuya_stream_sets::resets::StreamResets;
@@ -126,7 +127,7 @@ use std::{
     fmt,
     sync::{
         Arc, Mutex, MutexGuard, OnceLock, PoisonError,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
     },
 };
 
@@ -182,7 +183,6 @@ use crate::{
         SharedSendStrategy,
     },
     v1::{
-        application_handles::connection::wake_all,
         events::{EventInitiator, NoEvents, SharedEvents},
         send_planning::{
             ComponentIntake, ComponentPublishing, HostSendStrategyTypes, IntakeOf, IntakeTicketOf,
@@ -313,7 +313,7 @@ impl<Lc, K, H, Rs: StreamResets, P, E> StreamSetShare<Lc, K, H, Rs, P, E> {
         if shared.panic_end.set(end).is_err() {
             return;
         }
-        let (mut waiting, senders, receivers, pending_senders, pending_receivers) = {
+        let (waiting, senders, receivers, pending_senders, pending_receivers) = {
             let mut set = lock(&shared.set);
             (
                 set.take_waiting(),
@@ -328,7 +328,7 @@ impl<Lc, K, H, Rs: StreamResets, P, E> StreamSetShare<Lc, K, H, Rs, P, E> {
             )
         };
         drop((pending_senders, pending_receivers));
-        wake_all(&mut waiting);
+        wake_waiting(&self.writers, waiting);
         for sender in senders {
             let mut wakes = WriterWakes::default();
             sender.lock().driver_panicked(&mut wakes);
@@ -340,7 +340,7 @@ impl<Lc, K, H, Rs: StreamResets, P, E> StreamSetShare<Lc, K, H, Rs, P, E> {
         }
         for receiver in receivers {
             let readers = receiver.lock().take_every_waiter();
-            readers.wake();
+            readers.notify(&self.writers);
         }
         shared.send_buffer_budget.wake_all();
     }
@@ -366,6 +366,25 @@ impl<Lc, K, H, Rs: StreamResets, P, E> StreamSetShare<Lc, K, H, Rs, P, E> {
 }
 
 /// Under the set's lock.
+impl<Lc, K, H, Rs: StreamResets, P, E> super::credit::StreamLimits
+    for LockedStreamSet<Lc, K, H, Rs, P, E>
+{
+    fn can_open(&self, dir: Directionality) -> bool {
+        let set = &lock(&self.shared.set);
+        set.ledger.local_opened(dir) < set.ledger.local_limit(dir).get()
+    }
+    fn peer_limit(&self, dir: Directionality) -> sakuya_wire_v1::stream_count::StreamCount {
+        lock(&self.shared.set).ledger.peer_limit(dir)
+    }
+    fn observe(
+        &mut self,
+        dir: Directionality,
+        waker: &core::task::Waker,
+    ) -> Option<sakuya_stream_v1::waker_registration::WakerRegistration> {
+        lock(&self.shared.set).observe(dir, waker, &self.shared.writers)
+    }
+}
+
 impl<Lc, K, H, Rs: StreamResets, P, E> PeerResetSupport for LockedStreamSet<Lc, K, H, Rs, P, E> {
     type Support = Rs::PeerSupport;
 
@@ -484,6 +503,10 @@ struct StreamSetShare<Lc, K, H, Rs: StreamResets, P, E> {
     /// of the application looks at it first, under the lock its waker is
     /// kept under.
     panic_end: OnceLock<LayerEnd<Lc>>,
+    // Published under the set lock. A direction can take a snapshot without
+    // reversing the set -> direction lock order.
+    reset_support: Mutex<Rs::PeerSupport>,
+    reset_revision: AtomicUsize,
     set: Mutex<SetStateOf<Lc, K, Rs, P>>,
     connection_receive: Mutex<ConnectionReceive<K, P>>,
     /// Whether the peer said it is blocked at the connection's limit in
@@ -588,6 +611,8 @@ impl<Lc, K, Rs: StreamResets, P> SetStateOf<Lc, K, Rs, P> {
 /// (`StreamSetShare::change_receiving_end`).
 #[derive(Debug, Clone, Copy)]
 enum ReceivingChange {
+    /// The last reader is gone and the intake could not defer wakes.
+    Unpublished,
     /// The driver's side: a frame reports what it released itself, and nothing
     /// else releases anything.
     Driver,
@@ -661,11 +686,16 @@ where
             let mut sending = new_sending_end(
                 &self.facts,
                 &set.granted_by_peer,
+                set.peer_reset_support,
                 id,
                 self.config.send_abandon_code,
                 self.config.destination_exhausted_code,
                 &self.connection_send,
                 &self.send_buffer_budget,
+            );
+            sending.reset_support = (
+                self.reset_revision.load(Ordering::Relaxed),
+                set.peer_reset_support,
             );
             part_made(&self.events, &mut sending, EventInitiator::Remote);
             set.senders
@@ -684,7 +714,7 @@ where
         frame_type: ReceivingPartFrameType,
     ) -> Result<Option<FrameReceivingPart<Lc, K, Rs, P>>, StreamSetFrameErrorOf<Rs>> {
         // before the lock, which a panic then lets go before they are woken
-        let mut accepting = OnPanic::new(Vec::new(), wake_waiting);
+        let mut accepting = OnPanic::new(Vec::new(), |tasks| wake_waiting(&self.writers, tasks));
         let mut set = lock(&self.set);
         if set.end.is_some() {
             return Ok(None);
@@ -702,7 +732,7 @@ where
         let part = set.receivers.get(&id).cloned();
         let made = (E::ENABLED && created).then(|| set.parts_of(id));
         drop(set);
-        wake_waiting(accepting.disarm());
+        wake_waiting(&self.writers, accepting.disarm());
         // invariant: a stream gets its parts when it is created or accepted,
         // and leaves the tables only when it is reclaimed
         debug_assert!(part.is_some(), "stream {id} has no receiving part");
@@ -718,7 +748,7 @@ where
         frame_type: SendingPartFrameType,
     ) -> Result<Option<FrameSendingPart<Lc, K, Rs, P>>, StreamSetFrameErrorOf<Rs>> {
         // before the lock, which a panic then lets go before they are woken
-        let mut accepting = OnPanic::new(Vec::new(), wake_waiting);
+        let mut accepting = OnPanic::new(Vec::new(), |tasks| wake_waiting(&self.writers, tasks));
         let mut set = lock(&self.set);
         if set.end.is_some() {
             return Ok(None);
@@ -738,7 +768,7 @@ where
         let part = set.senders.get(&id).cloned();
         let made = (E::ENABLED && created).then(|| set.parts_of(id));
         drop(set);
-        wake_waiting(accepting.disarm());
+        wake_waiting(&self.writers, accepting.disarm());
         // invariant: as for the receiving part
         debug_assert!(part.is_some(), "stream {id} has no sending part");
         Ok(part.map(|part| FramePart { part, made }))
@@ -856,7 +886,7 @@ where
             &mut WriterWakes,
         ) -> R,
     ) -> R {
-        let _hold = publish.hold_wakes();
+        let _hold = hold_publication(publish);
         self.change_sending_end(part, part.lock(), id, publish, trigger, change)
     }
 
@@ -905,11 +935,19 @@ where
         let mut deferred = None;
         // If a drop has to publish, release the hold only after unlocking.
         let _hold;
+        let unwinding = std::thread::panicking();
+        let mut cleanup_hold = None;
         let mut changed = OnPanic::new((end, publish, &mut wakes), |(mut end, publish, wakes)| {
             end.after_change(wakes);
             if wakes.publish_prefix {
                 // A prefix was committed before the input or policy panicked.
-                end.sync_intents_after(publish, DataIntentSync::Refresh);
+                // A return already in unwind skipped its entry hold.
+                if unwinding {
+                    cleanup_hold = hold_publication(publish);
+                }
+                if !unwinding || cleanup_hold.is_some() {
+                    end.sync_intents_after(publish, DataIntentSync::Refresh);
+                }
             }
             part.note_done(&end);
             // the lock goes first: a waker runs the code of its task
@@ -925,6 +963,16 @@ where
         let end = &mut **end;
         let start = end.events_due().position();
         let mut data_sync = DataIntentSync::Refresh;
+        // Only the first change after a refresh needs the snapshot lock.
+        // Take it under the direction lock, never the set lock.
+        if end.reset_support.0 != self.reset_revision.load(Ordering::Acquire) {
+            let snapshot = {
+                let current = lock(&self.reset_support);
+                (self.reset_revision.load(Ordering::Relaxed), *current)
+            };
+            Rs::set_peer_support(&mut end.sender.composition_mut().termination, snapshot.1);
+            end.reset_support = snapshot;
+        }
         let result = change(end, publish, &mut data_sync, wakes);
         wakes.publish_prefix = false;
         end.after_change(wakes);
@@ -933,26 +981,25 @@ where
         if E::ENABLED && done {
             deferred = end.events_due().defer_since(start);
         }
-        let unwinding = std::thread::panicking();
         if !wakes.only_lent {
             if !unwinding {
                 end.sync_intents_after(*publish, data_sync);
             } else if end.data.is_none()
                 && end.sends()
-                && (end.data_due().is_some()
-                    || (end.reset.is_none() && end.reset_due().is_some())
-                    || (end.blocked.is_none() && end.sender.stream_data_blocked_limit().is_some()))
+                && ((end.reset.is_none() && end.reset_due().is_some())
+                    || (end.blocked.is_none() && end.sender.stream_data_blocked_limit().is_some())
+                    || end.fin_due().is_some()
+                    || end.sender.next_segment(&AnyActiveLinkPath).is_some())
             {
-                // An existing STREAM ticket already brings the driver
-                // back. Otherwise publish only a newly due first frame.
-                _hold = publish.hold_wakes();
-                end.sync_intents_after(*publish, data_sync);
+                _hold = hold_publication(*publish);
+                if _hold.is_some() {
+                    end.sync_intents_after(*publish, data_sync);
+                }
             }
             part.note_done(end);
         }
-        if !done && !wakes.goes_on && !unwinding {
-            self.events.give(id, end.events_due());
-        }
+        let delivery = (!done && !wakes.goes_on && !unwinding)
+            .then(|| self.events.queue(id, end.events_due(), usize::MAX));
         let (end, publish, wakes) = changed.disarm();
         drop(end);
         if done {
@@ -972,6 +1019,7 @@ where
         } else {
             settle(wakes);
         }
+        drop(delivery);
         result
     }
 
@@ -985,7 +1033,7 @@ where
         trigger: EventInitiator,
         change: impl FnOnce(&mut ReceivingEnd<Lc, K, Rs, P>, &mut H) -> R,
     ) -> R {
-        let _hold = publish.hold_wakes();
+        let _hold = hold_publication(publish);
         let Ok(result) = self.change_receiving_end(
             part,
             part.lock(),
@@ -1016,7 +1064,7 @@ where
             &mut ConnectionReceiveFlowController,
         ) -> Result<(), Er>,
     ) -> Result<(), Er> {
-        let _hold = publish.hold_wakes();
+        let _hold = hold_publication(publish);
         let FramePart { part, made } = found;
         let of = match made {
             Some(_) => ReceivingChange::Creating,
@@ -1091,12 +1139,14 @@ where
         of: ReceivingChange,
         change: impl FnOnce(&mut ReceivingEnd<Lc, K, Rs, P>, &mut H, &mut ReaderWakes) -> Result<R, Er>,
     ) -> Result<R, Er> {
-        let gives_up = matches!(of, ReceivingChange::GivesUp);
-        let releases = matches!(of, ReceivingChange::Reader | ReceivingChange::GivesUp);
+        let gives_up = matches!(of, ReceivingChange::GivesUp | ReceivingChange::Unpublished);
+        let releases = gives_up || matches!(of, ReceivingChange::Reader);
         let before = state_before(&self.events, &*end);
         // before the lock, which is let go first
         let mut woken = ReaderWakes::default();
-        let mut readers = OnPanic::new(&mut woken, |woken| core::mem::take(woken).wake());
+        let mut readers = OnPanic::new(&mut woken, |woken| {
+            core::mem::take(woken).notify(&self.writers)
+        });
         let mut changed = OnPanic::new(end, |mut end| {
             if releases {
                 report_release(&mut end, &mut lock(&self.connection_receive));
@@ -1114,6 +1164,11 @@ where
             }
         };
         state_after(&self.events, before, end, trigger);
+        // A failed hold cannot safely publish under the direction lock.
+        // The cleanup guards still report credit, reclaim and notify.
+        if matches!(of, ReceivingChange::Unpublished) {
+            return Ok(result);
+        }
         if releases {
             let mut connection = lock(&self.connection_receive);
             report_release(end, &mut connection);
@@ -1122,15 +1177,20 @@ where
         end.sync_intents(id, publish);
         part.note_done(end);
         let done = part.is_done();
-        if !done && !matches!(of, ReceivingChange::Creating) && !std::thread::panicking() {
-            self.events.give(id, end.events_due());
-        }
+        let delivery =
+            (!done && !matches!(of, ReceivingChange::Creating) && !std::thread::panicking())
+                .then(|| self.events.queue(id, end.events_due(), usize::MAX));
         drop(changed.disarm());
-        let reclaimed = done
-            .then(|| self.reclaim_if_done(id, gives_up, publish))
-            .flatten();
+        let reclaimed = if done && std::thread::panicking() {
+            self.reclaim_unpublished(part, id, gives_up);
+            None
+        } else {
+            done.then(|| self.reclaim_if_done(id, gives_up, publish))
+                .flatten()
+        };
         readers.disarm();
-        woken.wake();
+        woken.notify(&self.writers);
+        drop(delivery);
         if done && E::ENABLED {
             if !std::thread::panicking() {
                 self.give_receiver(id, part.lock());
@@ -1169,7 +1229,7 @@ where
         if self.panic_end().is_some() {
             return None;
         }
-        let _hold = publish.hold_wakes();
+        let _hold = hold_publication(publish);
         // before the lock, which is let go before they are dropped
         let forgotten;
         let reclaimed;
@@ -1246,14 +1306,16 @@ where
         }
         let give_sending = || {
             if let Some(part) = &made.0 {
-                self.events.give_first(id, part.lock().events_due());
+                let delivery = self.events.queue(id, part.lock().events_due(), 1);
+                drop(delivery);
             }
         };
         if matches!(by, EventInitiator::Local) {
             give_sending();
         }
         if let Some(part) = &made.1 {
-            self.events.give_first(id, part.lock().events_due());
+            let delivery = self.events.queue(id, part.lock().events_due(), 1);
+            drop(delivery);
         }
         if matches!(by, EventInitiator::Remote) {
             give_sending();
@@ -1282,7 +1344,13 @@ where
         mut end: MutexGuard<'_, X>,
         release: impl FnOnce(&mut SetStateOf<Lc, K, Rs, P>) -> Option<Arc<LockedStreamEnd<X>>>,
     ) {
-        if std::thread::panicking() || end.events_due().position() == 0 {
+        if std::thread::panicking() {
+            return;
+        }
+        let final_drain = last_event_queued.then(|| self.events.finish_part(end.events_due()));
+        if end.events_due().position() == 0 {
+            drop(end);
+            drop(final_drain);
             return;
         }
         let mut giving = OnPanic::new(end, |mut end| {
@@ -1292,7 +1360,12 @@ where
             drop(end);
             let _released = release(&mut lock(&self.set));
         });
-        self.events.give(id, giving.held().events_due());
+        let delivery = self
+            .events
+            .queue(id, giving.held().events_due(), usize::MAX);
+        drop(giving);
+        drop(delivery);
+        drop(final_drain);
     }
 
     /// Either the reclaimer or layer end may get here first. Queue each
@@ -1335,7 +1408,7 @@ where
         publish: &mut H,
         change: impl FnOnce(&mut SetStateOf<Lc, K, Rs, P>, &mut H) -> R,
     ) -> R {
-        let _hold = publish.hold_wakes();
+        let _hold = hold_publication(publish);
         let mut set = lock(&self.set);
         let result = change(&mut set, publish);
         set.sync_intents(publish);
@@ -1350,7 +1423,7 @@ where
         publish: &mut H,
         change: impl FnOnce(&mut ConnectionReceive<K, P>, &mut H) -> R,
     ) -> R {
-        let _hold = publish.hold_wakes();
+        let _hold = hold_publication(publish);
         let mut connection = lock(&self.connection_receive);
         let result = change(&mut connection, publish);
         connection.sync_intents(publish);
@@ -1372,7 +1445,7 @@ where
     K: IntentTicketWithdraw,
     H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K> + HoldWakes + Clone,
     P: Clone + PartialEq + Default + SendUrgency,
-    E: SharedEvents,
+    E: SharedEvents + 'static,
     OffsetMapStreamSendBuffer<Bytes, AtomicConnectionCreditReservation, MarkerOf<P>>:
         StreamSendBuffer<Bytes, AtomicConnectionCreditReservation, MarkerOf<P>>,
 {
@@ -1391,6 +1464,8 @@ where
         Self {
             shared: Arc::new(StreamSetShare {
                 panic_end: OnceLock::new(),
+                reset_support: Mutex::new(facts.peer_reset_support),
+                reset_revision: AtomicUsize::new(0),
                 set: Mutex::new(set),
                 connection_receive: Mutex::new(ConnectionReceive {
                     flow: ConnectionReceiveFlowController::new(
@@ -1536,9 +1611,7 @@ where
         {
             self.shared
                 .take_sending_frame(&found, id, publish, |end, wakes| {
-                    end.sender
-                        .on_max_stream_data(frame.maximum_stream_data().get());
-                    end.wake_own_waits(wakes);
+                    end.raise_stream_limit(frame.maximum_stream_data().get(), wakes);
                 });
         }
         Ok(())
@@ -1552,11 +1625,13 @@ where
         frame: MaxStreamsFrame,
     ) -> Result<(), StreamSetFrameErrorOf<Rs>> {
         let publish = &mut self.intake;
-        let mut waiting = OnPanic::new(Vec::new(), wake_waiting);
+        let mut waiting = OnPanic::new(super::credit::Waiting::default(), |tasks| {
+            wake_waiting(&self.shared.writers, tasks)
+        });
         self.shared.with_set(publish, |set, _| {
             *waiting.held() = set.on_max_streams(&frame);
         });
-        wake_waiting(waiting.disarm());
+        wake_waiting(&self.shared.writers, waiting.disarm());
         Ok(())
     }
 
@@ -1635,13 +1710,33 @@ where
     ) {
         let publish = &mut self.intake;
         let shared = &self.shared;
+        // Credit is observable as soon as the atomic limit changes. A
+        // woken writer can abandon its stream before this call returns.
+        {
+            // New streams copy the support and revision under this same lock.
+            let mut set = lock(&shared.set);
+            if set.end.is_some() {
+                return;
+            }
+            let mut current = lock(&shared.reset_support);
+            let next = shared
+                .reset_revision
+                .load(Ordering::Relaxed)
+                .checked_add(1)
+                .expect("peer parameter revision exhausted");
+            set.peer_reset_support = peer_reset_support;
+            *current = peer_reset_support;
+            shared.reset_revision.store(next, Ordering::Release);
+        }
         // before the set's lock is taken: a larger limit wakes the writes
         // that wait for credit
         shared
             .connection_send
             .on_max_data(granted_by_peer.initial_max_data.get());
         let limit = shared.connection_send.limit();
-        let mut waiting = OnPanic::new(Vec::new(), wake_waiting);
+        let mut waiting = OnPanic::new(super::credit::Waiting::default(), |tasks| {
+            wake_waiting(&self.shared.writers, tasks)
+        });
         let senders = shared.with_set(publish, |set, _| {
             if set.end.is_some() {
                 return Vec::new();
@@ -1653,7 +1748,7 @@ where
                 .map(|(id, part)| (*id, Arc::clone(part)))
                 .collect::<Vec<_>>()
         });
-        wake_waiting(waiting.disarm());
+        wake_waiting(&self.shared.writers, waiting.disarm());
         for (id, part) in senders {
             let limit = shared.facts.send_limit(&granted_by_peer, id);
             shared.change_sender(
@@ -1662,8 +1757,7 @@ where
                 publish,
                 EventInitiator::Remote,
                 |end, _, _, wakes| {
-                    end.sender.on_max_stream_data(limit);
-                    end.wake_own_waits(wakes);
+                    end.raise_stream_limit(limit, wakes);
                 },
             );
         }
@@ -1675,8 +1769,8 @@ where
     /// is sent any more.
     fn layer_ended<Ij, Kp>(&mut self, _: &mut StrategyPublisherOf<I>, end: LayerEnd<Lc>) {
         let publish = &mut self.intake;
-        let _hold = publish.hold_wakes();
-        let (mut waiting, mut senders, receivers, pending_senders, pending_receivers) = {
+        let _hold = hold_publication(publish);
+        let (waiting, mut senders, receivers, pending_senders, pending_receivers) = {
             let mut set = lock(&self.shared.set);
             let Some(waiting) = set.layer_ended(end.clone(), publish) else {
                 return;
@@ -1693,15 +1787,19 @@ where
                 core::mem::take(&mut set.undelivered_receivers),
             )
         };
-        wake_all(&mut waiting);
+        wake_waiting(&self.shared.writers, waiting);
         lock(&self.shared.connection_receive).layer_ended(publish);
         // An active part whose writer is gone can have earlier events
         // to give, but it has not been reclaimed.
+        let mut drains = Vec::new();
         senders.retain(|sender| {
             let mut wakes = WriterWakes::default();
             let give = {
                 let mut part = sender.lock();
                 part.layer_ended(end.clone(), publish, &mut wakes);
+                if E::ENABLED {
+                    drains.extend(self.shared.events.finish_part(part.events_due()));
+                }
                 E::ENABLED && part.writer_gone && part.events_due().position() != 0
             };
             wakes.settle(
@@ -1712,8 +1810,15 @@ where
             give
         });
         for receiver in receivers {
-            let readers = receiver.lock().layer_ended(end.clone(), publish);
-            readers.wake();
+            let readers = {
+                let mut part = receiver.lock();
+                let readers = part.layer_ended(end.clone(), publish);
+                if E::ENABLED {
+                    drains.extend(self.shared.events.finish_part(part.events_due()));
+                }
+                readers
+            };
+            readers.notify(&self.shared.writers);
         }
         self.shared.send_buffer_budget.wake_all();
         for sender in senders {
@@ -1725,6 +1830,7 @@ where
         for (id, part) in pending_receivers {
             self.shared.finish_receiver(id, &part);
         }
+        drop(drains);
     }
 
     fn supply_stream<Ij, Kp, W, Q, Idx>(
@@ -2017,4 +2123,22 @@ where
             change(&mut set.connection, publish)
         });
     }
+}
+
+impl<Lc, K, H, Rs: StreamResets, P, E> super::credit::LayerNotifications
+    for LockedStreamSet<Lc, K, H, Rs, P, E>
+{
+    fn hold_notifications(&self) -> Option<crate::shared::writer_wakes::Hold> {
+        Some(self.shared.writers.hold())
+    }
+}
+
+/// Drop the publisher's hold outside the locks, isolating executor code
+/// on either edge when cleanup already has a panic in flight.
+fn hold_publication<H: HoldWakes>(publish: &H) -> Option<impl Drop + use<H>> {
+    crate::shared::writer_wakes::isolate(|| publish.hold_wakes()).map(|guard| {
+        OnPanic::new(guard, |guard| {
+            crate::shared::writer_wakes::isolate(|| drop(guard));
+        })
+    })
 }

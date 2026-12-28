@@ -590,7 +590,7 @@ fn observed(error: ReadError<u32, TestCloseCause, Facts>) -> Expected {
 #[derive(Clone, Debug, PartialEq)]
 enum Reading {
     Open,
-    End,
+    End(Option<ApplicationErrorCode>),
     Error(Expected),
     Dropped { committed: bool },
 }
@@ -672,13 +672,13 @@ impl Model {
     }
 
     fn destroyed(&self) -> bool {
-        self.phase != Phase::Live || matches!(self.reading, Reading::End)
+        self.phase != Phase::Live || matches!(self.reading, Reading::End(_))
     }
 
     fn committed(&self) -> bool {
         match self.reading {
             Reading::Open => false,
-            Reading::End | Reading::Error(_) => true,
+            Reading::End(_) | Reading::Error(_) => true,
             Reading::Dropped { committed } => committed,
         }
     }
@@ -963,7 +963,7 @@ impl Model {
             ))));
         }
         match &self.reading {
-            Reading::End => return Some(Ok(Settled::End)),
+            Reading::End(_) => return Some(Ok(Settled::End)),
             Reading::Error(error) => return Some(Err(error.clone())),
             Reading::Open | Reading::Dropped { .. } => {}
         }
@@ -999,7 +999,7 @@ impl Model {
                         complete: true,
                     })),
                 _ => {
-                    self.reading = Reading::End;
+                    self.reading = Reading::End(None);
                     self.event(TerminationEvent::ReadResultCommitted);
                     Ok(ReadOutcome::End)
                 }
@@ -1036,7 +1036,7 @@ impl Model {
                 )));
             }
             Reading::Error(error) => return Some(error.clone()),
-            Reading::End => return None,
+            Reading::End(aborted) => return aborted.map(Expected::Abandoned),
             Reading::Open => {}
         }
         if self.link == Link::Violated {
@@ -1306,6 +1306,8 @@ fn step(
                 }
                 if model.reading == Reading::Open {
                     model.commit_error(Expected::Abandoned(code(value)));
+                } else if let Reading::End(aborted) = &mut model.reading {
+                    aborted.get_or_insert(code(value));
                 }
             }
         }

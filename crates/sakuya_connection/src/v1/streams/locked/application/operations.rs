@@ -14,8 +14,8 @@ use sakuya_stream_v1::send_options::{destination::AnyActiveLinkPath, urgency::Se
 use sakuya_wire_v1::stream_id::{Directionality, StreamId};
 
 use super::{
-    LockedStreamReceiveShare, LockedStreamSendShare, ReaderOf, StreamParts, StreamSetShare,
-    WriterOf, expect_part, handles, lock,
+    LockedStreamReceiveShare, LockedStreamSendShare, PreparedHandles, ReaderOf, StreamParts,
+    StreamSetShare, WriterOf, expect_part, handles, lock,
 };
 use crate::{
     send_strategy::{HoldWakes, IntentPublisher},
@@ -78,7 +78,7 @@ where
         _: &A,
     ) -> Result<BothEnds<Lc, K, H, Rs, P, E, Ro>, TryOpenStreamError<Lc>> {
         open(&set.shared, Directionality::Bidirectional, None)
-            .map(|(id, parts)| both_ends(&set.shared, id, parts))
+            .map(|(id, parts, abandon)| both_ends(&set.shared, id, parts, abandon))
             .ok_or(TryOpenStreamError::AtLimit)
     }
 
@@ -88,7 +88,7 @@ where
         _: &A,
     ) -> Result<WriterOf<Lc, K, Rs, P, H, E>, TryOpenStreamError<Lc>> {
         open(&set.shared, Directionality::Unidirectional, None)
-            .map(|(id, parts)| writer(&set.shared, id, parts))
+            .map(|(id, parts, abandon)| writer(&set.shared, id, parts, abandon))
             .ok_or(TryOpenStreamError::AtLimit)
     }
 }
@@ -101,20 +101,24 @@ fn open<Lc, K, H, Rs, P, E>(
     shared: &StreamSetShare<Lc, K, H, Rs, P, E>,
     directionality: Directionality,
     waiter: Option<StreamWaiter<'_>>,
-) -> Option<(StreamId, StreamParts<Lc, K, Rs, P>)>
+) -> Option<(StreamId, StreamParts<Lc, K, Rs, P>, PreparedHandles<H, P>)>
 where
     H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K> + HoldWakes + Clone,
     Rs: StreamResets,
     P: Clone + PartialEq + Default + SendUrgency,
     E: SharedEvents,
 {
-    shared.open_in(
-        lock(&shared.set),
-        directionality,
-        &mut shared.intake.clone(),
-        waiter,
-        false,
-    )
+    let mut publish = shared.intake.clone();
+    let abandon = PreparedHandles::prepare(&shared.intake, directionality, true);
+    shared
+        .open_in(
+            lock(&shared.set),
+            directionality,
+            &mut publish,
+            waiter,
+            false,
+        )
+        .map(|(id, parts)| (id, parts, abandon))
 }
 
 /// The writer of the parts `parts` of `id`.
@@ -122,6 +126,7 @@ fn writer<Lc, K, H, Rs, P, E>(
     shared: &Arc<StreamSetShare<Lc, K, H, Rs, P, E>>,
     id: StreamId,
     parts: StreamParts<Lc, K, Rs, P>,
+    abandon: PreparedHandles<H, P>,
 ) -> WriterOf<Lc, K, Rs, P, H, E>
 where
     H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K> + HoldWakes + Clone,
@@ -129,7 +134,7 @@ where
     P: Clone + PartialEq + Default + SendUrgency,
     E: SharedEvents,
 {
-    let (writer, _) = handles::<_, _, _, _, _, (), _>(shared, id, parts);
+    let (writer, _) = handles::<_, _, _, _, _, (), _>(shared, id, parts, abandon);
     expect_part(writer)
 }
 
@@ -138,6 +143,7 @@ fn reader<Lc, K, H, Rs, P, E, Ro>(
     shared: &Arc<StreamSetShare<Lc, K, H, Rs, P, E>>,
     id: StreamId,
     parts: StreamParts<Lc, K, Rs, P>,
+    abandon: PreparedHandles<H, P>,
 ) -> ReaderOf<Lc, K, Rs, P, H, Ro, E>
 where
     H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K> + HoldWakes + Clone,
@@ -145,7 +151,7 @@ where
     P: Clone + PartialEq + Default + SendUrgency,
     E: SharedEvents,
 {
-    let (_, reader) = handles(shared, id, parts);
+    let (_, reader) = handles(shared, id, parts, abandon);
     expect_part(reader)
 }
 
@@ -154,6 +160,7 @@ fn both_ends<Lc, K, H, Rs, P, E, Ro>(
     shared: &Arc<StreamSetShare<Lc, K, H, Rs, P, E>>,
     id: StreamId,
     parts: StreamParts<Lc, K, Rs, P>,
+    abandon: PreparedHandles<H, P>,
 ) -> BothEnds<Lc, K, H, Rs, P, E, Ro>
 where
     H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K> + HoldWakes + Clone,
@@ -161,7 +168,7 @@ where
     P: Clone + PartialEq + Default + SendUrgency,
     E: SharedEvents,
 {
-    let (writer, reader) = handles(shared, id, parts);
+    let (writer, reader) = handles(shared, id, parts, abandon);
     (expect_part(writer), expect_part(reader))
 }
 
@@ -184,6 +191,7 @@ where
     P: Clone + PartialEq + Default + SendUrgency,
     E: SharedEvents,
 {
+    const STREAM_EVENTS: bool = E::ENABLED;
     type Output = BothEnds<Lc, K, H, Rs, P, E, Ro>;
     type WaitRegistration = StreamWaiterToken;
 
@@ -200,8 +208,8 @@ where
             Directionality::Bidirectional,
             Some(StreamWaiter::new(wait, waker)),
         )
-        .map_or(Poll::Pending, |(id, parts)| {
-            Poll::Ready(both_ends(&set.shared, id, parts))
+        .map_or(Poll::Pending, |(id, parts, abandon)| {
+            Poll::Ready(both_ends(&set.shared, id, parts, abandon))
         })
     }
 
@@ -232,6 +240,7 @@ where
     P: Clone + PartialEq + Default + SendUrgency,
     E: SharedEvents,
 {
+    const STREAM_EVENTS: bool = E::ENABLED;
     type Output = WriterOf<Lc, K, Rs, P, H, E>;
     type WaitRegistration = StreamWaiterToken;
 
@@ -248,8 +257,8 @@ where
             Directionality::Unidirectional,
             Some(StreamWaiter::new(wait, waker)),
         )
-        .map_or(Poll::Pending, |(id, parts)| {
-            Poll::Ready(writer(&set.shared, id, parts))
+        .map_or(Poll::Pending, |(id, parts, abandon)| {
+            Poll::Ready(writer(&set.shared, id, parts, abandon))
         })
     }
 
@@ -280,6 +289,7 @@ where
     P: Clone + PartialEq + Default + SendUrgency,
     E: SharedEvents,
 {
+    const STREAM_EVENTS: bool = E::ENABLED;
     type Output = BothEnds<Lc, K, H, Rs, P, E, Ro>;
     type WaitRegistration = StreamWaiterToken;
 
@@ -292,10 +302,12 @@ where
         waker: &Waker,
     ) -> Poll<BothEnds<Lc, K, H, Rs, P, E, Ro>> {
         let waiter = StreamWaiter::new(wait, waker);
+        let direction = Directionality::Bidirectional;
+        let abandon = PreparedHandles::prepare(&set.shared.intake, direction, false);
         let state = lock(&set.shared.set);
         set.shared
-            .accept_in(state, Directionality::Bidirectional, waiter, false)
-            .map(|(id, parts)| both_ends(&set.shared, id, parts))
+            .accept_in(state, direction, waiter, false)
+            .map(|(id, parts)| both_ends(&set.shared, id, parts, abandon))
     }
 
     fn cancel_wait(
@@ -325,6 +337,7 @@ where
     P: Clone + PartialEq + Default + SendUrgency,
     E: SharedEvents,
 {
+    const STREAM_EVENTS: bool = E::ENABLED;
     type Output = ReaderOf<Lc, K, Rs, P, H, Ro, E>;
     type WaitRegistration = StreamWaiterToken;
 
@@ -337,10 +350,12 @@ where
         waker: &Waker,
     ) -> Poll<ReaderOf<Lc, K, Rs, P, H, Ro, E>> {
         let waiter = StreamWaiter::new(wait, waker);
+        let direction = Directionality::Unidirectional;
+        let abandon = PreparedHandles::prepare(&set.shared.intake, direction, false);
         let state = lock(&set.shared.set);
         set.shared
-            .accept_in(state, Directionality::Unidirectional, waiter, false)
-            .map(|(id, parts)| reader(&set.shared, id, parts))
+            .accept_in(state, direction, waiter, false)
+            .map(|(id, parts)| reader(&set.shared, id, parts, abandon))
     }
 
     fn cancel_wait(

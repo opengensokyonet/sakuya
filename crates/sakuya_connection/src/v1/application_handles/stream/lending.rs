@@ -1,112 +1,185 @@
-//! Writing into storage a stream's sending part lends ([`StreamWriteLent`]).
-
+//! One inner view per visit, shared by default and explicit writes.
+use super::{Options, StreamSendOptions, StreamWriter};
 use core::{
     num::NonZeroUsize,
     pin::Pin,
     task::{Context, Poll},
 };
+use nitori_io::{Filled, LentBuffer, Write, WriteLent, WriteLentResult, WriteResult};
 
-use bytes::BufMut;
-use nitori_io::{Filled, LentBuffer, LentOutcome};
-use sakuya_stream_v1::send::write::WriteError;
-
-use super::{StreamWrite, StreamWriter};
-
-/// A sending part that lends storage of its own for a write to fill
-/// (`StreamWriteLent`), so that what produces the data puts it where it is
-/// kept until it is acknowledged.
-///
-/// It pairs with a source that reads into a buffer, as
-/// [`StreamWrite::poll_write`] does with one that has its bytes in blocks
-/// already. As that trait, it is what a stream set implements for the share a
-/// writer holds; an application lends through nitori_io's `WriteLent`.
-pub trait StreamWriteLent: StreamWrite {
-    /// The storage lent.
-    type Buffer<'l>: BufMut;
-
-    /// Has `fill` put at least one and at most `wanted` bytes into the room
-    /// `view` has, and writes them with the options of the view; it takes room
-    /// as [`poll_write`](StreamWrite::poll_write) does when there is none
-    /// left, as far as the stream's and the connection's limits allow now;
-    /// `Pending` while nothing can be taken, with the waker of `cx` woken when
-    /// that may change. `fill` gets what is left of the room, which may be
-    /// less than would be there after it.
-    ///
-    /// `fill` is called at most once, and not at all when this is `Pending`
-    /// or fails. When it gives up, with `A`, puts nothing, or panics, nothing
-    /// of this is written; what was written through the view before stays.
-    ///
-    /// Neither the stream nor its connection is locked or borrowed while
-    /// `fill` runs, unless the handle of the view is itself a borrow of them:
-    /// `fill` may read another stream of the connection. What other handles
-    /// write in the meantime is placed before what this view has not handed
-    /// over yet. What `fill` puts there is [`LentOutcome::Kept`] at once,
-    /// also when the stream was closed, reset or its layer ended in the
-    /// meantime: it is in the stream, or dropped, as
-    /// [`poll_write`](StreamWrite::poll_write) says.
-    ///
-    /// Small writes through this are kept together as long as they wait to be
-    /// sent, and count against the send buffer limit as one.
-    ///
-    /// # Errors
-    ///
-    /// As [`poll_write`](StreamWrite::poll_write).
-    #[allow(clippy::type_complexity)]
-    fn poll_write_lent<'v, T, A, Fill>(
-        view: &mut Self::WriteView<'v>,
+impl<E> Write<()> for StreamWriter<E>
+where
+    E: StreamSendOptions + Write<Options<E>, Report = ()>,
+{
+    type Report = ();
+    type Error = E::Error;
+    fn poll_write<'v, B: bytes::Buf + ?Sized>(
+        host: Pin<&mut Self::ReceiverView<'v>>,
         cx: &mut Context<'_>,
-        wanted: NonZeroUsize,
-        fill: Fill,
-    ) -> Poll<Result<LentOutcome<(), T, A>, WriteError<Self::WriteLimitReason, Self::CloseCause>>>
+        input: &mut B,
+        _: &(),
+    ) -> Poll<WriteResult<Self, ()>>
     where
         Self: 'v,
-        Fill: for<'l> FnOnce(&mut LentBuffer<Self::Buffer<'l>>) -> Result<T, A>;
-}
-
-/// A borrowed share lends as the share does.
-impl<E: StreamWriteLent + ?Sized> StreamWriteLent for &mut E {
-    type Buffer<'l> = E::Buffer<'l>;
-
-    fn poll_write_lent<'v, T, A, Fill>(
-        view: &mut E::WriteView<'v>,
-        cx: &mut Context<'_>,
-        wanted: NonZeroUsize,
-        fill: Fill,
-    ) -> Poll<Result<LentOutcome<(), T, A>, WriteError<E::WriteLimitReason, E::CloseCause>>>
-    where
-        Self: 'v,
-        Fill: for<'l> FnOnce(&mut LentBuffer<E::Buffer<'l>>) -> Result<T, A>,
     {
-        E::poll_write_lent(view, cx, wanted, fill)
+        let (inner, options_default, defaults) = host.project();
+        *defaults = false;
+        let result = E::poll_write(inner, cx, input, options_default);
+        *defaults = matches!(result, Poll::Ready(Ok(Some(_))));
+        result
     }
 }
 
-/// The writer lends with its send options. A stream that takes no more fails
-/// with the reason, so there is always storage to lend or something to wait
-/// for: this never answers `None`.
-///
-/// What is kept is in the stream once the visit ends, unless the stream was
-/// reset or its layer ended during the visit: it is dropped then, and a later
-/// write fails with the reason.
-impl<E> nitori_io::WriteLent<()> for StreamWriter<E>
+impl<E> WriteLent<()> for StreamWriter<E>
 where
-    E: StreamWriteLent<Parameters: Unpin, Destination: Unpin> + Unpin,
+    E: StreamSendOptions + WriteLent<Options<E>, Report = ()>,
+    Options<E>: Clone,
 {
     type Buffer<'l> = E::Buffer<'l>;
-
-    fn poll_write_lent<'visit, T, A, Fill>(
-        host: Pin<&mut Self::ReceiverView<'visit>>,
+    fn poll_write_lent<'v, T, A, Fill>(
+        host: Pin<&mut Self::ReceiverView<'v>>,
         cx: &mut Context<'_>,
         wanted: NonZeroUsize,
         fill: Fill,
-    ) -> Poll<Result<Option<LentOutcome<(), T, A>>, Self::Error>>
+    ) -> Poll<WriteLentResult<Self, (), T, A>>
     where
-        Self: 'visit,
+        Self: 'v,
+        Fill: for<'l> FnOnce(&mut LentBuffer<Self::Buffer<'l>>) -> Result<Filled<T, ()>, A>,
+    {
+        let (inner, options, defaults) = host.project();
+        let result = <E::ReceiverView<'v> as FillDefaults<E>>::fill_defaults(
+            inner,
+            cx,
+            wanted,
+            options,
+            core::mem::take(defaults),
+            fill,
+        );
+        *defaults = matches!(
+            result,
+            Poll::Ready(Ok(Some(nitori_io::LentOutcome::Kept(_))))
+        );
+        result
+    }
+}
+
+impl<E> Write<Options<E>> for StreamWriter<E>
+where
+    E: StreamSendOptions + Write<Options<E>, Report = ()>,
+{
+    type Report = ();
+    type Error = E::Error;
+    fn poll_write<'v, B: bytes::Buf + ?Sized>(
+        host: Pin<&mut Self::ReceiverView<'v>>,
+        cx: &mut Context<'_>,
+        input: &mut B,
+        options: &Options<E>,
+    ) -> Poll<WriteResult<Self, Options<E>>>
+    where
+        Self: 'v,
+    {
+        let (inner, _, defaults) = host.project();
+        *defaults = false;
+        E::poll_write(inner, cx, input, options)
+    }
+}
+
+impl<E> WriteLent<Options<E>> for StreamWriter<E>
+where
+    E: StreamSendOptions + WriteLent<Options<E>, Report = ()>,
+{
+    type Buffer<'l> = E::Buffer<'l>;
+    fn poll_write_lent<'v, T, A, Fill>(
+        host: Pin<&mut Self::ReceiverView<'v>>,
+        cx: &mut Context<'_>,
+        wanted: NonZeroUsize,
+        fill: Fill,
+    ) -> Poll<WriteLentResult<Self, Options<E>, T, A>>
+    where
+        Self: 'v,
+        Fill: for<'l> FnOnce(&mut LentBuffer<Self::Buffer<'l>>) -> Result<Filled<T, Options<E>>, A>,
+    {
+        let (inner, _, defaults) = host.project();
+        *defaults = false;
+        E::poll_write_lent(inner, cx, wanted, fill)
+    }
+}
+
+impl<'v, E: StreamSendOptions + nitori_call::ReceiverFamily> super::StreamWriterView<'v, E> {
+    fn project(self: Pin<&mut Self>) -> (Pin<&mut E::ReceiverView<'v>>, &'v Options<E>, &mut bool) {
+        // SAFETY: inner is structurally pinned. All fields are private, the
+        // view has no Drop implementation and is Unpin only if inner is.
+        let this = unsafe { self.get_unchecked_mut() };
+        (
+            unsafe { Pin::new_unchecked(&mut this.inner) },
+            this.options,
+            &mut this.defaults,
+        )
+    }
+}
+
+// Dispatch by view. External families need only the public WriteLent
+// contract. Only the built-in view can reuse its prepared default markers.
+trait FillDefaults<'v, E: StreamSendOptions + WriteLent<Options<E>, Report = ()> + 'v> {
+    fn fill_defaults<T, A, Fill>(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        wanted: NonZeroUsize,
+        options: &Options<E>,
+        same: bool,
+        fill: Fill,
+    ) -> Poll<WriteLentResult<E, Options<E>, T, A>>
+    where
+        Fill: for<'l> FnOnce(&mut LentBuffer<E::Buffer<'l>>) -> Result<Filled<T, ()>, A>;
+}
+
+impl<'v, E, V> FillDefaults<'v, E> for V
+where
+    E: StreamSendOptions
+        + WriteLent<Options<E>, Report = ()>
+        + nitori_call::ReceiverFamily<ReceiverView<'v> = V>
+        + 'v,
+    Options<E>: Clone,
+{
+    default fn fill_defaults<T, A, Fill>(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        wanted: NonZeroUsize,
+        options: &Options<E>,
+        _: bool,
+        fill: Fill,
+    ) -> Poll<WriteLentResult<E, Options<E>, T, A>>
+    where
         Fill: for<'l> FnOnce(&mut LentBuffer<E::Buffer<'l>>) -> Result<Filled<T, ()>, A>,
     {
-        E::poll_write_lent(host.get_mut(), cx, wanted, |buffer| {
-            fill(buffer).map(|filled| filled.value)
+        E::poll_write_lent(self, cx, wanted, |buffer| {
+            let options = options.clone();
+            fill(buffer).map(|f| Filled {
+                value: f.value,
+                options,
+            })
         })
-        .map_ok(Some)
+    }
+}
+
+use crate::v1::streams::lending::{LentStorageView, StorageLender};
+impl<'v, E> FillDefaults<'v, E> for LentStorageView<'v, E>
+where
+    E: StorageLender + nitori_call::ReceiverFamily<ReceiverView<'v> = Self> + 'v,
+{
+    fn fill_defaults<T, A, Fill>(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        wanted: NonZeroUsize,
+        options: &Options<E>,
+        same: bool,
+        fill: Fill,
+    ) -> Poll<WriteLentResult<E, Options<E>, T, A>>
+    where
+        Fill: for<'l> FnOnce(&mut LentBuffer<E::Buffer<'l>>) -> Result<Filled<T, ()>, A>,
+    {
+        self.get_mut()
+            .fill_default(cx, wanted, options, same, fill)
+            .map_ok(Some)
     }
 }

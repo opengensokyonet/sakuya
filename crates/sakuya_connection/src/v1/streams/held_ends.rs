@@ -137,15 +137,14 @@ pub trait HeldEnds<Lc, I: HostSendStrategyTypes, X: StreamResets>: StreamSet<Lc,
     fn withdraw_write(&mut self, id: StreamId);
 
     /// Writes from `input` into the sending part of `id`, with `options`, as
-    /// [`StreamWrite::poll_write`] does. `back`, a loan of
+    /// [`nitori_io::Write::poll_write`] does. `back`, a loan of
     /// [`poll_lend`](Self::poll_lend), is given back first. A write that waits
     /// takes the place of the one that waited on the part before.
     ///
     /// # Errors
     ///
-    /// As [`StreamWrite::poll_write`].
+    /// As [`nitori_io::Write::poll_write`].
     ///
-    /// [`StreamWrite::poll_write`]: crate::v1::application_handles::stream::StreamWrite::poll_write
     #[allow(clippy::too_many_arguments)] // the write's own, and the publisher
     #[allow(clippy::type_complexity)] // the write's result
     fn poll_write<Ij, Kp, B: Buf + ?Sized>(
@@ -153,7 +152,7 @@ pub trait HeldEnds<Lc, I: HostSendStrategyTypes, X: StreamResets>: StreamSet<Lc,
         publish: &mut StrategyPublisherOf<I>,
         id: StreamId,
         cx: &mut Context<'_>,
-        back: Option<LoanOf>,
+        back: &mut Option<LoanOf<SendOptions<Self::SendParameters, AnyActiveLinkPath>>>,
         input: &mut B,
         options: &SendOptions<Self::SendParameters, AnyActiveLinkPath>,
     ) -> Poll<Result<WriteReport, WriteError<Self::WriteLimitReason, Lc>>>
@@ -169,9 +168,8 @@ pub trait HeldEnds<Lc, I: HostSendStrategyTypes, X: StreamResets>: StreamSet<Lc,
     ///
     /// # Errors
     ///
-    /// As [`StreamWrite::poll_write`].
+    /// As [`nitori_io::Write::poll_write`].
     ///
-    /// [`StreamWrite::poll_write`]: crate::v1::application_handles::stream::StreamWrite::poll_write
     #[allow(clippy::too_many_arguments)] // the write's own, and the publisher
     #[allow(clippy::type_complexity)] // the write's result
     fn poll_lend<Ij, Kp>(
@@ -179,7 +177,7 @@ pub trait HeldEnds<Lc, I: HostSendStrategyTypes, X: StreamResets>: StreamSet<Lc,
         publish: &mut StrategyPublisherOf<I>,
         id: StreamId,
         cx: &mut Context<'_>,
-        loan: &mut LoanExchange<'_>,
+        loan: &mut LoanExchange<'_, SendOptions<Self::SendParameters, AnyActiveLinkPath>>,
         options: &SendOptions<Self::SendParameters, AnyActiveLinkPath>,
         wanted: NonZeroUsize,
     ) -> Poll<Result<(), WriteError<Self::WriteLimitReason, Lc>>>
@@ -196,7 +194,7 @@ pub trait HeldEnds<Lc, I: HostSendStrategyTypes, X: StreamResets>: StreamSet<Lc,
         &mut self,
         publish: &mut StrategyPublisherOf<I>,
         id: StreamId,
-        loan: LoanOf,
+        loan: &mut Option<LoanOf<SendOptions<Self::SendParameters, AnyActiveLinkPath>>>,
         options: &SendOptions<Self::SendParameters, AnyActiveLinkPath>,
     ) where
         StrategyPublisherOf<I>:
@@ -242,8 +240,9 @@ pub trait HeldEnds<Lc, I: HostSendStrategyTypes, X: StreamResets>: StreamSet<Lc,
 
     /// Whether every byte and the FIN of the sending part of `id` were
     /// acknowledged; `Pending` while they are not, with the waker of `cx`
-    /// registered in `registration`, which is empty when this is called. It
-    /// changes no intent.
+    /// registered in `registration`. Withdraw the previous poll's registration
+    /// before registering again. Its task defers executor destruction until
+    /// the connection borrow ends. This changes no intent.
     ///
     /// # Errors
     ///

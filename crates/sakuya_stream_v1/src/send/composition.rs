@@ -148,6 +148,13 @@ where
         self.flow_control.admit_write(attempt, context)
     }
 
+    fn on_admission_lent(&mut self, granted: usize) {
+        self.flow_control.on_admission_lent(granted);
+    }
+    fn on_admission_resumed(&mut self, granted: usize) {
+        self.flow_control.on_admission_resumed(granted);
+    }
+
     fn on_admission_used(
         &mut self,
         guard: AdmissionGuard,

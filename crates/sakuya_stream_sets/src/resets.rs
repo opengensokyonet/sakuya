@@ -62,6 +62,9 @@ pub trait StreamResets: 'static {
     /// transport parameters allows.
     type PeerSupport: Copy + Default + fmt::Debug + Send + Sync + 'static;
 
+    /// Supply the current peer advertisement at creation and after the handshake.
+    fn set_peer_support(_: &mut Self::SendTermination, _: Self::PeerSupport) {}
+
     /// The reset frame of this kind besides RESET_STREAM, which a receiving
     /// part takes ([`on_reset_frame`](Self::on_reset_frame)); RFC 9000's
     /// resets have none, an empty enum.

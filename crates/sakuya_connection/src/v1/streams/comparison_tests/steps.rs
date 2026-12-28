@@ -1,5 +1,6 @@
 //! The steps of a sequence, and what is compared of each.
 
+use crate::v1::streams::comparison_tests::{lend_segment, visit, write_segment};
 use alloc::sync::Arc;
 use core::{
     fmt::{Debug, Write as _},
@@ -14,10 +15,7 @@ use bytes::{BufMut, Bytes};
 use nitori_sync::{IntoShared, LocalShare};
 use sakuya_stream_v1::{
     connection::{CloseReason, LayerEnd, LayerEndedError},
-    send::{
-        SendTerminalState,
-        write::{WriteError, WriteReport},
-    },
+    send::{SendTerminalState, write::WriteReport},
     send_options::{SendOptions, destination::AnyActiveLinkPath, urgency::Urgency},
 };
 use sakuya_var_int::VarIntField;
@@ -48,8 +46,7 @@ use super::{
     AbortReading as _, AccountedEnd as _, ApplicationStreams, CloseStream as _, ComparedReader,
     ComparedSet, ComparedWriter, IsReadingEnded as _, LayerLender as _, Lender, Lent,
     LocalFinalSize as _, Place, Random, Rc, RefCell, RemoteFinalSize as _, ResetReceived as _,
-    ResetStream as _, SplitMix64, StopStream as _, StreamIdAccess as _, StreamWrite as _,
-    StreamWriteLent as _,
+    ResetStream as _, SplitMix64, StopStream as _, StreamIdAccess as _,
     peer::{self, Peer, count, v},
     role,
 };
@@ -373,11 +370,11 @@ impl<S: ComparedSet> Run<S> {
                 // first write
                 let mut other = (writer.clone(), self.random.below(8));
                 let options = SendOptions::new(Urgency::default(), AnyActiveLinkPath);
-                let mut view = writer.write_view(&options);
+                let mut view = visit(writer, &options);
                 for (at, (lend, len)) in writes.into_iter().enumerate() {
                     if lend {
                         let written =
-                            Writer::<S>::poll_write_lent(&mut view, cx, some(len + 1), |lent| {
+                            lend_segment::<Writer<S>, _, _>(&mut view, cx, some(len + 1), |lent| {
                                 let granted = lent.granted().get();
                                 lent.buffer().put_bytes(3, granted);
                                 Ok::<_, ()>(granted)
@@ -385,7 +382,7 @@ impl<S: ComparedSet> Run<S> {
                         note(&mut text, "lend in a view", (len, written));
                     } else {
                         let mut input = Bytes::from(vec![4; len]);
-                        let written = Writer::<S>::poll_write(&mut view, cx, &mut input);
+                        let written = write_segment::<Writer<S>>(&mut view, cx, &mut input);
                         note(&mut text, "write in a view", (len, written));
                     }
                     // taken at once: the strategy's publisher forgets an
@@ -422,8 +419,8 @@ impl<S: ComparedSet> Run<S> {
                 let mut other = self.random.one_in(4).then(|| writer.clone());
                 let mut closed = None;
                 let options = SendOptions::new(Urgency::default(), AnyActiveLinkPath);
-                let written = Writer::<S>::poll_write_lent(
-                    &mut writer.write_view(&options),
+                let written = lend_segment::<Writer<S>, _, _>(
+                    &mut visit(writer, &options),
                     cx,
                     wanted,
                     |lent| {
@@ -790,9 +787,9 @@ fn write_once<W: ComparedWriter>(
     writer: &mut W,
     cx: &mut Context<'_>,
     input: &mut Bytes,
-) -> Poll<Result<WriteReport, WriteError<W::WriteLimitReason, W::CloseCause>>> {
+) -> Poll<Result<WriteReport, W::Error>> {
     let options = SendOptions::new(Urgency::default(), AnyActiveLinkPath);
-    W::poll_write(&mut writer.write_view(&options), cx, input)
+    write_segment::<W>(&mut visit(writer, &options), cx, input)
 }
 
 /// Read into `into` through a view of `reader`; how many bytes came.

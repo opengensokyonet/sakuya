@@ -149,12 +149,24 @@ impl<R: ConnectionCreditReservation> VisibilitySettlement<R> {
         if self.exposure_end.checked_add(covered).is_none() {
             return cover_error::EndOverflowSnafu { offset, data }.fail();
         }
+        // CoveredBytes already checked the amount against this length.
+        let empty = data.is_empty();
         let (bytes, reservation, marker) = data.into_parts();
-        self.covered = covered;
-        if reservation.amount() > VarInt::ZERO {
+        if !empty {
             self.coverage.push_back(reservation);
         }
+        self.covered = covered;
         Ok((bytes, marker))
+    }
+
+    pub(super) fn check_final_size(&self, final_size: VarInt) -> Result<(), FixFinalSizeError> {
+        FinalSizeBelowExposureError::check(final_size, self.exposure_end)
+            .context(fix_final_size_error::BelowExposureSnafu)?;
+        if let Some(established) = self.final_size.established() {
+            FinalSizeChangeError::check(established, final_size)
+                .context(fix_final_size_error::MismatchSnafu)?;
+        }
+        Ok(())
     }
 
     /// Fixes the final size of a reset: keeps the coverage below
@@ -169,12 +181,8 @@ impl<R: ConnectionCreditReservation> VisibilitySettlement<R> {
     /// differs from a final size fixed or exposed before; nothing changes
     /// then.
     pub fn fix_final_size(&mut self, final_size: VarInt) -> Result<(), FixFinalSizeError> {
-        FinalSizeBelowExposureError::check(final_size, self.exposure_end)
-            .context(fix_final_size_error::BelowExposureSnafu)?;
-        if let Some(established) = self.final_size.established() {
-            FinalSizeChangeError::check(established, final_size)
-                .context(fix_final_size_error::MismatchSnafu)?;
-        } else {
+        self.check_final_size(final_size)?;
+        if self.final_size.established().is_none() {
             self.final_size = FinalSizeState::Fixed(final_size);
         }
         // Dropping cancels the reservations: this usage is never exposed.

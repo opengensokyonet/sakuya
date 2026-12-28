@@ -209,7 +209,9 @@ where
     /// as on an open stream.
     ///
     /// Succeeds without effect if a close is already in effect, also in a
-    /// terminal state.
+    /// terminal state. If a view reported bytes that could not be stored
+    /// and recovery did not install a reset, closing also has no effect.
+    /// No close is pending in that case. Reset explicitly or end the layer.
     ///
     /// # Errors
     ///
@@ -353,6 +355,7 @@ where
     /// several closes that waited the first one is committed.
     fn close_input(&mut self, source: EndSource) -> Option<SendTerminationEvent> {
         let source = match self.end {
+            EndPhase::Damaged => return None,
             EndPhase::Closing { source: first } => first,
             _ => source,
         };
@@ -441,7 +444,7 @@ where
         let terminal = self.terminal_state();
         debug_assert!(terminal.is_none());
         let sent = match &self.end {
-            EndPhase::Open | EndPhase::Closing { .. } => SentEndFrames::none(),
+            EndPhase::Open | EndPhase::Closing { .. } | EndPhase::Damaged => SentEndFrames::none(),
             EndPhase::Ended { sent, .. } => *sent,
         };
         self.end = EndPhase::Ended {

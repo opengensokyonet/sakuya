@@ -2,7 +2,7 @@
 //! admission and the `STREAM_DATA_BLOCKED` signal intent of one stream.
 //!
 //! One policy instance makes both decisions because they need the same
-//! observations: the offset of a write attempt, its demand, the peer's stream
+//! observations: the demand of a write attempt, the peer's stream
 //! limit, the write limit end, a snapshot of the available connection credit
 //! and what happened to earlier admissions.
 //!
@@ -34,7 +34,7 @@ pub use budget::{BudgetedSendAdmission, SharedSendBufferBudget};
 ///
 /// A guard returned from [`admit_write`](Self::admit_write) must have been
 /// built from the attempt passed in, so that it grants at most that
-/// attempt's ceiling at that attempt's offset. The stream sender checks this
+/// attempt's ceiling. The stream sender checks this
 /// before it consumes any input and panics on a guard that violates it: that
 /// is a defect of the policy, not an error of the write.
 pub trait SendFlowControlPolicy<T: LocalResetTarget = LocalReset> {
@@ -53,11 +53,15 @@ pub trait SendFlowControlPolicy<T: LocalResetTarget = LocalReset> {
         context: &SendFlowContext<T>,
     ) -> Option<AdmissionGuard>;
 
+    /// Keeps the grant for a loan across subsequent attempts.
+    fn on_admission_lent(&mut self, _granted: usize) {}
+
+    /// Restores this loan's grant for immediate settlement.
+    fn on_admission_resumed(&mut self, _granted: usize) {}
+
     /// Takes back a guard whose attempt appended `used` bytes, with
-    /// `0 < used <= guard.granted()`, at `guard.offset()`.
-    ///
-    /// The appended range is `guard.offset()..guard.offset() + used`; no
-    /// separate append event follows.
+    /// `0 < used <= guard.granted()`. Concurrent loans append in return order.
+    /// The context reports the new contiguous written end.
     fn on_admission_used(
         &mut self,
         guard: AdmissionGuard,
@@ -65,8 +69,8 @@ pub trait SendFlowControlPolicy<T: LocalResetTarget = LocalReset> {
         context: &SendFlowContext<T>,
     );
 
-    /// Takes back a guard whose attempt appended nothing because no
-    /// connection credit was available.
+    /// Takes back a guard when no bytes were committed, including lack of
+    /// connection credit, a returned unused loan or an interrupted append.
     fn on_admission_abandoned(&mut self, guard: AdmissionGuard, context: &SendFlowContext<T>);
 
     /// Observes an event; the policy may update its signal intent.
@@ -87,7 +91,7 @@ pub trait SendFlowControlPolicy<T: LocalResetTarget = LocalReset> {
 /// connection credit; that is reserved separately afterwards.
 #[derive(Debug, PartialEq, Eq)]
 pub struct AdmissionGuard {
-    offset: VarInt,
+    attempt: u64,
     granted: VarInt,
 }
 
@@ -104,14 +108,14 @@ impl AdmissionGuard {
         GrantAboveCeilingError::check(granted, attempt.ceiling)
             .context(admission_grant_error::AboveCeilingSnafu)?;
         Ok(Self {
-            offset: attempt.offset,
+            attempt: attempt.id,
             granted,
         })
     }
 
-    /// The offset the attempt appends at.
-    pub fn offset(&self) -> VarInt {
-        self.offset
+    /// Whether this grant was made for this particular attempt.
+    pub fn belongs_to(&self, attempt: &WriteAttempt) -> bool {
+        self.attempt == attempt.id
     }
 
     /// The most the attempt may append.
@@ -173,8 +177,7 @@ impl GrantAboveCeilingError {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct WriteAttempt {
-    /// The offset the attempt appends at: the current written end.
-    pub offset: VarInt,
+    id: u64,
     /// The bytes the caller's input offers, saturated at [`VarInt::MAX`].
     pub requested: VarInt,
     /// The room below the peer's stream limit.
@@ -193,15 +196,21 @@ pub struct WriteAttempt {
 impl WriteAttempt {
     /// A write attempt with the given facts, as the stream sender presents it.
     pub fn new(
-        offset: VarInt,
         requested: VarInt,
         stream_available: VarInt,
         write_limit_remaining: Option<VarInt>,
         connection_available: VarInt,
         ceiling: VarInt,
     ) -> Self {
+        use core::sync::atomic::{AtomicU64, Ordering};
+        // Unique across senders, including attempts made by a policy itself.
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let Ok(id) = NEXT.try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
+        else {
+            panic!("write attempt identifiers exhausted");
+        };
         Self {
-            offset,
+            id,
             requested,
             stream_available,
             write_limit_remaining,

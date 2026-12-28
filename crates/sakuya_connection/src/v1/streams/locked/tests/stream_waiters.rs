@@ -254,6 +254,22 @@ fn dropping_cancelled_open_waiter_removes_waker_immediately() {
 
 #[test]
 fn dropping_woken_waiter_before_repolling_passes_wake_to_next_waiter() {
+    relay(false);
+}
+
+#[test]
+fn cancelling_during_unwind_isolates_the_next_opener() {
+    relay(true);
+}
+
+fn relay(unwind: bool) {
+    struct Fails(Arc<CountingWake>);
+    impl Wake for Fails {
+        fn wake(self: Arc<Self>) {
+            self.0.wake_by_ref();
+            panic!("next opener");
+        }
+    }
     let mut set = client_set();
     for _ in 0..2 {
         lent(&mut set)
@@ -264,7 +280,11 @@ fn dropping_woken_waiter_before_repolling_passes_wake_to_next_waiter() {
     let w1 = Arc::new(CountingWake::default());
     let w2 = Arc::new(CountingWake::default());
     let waker1 = Waker::from(Arc::clone(&w1));
-    let waker2 = Waker::from(Arc::clone(&w2));
+    let waker2 = if unwind {
+        Waker::from(Arc::new(Fails(w2.clone())))
+    } else {
+        Waker::from(Arc::clone(&w2))
+    };
 
     let mut fut1 = open_bi_future(&set);
     let mut fut2 = open_bi_future(&set);
@@ -292,7 +312,16 @@ fn dropping_woken_waiter_before_repolling_passes_wake_to_next_waiter() {
     assert_eq!(w2.count(), 0);
 
     // Cancel fut1 before it polls and consumes the 1 new stream credit.
-    drop(fut1);
+    if unwind {
+        let failure = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _first = fut1;
+            panic!("outer");
+        }))
+        .unwrap_err();
+        assert_eq!(failure.downcast_ref::<&str>(), Some(&"outer"));
+    } else {
+        drop(fut1);
+    }
     assert_eq!(
         w2.count(),
         1,

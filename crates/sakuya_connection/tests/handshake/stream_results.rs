@@ -207,11 +207,11 @@ fn a_finished_stream_keeps_its_results() {
         if rounds < SETTLED {
             return false;
         }
+        let mut cx = Context::from_waker(Waker::noop());
+        assert!(reader.poll_reset_received(&mut cx).is_pending());
         for _ in 0..2 {
             assert!(read_now!(reader, answer), "the end again");
             assert!(reader.is_reading_ended());
-            let mut cx = Context::from_waker(Waker::noop());
-            assert!(reader.poll_reset_received(&mut cx).is_pending());
             let stop = reader.stop(code(9));
             assert!(
                 matches!(
@@ -222,8 +222,11 @@ fn a_finished_stream_keeps_its_results() {
                 ),
                 "{stop:?}"
             );
-            // the end that was read stays
+            // The read keeps EOF, but abandonment ends the reset wait.
             reader.abort_reading(code(9));
+            assert!(
+                matches!(reader.poll_reset_received(&mut cx),Poll::Ready(ReadError::Abandoned{code:given}) if given==code(9))
+            );
         }
         true
     });

@@ -271,11 +271,21 @@ impl SendTerminationPolicy<LocalResetAt> for ResetOnAbandonTermination {
 
 // ---- a prefix that the resets of the policy keep ----
 
+/// Frame used by automatic resets without a reliable prefix when negotiated.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum AutomaticResetFrame {
+    /// Send RESET_STREAM_AT with reliable size zero.
+    #[default]
+    ResetStreamAt,
+    /// Send an ordinary RESET_STREAM.
+    ResetStream,
+}
+
 /// The termination policy of a stream whose first bytes the peer needs to
 /// know what the stream belongs to (`PrefixKeepingTermination`), as the header
 /// of a WebTransport data stream.
 ///
-/// Until a prefix is required it is a [`ResetOnAbandonTermination`]. From then
+/// Without a prefix it uses the codes of [`ResetOnAbandonTermination`]. From then
 /// on the resets it decides itself are RESET_STREAM_AT, and keep the prefix:
 ///
 /// - STOP_SENDING resets the stream once the whole prefix is written: at once,
@@ -294,6 +304,8 @@ impl SendTerminationPolicy<LocalResetAt> for ResetOnAbandonTermination {
 pub struct PrefixKeepingTermination {
     resets: ResetOnAbandonTermination,
     required: Option<RequiredPrefix>,
+    support: Option<PeerResetStreamAtSupport>,
+    frame: AutomaticResetFrame,
 }
 
 /// A required prefix, with what allows to keep it.
@@ -309,6 +321,47 @@ impl PrefixKeepingTermination {
         Self {
             resets,
             required: None,
+            support: None,
+            frame: AutomaticResetFrame::default(),
+        }
+    }
+
+    /// Select the frame for automatic resets with no prefix to keep.
+    pub fn set_automatic_reset_frame(&mut self, frame: AutomaticResetFrame) {
+        self.frame = frame;
+    }
+
+    /// Refresh the peer advertisement, including for an early stream.
+    pub fn set_peer_support(&mut self, support: Option<PeerResetStreamAtSupport>) {
+        self.support = support;
+    }
+
+    fn fallback(
+        &mut self,
+        event: SendTerminationEvent,
+        context: &SendTerminationContext<LocalResetAt>,
+    ) -> TerminationAction<!, LocalResetAt> {
+        let action = self.resets.on_termination_event(event, context);
+        let Some(support) = self
+            .support
+            .filter(|_| self.frame == AutomaticResetFrame::ResetStreamAt)
+        else {
+            return action;
+        };
+        let at_zero = |reset: LocalReset| {
+            LocalResetAt::ResetAt(
+                ResetTarget::new(support, reset.error_code, VarInt::ZERO, reset.final_size)
+                    .expect("zero fits every final size"),
+            )
+        };
+        match action {
+            TerminationAction::Reset(LocalResetAt::Reset(reset)) => {
+                TerminationAction::Reset(at_zero(reset))
+            }
+            TerminationAction::ResetForStopSending(LocalResetAt::Reset(reset)) => {
+                TerminationAction::ResetForStopSending(at_zero(reset))
+            }
+            other => other,
         }
     }
 
@@ -320,6 +373,10 @@ impl PrefixKeepingTermination {
     /// It is told before the stream ends: an end that is committed already is
     /// not changed.
     pub fn require_prefix(&mut self, support: PeerResetStreamAtSupport, end: VarInt) {
+        self.set_peer_support(Some(support));
+        if end == VarInt::ZERO {
+            return;
+        }
         let end = self.required.map_or(end, |earlier| earlier.end.max(end));
         self.required = Some(RequiredPrefix { end, support });
     }
@@ -350,15 +407,15 @@ impl SendTerminationPolicy<LocalResetAt> for PrefixKeepingTermination {
         event: SendTerminationEvent,
         context: &SendTerminationContext<LocalResetAt>,
     ) -> TerminationAction<!, LocalResetAt> {
-        let Some(required) = self.required else {
-            return self.resets.on_termination_event(event, context);
+        let Some(required) = self.required.filter(|_| self.support.is_some()) else {
+            return self.fallback(event, context);
         };
         if context.connection_closed
             || context.terminal_state.is_some()
             || matches!(&event, SendTerminationEvent::DestinationExhausted { range }
                 if range.start < required.end || required.end > context.written_end)
         {
-            return self.resets.on_termination_event(event, context);
+            return self.fallback(event, context);
         }
         match context.end_state {
             SendEndState::Reset {
@@ -398,13 +455,13 @@ impl SendTerminationPolicy<LocalResetAt> for PrefixKeepingTermination {
                     {
                         return TerminationAction::Reset(reset);
                     }
-                    return self.resets.on_termination_event(event, context);
+                    return self.fallback(event, context);
                 };
                 match required.reset(error_code, context) {
                     Some(reset) => TerminationAction::ResetForStopSending(reset),
                     // the rest of the prefix can still be written
                     None if open && !abandoned => TerminationAction::Keep,
-                    None => self.resets.on_termination_event(
+                    None => self.fallback(
                         SendTerminationEvent::StopSendingReceived { error_code },
                         context,
                     ),

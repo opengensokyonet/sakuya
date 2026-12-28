@@ -4,7 +4,7 @@
 //! borrow cannot delay notifications selected before it entered.
 
 use alloc::{sync::Arc, task::Wake};
-use core::{mem, task::Waker};
+use core::task::Waker;
 use sakuya_stream_v1::waker_registration::WakerRegistry;
 use smallvec::SmallVec;
 
@@ -34,16 +34,47 @@ enum Notification {
     Wake(Waker),
     Release(Waker),
     Broadcast(WakerRegistry),
+    Discard(WakerRegistry),
 }
 
-// Unwinding one callback still runs the rest of the selected batch.
-impl Drop for Notification {
-    fn drop(&mut self) {
+impl Notification {
+    fn deliver(self) {
         match self {
-            Self::Wake(task) => mem::replace(task, Waker::noop().clone()).wake(),
-            Self::Release(_task) => {}
+            Self::Wake(task) => task.wake(),
+            Self::Release(task) => drop(task),
             Self::Broadcast(registry) => registry.wake_all(),
+            Self::Discard(registry) => drop(registry),
         }
+    }
+}
+
+/// A cleanup callback may fail normally. During unwind preserve the
+/// original failure and allow the remaining cleanup to run.
+pub(crate) fn isolate<R>(call: impl FnOnce() -> R) -> Option<R> {
+    if std::thread::panicking() {
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(call)).ok()
+    } else {
+        Some(call())
+    }
+}
+
+pub(crate) fn wake_each(tasks: impl IntoIterator<Item = Waker>) {
+    deliver(tasks.into_iter().map(Notification::Wake));
+}
+
+fn deliver(batch: impl IntoIterator<Item = Notification>) {
+    let mut first = None;
+    for item in batch {
+        if let Err(payload) =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| item.deliver()))
+        {
+            first.get_or_insert(payload);
+        }
+    }
+    if !std::thread::panicking()
+        && let Some(payload) = first
+    {
+        std::panic::resume_unwind(payload);
     }
 }
 
@@ -70,7 +101,7 @@ impl Drop for Hold {
             }
             leaving.batch
         });
-        drop(ready);
+        deliver(ready);
     }
 }
 
@@ -105,7 +136,7 @@ impl Queue {
                 Some(action)
             }
         });
-        drop(ready);
+        deliver(ready);
     }
 
     pub(crate) fn wake(&self, task: Waker) {
@@ -116,8 +147,22 @@ impl Queue {
         self.submit(Notification::Release(task));
     }
 
+    pub(crate) fn discard(&self, registry: WakerRegistry) {
+        self.submit(Notification::Discard(registry));
+    }
+
     pub(crate) fn broadcast(&self, registry: WakerRegistry) {
         self.submit(Notification::Broadcast(registry));
+    }
+
+    /// Clone before locking a direction. The registry only sees the Arc.
+    /// Cancellation still removes its entry immediately, including when
+    /// a borrowed future is dropped inside a connection operation.
+    pub(crate) fn terminal_task(&self, task: &Waker) -> Waker {
+        Waker::from(Arc::new(TerminalTask {
+            task: Some(task.clone()),
+            queue: self.clone(),
+        }))
     }
 
     /// The budget and credit registries take a Waker and may select it
@@ -141,6 +186,25 @@ impl Queue {
         vacant.queue = Some(self.clone());
         vacant.task.keep(task);
         Registration(Some(slot))
+    }
+}
+
+struct TerminalTask {
+    task: Option<Waker>,
+    queue: Queue,
+}
+
+impl Wake for TerminalTask {
+    fn wake(self: Arc<Self>) {
+        self.task.as_ref().expect("live task").wake_by_ref();
+    }
+}
+
+impl Drop for TerminalTask {
+    fn drop(&mut self) {
+        if let Some(task) = self.task.take() {
+            self.queue.release(task);
+        }
     }
 }
 
@@ -287,6 +351,34 @@ mod tests {
         assert!(catch_unwind(AssertUnwindSafe(|| drop(hold))).is_err());
         assert_eq!(task.0.load(Ordering::Relaxed), 3);
         assert_eq!(Arc::strong_count(&task), 1);
+    }
+
+    #[test]
+    fn failing_releases_during_unwind_preserve_original_panic() {
+        struct Fails(Arc<AtomicUsize>);
+        impl Wake for Fails {
+            fn wake(self: Arc<Self>) {
+                unreachable!()
+            }
+        }
+        impl Drop for Fails {
+            fn drop(&mut self) {
+                self.0.fetch_add(1, Ordering::Relaxed);
+                panic!("release");
+            }
+        }
+        let queue = Queue::default();
+        let drops = Arc::new(AtomicUsize::new(0));
+        let payload = catch_unwind(AssertUnwindSafe(|| {
+            let _hold = queue.hold();
+            for _ in 0..2 {
+                queue.release(Waker::from(Arc::new(Fails(drops.clone()))));
+            }
+            panic!("borrow");
+        }))
+        .unwrap_err();
+        assert_eq!(payload.downcast_ref::<&str>(), Some(&"borrow"));
+        assert_eq!(drops.load(Ordering::Relaxed), 2);
     }
 
     #[test]

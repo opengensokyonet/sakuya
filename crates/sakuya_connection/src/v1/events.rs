@@ -210,7 +210,8 @@ impl SealObserver for () {
 /// they share, give the events of streams and of the parts through.
 ///
 /// Its methods take `&self`: the handle is cloned into the stream set and
-/// the datagram queues, and called under their locks. It reads the time of
+/// the datagram queues. Stream callbacks, including enabled, run outside
+/// direction and set locks and after the connection borrow. It reads the time of
 /// each event itself.
 ///
 /// A stream set gives the events of an operation once the rest of it is

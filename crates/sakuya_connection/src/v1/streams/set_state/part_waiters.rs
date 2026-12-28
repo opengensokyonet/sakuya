@@ -16,7 +16,7 @@
 //! locks, which are then let go before it runs.
 
 use crate::shared::writer_wakes::{Queue, Registration};
-use alloc::vec::Vec;
+
 use core::task::Waker;
 
 use sakuya_stream_v1::{
@@ -63,20 +63,22 @@ pub(in crate::v1::streams) type PartWaiters = SmallVec<[Waker; 1]>;
 
 /// Wake those who waited to open or to accept a stream, taken out of the set,
 /// under no lock of it.
-pub(in crate::v1::streams) fn wake_waiting(waiting: Vec<Waker>) {
-    for waker in waiting {
-        waker.wake();
-    }
-}
-
-/// Wake each of `waiters`, under no lock of the set.
-fn wake_part_waiters(waiters: PartWaiters) {
-    // most changes leave nobody to wake
-    if waiters.is_empty() {
+pub(in crate::v1::streams) fn wake_waiting(
+    queue: &Queue,
+    waiting: impl Into<super::super::credit::Waiting>,
+) {
+    let waiting = waiting.into();
+    if waiting.tasks.is_empty() && waiting.broadcasts.is_empty() {
         return;
     }
-    for waker in waiters {
-        waker.wake();
+    // Select the entire FIFO before invoking any executor. The queue
+    // also holds the batch across enclosing application/driver borrows.
+    let _batch = queue.hold();
+    for waker in waiting.tasks {
+        queue.wake(waker);
+    }
+    for observers in waiting.broadcasts {
+        observers.notify();
     }
 }
 
@@ -87,6 +89,7 @@ fn wake_part_waiters(waiters: PartWaiters) {
 #[must_use = "whoever waited is woken only once it is settled"]
 pub(in crate::v1::streams) struct ReaderWakes {
     readers: PartWaiters,
+    discarded: SmallVec<[WakerRegistry; 1]>,
     /// Dropped without being woken.
     dropped: PartWaiters,
     registered: SmallVec<[WakerRegistry; 1]>,
@@ -126,26 +129,41 @@ impl ReaderWakes {
     /// Append `other`'s wakers and registries to `self`.
     pub(in crate::v1::streams) fn extend(&mut self, mut other: Self) {
         self.readers.append(&mut other.readers);
+        self.discarded.append(&mut other.discarded);
         self.dropped.append(&mut other.dropped);
         self.registered.append(&mut other.registered);
     }
 
-    /// Wake each reader and each reset waiter, and drop the other wakers,
-    /// under no lock of the set.
-    pub(in crate::v1::streams) fn wake(self) {
-        wake_part_waiters(self.readers);
-        for waits in self.registered {
-            waits.wake_all();
+    /// A selected reader can still be inside the shared connection.
+    pub(in crate::v1::streams) fn notify(self, queue: &Queue) {
+        if self.discarded.is_empty()
+            && self.readers.is_empty()
+            && self.registered.is_empty()
+            && self.dropped.is_empty()
+        {
+            return;
         }
-        drop(self.dropped);
+        let _batch = queue.hold();
+        for registry in self.discarded {
+            queue.discard(registry);
+        }
+        for task in self.readers {
+            queue.wake(task);
+        }
+        for waits in self.registered {
+            queue.broadcast(waits);
+        }
+        for task in self.dropped {
+            queue.release(task);
+        }
     }
 
-    /// Drop the wakers and registries without waking anyone, under no lock of
-    /// the set.
-    pub(in crate::v1::streams) fn drop_without_waking(self) {
-        drop(self.readers);
-        drop(self.dropped);
-        drop(self.registered);
+    /// Move abandoned waits into the same guard as other removals.
+    pub(in crate::v1::streams) fn discard(&mut self, mut other: Self) {
+        self.dropped.append(&mut other.readers);
+        self.dropped.append(&mut other.dropped);
+        self.discarded.append(&mut other.registered);
+        self.discarded.append(&mut other.discarded);
     }
 }
 

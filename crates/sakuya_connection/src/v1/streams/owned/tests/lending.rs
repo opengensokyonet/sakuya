@@ -7,24 +7,25 @@ use nitori_io::{Filled, LentBuffer, LentOutcome, ReadHostExt as _};
 use nitori_sync::{IntoShared, LocalShare};
 
 use super::{ends::Layer, *};
-use crate::v1::application_handles::stream::{
-    CloseStream as _, StreamWriter, lending::StreamWriteLent,
-};
+use crate::v1::application_handles::stream::{CloseStream as _, StreamSendOptions, StreamWriter};
 
 fn poll_lent<T, A, E>(
     writer: &mut StreamWriter<E>,
     waker: &Waker,
-    fill: impl for<'l> FnOnce(&mut LentBuffer<E::Buffer<'l>>) -> Result<T, A>,
+    fill: impl for<'l> FnOnce(&mut LentBuffer<&'l mut bytes::BytesMut>) -> Result<T, A>,
 ) -> Poll<LentOutcome<(), T, A>>
 where
-    E: StreamWriteLent<
-            Parameters: Unpin,
-            Destination: Unpin,
-            WriteLimitReason: core::fmt::Debug,
-            CloseCause: core::fmt::Debug,
-        > + Unpin,
+    E: StreamSendOptions,
+    StreamWriter<E>: nitori_call::Receiver<Family = StreamWriter<E>>
+        + Unpin
+        + for<'v> nitori_io::WriteLent<
+            (),
+            Buffer<'v> = &'v mut bytes::BytesMut,
+            Report = (),
+            Error: core::fmt::Debug,
+        >,
 {
-    let fill = |lent: &mut LentBuffer<E::Buffer<'_>>| {
+    let fill = |lent: &mut LentBuffer<&mut bytes::BytesMut>| {
         fill(lent).map(|value| Filled { value, options: () })
     };
     Pin::new(writer)

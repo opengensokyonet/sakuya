@@ -1,5 +1,6 @@
 //! Full delivery of a FIN and its data can settle a later RESET_STREAM.
 
+use crate::v1::streams::comparison_tests::{visit, write_segment};
 use core::{
     future::Future as _,
     num::NonZeroUsize,
@@ -25,7 +26,7 @@ use super::{
     publisher_panics::Task,
 };
 use crate::v1::application_handles::stream::{
-    AllAcknowledgedError, CloseStream as _, ResetStream as _, StreamWrite as _,
+    AllAcknowledgedError, CloseStream as _, ResetStream as _,
 };
 
 on_both_sets!(
@@ -229,8 +230,8 @@ fn what_is_kept_of_the_data_counts_as_buffered<S: ComparedSet>() {
     let waiting = Task::new(&h);
     let options = SendOptions::new(Urgency::default(), AnyActiveLinkPath);
     let mut write_other = || {
-        <Writer<S>>::poll_write(
-            &mut other.write_view(&options),
+        write_segment::<Writer<S>>(
+            &mut visit(&mut other, &options),
             &mut waiting.cx(),
             &mut Bytes::from_static(&[1]),
         )

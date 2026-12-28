@@ -26,7 +26,7 @@ use super::{
     capabilities::ConnectionCloseCause,
     connection::{ConnectionAccess, LayerId, LayerSelectionOf},
     entry::{ConnectionLoan, lend_connection_of},
-    stream::{StreamWrite, StreamWriter},
+    stream::{StreamSendOptions, StreamWriter},
 };
 use crate::{
     connection_driver::ConnectionComposition,
@@ -272,7 +272,7 @@ where
 /// another open, may take its stream. It then waits again, behind the others.
 pub trait OpenStreams: ConnectionCloseCause {
     /// The share of a stream's sending part, which its writer holds.
-    type SendStream: StreamWrite<CloseCause = Self::CloseCause>;
+    type SendStream: StreamSendOptions + super::stream::CloseStream<CloseCause = Self::CloseCause>;
     /// The reader of a stream, which holds its receiving part.
     type ReceiveStream;
     /// The future of [`open_bi`](Self::open_bi).
@@ -341,7 +341,7 @@ pub trait OpenStreams: ConnectionCloseCause {
 /// again, behind the others, and a wait dropped leaves nothing behind.
 pub trait AcceptStreams: ConnectionCloseCause {
     /// The share of a stream's sending part, which its writer holds.
-    type SendStream: StreamWrite<CloseCause = Self::CloseCause>;
+    type SendStream: StreamSendOptions + super::stream::CloseStream<CloseCause = Self::CloseCause>;
     /// The reader of a stream, which holds its receiving part.
     type ReceiveStream;
     /// The future of [`accept_bi`](Self::accept_bi).
@@ -384,4 +384,29 @@ pub enum TryOpenStreamError<C> {
         /// How it ended.
         source: LayerEndedError<C>,
     },
+}
+
+/// Observe local stream creation credit without taking a stream number
+/// or sending STREAMS_BLOCKED. A positive answer reserves nothing.
+pub trait StreamCredit: ConnectionCloseCause {
+    /// A cancellable wait for a fresh observation of available credit.
+    type WaitForCredit: Future<Output = Result<(), LayerEndedError<Self::CloseCause>>> + 'static;
+    /// Whether a stream number is available now.
+    fn can_open(
+        &self,
+        direction: sakuya_wire_v1::stream_id::Directionality,
+    ) -> Result<bool, LayerEndedError<Self::CloseCause>>;
+    /// Wait for credit, rechecking after every wake. Dropping withdraws only this wait.
+    fn wait_for_credit(
+        &self,
+        direction: sakuya_wire_v1::stream_id::Directionality,
+    ) -> Self::WaitForCredit;
+}
+/// The stream count advertised by this endpoint to the peer.
+pub trait PeerStreamLimit: ConnectionCloseCause {
+    /// The upper bound for the number of streams initiated by the peer.
+    fn peer_limit(
+        &self,
+        direction: sakuya_wire_v1::stream_id::Directionality,
+    ) -> Result<sakuya_wire_v1::stream_count::StreamCount, LayerEndedError<Self::CloseCause>>;
 }

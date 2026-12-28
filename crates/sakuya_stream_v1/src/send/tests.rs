@@ -37,16 +37,10 @@ fn context(peer_stream_limit: VarInt) -> SendFlowContext<LocalReset> {
 
 #[test]
 fn admission_guards_are_checked_at_construction() {
-    let attempt = WriteAttempt {
-        offset: v(10),
-        requested: v(50),
-        stream_available: v(40),
-        write_limit_remaining: None,
-        connection_available: v(1000),
-        ceiling: v(40),
-    };
+    let attempt = WriteAttempt::new(v(50), v(40), None, v(1000), v(40));
     let guard = AdmissionGuard::new(&attempt, v(40)).unwrap();
-    assert_eq!((guard.offset(), guard.granted()), (v(10), v(40)));
+    assert_eq!(guard.granted(), v(40));
+    assert!(guard.belongs_to(&attempt));
     let Err(AdmissionGrantError::AboveCeiling { source }) = AdmissionGuard::new(&attempt, v(41))
     else {
         panic!("a grant above the ceiling is rejected");
@@ -125,7 +119,7 @@ fn budgeted_send_admission_charges_pieces_split_later() {
     let budget = SharedSendBufferBudget::new(NonZeroUsize::new(100 + OVERHEAD));
     let ctx = context(v(1000));
     let mut policy = BudgetedSendAdmission::new(budget.clone());
-    let attempt = WriteAttempt::new(v(0), v(100), v(1000), None, v(1000), v(100));
+    let attempt = WriteAttempt::new(v(100), v(1000), None, v(1000), v(100));
     let guard = policy.admit_write(&attempt, &ctx).unwrap();
     policy.on_admission_used(guard, v(100), &ctx);
     assert_eq!(policy.charged(), 100 + OVERHEAD);
@@ -209,7 +203,7 @@ fn what_a_write_that_panicked_held_is_released_as_the_budget_is_reconciled() {
     let budget = SharedSendBufferBudget::new(Some(NonZeroUsize::new(100 + OVERHEAD).unwrap()));
     let mut policy = BudgetedSendAdmission::new(budget.clone());
     let ctx = context(v(1000));
-    let attempt = WriteAttempt::new(v(0), v(60), v(1000), None, v(1000), v(60));
+    let attempt = WriteAttempt::new(v(60), v(1000), None, v(1000), v(60));
     let _unsettled = policy.admit_write(&attempt, &ctx).unwrap();
     assert_eq!(budget.used(), 60 + OVERHEAD);
 
@@ -226,7 +220,7 @@ fn a_reconciliation_releases_only_what_the_stream_holds_less() {
         let budget = SharedSendBufferBudget::new(Some(NonZeroUsize::new(100 + OVERHEAD).unwrap()));
         let mut policy = BudgetedSendAdmission::new(budget.clone());
         let ctx = context(v(1000));
-        let attempt = WriteAttempt::new(v(0), v(60), v(1000), None, v(1000), v(60));
+        let attempt = WriteAttempt::new(v(60), v(1000), None, v(1000), v(60));
         let _unsettled = policy.admit_write(&attempt, &ctx).unwrap();
         let waker_counter = Arc::new(CountWaker(AtomicUsize::new(0)));
         let _registration = budget.register_waker(&Waker::from(Arc::clone(&waker_counter)));
@@ -248,7 +242,7 @@ fn an_admission_used_after_the_budget_is_reconciled_is_charged_again() {
     let budget = SharedSendBufferBudget::new(Some(NonZeroUsize::new(100 + OVERHEAD).unwrap()));
     let mut policy = BudgetedSendAdmission::new(budget.clone());
     let ctx = context(v(1000));
-    let attempt = WriteAttempt::new(v(0), v(60), v(1000), None, v(1000), v(60));
+    let attempt = WriteAttempt::new(v(60), v(1000), None, v(1000), v(60));
     let guard = policy.admit_write(&attempt, &ctx).unwrap();
     assert_eq!(policy.sync_retained_bytes_without_wake(0), 60 + OVERHEAD);
 
@@ -270,7 +264,7 @@ fn budgeted_send_admission_tracks_used_abandoned_sync_and_drop() {
     let mut policy_b = BudgetedSendAdmission::new(budget.clone());
 
     // Stream A requests 60, reserves 60, uses 40 -> 20 returned immediately.
-    let attempt = WriteAttempt::new(v(0), v(60), v(1000), None, v(1000), v(60));
+    let attempt = WriteAttempt::new(v(60), v(1000), None, v(1000), v(60));
     let guard = policy_a.admit_write(&attempt, &ctx).unwrap();
     assert_eq!(guard.granted(), v(60));
     assert_eq!(budget.used(), 60 + OVERHEAD);
@@ -282,7 +276,7 @@ fn budgeted_send_admission_tracks_used_abandoned_sync_and_drop() {
     assert_eq!(budget.used(), 40 + OVERHEAD);
 
     // Stream A requests 80, reserves remaining 60, then abandons -> 60 returned.
-    let attempt = WriteAttempt::new(v(40), v(80), v(960), None, v(0), v(80));
+    let attempt = WriteAttempt::new(v(80), v(960), None, v(0), v(80));
     let guard = policy_a.admit_write(&attempt, &ctx).unwrap();
     assert_eq!(guard.granted(), v(60));
     assert_eq!(budget.used(), 100 + 2 * OVERHEAD);
@@ -292,14 +286,14 @@ fn budgeted_send_admission_tracks_used_abandoned_sync_and_drop() {
     assert_eq!(budget.used(), 40 + OVERHEAD);
 
     // Stream B fills the remaining 60 bytes.
-    let attempt_b = WriteAttempt::new(v(0), v(60), v(1000), None, v(1000), v(60));
+    let attempt_b = WriteAttempt::new(v(60), v(1000), None, v(1000), v(60));
     let guard_b = policy_b.admit_write(&attempt_b, &ctx).unwrap();
     policy_b.on_admission_used(guard_b, v(60), &ctx);
     assert_eq!(budget.used(), 100 + 2 * OVERHEAD);
     assert!(!budget.has_room());
 
     // Blocked attempt on Stream A does not trigger STREAM_DATA_BLOCKED when stream credit exists.
-    let blocked_attempt = WriteAttempt::new(v(40), v(10), v(960), None, v(1000), v(10));
+    let blocked_attempt = WriteAttempt::new(v(10), v(960), None, v(1000), v(10));
     assert!(policy_a.admit_write(&blocked_attempt, &ctx).is_none());
     assert!(!policy_a.wants_stream_data_blocked(&ctx));
 
@@ -315,7 +309,7 @@ fn budgeted_send_admission_tracks_used_abandoned_sync_and_drop() {
 
     // Stream-limited attempt with zero ceiling still sets STREAM_DATA_BLOCKED intent.
     let zero_stream_ctx = context(v(15));
-    let stream_blocked_attempt = WriteAttempt::new(v(15), v(10), v(0), None, v(1000), v(0));
+    let stream_blocked_attempt = WriteAttempt::new(v(10), v(0), None, v(1000), v(0));
     assert!(
         policy_a
             .admit_write(&stream_blocked_attempt, &zero_stream_ctx)
@@ -333,7 +327,7 @@ fn budgeted_send_admission_tracks_used_abandoned_sync_and_drop() {
 #[test]
 fn budgeted_send_admission_suppresses_blocked_signal_when_local_budget_truncates_or_blocks() {
     let ctx = context(v(1000));
-    let stream_limited = WriteAttempt::new(v(0), v(2000), v(1000), None, v(2000), v(1000));
+    let stream_limited = WriteAttempt::new(v(2000), v(1000), None, v(2000), v(1000));
     assert!(stream_limited.is_stream_limited());
 
     // Local budget 0: blocked locally, must not want STREAM_DATA_BLOCKED.
@@ -372,7 +366,7 @@ fn budgeted_send_admission_defers_wake_on_unused_and_abandoned_releases() {
     let _registration = budget.register_waker(&waker);
 
     // Partial on_admission_used returns unused bytes without waking inside the policy.
-    let attempt = WriteAttempt::new(v(0), v(60), v(1000), None, v(1000), v(60));
+    let attempt = WriteAttempt::new(v(60), v(1000), None, v(1000), v(60));
     let guard = policy.admit_write(&attempt, &ctx).unwrap();
     policy.on_admission_used(guard, v(40), &ctx);
     assert_eq!(budget.used(), 40 + OVERHEAD);
@@ -384,7 +378,7 @@ fn budgeted_send_admission_defers_wake_on_unused_and_abandoned_releases() {
 
     // on_admission_abandoned returns pending bytes without waking inside the policy.
     let _registration = budget.register_waker(&waker);
-    let attempt = WriteAttempt::new(v(40), v(60), v(960), None, v(0), v(60));
+    let attempt = WriteAttempt::new(v(60), v(960), None, v(0), v(60));
     let guard = policy.admit_write(&attempt, &ctx).unwrap();
     assert_eq!(budget.used(), 100 + 2 * OVERHEAD);
     policy.on_admission_abandoned(guard, &ctx);
@@ -408,7 +402,7 @@ fn three_wait(
     let limit = NonZeroUsize::new(20 + 2 * OVERHEAD).unwrap();
     let budget = SharedSendBufferBudget::new(Some(limit));
     let mut policy = BudgetedSendAdmission::new(budget.clone());
-    let attempt = WriteAttempt::new(v(0), v(10), v(1000), None, v(1000), v(10));
+    let attempt = WriteAttempt::new(v(10), v(1000), None, v(1000), v(10));
     policy.admit_write(&attempt, &context(v(1000))).unwrap();
     assert_eq!(budget.reserve_up_to(kept), kept);
     assert!(!budget.has_room());

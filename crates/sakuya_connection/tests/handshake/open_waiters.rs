@@ -48,6 +48,11 @@ fn dropping_open_bi_future_releases_its_waker_before_limit_grows() {
     let mut tested = false;
     handshake(Options::default(), |run| {
         if !tested && let Poll::Ready(Ok(layer)) = poll_now(run.client_handle.established()) {
+            use sakuya_wire_v1::stream_id::Directionality::{Bidirectional, Unidirectional};
+            let peer = layer.peer_limit(Bidirectional).unwrap();
+            assert!(layer.can_open(Bidirectional).unwrap());
+            ready(layer.wait_for_credit(Bidirectional)).unwrap();
+            let uni = layer.peer_limit(Unidirectional).unwrap();
             let mut opened = Vec::new();
             loop {
                 match layer.try_open_bi() {
@@ -57,6 +62,21 @@ fn dropping_open_bi_future_releases_its_waker_before_limit_grows() {
                 }
             }
 
+            assert!(!layer.can_open(Bidirectional).unwrap());
+            assert_eq!(layer.peer_limit(Bidirectional).unwrap(), peer);
+            assert_eq!(layer.peer_limit(Unidirectional).unwrap(), uni);
+            let task = Arc::new(CountingWake::default());
+            let waker = Waker::from(task.clone());
+            let mut first = Box::pin(layer.wait_for_credit(Bidirectional));
+            let mut second = Box::pin(layer.clone().wait_for_credit(Bidirectional));
+            let mut cx = Context::from_waker(&waker);
+            assert!(first.as_mut().poll(&mut cx).is_pending());
+            assert!(second.as_mut().poll(&mut cx).is_pending());
+            assert_eq!(Arc::strong_count(&task), 4);
+            drop(first);
+            assert_eq!(Arc::strong_count(&task), 3);
+            drop(second);
+            assert_eq!(Arc::strong_count(&task), 2);
             let wakes: Vec<Arc<CountingWake>> = (0..4).map(|_| Arc::default()).collect();
             let mut pending = Vec::new();
             for wake in &wakes {

@@ -50,7 +50,7 @@ impl Owner {
         if let Some(signal) = self.signal.upgrade()
             && signal.end.set(End::Abandoned).is_ok()
         {
-            signal.task.wake();
+            crate::shared::writer_wakes::isolate(|| signal.task.wake());
         }
     }
 
@@ -105,7 +105,7 @@ impl Watch {
 impl Drop for Watch {
     fn drop(&mut self) {
         // The driver can also end without a normal closing transition.
-        self.cancellation.abort();
+        crate::shared::writer_wakes::isolate(|| self.cancellation.abort());
     }
 }
 

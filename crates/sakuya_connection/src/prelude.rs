@@ -11,10 +11,12 @@ pub use crate::v1::application_handles::{
         CloseConnection, ConnectionCloseCause, EstablishedLayerEnded, HandshakeCompleted,
         TakeEstablishedLayers,
     },
-    established_layer::{AcceptStreams, CloseLayerConnection, OpenStreams},
+    established_layer::{
+        AcceptStreams, CloseLayerConnection, OpenStreams, PeerStreamLimit, StreamCredit,
+    },
     stream::{
         AbortReading, AccountedEnd, CloseStream, IsReadingEnded, LocalFinalSize, RemoteFinalSize,
-        RemoteTermination, ResetReceived, ResetStream, StopStream, StreamIdAccess, StreamWrite,
-        lending::StreamWriteLent,
+        RemoteTermination, ResetReceived, ResetStream, StopStream, StreamIdAccess,
+        StreamSendOptions,
     },
 };

@@ -534,7 +534,7 @@ impl<C: ConnectionComposition> Future for ConnectionDriver<C> {
 impl<C: ConnectionComposition> ConnectionDriver<C> {
     pub(crate) fn wake_driver(&self) {
         if let Some(waker) = &self.outer {
-            waker.wake_by_ref();
+            crate::shared::writer_wakes::isolate(|| waker.wake_by_ref());
         }
     }
 
@@ -720,7 +720,7 @@ impl UnwindNotice<'_> {
 impl Drop for UnwindNotice<'_> {
     fn drop(&mut self) {
         if let Some(outer) = self.0 {
-            outer.wake_by_ref();
+            crate::shared::writer_wakes::isolate(|| outer.wake_by_ref());
         }
     }
 }

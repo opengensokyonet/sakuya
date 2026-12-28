@@ -5,7 +5,7 @@ use sakuya_connection::{
         application_handles::{
             capabilities::ConnectionCloseCause,
             layer_call::LayerLender,
-            stream::{StreamWrite, StreamWriter, holder::StreamHolder},
+            stream::{StreamSendOptions, StreamWriter, holder::StreamHolder},
         },
         events::SharedEvents,
         send_planning::StrategyPublisherForTicket,
@@ -73,7 +73,7 @@ fn require<C>(
     }
 }
 
-impl<E: StreamWrite + RequirePrefix> RequirePrefix for StreamWriter<E> {
+impl<E: StreamSendOptions + RequirePrefix> RequirePrefix for StreamWriter<E> {
     fn require_prefix(&mut self, end: VarInt) -> Result<(), PrefixRequirementError<E::CloseCause>> {
         self.share.require_prefix(end)
     }

@@ -14,80 +14,243 @@
 //! changes.
 
 use alloc::{sync::Arc, vec::Vec};
-use core::sync::atomic::{AtomicBool, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use sakuya_wire_v1::stream_id::StreamId;
 
 use super::{OnPanic, PartState};
 use crate::v1::events::{EventInitiator, SharedEvents, StreamDataMoved, StreamStateChange};
 
-/// The handle `E` that the events of a set's streams are given through, and
-/// whether its receiver panicked: it is not called any more then.
-pub(in crate::v1::streams) struct StreamEvents<E> {
+use std::{collections::VecDeque, sync::Mutex};
+
+// Fixed-size diagnostic records only. A stalled observer loses new events
+// beyond this bound, never the prefix that is waiting for publication.
+const BACKLOG: usize = 1024;
+
+#[derive(Debug, Default)]
+struct Backlog {
+    entries: VecDeque<(StreamId, Queued)>,
+    draining: bool,
+    // Once the direction ends, every outstanding borrow can be the
+    // last one to release the front of this queue, on any thread.
+    must_drain: bool,
+    // When no entry fits, count the enclosing borrows independently.
+    full: Arc<AtomicUsize>,
+}
+
+struct Receiver<E> {
     receiver: E,
     panicked: AtomicBool,
 }
 
+/// The receiver survives reclamation until its last delivery exits.
+pub(in crate::v1::streams) struct StreamEvents<E> {
+    receiver: Option<Arc<Receiver<E>>>,
+    owned: Option<Arc<Mutex<Backlog>>>,
+    schedule: fn(Batch<E>),
+}
+
+struct Batch<E> {
+    receiver: Arc<Receiver<E>>,
+    queue: Arc<Mutex<Backlog>>,
+    barrier: Option<Deferred>,
+    full: bool,
+    must_drain: bool,
+}
+
+/// Dropped after releasing the direction lock. The first record of each
+/// batch stays blocked until the enclosing connection borrow ends too.
+pub struct Delivery<E> {
+    batch: Option<Batch<E>>,
+    schedule: fn(Batch<E>),
+}
+impl<E> Drop for Delivery<E> {
+    fn drop(&mut self) {
+        if let Some(batch) = self.batch.take() {
+            (self.schedule)(batch);
+        }
+    }
+}
 impl<E: SharedEvents> StreamEvents<E> {
-    pub(in crate::v1::streams) fn new(receiver: E) -> Self {
+    pub(in crate::v1::streams) fn new(receiver: E) -> Self
+    where
+        E: 'static,
+    {
         Self {
-            receiver,
-            panicked: AtomicBool::new(false),
+            receiver: E::ENABLED.then(|| {
+                Arc::new(Receiver {
+                    receiver,
+                    panicked: AtomicBool::new(false),
+                })
+            }),
+            owned: E::ENABLED.then(Default::default),
+            schedule: |mut batch| {
+                // The first drain keeps the queue alive, so its address
+                // cannot be reused for the duration of the borrow.
+                crate::v1::streams::delivery::schedule(
+                    Arc::as_ptr(&batch.queue) as usize,
+                    batch.barrier.take(),
+                    batch.full,
+                    batch.must_drain,
+                    move |only_if_final| batch.deliver(only_if_final),
+                );
+            },
         }
     }
 
-    /// Whether the events are recorded.
-    #[inline(always)]
-    pub(in crate::v1::streams) fn recorded(&self) -> bool {
-        E::ENABLED && self.call(E::enabled) == Some(true)
-    }
-
-    /// Give the ready prefix. A later change may finish before the write
-    /// ahead of it has registered its wait.
-    #[inline(always)]
+    /// Owned operations may move the events out of the part before giving
+    /// them. One delivery queue spans those moves, including reclamation.
     pub(in crate::v1::streams) fn give(&self, id: StreamId, due: &mut EventsDue) {
-        if E::ENABLED && !due.0.is_empty() {
-            self.give_each(id, due, due.0.len());
+        if E::ENABLED && !due.pending.is_empty() {
+            due.delivery = self.owned.clone();
+            drop(self.queue(id, due, usize::MAX));
         }
     }
-
-    /// The owned layer cannot be borrowed again to finish an exchange.
-    /// Its remaining events all describe changes already made.
     pub(in crate::v1::streams) fn give_at_layer_end(&self, id: StreamId, due: &mut EventsDue) {
-        for entry in &mut due.0 {
-            entry.waiting = None;
+        if !E::ENABLED || due.pending.is_empty() {
+            return;
         }
-        self.give(id, due);
+        due.delivery = self.owned.clone();
+        drop(self.enqueue(id, due, due.position()));
     }
 
-    /// Give only the first event, if ready.
-    pub(in crate::v1::streams) fn give_first(&self, id: StreamId, due: &mut EventsDue) {
-        if E::ENABLED && !due.0.is_empty() {
-            self.give_each(id, due, 1);
-        }
+    // A layer may disappear during the fill. Keep a drain handle independent
+    // of the layer, including for a writer whose lender now refuses entry.
+    pub(in crate::v1::streams) fn required_drain(&self) -> Option<Delivery<E>> {
+        self.drain(self.owned.clone()?)
     }
 
-    #[inline(never)]
-    fn give_each(&self, id: StreamId, due: &mut EventsDue, limit: usize) {
-        let count = due.0[..limit]
+    /// The last publication may already be waiting in an outer borrow.
+    /// A live exchange can also delay the last transfer until after layer end.
+    pub(in crate::v1::streams) fn finish_part(&self, due: &mut EventsDue) -> Option<Delivery<E>> {
+        let queue = due.delivery.get_or_insert_default();
+        queue
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .must_drain = true;
+        self.drain(queue.clone())
+    }
+
+    fn drain(&self, queue: Arc<Mutex<Backlog>>) -> Option<Delivery<E>> {
+        Some(Delivery {
+            schedule: self.schedule,
+            batch: Some(Batch {
+                receiver: self.receiver.clone()?,
+                queue,
+                barrier: None,
+                full: false,
+                must_drain: true,
+            }),
+        })
+    }
+
+    /// Locked parts each keep their own queue. Transfer only the contiguous
+    /// ready prefix under the direction lock. No receiver code runs here.
+    pub(in crate::v1::streams) fn queue(
+        &self,
+        id: StreamId,
+        due: &mut EventsDue,
+        limit: usize,
+    ) -> Option<Delivery<E>> {
+        if !E::ENABLED || due.pending.is_empty() || due.overflow_waits() {
+            return None;
+        }
+        let count = due
+            .pending
             .iter()
+            .take(limit)
             .take_while(|entry| entry.ready())
             .count();
-        // Draining drops the rest of this prefix on panic, leaving the
-        // unfinished writes and everything behind them in place.
-        let events = due.0.drain(..count);
-        if count != 0 && self.recorded() {
-            for entry in events {
-                self.call(|receiver| match entry.event {
-                    EventDue::State { change, trigger } => {
-                        receiver.stream_state(id, change, trigger);
-                    }
-                    EventDue::DataMoved(moved) => receiver.stream_data_moved(&moved),
+        self.enqueue(id, due, count)
+    }
+
+    fn enqueue(&self, id: StreamId, due: &mut EventsDue, count: usize) -> Option<Delivery<E>> {
+        if count == 0 {
+            return None;
+        }
+        let overflow = due.overflow.clone();
+        let entries = due.pending.drain(..count);
+        let receiver = self.receiver.as_ref()?;
+        let queue = due.delivery.get_or_insert_default();
+        let mut backlog = queue
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let available = BACKLOG - backlog.entries.len();
+        if receiver.panicked.load(Ordering::Acquire) {
+            return None;
+        }
+        let barrier = if available == 0 {
+            Deferred::add(&backlog.full)
+        } else {
+            Deferred::new()
+        };
+        let entries = entries.enumerate().map(|(i, mut e)| {
+            if i == 0 {
+                e.borrow = Some(barrier.0.clone());
+                e.overflow = overflow.clone();
+            }
+            e
+        });
+        backlog
+            .entries
+            .extend(entries.take(available).map(|e| (id, e)));
+        Some(Delivery {
+            batch: Some(Batch {
+                receiver: receiver.clone(),
+                queue: queue.clone(),
+                barrier: Some(barrier),
+                full: available == 0,
+                must_drain: false,
+            }),
+            schedule: self.schedule,
+        })
+    }
+}
+
+impl<E: SharedEvents> Batch<E> {
+    fn deliver(self, only_if_final: bool) {
+        let Self {
+            receiver, queue, ..
+        } = self;
+        let lock = || {
+            queue
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+        };
+        {
+            let mut backlog = lock();
+            if backlog.draining || (only_if_final && !backlog.must_drain) {
+                return;
+            }
+            backlog.draining = true;
+        }
+        let draining = OnPanic::new((), |()| {
+            let mut backlog = lock();
+            backlog.draining = false;
+            backlog.entries.clear();
+        });
+        loop {
+            let (id, entry) = {
+                let mut backlog = lock();
+                if backlog.full.load(Ordering::Acquire) != 0
+                    || !backlog.entries.front().is_some_and(|(_, e)| e.ready())
+                {
+                    backlog.draining = false;
+                    draining.disarm();
+                    return;
+                }
+                backlog.entries.pop_front().expect("ready front")
+            };
+            if receiver.call(E::enabled) == Some(true) {
+                receiver.call(|sink| match entry.event {
+                    EventDue::State { change, trigger } => sink.stream_state(id, change, trigger),
+                    EventDue::DataMoved(moved) => sink.stream_data_moved(&moved),
                 });
             }
         }
     }
-
+}
+impl<E: SharedEvents> Receiver<E> {
     /// What `call` gives of the receiver; `None`, and it is not called, once it
     /// panicked. Looked at before each call, as another thread may be in the
     /// receiver meanwhile: a call that passed its check may still proceed.
@@ -118,24 +281,37 @@ enum EventDue {
 #[derive(Debug)]
 struct Queued {
     event: EventDue,
-    waiting: Option<Arc<AtomicBool>>,
+    waiting: Option<Arc<AtomicUsize>>,
+    borrow: Option<Arc<AtomicUsize>>,
+    overflow: Option<Arc<AtomicUsize>>,
 }
 
 impl Queued {
     fn ready(&self) -> bool {
-        self.waiting
-            .as_ref()
-            .is_none_or(|waiting| !waiting.load(Ordering::Acquire))
+        [&self.waiting, &self.borrow, &self.overflow]
+            .into_iter()
+            .all(|flag| flag.as_ref().is_none_or(|n| n.load(Ordering::Acquire) == 0))
     }
 }
 
 /// Kept across retries. Unwinding releases the queue for the next delivery
 /// without calling a second host callback during a panic.
-pub struct Deferred(Arc<AtomicBool>);
+pub struct Deferred(Arc<AtomicUsize>);
+impl Deferred {
+    fn new() -> Self {
+        Self(Arc::new(AtomicUsize::new(1)))
+    }
+    fn add(count: &Arc<AtomicUsize>) -> Self {
+        count
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
+            .expect("stream event barrier count exhausted");
+        Self(count.clone())
+    }
+}
 
 impl Drop for Deferred {
     fn drop(&mut self) {
-        self.0.store(false, Ordering::Release);
+        self.0.fetch_sub(1, Ordering::Release);
     }
 }
 
@@ -144,52 +320,84 @@ impl Drop for Deferred {
 /// ([`SharedEvents::ENABLED`]).
 #[derive(Debug, Default)]
 #[must_use = "the events are given only through `StreamEvents::give`"]
-pub(in crate::v1::streams) struct EventsDue(Vec<Queued>);
+pub(in crate::v1::streams) struct EventsDue {
+    pending: Vec<Queued>,
+    delivery: Option<Arc<Mutex<Backlog>>>,
+    // Even a change omitted from a full diagnostic queue must keep later
+    // records from overtaking its registration or publication.
+    overflow: Option<Arc<AtomicUsize>>,
+}
 
 impl EventsDue {
     pub(in crate::v1::streams) const fn new() -> Self {
-        Self(Vec::new())
+        Self {
+            pending: Vec::new(),
+            delivery: None,
+            overflow: None,
+        }
     }
 
     pub(in crate::v1::streams) fn position(&self) -> usize {
-        self.0.len()
+        self.pending.len()
     }
 
     /// Under the part's lock, before another operation can give these events.
     pub(in crate::v1::streams) fn defer_since(&mut self, start: usize) -> Option<Deferred> {
-        let first = self.0.get_mut(start)?;
+        if start == BACKLOG {
+            let count = self.overflow.get_or_insert_default();
+            return Some(Deferred::add(count));
+        }
+        let first = self.pending.get_mut(start)?;
         if first.waiting.is_some() {
             return None;
         }
-        let waiting = Arc::new(AtomicBool::new(true));
+        let waiting = Arc::new(AtomicUsize::new(1));
         first.waiting = Some(waiting.clone());
         Some(Deferred(waiting))
     }
 
+    fn overflow_waits(&self) -> bool {
+        self.overflow
+            .as_ref()
+            .is_some_and(|n| n.load(Ordering::Acquire) != 0)
+    }
+
     fn push(&mut self, event: EventDue) {
-        self.0.push(Queued {
+        if self.pending.len() == BACKLOG {
+            return;
+        }
+        self.pending.push(Queued {
             event,
             waiting: None,
+            borrow: None,
+            overflow: None,
         });
     }
 
     /// Owned takes events out before reclaiming a stream. Keep any
     /// unfinished write on the part, even across another borrow of the set.
     pub(in crate::v1::streams) fn take_ready(&mut self) -> Self {
-        match self.0.iter().position(|entry| !entry.ready()) {
-            Some(count) => Self(self.0.drain(..count).collect()),
+        if self.overflow_waits() {
+            return Self::new();
+        }
+        match self.pending.iter().position(|entry| !entry.ready()) {
+            Some(count) => Self {
+                pending: self.pending.drain(..count).collect(),
+                ..Self::new()
+            },
             None => core::mem::take(self),
         }
     }
 
     /// Move the events of `later` behind these.
     pub(in crate::v1::streams) fn append(&mut self, later: &mut Self) {
-        self.0.append(&mut later.0);
+        later.pending.truncate(BACKLOG - self.pending.len());
+        self.pending.append(&mut later.pending);
     }
 
     /// These, and those of `later` behind them, which it is left without.
     pub(in crate::v1::streams) fn followed_by(mut self, later: &mut Self) -> Self {
-        if self.0.is_empty() {
+        if self.pending.is_empty() {
             return core::mem::take(later);
         }
         self.append(later);
@@ -357,7 +565,7 @@ mod tests {
             let mut due = EventsDue::new();
             due.data_moved(&events, moved);
             due.data_moved(&events, moved);
-            events.give(stream_id, &mut due);
+            drop(events.queue(stream_id, &mut due, usize::MAX));
         };
         thread::scope(|scope| {
             let other = scope.spawn(|| {
@@ -365,10 +573,10 @@ mod tests {
                 give_two();
                 GIVEN.get()
             });
-            events.receiver.0.wait();
+            events.receiver.as_ref().unwrap().receiver.0.wait();
             DOING.set(Doing::Panics);
             assert!(catch_unwind(AssertUnwindSafe(give_two)).is_err());
-            events.receiver.0.wait();
+            events.receiver.as_ref().unwrap().receiver.0.wait();
             other.join().expect("the other thread's calls do not panic")
         })
     }
@@ -381,5 +589,242 @@ mod tests {
     #[test]
     fn no_event_is_given_past_a_panic_in_the_midst_of_several() {
         assert_eq!(given_past_a_panic(Doing::PausesGiven), 1);
+    }
+
+    #[test]
+    fn an_omitted_event_still_holds_the_ordering_barrier() {
+        let mut due = EventsDue::new();
+        let moved = StreamDataMoved {
+            stream_id: StreamId::from(VarInt::ZERO),
+            offset: 0,
+            length: 1,
+            from: DataLocation::Application,
+            to: DataLocation::Transport,
+            additional_info: None,
+        };
+        for _ in 0..BACKLOG {
+            due.push(EventDue::DataMoved(moved));
+        }
+        let start = due.position();
+        due.push(EventDue::DataMoved(moved));
+        let first = due.defer_since(start);
+        let second = due.defer_since(start);
+        drop(first);
+        assert_eq!(due.take_ready().position(), 0);
+        drop(second);
+        assert_eq!(due.take_ready().position(), BACKLOG);
+    }
+
+    #[test]
+    fn a_stalled_drainer_keeps_order_and_bounds_the_backlog() {
+        use std::sync::{Mutex, mpsc};
+        use std::time::Duration;
+        struct Recording {
+            started: mpsc::Sender<()>,
+            resume: Mutex<mpsc::Receiver<()>>,
+            offsets: Mutex<Vec<u64>>,
+        }
+        impl SharedEvents for Recording {
+            const ENABLED: bool = true;
+            type PartEvents = NoPartEvents;
+            fn part_event(&self, event: NoPartEvents) {
+                match event {}
+            }
+            fn enabled(&self) -> bool {
+                true
+            }
+            fn stream_state(&self, _: StreamId, _: StreamStateChange, _: EventInitiator) {}
+            fn stream_data_moved(&self, data: &StreamDataMoved) {
+                if data.offset == 0 {
+                    self.started.send(()).unwrap();
+                    self.resume
+                        .lock()
+                        .unwrap()
+                        .recv_timeout(Duration::from_secs(5))
+                        .expect("producer blocked by callback");
+                }
+                self.offsets.lock().unwrap().push(data.offset);
+            }
+        }
+        let (started, waiting) = mpsc::channel();
+        let (resume, paused) = mpsc::channel();
+        let events = StreamEvents::new(Recording {
+            started,
+            resume: Mutex::new(paused),
+            offsets: Mutex::new(vec![]),
+        });
+        let id = StreamId::from(VarInt::ZERO);
+        let mut due = EventsDue::new();
+        let queue = |due: &mut EventsDue, offset| {
+            due.data_moved(
+                &events,
+                StreamDataMoved {
+                    stream_id: id,
+                    offset,
+                    length: 1,
+                    from: DataLocation::Application,
+                    to: DataLocation::Transport,
+                    additional_info: None,
+                },
+            );
+            events.queue(id, due, 1)
+        };
+        thread::scope(|scope| {
+            let first = queue(&mut due, 0);
+            let drainer = scope.spawn(move || drop(first));
+            waiting
+                .recv_timeout(Duration::from_secs(5))
+                .expect("first callback not reached");
+            for offset in 1..=BACKLOG + 10 {
+                drop(queue(&mut due, offset as u64));
+            }
+            assert!(
+                events
+                    .receiver
+                    .as_ref()
+                    .unwrap()
+                    .receiver
+                    .offsets
+                    .lock()
+                    .unwrap()
+                    .is_empty()
+            );
+            let outer = crate::v1::streams::delivery::scope();
+            drop(queue(&mut due, 2000));
+            resume.send(()).unwrap();
+            drainer.join().unwrap();
+            scope.spawn(|| drop(queue(&mut due, 2001))).join().unwrap();
+            assert_eq!(
+                *events
+                    .receiver
+                    .as_ref()
+                    .unwrap()
+                    .receiver
+                    .offsets
+                    .lock()
+                    .unwrap(),
+                [0]
+            );
+            drop(outer);
+        });
+        assert_eq!(
+            *events
+                .receiver
+                .as_ref()
+                .unwrap()
+                .receiver
+                .offsets
+                .lock()
+                .unwrap(),
+            (0..=BACKLOG as u64).collect::<Vec<_>>()
+        );
+    }
+
+    #[derive(Default)]
+    struct Counting(AtomicUsize, bool);
+    impl SharedEvents for Counting {
+        const ENABLED: bool = true;
+        type PartEvents = NoPartEvents;
+        fn part_event(&self, e: NoPartEvents) {
+            match e {}
+        }
+        fn enabled(&self) -> bool {
+            assert!(!self.1, "injected");
+            true
+        }
+        fn stream_state(&self, _: StreamId, _: StreamStateChange, _: EventInitiator) {}
+        fn stream_data_moved(&self, _: &StreamDataMoved) {
+            self.0.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+    fn push(due: &mut EventsDue) {
+        due.push(EventDue::DataMoved(StreamDataMoved {
+            stream_id: StreamId::from(VarInt::ZERO),
+            offset: 0,
+            length: 1,
+            from: DataLocation::Application,
+            to: DataLocation::Transport,
+            additional_info: None,
+        }));
+    }
+    #[test]
+    fn one_borrow_keeps_one_drain_even_when_full() {
+        use crate::v1::streams::delivery;
+        let events = StreamEvents::new(Counting::default());
+        let mut due = EventsDue::new();
+        let outer = delivery::scope();
+        for _ in 0..(BACKLOG * 8) {
+            push(&mut due);
+            events.give(StreamId::from(VarInt::ZERO), &mut due);
+            assert_eq!(delivery::pending_drains(), 1);
+        }
+        let full = events.owned.as_ref().unwrap().lock().unwrap().full.clone();
+        assert_eq!(full.load(Ordering::Acquire), 1);
+        drop(outer);
+        assert_eq!(full.load(Ordering::Acquire), 0);
+        assert_eq!(
+            events.receiver.unwrap().receiver.0.load(Ordering::Relaxed),
+            BACKLOG
+        );
+    }
+
+    #[test]
+    fn full_pending_keeps_outer_borrow_before_concurrent_successor() {
+        let events = StreamEvents::new(Counting::default());
+        let id = StreamId::from(VarInt::ZERO);
+        let mut due = EventsDue::new();
+        let total = &events.receiver.as_ref().unwrap().receiver.0;
+        for _ in 0..BACKLOG {
+            push(&mut due);
+        }
+        let outer = crate::v1::streams::delivery::scope();
+        let barrier = due.defer_since(due.position());
+        push(&mut due);
+        assert!(events.queue(id, &mut due, BACKLOG).is_none());
+        drop(barrier);
+        drop(events.queue(id, &mut due, BACKLOG));
+        thread::scope(|scope| {
+            scope.spawn(|| {
+                push(&mut due);
+                drop(events.queue(id, &mut due, 1));
+            });
+        });
+        assert_eq!(total.load(Ordering::Relaxed), 0);
+        drop(outer);
+        assert_eq!(total.load(Ordering::Relaxed), BACKLOG);
+    }
+    #[test]
+    fn full_queue_recovers_after_unwind_and_another_receiver_panics() {
+        let good = StreamEvents::new(Counting::default());
+        let bad = StreamEvents::new(Counting(AtomicUsize::default(), true));
+        let id = StreamId::from(VarInt::ZERO);
+        let mut due = EventsDue::new();
+        let total = &good.receiver.as_ref().unwrap().receiver.0;
+        assert!(
+            catch_unwind(AssertUnwindSafe(|| {
+                let _outer = crate::v1::streams::delivery::scope();
+                for _ in 0..BACKLOG {
+                    push(&mut due);
+                }
+                good.give(id, &mut due);
+                panic!("borrow unwound");
+            }))
+            .is_err()
+        );
+        assert_eq!(total.load(Ordering::Relaxed), 0);
+        assert!(
+            catch_unwind(AssertUnwindSafe(|| {
+                let _outer = crate::v1::streams::delivery::scope();
+                push(&mut due);
+                bad.give(id, &mut due);
+                push(&mut due);
+                good.give(id, &mut due);
+            }))
+            .is_err()
+        );
+        assert_eq!(total.load(Ordering::Relaxed), BACKLOG);
+        push(&mut due);
+        good.give(id, &mut due);
+        assert_eq!(total.load(Ordering::Relaxed), BACKLOG + 1);
     }
 }

@@ -91,6 +91,7 @@ type SentDetail = (EncryptionLevel, u64, String, Vec<u8>);
 
 thread_local! {
     static ON_PACKET_SENT: RefCell<[Option<EventObserver>; 2]> = const { RefCell::new([None, None]) };
+    static ON_STREAM:RefCell<Option<EventObserver>>=const {RefCell::new(None)};
     static ON_CLOSE: RefCell<[Option<EventObserver>; 2]> = const { RefCell::new([None, None]) };
     /// What each side recorded: the server's first.
     static RECORDED: RefCell<[Vec<Recorded>; 2]> = const { RefCell::new([Vec::new(), Vec::new()]) };
@@ -116,6 +117,7 @@ fn index(role: Role) -> usize {
 
 /// Forget what both sides recorded.
 pub fn reset() {
+    ON_STREAM.take();
     ON_PACKET_SENT.with(|observers| observers.replace([None, None]));
     ON_CLOSE.with_borrow_mut(|observers| *observers = [None, None]);
     RECORDED.with(|r| *r.borrow_mut() = [Vec::new(), Vec::new()]);
@@ -217,6 +219,10 @@ impl<P> RecordingShared<P> {
     }
 }
 
+pub fn on_stream(observe: impl FnOnce() + 'static) {
+    ON_STREAM.set(Some(Box::new(observe)));
+}
+
 impl<P: fmt::Debug> SharedEvents for RecordingShared<P> {
     const ENABLED: bool = true;
     fn enabled(&self) -> bool {
@@ -228,6 +234,9 @@ impl<P: fmt::Debug> SharedEvents for RecordingShared<P> {
         change: StreamStateChange,
         trigger: EventInitiator,
     ) {
+        if let Some(observe) = ON_STREAM.take() {
+            observe();
+        }
         self.push(SharedRecorded::StreamState {
             stream_id,
             change,

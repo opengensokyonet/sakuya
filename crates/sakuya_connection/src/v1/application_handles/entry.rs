@@ -630,20 +630,25 @@ impl<S: SharedConnection<Composition: ConnectionAccess>> SharedEstablishedLayer<
     {
         let _ = kept_proof;
         N::authorize(proof);
-        let mut discarded = Discarded::default();
-        let lent = self.connection.with(|driver| {
-            let lent = catch_unwind(AssertUnwindSafe(|| {
-                driver.deferring(&mut discarded, |driver| {
-                    Self::lend_layer_of::<N, K, R>(driver, self.id, op)
-                })
-            }));
-            if lent.is_err() {
-                driver.deferring(&mut discarded, ConnectionDriver::give_up_after_panic);
-            }
-            lent
-        });
-        drop(discarded);
-        lent
+        crate::v1::streams::delivery::within(
+            crate::v1::streams::delivery::connection_scope::<S::Composition>(),
+            || {
+                let mut discarded = Discarded::default();
+                let lent = self.connection.with(|driver| {
+                    let lent = catch_unwind(AssertUnwindSafe(|| {
+                        driver.deferring(&mut discarded, |driver| {
+                            Self::lend_layer_of::<N, K, R>(driver, self.id, op)
+                        })
+                    }));
+                    if lent.is_err() {
+                        driver.deferring(&mut discarded, ConnectionDriver::give_up_after_panic);
+                    }
+                    lent
+                });
+                drop(discarded);
+                lent
+            },
+        )
     }
 
     /// Lend the layer `id` of `driver`, which is borrowed, for `op`.

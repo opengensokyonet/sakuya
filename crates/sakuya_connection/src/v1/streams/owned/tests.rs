@@ -187,7 +187,7 @@ fn write(
         &mut watched.publisher,
         held,
         &mut Context::from_waker(waker),
-        None,
+        &mut None,
         &mut input,
         &SendOptions::default(),
     ) {
@@ -752,7 +752,7 @@ fn a_reclaimed_stream_keeps_its_last_results_for_its_holders() {
             &mut watched.publisher,
             id(1),
             &mut Context::from_waker(Waker::noop()),
-            None,
+            &mut None,
             &mut Bytes::from_static(b"late"),
             &SendOptions::default(),
         ),

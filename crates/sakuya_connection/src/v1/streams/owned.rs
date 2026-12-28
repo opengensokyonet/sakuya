@@ -96,18 +96,18 @@ use super::{
         StreamIntentKey, StreamSetFrameSummary, StreamSummary, StreamsBlockedSummary,
     },
     set_state::{
-        ChunkOf, ConnectionIntents, ConnectionReceive, DataIntentSync, Deferred, EventsDue,
-        MarkerOf, OnPanic, PartDone, PartState, ReadErrorOf, ReaderWakes, ReceivingEnd, SendingEnd,
-        SetState, SharedWaiting, StreamEvents, WaitSlot, WriteLimitReasonOf, WriterWakes,
-        max_data_frame, new_receiving_end, new_sending_end, part_made, part_reclaimed, read_block,
-        read_count, state_after, state_before, waits_for_shared, wake_waiting,
+        ChunkOf, ConnectionIntents, ConnectionReceive, DataIntentSync, EventsDue, MarkerOf,
+        OnPanic, PartDone, PartState, ReadErrorOf, ReaderWakes, ReceivingEnd, SendingEnd, SetState,
+        SharedWaiting, StreamEvents, WaitSlot, WriteLimitReasonOf, WriterWakes, max_data_frame,
+        new_receiving_end, new_sending_end, part_made, part_reclaimed, read_block, read_count,
+        state_after, state_before, waits_for_shared, wake_waiting,
     },
 };
 use crate::{
     feedback::InjectSummary,
     send_strategy::{IntentPublisher, PlacedPublisher, PublishOutcome, PublishTo, SendIntent},
     v1::{
-        application_handles::{connection::wake_all, established_layer::TryOpenStreamError},
+        application_handles::established_layer::TryOpenStreamError,
         events::{EventInitiator, NoEvents, SharedEvents},
         send_planning::{
             ComponentIntake, ComponentPublishing, HostSendStrategyTypes, PublishedTicketOf,
@@ -281,6 +281,25 @@ fn found<'a, X>(
     }
 }
 
+impl<Lc, K, Rs: StreamResets, P, E> super::credit::StreamLimits
+    for OwnedStreamSet<Lc, K, Rs, P, E>
+{
+    fn can_open(&self, dir: Directionality) -> bool {
+        let set = &self.set;
+        set.ledger.local_opened(dir) < set.ledger.local_limit(dir).get()
+    }
+    fn peer_limit(&self, dir: Directionality) -> sakuya_wire_v1::stream_count::StreamCount {
+        self.set.ledger.peer_limit(dir)
+    }
+    fn observe(
+        &mut self,
+        dir: Directionality,
+        waker: &core::task::Waker,
+    ) -> Option<sakuya_stream_v1::waker_registration::WakerRegistration> {
+        self.set.observe(dir, waker, &self.writers)
+    }
+}
+
 impl<Lc, K, Rs: StreamResets, P, E> PeerResetSupport for OwnedStreamSet<Lc, K, Rs, P, E> {
     type Support = Rs::PeerSupport;
 
@@ -298,11 +317,10 @@ where
     E: SharedEvents,
 {
     /// The set of a layer, as [`StreamSet::new`] makes it.
-    fn made(
-        facts: StreamSetFacts<Rs::PeerSupport>,
-        config: OwnedStreamSetConfig,
-        events: E,
-    ) -> Self {
+    fn made(facts: StreamSetFacts<Rs::PeerSupport>, config: OwnedStreamSetConfig, events: E) -> Self
+    where
+        E: 'static,
+    {
         Self {
             set: SetState::new(&facts),
             connection_receive: ConnectionReceive {
@@ -452,7 +470,9 @@ where
         } = self;
         let end = found(&mut set.receivers, &mut set.held_receivers, id, find)?;
         let before = state_before(events, end);
-        let mut readers = OnPanic::new(ReaderWakes::default(), ReaderWakes::wake);
+        let mut readers = OnPanic::new(ReaderWakes::default(), |taken: ReaderWakes| {
+            taken.notify(&self.writers)
+        });
         let result = change(end, events, publish, readers.held());
         state_after(events, before, end, trigger);
         if releases {
@@ -468,7 +488,7 @@ where
         end.sync_intents(id, publish);
         let mut due = core::mem::take(end.events_due());
         Self::reclaim_if_done(set, events, &mut due, panic_end.is_some(), id, publish);
-        readers.disarm().wake();
+        readers.disarm().notify(&self.writers);
         events.give(id, &mut due);
         Some(result)
     }
@@ -674,6 +694,7 @@ where
         new_sending_end(
             &self.facts,
             &self.set.granted_by_peer,
+            self.set.peer_reset_support,
             id,
             self.config.send_abandon_code,
             self.config.destination_exhausted_code,
@@ -701,14 +722,15 @@ where
             .identify(id, |ledger| ledger.on_receiving_part_frame(id, frame_type))
             .context(ReceivingPartFrameSnafu)?;
         // making the parts may panic
-        let accepting = OnPanic::new(accepting, wake_waiting);
+        let queue = self.writers.clone();
+        let accepting = OnPanic::new(accepting, |tasks| wake_waiting(&queue, tasks));
         let created = matches!(stream, IdentifiedStream::Created);
         match stream {
             IdentifiedStream::Created => self.create_peer_stream(id),
             IdentifiedStream::Existing => {}
             IdentifiedStream::Reclaimed => return Ok(None),
         }
-        wake_waiting(accepting.disarm());
+        wake_waiting(&self.writers, accepting.disarm());
         let made = if created {
             self.events_of_made(id, EventInitiator::Remote)
         } else {
@@ -739,7 +761,8 @@ where
             .identify(id, |ledger| ledger.on_sending_part_frame(id, frame_type))
             .context(SendingPartFrameSnafu)?;
         // making the parts may panic
-        let accepting = OnPanic::new(accepting, wake_waiting);
+        let queue = self.writers.clone();
+        let accepting = OnPanic::new(accepting, |tasks| wake_waiting(&queue, tasks));
         let created = matches!(stream, IdentifiedStream::Created);
         match stream {
             // a bidirectional stream of the peer, opened by a frame for its
@@ -748,7 +771,7 @@ where
             IdentifiedStream::Existing => {}
             IdentifiedStream::Reclaimed => return Ok(None),
         }
-        wake_waiting(accepting.disarm());
+        wake_waiting(&self.writers, accepting.disarm());
         let made = if created {
             self.events_of_made(id, EventInitiator::Remote)
         } else {
@@ -800,13 +823,15 @@ where
             return Err(refused);
         }
         state_after(events, before, end, EventInitiator::Remote);
-        let readers = OnPanic::new(end.take_frame_readers(), ReaderWakes::wake);
+        let readers = OnPanic::new(end.take_frame_readers(), |taken: ReaderWakes| {
+            taken.notify(&self.writers)
+        });
         // what the frame released may make a MAX_DATA due
         connection_receive.sync_intents(publish);
         end.sync_intents(id, publish);
         let mut due = made.followed_by(end.events_due());
         Self::reclaim_if_done(set, events, &mut due, panic_end.is_some(), id, publish);
-        readers.disarm().wake();
+        readers.disarm().notify(&self.writers);
         events.give(id, &mut due);
         Ok(())
     }
@@ -912,9 +937,7 @@ where
                 publish,
                 EventInitiator::Remote,
                 |end, _, _, _, wakes| {
-                    end.sender
-                        .on_max_stream_data(frame.maximum_stream_data().get());
-                    end.wake_own_waits(wakes);
+                    end.raise_stream_limit(frame.maximum_stream_data().get(), wakes);
                 },
             );
             // the change has none, as for STOP_SENDING
@@ -927,9 +950,11 @@ where
     where
         H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K>,
     {
-        let waiting = OnPanic::new(self.set.on_max_streams(&frame), wake_waiting);
+        let waiting = OnPanic::new(self.set.on_max_streams(&frame), |tasks| {
+            wake_waiting(&self.writers, tasks)
+        });
         self.set.sync_intents(publish);
-        wake_waiting(waiting.disarm());
+        wake_waiting(&self.writers, waiting.disarm());
     }
 
     fn on_stream_data_blocked_through<H>(
@@ -973,7 +998,8 @@ where
             return;
         }
         let waiting = self.set.peer_parameters_known(&granted, reset_support);
-        let waiting = OnPanic::new(waiting, wake_waiting);
+        let queue = self.writers.clone();
+        let waiting = OnPanic::new(waiting, |tasks| wake_waiting(&queue, tasks));
         self.on_max_data_through(publish, max_data_frame(granted.initial_max_data.get()));
         let senders: Vec<StreamId> = self.set.senders.keys().copied().collect();
         for id in senders {
@@ -984,12 +1010,15 @@ where
                 publish,
                 EventInitiator::Remote,
                 |end, _, _, _, wakes| {
-                    end.sender.on_max_stream_data(limit);
-                    end.wake_own_waits(wakes);
+                    Rs::set_peer_support(
+                        &mut end.sender.composition_mut().termination,
+                        reset_support,
+                    );
+                    end.raise_stream_limit(limit, wakes);
                 },
             );
         }
-        wake_waiting(waiting.disarm());
+        wake_waiting(&self.writers, waiting.disarm());
     }
 
     fn layer_ended_now<H>(&mut self, publish: &mut H, end: LayerEnd<Lc>)
@@ -1000,7 +1029,8 @@ where
             return;
         };
         // Who waits is collected here while the publisher is still called.
-        let waiting = OnPanic::new(waiting, wake_waiting);
+        let queue = self.writers.clone();
+        let waiting = OnPanic::new(waiting, |tasks| wake_waiting(&queue, tasks));
         let Self {
             set,
             connection_receive,
@@ -1015,7 +1045,9 @@ where
         for part in set.senders.values_mut() {
             part.end.layer_ended(end.clone(), publish, wakes.held());
         }
-        let mut readers = OnPanic::new(ReaderWakes::default(), ReaderWakes::wake);
+        let mut readers = OnPanic::new(ReaderWakes::default(), |taken: ReaderWakes| {
+            taken.notify(&self.writers)
+        });
         for part in set
             .receivers
             .values_mut()
@@ -1028,9 +1060,9 @@ where
         wakes
             .disarm()
             .settle(send_buffer_budget, connection_send, &self.writers);
-        readers.disarm().wake();
+        readers.disarm().notify(&self.writers);
         send_buffer_budget.wake_all();
-        wake_waiting(waiting.disarm());
+        wake_waiting(&self.writers, waiting.disarm());
 
         // A writer can still be filling a replacement loan. Even a stream
         // already reclaimed can have its last changes behind the old loan.
@@ -1038,6 +1070,8 @@ where
             for (&id, part) in set.senders.iter_mut().chain(&mut set.held_senders) {
                 self.events.give_at_layer_end(id, part.end.events_due());
             }
+            // One queue spans both directions, even after all parts were reclaimed.
+            drop(self.events.required_drain());
         }
     }
 
@@ -1046,7 +1080,7 @@ where
             return;
         }
         self.panic_end = Some(end);
-        let mut waiting = self.set.take_waiting();
+        let waiting = self.set.take_waiting();
         let mut wakes = WriterWakes::default();
         for part in self.set.senders.values_mut() {
             part.end.driver_panicked(&mut wakes);
@@ -1060,13 +1094,13 @@ where
         {
             readers.extend(part.end.take_every_waiter());
         }
-        wake_all(&mut waiting);
+        wake_waiting(&self.writers, waiting);
         wakes.settle(
             &self.send_buffer_budget,
             &self.connection_send,
             &self.writers,
         );
-        readers.wake();
+        readers.notify(&self.writers);
         self.send_buffer_budget.wake_all();
     }
 
@@ -1104,11 +1138,14 @@ where
         H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K>,
     {
         let (opened, let_go) = self.set.open_local(directionality, waiter);
+        if let Some(old) = let_go {
+            self.writers.release(old);
+        }
         if let Some(id) = opened {
             self.create_local_stream(id);
         }
         self.set.sync_intents(publish);
-        drop(let_go);
+
         if let Some(id) = opened {
             self.give_events_of_made(id, EventInitiator::Local);
         }
@@ -1119,7 +1156,9 @@ where
     /// its place, if there is one.
     fn withdraw_wait(&mut self, wait: StreamWaiterToken) -> Option<Waker> {
         let cancelled = self.set.cancel_wait(wait);
-        drop(cancelled.removed);
+        if let Some(old) = cancelled.removed {
+            self.writers.release(old);
+        }
         cancelled.next
     }
 
@@ -1143,11 +1182,14 @@ where
         waiter: StreamWaiter<'_>,
     ) -> Poll<StreamId> {
         let (accepted, let_go) = self.set.accept_peer(directionality, waiter);
+        if let Some(old) = let_go {
+            self.writers.release(old);
+        }
         let made = accepted.filter(|id| !self.set.receivers.contains_key(id));
         if let Some(id) = made {
             self.create_peer_stream(id);
         }
-        drop(let_go);
+
         if let Some(id) = made {
             self.give_events_of_made(id, EventInitiator::Remote);
         }
@@ -1208,25 +1250,23 @@ where
             return;
         }
         if let Some(mut part) = self.set.held_receivers.remove(&id) {
-            part.end.give_up().drop_without_waking();
+            let mut readers = ReaderWakes::default();
+            part.end.give_up(&mut readers);
+            readers.notify(&self.writers);
             return;
         }
         // its part may be reclaimed by giving up, and is then not kept
         if let Some(part) = self.set.receivers.get_mut(&id) {
             part.held = false;
         }
-        let readers = self.change_receiving(
+        self.change_receiving(
             id,
             Find::Table,
             true,
             publish,
             EventInitiator::Local,
-            |end, _, _, _| end.give_up(),
+            |end, _, _, readers| end.give_up(readers),
         );
-        // nobody reads any more: dropped, not woken
-        if let Some(readers) = readers {
-            readers.drop_without_waking();
-        }
     }
 
     // ---- the application's operations ----
@@ -1248,8 +1288,10 @@ where
     /// The reader of `slot`, one of the holders of the receiving part of `id`,
     /// is dropped and waits no more. Nothing once the part was given back.
     pub(in crate::v1::streams::owned) fn withdraw_reader(&mut self, id: StreamId, slot: WaitSlot) {
-        if let Ok(end) = self.held_receiving(id) {
-            drop(end.reader_stops_waiting(&mut Some(slot)));
+        if let Ok(end) = self.held_receiving(id)
+            && let Some(old) = end.reader_stops_waiting(&mut Some(slot))
+        {
+            self.writers.release(old);
         }
     }
 
@@ -1293,7 +1335,7 @@ where
         id: StreamId,
         slot: &mut Option<WaitSlot>,
         cx: &mut Context<'_>,
-        mut back: Option<LoanOf>,
+        back: &mut Option<LoanOf<MarkerOf<P>>>,
         input: &mut B,
         marker: &MarkerOf<P>,
     ) -> Poll<Result<WriteReport, WriteError<WriteLimitReasonOf<Rs, P>, Lc>>>
@@ -1331,7 +1373,7 @@ where
         id: StreamId,
         slot: &mut Option<WaitSlot>,
         cx: &mut Context<'_>,
-        loan: &mut LoanExchange<'_>,
+        loan: &mut LoanExchange<'_, MarkerOf<P>>,
         marker: &MarkerOf<P>,
         wanted: NonZeroUsize,
     ) -> Poll<Result<(), WriteError<WriteLimitReasonOf<Rs, P>, Lc>>>
@@ -1351,8 +1393,7 @@ where
         })
     }
 
-    fn finish_exchange(&mut self, id: StreamId, deferred: Deferred) {
-        drop(deferred);
+    fn finish_exchange(&mut self, id: StreamId) {
         let set = &mut self.set;
         if let Some(end) = found(&mut set.senders, &mut set.held_senders, id, Find::Held) {
             self.events.give(id, end.events_due());
@@ -1366,13 +1407,18 @@ where
         &mut self,
         publish: &mut H,
         id: StreamId,
-        loan: LoanOf,
+        loan: &mut Option<LoanOf<MarkerOf<P>>>,
         marker: &MarkerOf<P>,
     ) where
         H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K>,
     {
         let _ = self.change_held_sending(id, publish, |part, events, wakes| {
-            part.give_loan_back(events, loan, marker, wakes);
+            part.give_loan_back(
+                events,
+                loan.take().expect("one loan to return"),
+                marker,
+                wakes,
+            );
         });
     }
 
@@ -1727,7 +1773,7 @@ where
     I: HostSendStrategyTypes,
     StrategyPublisherOf<I>: PublishOutcome<StreamIntent<P>, AnyActiveLinkPath>,
     P: Clone + PartialEq + Default + SendUrgency,
-    E: SharedEvents,
+    E: SharedEvents + 'static,
     OffsetMapStreamSendBuffer<Bytes, AtomicConnectionCreditReservation, MarkerOf<P>>:
         StreamSendBuffer<Bytes, AtomicConnectionCreditReservation, MarkerOf<P>>,
 {
@@ -2149,5 +2195,13 @@ where
         StrategyPublisherOf<I>: StrategyPublisherForTicket<StreamIntent<P>, Ij, Kp>,
     {
         self.on_intent_unfulfilled_through(&mut placed::<_, P, Ij>(publish), key, cause);
+    }
+}
+
+impl<Lc, K, Rs: StreamResets, P, E> super::credit::LayerNotifications
+    for OwnedStreamSet<Lc, K, Rs, P, E>
+{
+    fn hold_notifications(&self) -> Option<crate::shared::writer_wakes::Hold> {
+        Some(self.writers.hold())
     }
 }

@@ -147,6 +147,7 @@ fn try_open_bi(
 /// Why the connection closed.
 fn panicked_in_a_lend<R>(
     lock: Lock,
+    opened_parts: usize,
     before: impl FnOnce(&ConnectionHandle<Host>),
     op: impl FnOnce(&mut Streams, &mut Publisher, &Lender, &PanickingWake) -> R,
 ) -> CloseReason<Cause> {
@@ -190,6 +191,7 @@ fn panicked_in_a_lend<R>(
                 common::ending::published(""),
             )
         };
+        let before_open = changes().0;
         let mut made = None;
         let unwound = catch_unwind(AssertUnwindSafe(|| {
             lender.with(|set, publish| {
@@ -208,7 +210,32 @@ fn panicked_in_a_lend<R>(
         );
         assert!(drive().is_ready(), "the driver is done");
         if let Some(made) = made {
-            assert_eq!(changes(), made, "nothing is asked for after the panic");
+            use common::events::SharedRecorded;
+            use sakuya_connection::v1::events::{EventInitiator, StreamStateChange};
+            // Only the openings committed in the lend are reported after
+            // the borrow. Dropping the returned handles adds no event.
+            assert_eq!(made.0, before_open, "no callback inside the borrow");
+            assert_eq!(changes(), (before_open + opened_parts, made.1));
+            let recorded = common::events::shared_recorded(Role::Client);
+            for event in &recorded[before_open..] {
+                assert!(
+                    matches!(
+                        event,
+                        SharedRecorded::StreamState {
+                            trigger: EventInitiator::Local,
+                            change: StreamStateChange::Sending {
+                                old: None,
+                                new: Some(_)
+                            } | StreamStateChange::Receiving {
+                                old: None,
+                                new: Some(_)
+                            },
+                            ..
+                        }
+                    ),
+                    "{event:?}"
+                );
+            }
         }
         assert!(accepting.wakes() > 0, "the task that waits is woken");
         let closed = ready(handle.closed());
@@ -243,6 +270,7 @@ fn panicked_in_a_lend<R>(
 fn a_reaction_panics_with_a_writer_made(lock: Lock) {
     let reason = panicked_in_a_lend(
         lock,
+        1,
         |_| (),
         |set, publish, lender, wake| {
             wake.arm();
@@ -277,6 +305,7 @@ fn a_reaction_panics_in_a_lock_refused_once_poisoned() {
 fn a_reaction_panics_with_both_ends_of_streams_made() {
     let reason = panicked_in_a_lend(
         Lock::RefusedPoisoned(Rc::default()),
+        8,
         |_| (),
         |set, publish, lender, wake| {
             wake.arm();
@@ -296,6 +325,7 @@ fn a_reaction_panics_with_both_ends_of_streams_made() {
 fn leaving_the_driver_panics_with_both_ends_of_a_stream_made() {
     let reason = panicked_in_a_lend(
         Lock::RefusedPoisoned(Rc::default()),
+        2,
         |handle| handle.close(common::AppClose(7)),
         |set, publish, lender, wake| {
             let opened = try_open_bi(set, publish, lender).expect("four streams are allowed");
@@ -315,6 +345,7 @@ fn leaving_the_driver_panics_with_both_ends_of_a_stream_made() {
 fn an_operation_panics() {
     let reason = panicked_in_a_lend(
         Lock::RefusedPoisoned(Rc::default()),
+        0,
         |_| (),
         |_, _, _, _| panic_any(InjectedPanic),
     );

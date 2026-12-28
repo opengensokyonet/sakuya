@@ -206,3 +206,160 @@ fn a_panic_of_the_events_as_a_loan_ends_a_stream_of_the_owned_set_wakes_the_wait
     let layer = Layer::new(OwnedStreamSetConfig::default(), PanickingEvents, ());
     the_wait_for_the_acknowledgments_is_woken!(layer, Set, _, LocalShare);
 }
+
+pub(super) mod comparison {
+    use super::*;
+    use sakuya_connection::v1::{application_handles::layer_call::LayerLender, events::NoEvents};
+    use sakuya_stream_v1::send_options::urgency::SendUrgency;
+    thread_local! {
+        static FAIL:Cell<bool>=const{Cell::new(false)};
+        static PUBLISHED:Cell<Option<StreamIntentKey>>=const{Cell::new(None)};
+        static COMPARISONS:Cell<usize>=const{Cell::new(0)};
+    }
+
+    pub(crate) fn note<P>(intent: &StreamIntent<P>) {
+        PUBLISHED.set(Some(intent.source_key()));
+    }
+    #[derive(Clone, Copy, Debug, Default)]
+    struct Parameter;
+    impl PartialEq for Parameter {
+        fn eq(&self, _: &Self) -> bool {
+            if FAIL.get() {
+                COMPARISONS.set(COMPARISONS.get() + 1);
+                panic!("merge");
+            }
+            true
+        }
+    }
+    impl SendUrgency for Parameter {
+        fn urgency(&self) -> Urgency {
+            Urgency::default()
+        }
+    }
+    type TestIntents = Sum1<Sum1<StreamIntent<Parameter>>>;
+
+    fn inner(intent: &TestIntents) -> &StreamIntent<Parameter> {
+        match intent {
+            Sum1::V0(Sum1::V0(intent)) => intent,
+            Sum1::V0(Sum1::Next(never)) => match *never {},
+            Sum1::Next(never) => match *never {},
+        }
+    }
+
+    /// Every kind of packet carries the stream intents.
+    #[derive(Debug)]
+    enum Sources {}
+
+    impl FrameSourceSet for Sources {
+        type Intents = TestIntents;
+        type Item<'a> = &'a StreamIntent<Parameter>;
+
+        fn item(intent: &TestIntents) -> Option<&StreamIntent<Parameter>> {
+            Some(inner(intent))
+        }
+    }
+
+    /// The strategy types the set is made over: the ranked strategy's, whose
+    /// publisher the set is lent.
+    #[derive(Debug)]
+    enum Strategy {}
+
+    impl SendStrategyTypes for Strategy {
+        type SendIntents = TestIntents;
+        type FrameSourceId = StreamIntentKey;
+        type LinkPathIdentifier = u8;
+        type CloseCause = ();
+        type InitialFrameSources = Sources;
+        type HandshakeFrameSources = Sources;
+        type ZeroRttFrameSources = Sources;
+        type OneRttFrameSources = Sources;
+        type ProbeFrameSources = Sources;
+        type SettlingFrameSources = Sources;
+
+        fn frame_source(intent: &TestIntents) -> StreamIntentKey {
+            inner(intent).source_key()
+        }
+
+        fn min_lengths(intent: &TestIntents) -> MinimumLengths {
+            // the publisher asks this of every intent it takes
+            note(inner(intent));
+            inner(intent).min_lengths()
+        }
+
+        fn flight_class(_: &TestIntents) -> FlightClass {
+            FlightClass::InFlight
+        }
+    }
+
+    impl HostSendStrategyTypes for Strategy {
+        type Strategy = RankedSendStrategy<Strategy>;
+    }
+
+    struct Entry<S>(Rc<RefCell<S>>);
+    impl<S> Clone for Entry<S> {
+        fn clone(&self) -> Self {
+            Self(self.0.clone())
+        }
+    }
+    impl<S> LayerLender for Entry<S> {
+        type Set = S;
+        type Publisher = RankedSendPublisher<Strategy>;
+        type CloseCause = ();
+        fn with<R>(
+            &self,
+            op: impl FnOnce(&mut S, &mut Self::Publisher) -> R,
+        ) -> Result<R, LayerEndedError<()>> {
+            Ok(op(
+                &mut self.0.borrow_mut(),
+                &mut Self::Publisher::default(),
+            ))
+        }
+    }
+    macro_rules! check {
+        ($set:ty,$place:ty,$intake:expr) => {{
+            let facts=StreamSetFacts {
+                role:Role::Client, granted_to_peer:flow(),granted_by_peer:flow(),
+                peer_reset_support:Some(PeerResetStreamAtSupport::from_peer_parameter(ResetStreamAt)),
+            };
+            let set=<$set as StreamSet<(),Strategy,ReliableStreamResets>>::new(facts,Default::default(),NoEvents,$intake);
+            let entry=Entry(Rc::new(RefCell::new(set)));
+            let mut open=LayerCall::new(entry.clone(),<$set as ApplicationStreams<Entry<$set>,$place,role::Client>>::open_uni());
+            let Poll::Ready(Ok(writer))=Pin::new(&mut open).poll(&mut context()) else {panic!("open")};
+            let mut writer=IntoShared::<LocalShare>::into_shared(writer);
+            let mut closer=writer.clone();
+            let written=Pin::new(&mut writer).poll_write(&mut context(),&mut &b"abcdef"[..],&());
+            assert!(matches!(written,Poll::Ready(Ok(Some(s))) if s.count.get()==6));
+            assert_eq!(PUBLISHED.take(),Some(StreamIntentKey::Stream(id(2))));
+            writer.require_prefix(v(6)).unwrap();
+            let panic=catch_unwind(AssertUnwindSafe(|| {
+                let _=Pin::new(&mut writer).poll_write_lent(&mut context(),NonZeroUsize::new(6).unwrap(),|lent| {
+                    lent.buffer().put_slice(b"123456");
+                    closer.close().unwrap();
+                    FAIL.set(true);
+                    Ok::<_,()>(Filled {value:(),options:()})
+                });
+            })).unwrap_err();
+            FAIL.set(false);
+            assert_eq!(panic.downcast_ref::<&str>(),Some(&"merge"));
+            assert_eq!(COMPARISONS.take(),1);
+            assert_eq!(PUBLISHED.take(),Some(StreamIntentKey::ResetStream(id(2))));
+            let out=Rc::default();
+            entry.with(|set,publish| {
+                let packet=OpenPacket::<_,InFlightClass,NotLast>::new(SummaryWriter {
+                    buffer:BytesMut::new(),room:100,out:Rc::clone(&out)
+                },&());
+                drop(<$set as StreamSet<(),Strategy,ReliableStreamResets>>::supply_reset_stream(set,publish,id(2),packet));
+            }).unwrap();
+            assert_eq!(read_packet(&out.borrow()),[Read::ResetStreamAt{stream:id(2),final_size:v(6),reliable_size:v(6)}]);
+        }}
+    }
+
+    #[test]
+    fn locked_reset_precedes_failed_parameter_refresh() {
+        check!(LockedStreamSet<(),TestTicket,TestPublish,ReliableStreamResets,Parameter>,(),TestPublish);
+    }
+    #[test]
+    fn owned_reset_precedes_failed_parameter_refresh() {
+        check!(OwnedStreamSet<(),KeyIntentTicket,ReliableStreamResets,Parameter>,_,());
+    }
+}

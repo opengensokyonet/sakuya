@@ -1,5 +1,6 @@
 //! Flow-control signals, from a blocked write through packet feedback.
 
+use crate::v1::streams::comparison_tests::{visit, write_segment};
 use core::{
     cell::RefCell,
     task::{Context, Poll, Waker},
@@ -34,7 +35,7 @@ use super::{
 };
 use crate::{
     send_strategy::ranked::KeyIntentTicket,
-    v1::application_handles::stream::{CloseStream as _, ResetStream as _, StreamWrite as _},
+    v1::application_handles::stream::{CloseStream as _, ResetStream as _},
     v1::events::{EventInitiator, NoPartEvents, SharedEvents, StreamDataMoved, StreamStateChange},
 };
 
@@ -88,8 +89,8 @@ fn blocked_write<W: ComparedWriter>(writer: &mut W) {
     let options = SendOptions::new(Urgency::default(), AnyActiveLinkPath);
     let mut input = Bytes::from_static(&[1]);
     assert!(
-        W::poll_write(
-            &mut writer.write_view(&options),
+        write_segment::<W>(
+            &mut visit(writer, &options),
             &mut Context::from_waker(Waker::noop()),
             &mut input
         )
@@ -180,8 +181,8 @@ fn while_lent<S: ComparedSet>(
     let (mut first, _) = h.writer();
     let (mut second, _) = h.writer();
     let options = SendOptions::new(Urgency::default(), AnyActiveLinkPath);
-    let mut view = first.write_view(&options);
-    let result = <Writer<S>>::poll_write(
+    let mut view = visit(&mut first, &options);
+    let result = write_segment::<Writer<S>>(
         &mut view,
         &mut Context::from_waker(Waker::noop()),
         &mut Bytes::from_static(&[1]),

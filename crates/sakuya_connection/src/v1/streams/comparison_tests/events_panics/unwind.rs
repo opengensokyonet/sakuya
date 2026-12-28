@@ -2,6 +2,7 @@
 
 use super::super::final_size::Receiving;
 use super::*;
+use crate::v1::streams::comparison_tests::{TestOptions, lend_segment, visit, write_segment};
 use crate::v1::streams::{
     StreamSet as _,
     frame_release_tests::{
@@ -43,10 +44,13 @@ fn check_callbacks() {
 }
 
 fn fill<S: ComparedSet>(
-    view: &mut <Writer<S> as StreamWrite>::WriteView<'_>,
+    view: &mut (
+        <Writer<S> as nitori_call::ReceiverFamily>::ReceiverView<'_>,
+        TestOptions,
+    ),
     before_panic: impl FnOnce(),
 ) {
-    let _ = <Writer<S>>::poll_write_lent(
+    let _ = lend_segment::<Writer<S>, _, _>(
         view,
         &mut Context::from_waker(Waker::noop()),
         NonZeroUsize::MIN,
@@ -87,7 +91,10 @@ fn send_reset<S: ComparedSet>(h: &Harness<S>, id: StreamId) {
 fn reset_during_fill<S: ComparedSet>(
     h: &Harness<S>,
     stream: u32,
-    view: &mut <Writer<S> as StreamWrite>::WriteView<'_>,
+    view: &mut (
+        <Writer<S> as nitori_call::ReceiverFamily>::ReceiverView<'_>,
+        TestOptions,
+    ),
 ) {
     assert!(write_with::<S>(view, Waker::noop(), 1));
     h.more_data(5000);
@@ -125,7 +132,7 @@ fn reclaimed<S: ComparedSet>(keep_view: bool) -> (Harness<S>, Writer<S>) {
     let (mut writer, stream) = h.writer();
     let options = SendOptions::new(Urgency::default(), AnyActiveLinkPath);
     start();
-    let mut view = writer.write_view(&options);
+    let mut view = visit(&mut writer, &options);
     if keep_view {
         catch_fill(|| reset_during_fill::<S>(&h, stream, &mut view));
         drop(view);
@@ -188,7 +195,7 @@ fn the_reset_ack_races_with_an_unwinding_locked_view() {
         let options = SendOptions::new(Urgency::default(), AnyActiveLinkPath);
         start();
         catch_fill(|| {
-            let mut view = writer.write_view(&options);
+            let mut view = visit(&mut writer, &options);
             assert!(write_with::<Locked>(&mut view, Waker::noop(), 1024));
             fill::<Locked>(&mut view, || {
                 reached.send(()).unwrap();
@@ -262,7 +269,7 @@ fn an_empty_locked_view_unwinds_without_holding_wakes() {
     let options = SendOptions::new(Urgency::default(), AnyActiveLinkPath);
     start();
     catch_fill(|| {
-        let mut view = writer.write_view(&options);
+        let mut view = visit(&mut writer, &options);
         assert!(write_with::<Locked>(&mut view, Waker::noop(), 1));
         h.more_data(5000);
         fill::<Locked>(&mut view, || {
@@ -283,7 +290,7 @@ fn layer_end_reports_the_move_when_the_last_locked_writer_unwound() {
     start();
     catch_fill(|| {
         let mut writer = writer;
-        let mut view = writer.write_view(&options);
+        let mut view = visit(&mut writer, &options);
         assert!(write_with::<Locked>(&mut view, Waker::noop(), 1024));
         fill::<Locked>(&mut view, || {});
     });
@@ -300,7 +307,7 @@ fn layer_end_reports_the_reclaim_when_the_last_locked_writer_unwound() {
     start();
     catch_fill(|| {
         let mut writer = writer;
-        let mut view = writer.write_view(&options);
+        let mut view = visit(&mut writer, &options);
         reset_during_fill::<Locked>(&h, stream, &mut view);
     });
     assert!(h.drive(|set, _| is_reclaimed(set, stream)));
@@ -530,7 +537,7 @@ fn the_last_writer_unwinds_with_the_view<S: ComparedSet>() {
     start();
     catch_fill(|| {
         let mut writer = writer;
-        let mut view = writer.write_view(&options);
+        let mut view = visit(&mut writer, &options);
         assert!(write_with::<S>(&mut view, Waker::noop(), 1024));
         fill::<S>(&mut view, || {});
     });
@@ -562,7 +569,7 @@ fn a_close_during_the_fill_waits_for_the_surviving_view<S: ComparedSet>() {
     let (mut writer, stream) = h.writer();
     let mut closing = writer.clone();
     let options = SendOptions::new(Urgency::default(), AnyActiveLinkPath);
-    let mut view = writer.write_view(&options);
+    let mut view = visit(&mut writer, &options);
     start();
     assert!(write_with::<S>(&mut view, Waker::noop(), 1));
     h.more_data(5000);
@@ -743,7 +750,7 @@ fn a_fill_unwinds_after_the_fin_freed_one_turn<S: ComparedSet>() {
     let (_h, mut writers, turns) = full_budget::<S>();
     let options = SendOptions::new(Urgency::default(), AnyActiveLinkPath);
     catch_fill(|| {
-        let mut view = writers[2].write_view(&options);
+        let mut view = visit(&mut writers[2], &options);
         fill::<S>(&mut view, || assert!(turns.woken().is_empty()));
     });
     assert!(APPENDED.take().is_empty());
@@ -814,8 +821,8 @@ fn a_panic_before_admission_passes_on_the_turn<S: ComparedSet>() {
     let (_h, mut writers, turns) = full_budget::<S>();
     let options = SendOptions::new(Urgency::default(), AnyActiveLinkPath);
     let panic = catch_unwind(AssertUnwindSafe(|| {
-        let _ = <Writer<S>>::poll_write(
-            &mut writers[2].write_view(&options),
+        let _ = write_segment::<Writer<S>>(
+            &mut visit(&mut writers[2], &options),
             &mut Context::from_waker(&turns.wakers[2]),
             &mut Input,
         );
@@ -844,8 +851,8 @@ fn inspecting_the_input_passes_on_the_turn_on_panic<S: ComparedSet>() {
     let (_h, mut writers, turns) = full_budget::<S>();
     let options = SendOptions::new(Urgency::default(), AnyActiveLinkPath);
     let panic = catch_unwind(AssertUnwindSafe(|| {
-        let _ = <Writer<S>>::poll_write(
-            &mut writers[2].write_view(&options),
+        let _ = write_segment::<Writer<S>>(
+            &mut visit(&mut writers[2], &options),
             &mut Context::from_waker(&turns.wakers[2]),
             &mut Input,
         );
@@ -882,8 +889,8 @@ fn a_policy_panic_after_commit_keeps_the_move_and_passes_on_the_turn<S: Compared
         let mut input = Bytes::from(vec![7; len]);
         PANIC_APPEND.set(true);
         let panic = catch_unwind(AssertUnwindSafe(|| {
-            let _ = <Writer<S>>::poll_write(
-                &mut writers[2].write_view(&options),
+            let _ = write_segment::<Writer<S>>(
+                &mut visit(&mut writers[2], &options),
                 &mut Context::from_waker(&turns.wakers[2]),
                 &mut input,
             );
@@ -944,7 +951,7 @@ fn a_panicking_clone_while_switching_to_stream_credit_passes_the_turn<S: Compare
         assert!(turns.woken().is_empty());
         let options = SendOptions::new(Urgency::default(), AnyActiveLinkPath);
         let panic = catch_unwind(AssertUnwindSafe(|| {
-            let _ = write_with::<S>(&mut waiting.write_view(&options), &task, size);
+            let _ = write_with::<S>(&mut visit(&mut waiting, &options), &task, size);
         }))
         .unwrap_err();
         assert_eq!(panic.downcast_ref::<&str>(), Some(&"cloning a stream wait"));
@@ -998,7 +1005,7 @@ fn the_last_loan_commits_a_waiting_close_even_if_the_append_policy_panics<S: Com
     let id = StreamId::from(v(stream));
     let options = SendOptions::new(Urgency::default(), AnyActiveLinkPath);
     let size = Counted::new();
-    let mut view = writer.write_view(&options);
+    let mut view = visit(&mut writer, &options);
     start();
     FIN_SET.take();
     assert!(write_with::<S>(&mut view, Waker::noop(), 16));
@@ -1066,4 +1073,183 @@ fn the_last_loan_commits_a_waiting_close_even_if_the_append_policy_panics<S: Com
             sending(DataRecvd, None),
         ]
     );
+}
+
+#[test]
+fn owned_end_during_panicking_fill_drains_transferred_loan() {
+    let h = Harness::<Owned>::with_credit(5000, 5000);
+    let (mut writer, stream) = h.writer();
+    let options = TestOptions::default();
+    start();
+    catch_fill(|| {
+        let mut view = visit(&mut writer, &options);
+        assert!(write_with::<Owned>(&mut view, Waker::noop(), 1024));
+        fill::<Owned>(&mut view, || {
+            h.send(stream);
+            h.end(false);
+            assert!(APPENDED.take().is_empty());
+            assert!(CHANGES.take().is_empty());
+        });
+    });
+    assert_eq!(APPENDED.take(), [0]);
+    assert_eq!(CHANGES.take(), [sending(Ready, Some(Send))]);
+}
+
+#[test]
+fn nested_borrow_drains_ended_connection_after_fill_unwinds() {
+    let outer = Harness::<Owned>::new();
+    let h = Harness::<Owned>::with_credit(5000, 5000);
+    let (mut writer, stream) = h.writer();
+    let options = TestOptions::default();
+    start();
+    catch_fill(|| {
+        use crate::v1::streams::delivery;
+        delivery::within(Some(delivery::scope()), || {
+            outer.drive(|_, _| {
+                let mut view = visit(&mut writer, &options);
+                assert!(write_with::<Owned>(&mut view, Waker::noop(), 1024));
+                fill::<Owned>(&mut view, || {
+                    h.send(stream);
+                    h.end(false);
+                    assert!(APPENDED.take().is_empty());
+                    assert!(CHANGES.take().is_empty());
+                });
+            })
+        });
+    });
+    assert_eq!(APPENDED.take(), [0]);
+    assert_eq!(CHANGES.take(), [sending(Ready, Some(Send))]);
+}
+
+#[test]
+fn nested_unwind_drains_ordinary_owned_return_at_layer_end() {
+    let outer = Harness::<Owned>::new();
+    let h = Harness::<Owned>::with_credit(5000, 5000);
+    let (mut writer, _) = h.writer();
+    start();
+    catch_fill(|| {
+        use crate::v1::streams::delivery;
+        delivery::within(Some(delivery::scope()), || {
+            outer.drive(|_, _| {
+                for _ in 0..2 {
+                    let mut view = visit(&mut writer, &TestOptions::default());
+                    assert!(write_with::<Owned>(&mut view, Waker::noop(), 6));
+                }
+                h.end(false);
+                assert!(APPENDED.take().is_empty());
+                assert!(CHANGES.take().is_empty());
+                panic!("the fill panics")
+            })
+        })
+    });
+    assert_eq!(APPENDED.take(), [0, 6]);
+    assert!(CHANGES.take().is_empty());
+}
+
+#[test]
+fn nested_unwind_drains_locked_directions_at_layer_end() {
+    use crate::v1::streams::delivery;
+    let outer = Harness::<Owned>::new();
+    let h = Harness::<Locked>::with_credit(5000, 5000);
+    let (mut writer, _) = h.writer();
+    start();
+    catch_fill(|| {
+        delivery::within(Some(delivery::scope()), || {
+            outer.drive(|_, _| {
+                for _ in 0..2 {
+                    let mut view = visit(&mut writer, &TestOptions::default());
+                    assert!(write_with::<Locked>(&mut view, Waker::noop(), 6));
+                }
+                drop(writer);
+                h.data(PEER_BI, 0, 4, false);
+                h.end(false);
+                assert!(APPENDED.take().is_empty());
+                assert!(CHANGES.take().is_empty());
+                panic!("the fill panics");
+            })
+        })
+    });
+    assert_eq!(APPENDED.take(), [0, 6]);
+    assert!(
+        CHANGES
+            .take()
+            .iter()
+            .any(|change| matches!(change, StreamStateChange::Receiving { .. }))
+    );
+}
+
+#[test]
+fn nested_unwind_drains_locked_reclaim_without_layer_end() {
+    use crate::v1::streams::delivery;
+    let h = Harness::<Locked>::with_credit(5000, 5000);
+    let (mut writer, stream) = h.writer();
+    start();
+    FIN_SET.take();
+    catch_fill(|| {
+        delivery::within(Some(delivery::scope()), || {
+            {
+                let mut view = visit(&mut writer, &TestOptions::default());
+                assert!(write_with::<Locked>(&mut view, Waker::noop(), 6));
+            }
+            writer.close().unwrap();
+            drop(writer);
+            h.send_and_acknowledge(stream);
+            assert!(APPENDED.take().is_empty());
+            assert!(CHANGES.take().is_empty());
+            panic!("the fill panics");
+        })
+    });
+    assert_eq!(APPENDED.take(), [0, 6]);
+    assert_eq!(FIN_SET.take(), 1);
+    assert_eq!(
+        CHANGES.take(),
+        [
+            sending(Ready, Some(DataSent)),
+            sending(DataSent, Some(DataRecvd)),
+            sending(DataRecvd, None)
+        ]
+    );
+}
+
+#[test]
+fn unwinding_writer_drains_locked_events_after_layer_end_on_another_thread() {
+    use crate::v1::streams::delivery;
+    use std::sync::mpsc::channel;
+
+    let h = Harness::<Locked>::with_credit(5000, 5000);
+    let writer = h.open_uni();
+    start();
+    let (released, writer_gone) = channel();
+    let (ended, layer_gone) = channel();
+    let writing = std::thread::spawn(move || {
+        let outer = Harness::<Owned>::new();
+        let mut writer = nitori_sync::IntoShared::<nitori_sync::LocalShare>::into_shared(writer);
+        start();
+        catch_fill(|| {
+            delivery::within(Some(delivery::scope()), || {
+                outer.drive(|_, _| {
+                    for _ in 0..2 {
+                        let mut view = visit(&mut writer, &TestOptions::default());
+                        assert!(write_with::<Locked>(&mut view, Waker::noop(), 6));
+                    }
+                    drop(writer);
+                    // Only this thread's ordinary borrow barriers remain.
+                    released.send(()).unwrap();
+                    layer_gone.recv().unwrap();
+                    assert!(APPENDED.take().is_empty());
+                    assert!(CHANGES.take().is_empty());
+                    panic!("the fill panics");
+                })
+            })
+        });
+        assert_eq!(APPENDED.take(), [0, 6]);
+        assert!(CHANGES.take().is_empty());
+    });
+
+    writer_gone.recv().unwrap();
+    h.end(false);
+    assert!(APPENDED.take().is_empty());
+    assert!(CHANGES.take().is_empty());
+    ended.send(()).unwrap();
+    writing.join().unwrap();
 }

@@ -14,7 +14,7 @@ use super::{
     },
     layer_call::{LayerCall, LayerLender, LayerOperation},
     shared_stream::StreamAccess,
-    stream::{StreamWrite, StreamWriter},
+    stream::{StreamSendOptions, StreamWriter},
 };
 use crate::{connection_driver::ConnectionComposition, shared::SharedConnection, v1::CloseCauseOf};
 
@@ -37,7 +37,7 @@ type ProtocolOf<S> = <<S as SharedConnection>::Composition as ConnectionComposit
 /// step of an operation, and gives it out at once.
 pub trait ApplicationStreams<A: LayerLender<Set = Self>, Ij, Ro>: Sized {
     /// The share of a stream's sending part, which its writer holds.
-    type SendStream: StreamWrite<CloseCause = A::CloseCause>;
+    type SendStream: StreamSendOptions + super::stream::CloseStream<CloseCause = A::CloseCause>;
     /// The reader of a stream, which holds its receiving part.
     type ReceiveStream;
     /// Opening a bidirectional stream.
@@ -230,5 +230,37 @@ where
 
     fn accept_uni(&self) -> Self::AcceptUni {
         LayerCall::new(self.streams(), <SetOf<S>>::accept_uni())
+    }
+}
+
+use crate::v1::streams::credit::{self, StreamLimits};
+use sakuya_wire_v1::{stream_count::StreamCount, stream_id::Directionality};
+impl<S> super::established_layer::StreamCredit for EstablishedLayerHandle<S>
+where
+    S: SharedConnection<Composition: StreamAccess> + 'static,
+    SetOf<S>: StreamLimits,
+{
+    type WaitForCredit =
+        impl core::future::Future<Output = Result<(), LayerEndedError<Self::CloseCause>>> + 'static;
+    fn can_open(
+        &self,
+        direction: Directionality,
+    ) -> Result<bool, LayerEndedError<Self::CloseCause>> {
+        self.streams().with(|set, _| set.can_open(direction))
+    }
+    fn wait_for_credit(&self, direction: Directionality) -> Self::WaitForCredit {
+        credit::wait(self.streams(), direction)
+    }
+}
+impl<S> super::established_layer::PeerStreamLimit for EstablishedLayerHandle<S>
+where
+    S: SharedConnection<Composition: StreamAccess>,
+    SetOf<S>: StreamLimits,
+{
+    fn peer_limit(
+        &self,
+        direction: Directionality,
+    ) -> Result<StreamCount, LayerEndedError<Self::CloseCause>> {
+        self.streams().with(|set, _| set.peer_limit(direction))
     }
 }

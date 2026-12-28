@@ -39,14 +39,16 @@ pub mod access;
 #[cfg(test)]
 mod comparison_tests;
 pub mod control;
+pub(crate) mod credit;
 #[cfg(test)]
 mod data_blocked_tests;
+pub(crate) mod delivery;
 pub(in crate::v1) mod driver;
 mod feedback;
 #[cfg(test)]
 mod frame_release_tests;
 pub(in crate::v1) mod held_ends;
-mod lending;
+pub(in crate::v1) mod lending;
 pub mod locked;
 #[doc(hidden)]
 pub mod native_set;

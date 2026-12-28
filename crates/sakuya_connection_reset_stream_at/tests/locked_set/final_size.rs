@@ -37,16 +37,20 @@ fn reset_owing(owed_end: u32) -> RemoteTermination {
 }
 
 /// Ten bytes written through `writer`.
-fn write_ten<W: StreamWrite<Destination = AnyActiveLinkPath, Parameters = Urgency>>(
-    writer: &mut W,
-    options: &SendOptions<Urgency, AnyActiveLinkPath>,
-) {
-    let written = W::poll_write(
-        &mut writer.write_view(options),
+fn write_ten<W>(writer: &mut W, options: &SendOptions<Urgency, AnyActiveLinkPath>)
+where
+    W: Unpin
+        + nitori_io::PollWriteExt<
+            SendOptions<Urgency, AnyActiveLinkPath>,
+            Family: nitori_io::Write<SendOptions<Urgency, AnyActiveLinkPath>>,
+        >,
+{
+    let written = core::pin::Pin::new(writer).poll_write(
         &mut context(),
         &mut Bytes::from_static(&[1; 10]),
+        options,
     );
-    assert!(matches!(written, Poll::Ready(Ok(_))));
+    assert!(matches!(written,Poll::Ready(Ok(Some(segment))) if segment.count.get()==10));
 }
 
 /// The wait for the peer's end gives the reliable size as what it still owes,

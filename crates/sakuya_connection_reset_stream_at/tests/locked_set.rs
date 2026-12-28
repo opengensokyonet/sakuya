@@ -187,10 +187,11 @@ impl HoldWakes for TestPublish {
     fn hold_wakes(&self) {}
 }
 
-impl IntentPublisher<StreamIntent<Urgency>, AnyActiveLinkPath> for TestPublish {
+impl<P> IntentPublisher<StreamIntent<P>, AnyActiveLinkPath> for TestPublish {
     type Ticket = TestTicket;
 
-    fn publish_to(&mut self, _: StreamIntent<Urgency>, _: AnyActiveLinkPath) -> TestTicket {
+    fn publish_to(&mut self, intent: StreamIntent<P>, _: AnyActiveLinkPath) -> TestTicket {
+        events_panics::comparison::note(&intent);
         publishing();
         TestTicket
     }

@@ -106,6 +106,7 @@ pub struct StreamSender<
     layer_end: Option<LayerEnd<Lc>>,
     /// The bytes that what is lent may still append.
     lent: VarInt,
+    loan_owner: Option<Arc<()>>,
     buffered: PhantomData<fn() -> (B, M)>,
 }
 
@@ -130,6 +131,9 @@ enum EndPhase<T> {
         /// Who closed the stream.
         source: EndSource,
     },
+    /// A view reported bytes that never reached the buffer. The old
+    /// offset can neither accept more bytes nor be used for a FIN.
+    Damaged,
     /// An end is committed.
     Ended {
         /// The committed end.
@@ -188,7 +192,7 @@ enum CommittedEnd<T> {
 impl<T: LocalResetTarget> EndPhase<T> {
     fn committed(&self) -> Option<CommittedEnd<T>> {
         match *self {
-            Self::Open | Self::Closing { .. } => None,
+            Self::Open | Self::Closing { .. } | Self::Damaged => None,
             Self::Ended { end, .. } => Some(end),
         }
     }
@@ -207,7 +211,7 @@ impl<T: LocalResetTarget> EndPhase<T> {
 
     fn terminal_state(&self) -> Option<SendTerminalState> {
         match self {
-            Self::Open | Self::Closing { .. } => None,
+            Self::Open | Self::Closing { .. } | Self::Damaged => None,
             Self::Ended { terminal, .. } => *terminal,
         }
     }
@@ -267,6 +271,7 @@ where
             stop_sending: StopSending::NotReceived,
             layer_end: None,
             lent: VarInt::ZERO,
+            loan_owner: None,
             buffered: PhantomData,
         }
     }
@@ -281,8 +286,10 @@ where
         self.peer_stream_limit
     }
 
-    /// The end state: [`SendEndState::Open`] also while a close waits for
-    /// lent storage ([`is_closing`](Self::is_closing)).
+    /// The committed end. [`SendEndState::Open`] means no FIN or reset
+    /// has been committed. This includes a close waiting for lent storage
+    /// and a failed view return that could not install a reset. In the
+    /// latter case only an explicit reset or layer end can finish the stream.
     pub fn end_state(&self) -> SendEndState<T> {
         self.end.end_state()
     }
@@ -290,7 +297,9 @@ where
     /// Whether the stream was closed and no end is committed yet, since
     /// storage it lent before is still out. Writes fail as on a closed
     /// stream; what the loans append still counts, and the last of them
-    /// given back commits the close.
+    /// given back commits the close. If a reported view write was lost,
+    /// this returns false even if a close had been waiting. No FIN can
+    /// be committed and further writes are refused.
     pub fn is_closing(&self) -> bool {
         matches!(self.end, EndPhase::Closing { .. })
     }
@@ -377,7 +386,7 @@ where
                 };
             }
             EndPhase::Ended { sent, .. } => *sent,
-            EndPhase::Open | EndPhase::Closing { .. } => SentEndFrames::none(),
+            EndPhase::Open | EndPhase::Closing { .. } | EndPhase::Damaged => SentEndFrames::none(),
         };
         match sent.last_reset.map(|target| target.acknowledged_state()) {
             Some(SendTerminalState::ResetRecvd) => SendStreamState::ResetSent,
@@ -444,9 +453,10 @@ where
     /// its reliable delivery stay with the stream sender either way. It is not
     /// asked while a close waits for lent storage
     /// ([`is_closing`](Self::is_closing)): the stream was closed before, and
-    /// that close stays.
+    /// that close stays. A failed view return that could not install
+    /// a reset has already reported abandonment and is not retried.
     pub fn on_writer_abandoned(&mut self) {
-        if self.is_closing() {
+        if matches!(self.end, EndPhase::Closing { .. } | EndPhase::Damaged) {
             return;
         }
         self.dispatch_termination(SendTerminationEvent::WriterAbandoned);
@@ -822,6 +832,14 @@ where
     /// strictly in its only permitted direction, so the chain ends; a decision
     /// that changes nothing ends it.
     fn dispatch_termination(&mut self, mut event: SendTerminationEvent) {
+        if matches!(self.end, EndPhase::Damaged)
+            && !matches!(
+                event,
+                SendTerminationEvent::WriterAbandoned | SendTerminationEvent::ConnectionClosed
+            )
+        {
+            return;
+        }
         loop {
             let context = self.termination_context();
             let action = self.composition.on_termination_event(event, &context);

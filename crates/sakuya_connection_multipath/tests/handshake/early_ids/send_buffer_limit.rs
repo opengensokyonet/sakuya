@@ -15,7 +15,6 @@ use sakuya_stream_v1::send::flow_control::SharedSendBufferBudget;
 use sakuya_wire_multipath::frame::path_status::{
     PathStatusBackupFrame, codec::write_path_status_backup_frame,
 };
-use v1::application_handles::stream::{StreamWrite, StreamWriter};
 
 /// The limit before any acknowledgment: the floor of the default limit.
 const FLOOR: usize = 32 * 1024;
@@ -29,8 +28,8 @@ const STREAM_CREDIT: usize = 16_384;
 const STREAMS: usize = 4;
 
 /// The client's streams, with the bytes each took so far.
-struct Streams<E: StreamWrite, R> {
-    writers: Vec<StreamWriter<E>>,
+struct Streams<E, R> {
+    writers: Vec<E>,
     _readers: Vec<R>,
     taken: [usize; STREAMS],
 }
@@ -38,7 +37,7 @@ struct Streams<E: StreamWrite, R> {
 fn open_streams(
     links: &TwoLinks,
 ) -> Streams<
-    impl StreamWrite<Parameters: Unpin, Destination: Unpin> + Unpin + use<>,
+    impl nitori_io::PollWriteExt<(), Family: nitori_io::Write<()>> + Unpin + use<>,
     impl Sized + use<>,
 > {
     let handle = ConnectionHandle::new(Rc::clone(&links.client));
@@ -55,7 +54,7 @@ fn open_streams(
 
 impl<E, R> Streams<E, R>
 where
-    E: StreamWrite<Parameters: Unpin, Destination: Unpin> + Unpin,
+    E: nitori_io::PollWriteExt<(), Family: nitori_io::Write<()>> + Unpin,
 {
     /// Offers every stream the rest of its credit once; the bytes they took.
     fn fill(&mut self) -> usize {

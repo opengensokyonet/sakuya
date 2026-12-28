@@ -181,7 +181,7 @@ fn an_abandoned_writer_keeps_only_a_written_prefix() {
             matches!(
                 sender.end_state(),
                 SendEndState::Reset {
-                    target: LocalResetAt::Reset(_),
+                    target: LocalResetAt::ResetAt(_),
                     ..
                 }
             ),
@@ -221,11 +221,15 @@ fn without_a_prefix_the_resets_are_the_default_ones() {
 #[test]
 fn an_exhausted_destination_gives_up_only_a_prefix_it_holds() {
     let connection = new_connection(10_000);
-    for (lost, open, reliable) in [
-        (100, false, 100),
-        (0, false, 0),
-        (100, true, 100),
-        (0, true, 0),
+    for (lost, open, reliable, prefix, supported, plain) in [
+        (100, false, 100, true, true, false),
+        (0, false, 0, true, true, false),
+        (100, true, 100, true, true, false),
+        (0, true, 0, true, true, false),
+        (0, true, 0, false, true, false),
+        (0, true, 0, false, true, true),
+        (0, true, 0, false, false, false),
+        (0, true, 0, false, false, true),
     ] {
         let mut sender = StreamSender::<_, Connection, TestCloseCause, LocalResetAt, _, _>::new(
             stream(),
@@ -240,10 +244,16 @@ fn an_exhausted_destination_gives_up_only_a_prefix_it_holds() {
             ),
             Arc::clone(&connection),
         );
-        sender
-            .composition_mut()
-            .termination
-            .require_prefix(SUPPORT, v(100));
+        let policy = &mut sender.composition_mut().termination;
+        policy.set_peer_support(supported.then_some(SUPPORT));
+        if prefix {
+            policy.require_prefix(SUPPORT, v(100));
+        }
+        if plain {
+            policy.set_automatic_reset_frame(
+                crate::reset_stream_at::send::AutomaticResetFrame::ResetStream,
+            );
+        }
         sender.write(&mut source(300), &direct()).unwrap();
         for _ in 0..2 {
             sender.select(&DirectOnly, 100).unwrap();
@@ -253,15 +263,149 @@ fn an_exhausted_destination_gives_up_only_a_prefix_it_holds() {
             sender.reset_at(SUPPORT, CODE, v(250)).unwrap();
         }
         sender.on_data_lost(v(lost)..v(lost + 100));
-        let expected = match (open, reliable) {
-            (true, 0) => reset_state(EXHAUSTED_CODE, 200, EndSource::Policy),
-            (true, _) => reset_at_state(EXHAUSTED_CODE, reliable, 200, EndSource::Policy),
-            (false, _) => reset_at_state(CODE, reliable, 250, EndSource::Policy),
+        let expected = match open {
+            true if plain || !supported => reset_state(EXHAUSTED_CODE, 200, EndSource::Policy),
+            true => reset_at_state(EXHAUSTED_CODE, reliable, 200, EndSource::Policy),
+            false => reset_at_state(CODE, reliable, 250, EndSource::Policy),
         };
         assert_eq!(
             sender.end_state(),
             expected,
             "lost from {lost}, open: {open}"
+        );
+    }
+}
+
+#[test]
+fn automatic_frames_follow_the_advertisement_and_configuration() {
+    use crate::reset_stream_at::send::AutomaticResetFrame;
+    for support in [None, Some(SUPPORT)] {
+        for plain in [false, true] {
+            for abandon in [false, true] {
+                let mut sender = prefix_sender(&new_connection(1000), 1000);
+                let policy = &mut sender.composition_mut().termination;
+                policy.set_peer_support(support);
+                if plain {
+                    policy.set_automatic_reset_frame(AutomaticResetFrame::ResetStream);
+                }
+                let code = if abandon {
+                    sender.on_writer_abandoned();
+                    ABANDON_CODE
+                } else {
+                    sender.on_stop_sending(CODE);
+                    CODE
+                };
+                let expected = if support.is_some() && !plain {
+                    reset_at_state(code, 0, 0, EndSource::Policy)
+                } else {
+                    reset_state(code, 0, EndSource::Policy)
+                };
+                assert_eq!(sender.end_state(), expected);
+            }
+        }
+    }
+}
+
+#[test]
+fn failed_view_return_uses_automatic_frame_and_written_prefix() {
+    failed_return(false);
+}
+
+#[test]
+fn borrowed_clone_failure_truncates_without_cloning_the_retained_marker() {
+    failed_return(true);
+}
+
+fn failed_return(borrowed: bool) {
+    use crate::send::lending::{LendOutcome, LoanMarkers, ViewMarker};
+    use sakuya_stream_v1::send_options::urgency::SendUrgency;
+    use std::{cell::Cell, num::NonZeroUsize, rc::Rc};
+    #[derive(Debug, PartialEq)]
+    struct Marker(Rc<Cell<bool>>, bool);
+    impl Clone for Marker {
+        fn clone(&self) -> Self {
+            assert!(!self.1 || !self.0.get(), "clone");
+            Self(self.0.clone(), self.1)
+        }
+    }
+    impl SendUrgency for Marker {
+        fn urgency(&self) -> Urgency {
+            assert!(!self.0.get(), "placement");
+            Urgency::default()
+        }
+    }
+    for prefix in [0, 3, 6] {
+        let failure = Rc::new(Cell::new(false));
+        let marker = SendOptions::new(Marker(failure.clone(), borrowed), AnyActiveLinkPath);
+        let mut policy = PrefixKeepingTermination::new(ResetOnAbandonTermination::new(
+            ABANDON_CODE,
+            EXHAUSTED_CODE,
+        ));
+        policy.set_peer_support(Some(SUPPORT));
+        if prefix > 0 {
+            policy.require_prefix(SUPPORT, v(prefix));
+        }
+        let mut sender: StreamSender<
+            _,
+            Connection,
+            TestCloseCause,
+            LocalResetAt,
+            Bytes,
+            SendOptions<Marker, AnyActiveLinkPath>,
+        > = StreamSender::new(
+            stream(),
+            v(100),
+            SendComposition::new(
+                OffsetMapStreamSendBuffer::new(),
+                FullCeilingAdmission::new(),
+                policy,
+            ),
+            new_connection(100),
+        );
+        for second in [false, true] {
+            let LendOutcome::Lent(mut loan) = sender.lend(NonZeroUsize::new(6).unwrap()).unwrap()
+            else {
+                panic!("credit")
+            };
+            let prepared = LoanMarkers::prepare(&loan, &marker);
+            loan.storage_mut().put_slice(b"abcdef");
+            if second {
+                assert_eq!(sender.next_segment(&AnyActiveLinkPath).unwrap().len, 6);
+                sender.close().unwrap();
+                failure.set(true);
+            }
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                sender.append_view_loan(
+                    loan,
+                    if borrowed {
+                        ViewMarker::Borrowed(&marker)
+                    } else {
+                        ViewMarker::Prepared(prepared)
+                    },
+                )
+            }));
+            if second {
+                assert_eq!(
+                    *result.unwrap_err().downcast::<&str>().unwrap(),
+                    if borrowed { "clone" } else { "placement" }
+                );
+            } else {
+                assert!(result.unwrap().is_ok());
+            }
+        }
+        assert_eq!(
+            sender.end_state(),
+            reset_at_state(ABANDON_CODE, prefix, prefix, EndSource::Policy)
+        );
+        assert!(!sender.is_closing());
+        failure.set(false);
+        assert_eq!(
+            sender.composition().buffer.retained_bytes_exact(),
+            u64::from(prefix)
+        );
+        assert_eq!(
+            sender.next_segment(&AnyActiveLinkPath).map_or(0, |s| s.len),
+            prefix as usize
         );
     }
 }

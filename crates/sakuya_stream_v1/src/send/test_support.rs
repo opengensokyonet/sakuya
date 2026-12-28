@@ -65,7 +65,7 @@ pub struct RecordingFlow {
     pub grant_cap: Option<VarInt>,
     pub admit_nothing: bool,
     pub over_grant: bool,
-    pub foreign_offset: bool,
+    pub foreign_attempt: bool,
     pub attempts: Vec<WriteAttempt>,
     pub settlements: Vec<(VarInt, Option<VarInt>)>,
     pub events: Vec<StreamCreditEvent>,
@@ -83,17 +83,18 @@ impl<T: LocalResetTarget> SendFlowControlPolicy<T> for RecordingFlow {
         if self.over_grant {
             // A guard built from a widened copy of the attempt.
             let granted = attempt.ceiling.saturating_add(v(1));
-            let widened = WriteAttempt {
-                ceiling: granted,
-                ..*attempt
-            };
+            let mut widened = *attempt;
+            widened.ceiling = granted;
             return Some(AdmissionGuard::new(&widened, granted).unwrap());
         }
-        if self.foreign_offset {
-            let shifted = WriteAttempt {
-                offset: attempt.offset.saturating_add(v(1)),
-                ..*attempt
-            };
+        if self.foreign_attempt {
+            let shifted = WriteAttempt::new(
+                attempt.requested,
+                attempt.stream_available,
+                attempt.write_limit_remaining,
+                attempt.connection_available,
+                attempt.ceiling,
+            );
             return Some(AdmissionGuard::new(&shifted, attempt.ceiling).unwrap());
         }
         if self.admit_nothing {

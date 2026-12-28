@@ -181,7 +181,7 @@ fn an_out_of_range_final_size_changes_nothing_before_the_panic() {
     assert_eq!(stream.composition().buffer.visibility().covered(), v(100));
 }
 
-/// A flow-control policy that grants at a stale offset.
+/// A flow-control policy that grants for a different attempt with identical limits.
 struct StaleOffset;
 
 impl SendFlowControlPolicy for StaleOffset {
@@ -190,8 +190,13 @@ impl SendFlowControlPolicy for StaleOffset {
         attempt: &WriteAttempt,
         _: &SendFlowContext,
     ) -> Option<AdmissionGuard> {
-        let mut stale = *attempt;
-        stale.offset = attempt.offset.saturating_add(v(1));
+        let stale = WriteAttempt::new(
+            attempt.requested,
+            attempt.stream_available,
+            attempt.write_limit_remaining,
+            attempt.connection_available,
+            attempt.ceiling,
+        );
         AdmissionGuard::new(&stale, attempt.ceiling).ok()
     }
 

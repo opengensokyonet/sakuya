@@ -37,6 +37,7 @@ use snafu::Snafu;
 /// an extension that started. Only the shared slot can initiate this step.
 #[doc(hidden)]
 pub trait ApplicationOwner {
+    const STREAM_EVENTS: bool = false;
     type Records;
     /// The nodes of the connection's tree that ended and are to be dropped.
     type Ended: Default;
@@ -53,6 +54,10 @@ impl<R: DriverOwner, S, D> ApplicationOwner for Running<R, S, D>
 where
     Application<S, D>: Layer<R::Composition>,
 {
+    const STREAM_EVENTS: bool = <crate::v1::SharedEventsOf<
+        <R::Composition as ConnectionComposition>::Choices,
+        <R::Composition as ConnectionComposition>::Protocol,
+    > as crate::v1::events::SharedEvents>::ENABLED;
     type Records = <Application<S, D> as Layer<R::Composition>>::ExtensionRecords;
     type Ended = EndedNodesOf<R::Composition>;
     fn finish(&mut self, _: Finish) -> Option<Self::Records> {
@@ -207,13 +212,18 @@ where
     H: SharedState<State = ApplicationSlot<X>>,
 {
     pub(super) fn with_current<O>(&self, op: impl FnOnce(&mut X) -> O) -> Option<O> {
-        let mut writers = None;
-        let mut ended = X::Ended::default();
-        self.state.with(|slot| {
-            writers = Some(self.writers.hold());
-            slot.running()
-                .map(|running| running.keeping_ended(&mut ended, op))
-        })
+        crate::v1::streams::delivery::within(
+            X::STREAM_EVENTS.then(crate::v1::streams::delivery::scope),
+            || {
+                let mut writers = None;
+                let mut ended = X::Ended::default();
+                self.state.with(|slot| {
+                    writers = Some(self.writers.hold());
+                    slot.running()
+                        .map(|running| running.keeping_ended(&mut ended, op))
+                })
+            },
+        )
     }
 }
 
@@ -233,17 +243,22 @@ where
         proof: D::Authority,
         op: impl FnOnce(&mut <Application<S, D> as Layer<R::Composition>>::ExtensionRecords) -> O,
     ) -> Option<O> {
-        let mut writers = None;
-        let mut ended = EndedNodesOf::<R::Composition>::new();
-        self.state.with(|slot| {
-            writers = Some(self.writers.hold());
-            match &mut slot.state {
-                State::Live(driver) => driver.keeping_ended(&mut ended, |driver| {
-                    driver.with_extension_records(proof, op)
-                }),
-                State::Ended(records) => records.as_mut().map(op),
-            }
-        })
+        crate::v1::streams::delivery::within(
+            crate::v1::streams::delivery::connection_scope::<R::Composition>(),
+            || {
+                let mut writers = None;
+                let mut ended = EndedNodesOf::<R::Composition>::new();
+                self.state.with(|slot| {
+                    writers = Some(self.writers.hold());
+                    match &mut slot.state {
+                        State::Live(driver) => driver.keeping_ended(&mut ended, |driver| {
+                            driver.with_extension_records(proof, op)
+                        }),
+                        State::Ended(records) => records.as_mut().map(op),
+                    }
+                })
+            },
+        )
     }
 
     /// The selected extension can lend its component using its own proof.
@@ -273,13 +288,19 @@ where
         &mut self,
         op: impl FnOnce(&mut ConnectionDriver<R::Composition>) -> O,
     ) -> Option<O> {
-        let mut writers = None;
-        let mut ended = EndedNodesOf::<R::Composition>::new();
-        self.state.with_mut(|slot| {
-            writers = Some(self.writers.hold());
-            slot.running()
-                .map(|running| running.keeping_ended(&mut ended, |running| running.with_driver(op)))
-        })
+        crate::v1::streams::delivery::within(
+            crate::v1::streams::delivery::connection_scope::<R::Composition>(),
+            || {
+                let mut writers = None;
+                let mut ended = EndedNodesOf::<R::Composition>::new();
+                self.state.with_mut(|slot| {
+                    writers = Some(self.writers.hold());
+                    slot.running().map(|running| {
+                        running.keeping_ended(&mut ended, |running| running.with_driver(op))
+                    })
+                })
+            },
+        )
     }
 }
 
@@ -307,29 +328,34 @@ where
         // Declared in reverse drop order: `ended` drops before `finished`,
         // both after the slot is let go, also when `poll_step` or `end`
         // unwinds.
-        let mut writers = None;
-        let mut finished = None;
-        let mut ended = EndedNodesOf::<R::Composition>::new();
-        let this = self.get_mut();
-        let result = this.state.with_mut(|slot| {
-            writers = Some(this.writers.hold());
-            let running = slot
-                .running()
-                .expect("a completed application driver cannot be polled");
-            match running.keeping_ended(&mut ended, |running| running.poll_step(cx)) {
-                Poll::Ready(Err(reason)) => {
-                    slot.end(&mut ended, &mut finished);
-                    Poll::Ready(reason)
-                }
-                Poll::Pending => Poll::Pending,
-                // The transport only requests choices while advancing its
-                // unique handshake, which completed before this handoff.
-                Poll::Ready(Ok(_)) => unreachable!("the final layer was already selected"),
-            }
-        });
-        drop(ended);
-        drop(finished);
-        result
+        crate::v1::streams::delivery::within(
+            crate::v1::streams::delivery::connection_scope::<R::Composition>(),
+            || {
+                let mut writers = None;
+                let mut finished = None;
+                let mut ended = EndedNodesOf::<R::Composition>::new();
+                let this = self.get_mut();
+                let result = this.state.with_mut(|slot| {
+                    writers = Some(this.writers.hold());
+                    let running = slot
+                        .running()
+                        .expect("a completed application driver cannot be polled");
+                    match running.keeping_ended(&mut ended, |running| running.poll_step(cx)) {
+                        Poll::Ready(Err(reason)) => {
+                            slot.end(&mut ended, &mut finished);
+                            Poll::Ready(reason)
+                        }
+                        Poll::Pending => Poll::Pending,
+                        // The transport only requests choices while advancing its
+                        // unique handshake, which completed before this handoff.
+                        Poll::Ready(Ok(_)) => unreachable!("the final layer was already selected"),
+                    }
+                });
+                drop(ended);
+                drop(finished);
+                result
+            },
+        )
     }
 }
 
@@ -340,15 +366,20 @@ where
     fn drop(&mut self) {
         // Declared in reverse drop order: `ended` drops before `finished`,
         // both after the slot is let go, also when `end` unwinds.
-        let mut writers = None;
-        let mut finished = None;
-        let mut ended = D::Ended::default();
-        self.state.with_mut(|slot| {
-            writers = Some(self.writers.hold());
-            slot.end(&mut ended, &mut finished);
-        });
-        drop(ended);
-        drop(finished);
+        crate::v1::streams::delivery::within(
+            D::STREAM_EVENTS.then(crate::v1::streams::delivery::scope),
+            || {
+                let mut writers = None;
+                let mut finished = None;
+                let mut ended = D::Ended::default();
+                self.state.with_mut(|slot| {
+                    writers = Some(self.writers.hold());
+                    slot.end(&mut ended, &mut finished);
+                });
+                drop(ended);
+                drop(finished);
+            },
+        )
     }
 }
 

@@ -89,37 +89,54 @@ where
         }
         let requested = VarInt::try_from(source.remaining()).unwrap_or(VarInt::MAX);
         let offset = self.written_end();
-        let (guard, reservation) = match self.admit(requested)? {
-            Ok(Admitted { guard, reservation }) => (guard, reservation),
+        let (mut admission, reservation) = match self.admit(requested)? {
+            Ok(Admitted {
+                admission,
+                reservation,
+            }) => (admission, reservation),
             Err(wait) => return Ok(WriteOutcome::Wait(wait)),
         };
         let used = reservation.amount();
-        // invariant: `used <= granted <= ceiling <= requested`, and `requested`
-        // is the input length unless that exceeds `VarInt::MAX`, so `used`
-        // bytes of input exist and their count is a `usize`.
-        let length = usize::try_from(used.get())
-            .map_or(source.remaining(), |length| length.min(source.remaining()));
-        let bytes = B::take_prefix(&mut source, length);
-        let data = match CoveredBytes::new(bytes, reservation, marker.clone()) {
-            Ok(data) => data,
-            // invariant: `length` equals the reservation's amount `used`, a
-            // `VarInt`, by the bound above.
-            Err(error) => unreachable!("consumed input does not match its reservation: {error}"),
-        };
-        match self.composition.append(data) {
-            Ok(()) => {}
-            // invariant: input is open, so no reset was applied and no final
-            // size was exposed; the ceiling keeps the written end within
-            // `VarInt::MAX`. A send buffer that still refuses the data breaks
-            // the `StreamSendBuffer` contract.
-            Err(error) => unreachable!("an open send buffer refused admitted data: {error}"),
+        let appended = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            // invariant: `used <= granted <= ceiling <= requested`, and `requested`
+            // is the input length unless that exceeds `VarInt::MAX`, so `used`
+            // bytes of input exist and their count is a `usize`.
+            let length = usize::try_from(used.get())
+                .map_or(source.remaining(), |length| length.min(source.remaining()));
+            let bytes = B::take_prefix(&mut source, length);
+            let data = match CoveredBytes::new(bytes, reservation, marker.clone()) {
+                Ok(data) => data,
+                // invariant: `length` equals the reservation's amount `used`, a
+                // `VarInt`, by the bound above.
+                Err(error) => {
+                    unreachable!("consumed input does not match its reservation: {error}")
+                }
+            };
+            match admission.sender.composition.append(data) {
+                Ok(()) => {}
+                // invariant: input is open, so no reset was applied and no final
+                // size was exposed; the ceiling keeps the written end within
+                // `VarInt::MAX`. A send buffer that still refuses the data breaks
+                // the `StreamSendBuffer` contract.
+                Err(error) => unreachable!("an open send buffer refused admitted data: {error}"),
+            }
+        }));
+        let end = admission.sender.written_end();
+        if end == offset
+            && let Err(payload) = appended
+        {
+            std::panic::resume_unwind(payload);
         }
-        let end = self.written_end();
-        let context = self.flow_context();
+        let context = admission.sender.flow_context();
+        let guard = admission.take();
+        drop(admission);
         self.composition.on_admission_used(guard, used, &context);
         self.dispatch_termination(SendTerminationEvent::DataAppended {
             appended_range: offset..end,
         });
+        if let Err(payload) = appended {
+            std::panic::resume_unwind(payload);
+        }
         Ok(WriteOutcome::Written(WriteReport::new(used)))
     }
 
@@ -130,7 +147,7 @@ where
         match self.end.committed() {
             Some(CommittedEnd::Reset { error, .. }) => Err(error.into()),
             Some(CommittedEnd::Closed { .. }) => write_error::ClosedSnafu.fail(),
-            None if self.is_closing() => write_error::ClosedSnafu.fail(),
+            None if !matches!(self.end, super::EndPhase::Open) => write_error::ClosedSnafu.fail(),
             None => Ok(()),
         }
     }
@@ -143,8 +160,10 @@ where
     pub(super) fn admit(
         &mut self,
         requested: VarInt,
-    ) -> Result<Result<Admitted<K::Reservation>, WriteWait>, WriteError<C::WriteLimitReason, Lc>>
-    {
+    ) -> Result<
+        Result<Admitted<'_, Self, K::Reservation>, WriteWait>,
+        WriteError<C::WriteLimitReason, Lc>,
+    > {
         let offset = self.written_end();
         let write_limit_remaining = match self.write_limit() {
             Some(WriteLimit { end, reason }) => {
@@ -182,7 +201,6 @@ where
             .min(stream_available)
             .min(size_remaining.saturating_sub(self.lent));
         let attempt = WriteAttempt::new(
-            offset,
             requested,
             stream_available,
             write_limit_remaining,
@@ -202,14 +220,26 @@ where
             panic!("{}", Report::from_error(violation));
         }
 
-        let Some(reservation) = self
+        let granted = guard.granted();
+        let admission = Admission {
+            sender: self,
+            guard: Some(guard),
+            abandon: |sender, guard| {
+                let context = sender.flow_context();
+                sender.composition.on_admission_abandoned(guard, &context);
+            },
+        };
+        let Some(reservation) = admission
+            .sender
             .connection
-            .reserve_up_to(self.stream_id, guard.granted())
+            .reserve_up_to(admission.sender.stream_id, granted)
         else {
-            self.composition.on_admission_abandoned(guard, &context);
             return Ok(Err(WriteWait::ConnectionCredit));
         };
-        Ok(Ok(Admitted { guard, reservation }))
+        Ok(Ok(Admitted {
+            admission,
+            reservation,
+        }))
     }
 
     /// Flushes the stream sender.
@@ -233,9 +263,35 @@ where
 
 /// What a write was admitted (`Admitted`): the guard of the flow-control
 /// policy and the connection credit, at most what the guard grants.
-pub(super) struct Admitted<R> {
-    pub(super) guard: AdmissionGuard,
+pub(super) struct Admitted<'a, S, R> {
+    pub(super) admission: Admission<'a, S>,
     pub(super) reservation: R,
+}
+
+/// Own the grant through reservation, storage preparation and append.
+pub(super) struct Admission<'a, S> {
+    pub(super) sender: &'a mut S,
+    guard: Option<AdmissionGuard>,
+    abandon: fn(&mut S, AdmissionGuard),
+}
+
+impl<S> Admission<'_, S> {
+    pub(super) fn take(&mut self) -> AdmissionGuard {
+        self.guard.take().expect("admission transferred once")
+    }
+}
+
+impl<S> Drop for Admission<'_, S> {
+    fn drop(&mut self) {
+        if let Some(guard) = self.guard.take() {
+            let abandon = || (self.abandon)(self.sender, guard);
+            if std::thread::panicking() {
+                let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(abandon));
+            } else {
+                abandon();
+            }
+        }
+    }
 }
 
 /// A guard that the flow-control policy did not build from the attempt it
@@ -243,14 +299,8 @@ pub(super) struct Admitted<R> {
 #[derive(Debug, Snafu)]
 #[snafu(module(grant_violation))]
 enum GrantViolationError {
-    /// The guard names another offset.
-    #[snafu(display(
-        "flow-control policy granted admission for offset {granted_offset}, not {offset}"
-    ))]
-    Offset {
-        offset: VarInt,
-        granted_offset: VarInt,
-    },
+    #[snafu(display("flow-control policy granted admission for another attempt"))]
+    ForeignAttempt,
     /// The guard exceeds the attempt's ceiling.
     #[snafu(display("flow-control policy granted admission above the ceiling"))]
     Ceiling { source: GrantAboveCeilingError },
@@ -260,11 +310,8 @@ enum GrantViolationError {
 /// returned for `attempt`.
 fn check_grant(guard: &AdmissionGuard, attempt: &WriteAttempt) -> Result<(), GrantViolationError> {
     ensure!(
-        guard.offset() == attempt.offset,
-        grant_violation::OffsetSnafu {
-            offset: attempt.offset,
-            granted_offset: guard.offset(),
-        }
+        guard.belongs_to(attempt),
+        grant_violation::ForeignAttemptSnafu
     );
     // A guard never grants zero bytes: `AdmissionGuard::new` rejects that.
     GrantAboveCeilingError::check(guard.granted(), attempt.ceiling)

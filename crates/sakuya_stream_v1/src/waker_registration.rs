@@ -75,7 +75,11 @@ impl WakerRegistry {
         let waker = waker.clone();
         let mut waiting = lock(&self.waiting);
         let number = waiting.next;
-        waiting.next += 1;
+        let Some(next) = number.checked_add(1) else {
+            drop(waiting);
+            panic!("waker registration identifiers exhausted");
+        };
+        waiting.next = next;
         let place = choose(number);
         waiting.wakers.insert((place, number), waker);
         drop(waiting);
@@ -102,15 +106,26 @@ impl WakerRegistry {
                 .map(|task| core::mem::replace(task, Waker::noop().clone()));
             // One waiter needs no allocation for the batch.
             let first = tasks.next().expect("nonempty above");
-            let rest = tasks.map(Notify).collect::<Vec<_>>();
+            let rest = tasks.collect::<Vec<_>>();
             waiting.woken = selected;
             waiting.awaited = None;
             (first, rest)
         };
         // If any callback panics the remaining notifications still run,
         // with the registry already unlocked.
-        first.wake();
-        drop(rest);
+        let mut failure = None;
+        for task in core::iter::once(first).chain(rest) {
+            if let Err(payload) =
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| task.wake()))
+            {
+                failure.get_or_insert(payload);
+            }
+        }
+        if !std::thread::panicking()
+            && let Some(payload) = failure
+        {
+            std::panic::resume_unwind(payload);
+        }
     }
 
     /// Wakes the registered waker with the first place, unless the one woken
@@ -197,7 +212,11 @@ impl Drop for WakerRegistration {
             waiting.awaited = None;
         }
         drop(waiting);
-        drop(waker);
+        if std::thread::panicking() {
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(waker)));
+        } else {
+            drop(waker);
+        }
     }
 }
 
@@ -215,17 +234,13 @@ fn wake_first(mut waiting: MutexGuard<'_, Waiting>) {
     waiting.woken.insert(this, Waker::noop().clone());
     waiting.awaited = Some(this);
     drop(waiting);
-    waker.wake();
+    if std::thread::panicking() {
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| waker.wake()));
+    } else {
+        waker.wake();
+    }
 }
 
 fn lock(waiting: &Mutex<Waiting>) -> MutexGuard<'_, Waiting> {
     waiting.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
-struct Notify(Waker);
-
-impl Drop for Notify {
-    fn drop(&mut self) {
-        core::mem::replace(&mut self.0, Waker::noop().clone()).wake();
-    }
 }

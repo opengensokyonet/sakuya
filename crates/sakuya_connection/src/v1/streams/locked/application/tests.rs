@@ -76,7 +76,7 @@ impl IntentTicketWithdraw for Ticket {
 
 /// A handle of an intake that records the keys of the intents published
 /// through it, by any thread; its clones share the record.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Default)]
 struct Intake {
     published: Arc<Mutex<Vec<StreamIntentKey>>>,
     /// Whether to panic instead.
@@ -85,6 +85,23 @@ struct Intake {
     panicking_withdrawal: Arc<AtomicUsize>,
 }
 
+thread_local! {
+    static FAIL_AT: std::cell::Cell<usize> = const {std::cell::Cell::new(0)};
+    static FAIL_CLONE:std::cell::Cell<bool>=const{std::cell::Cell::new(false)};
+    static FAIL_HOLD:std::cell::Cell<bool>=const{std::cell::Cell::new(false)};
+}
+impl Clone for Intake {
+    fn clone(&self) -> Self {
+        let remaining = FAIL_AT.get();
+        FAIL_AT.set(remaining.saturating_sub(1));
+        assert!(!FAIL_CLONE.get() && remaining != 1, "intake clone");
+        Self {
+            published: self.published.clone(),
+            panics: self.panics.clone(),
+            panicking_withdrawal: self.panicking_withdrawal.clone(),
+        }
+    }
+}
 impl Intake {
     /// The keys published since the last call.
     fn published(&self) -> Vec<StreamIntentKey> {
@@ -95,13 +112,15 @@ impl Intake {
 impl HoldWakes for Intake {
     type Hold = ();
 
-    fn hold_wakes(&self) {}
+    fn hold_wakes(&self) {
+        assert!(!FAIL_HOLD.take(), "intake hold");
+    }
 }
 
-impl IntentPublisher<StreamIntent<Urgency>, AnyActiveLinkPath> for Intake {
+impl<P: Clone + PartialEq> IntentPublisher<StreamIntent<P>, AnyActiveLinkPath> for Intake {
     type Ticket = Ticket;
 
-    fn publish_to(&mut self, intent: StreamIntent<Urgency>, _: AnyActiveLinkPath) -> Ticket {
+    fn publish_to(&mut self, intent: StreamIntent<P>, _: AnyActiveLinkPath) -> Ticket {
         assert!(!self.panics.load(Ordering::Relaxed), "the intake panics");
         self.published
             .lock()
@@ -1157,7 +1176,7 @@ fn moved(
 
 /// What the driver writes of `stream`'s data and FIN into one packet, as
 /// the summaries of its acknowledgment.
-fn supplied<E: SharedEvents>(set: &mut SetOf<E>, stream: u32) -> Vec<StreamSummary> {
+fn supplied<E: SharedEvents + 'static>(set: &mut SetOf<E>, stream: u32) -> Vec<StreamSummary> {
     let read = super::super::tests::written(set, StreamIntentKey::Stream(id(stream)), 100, false);
     read.into_iter()
         .map(|read| match read {
@@ -1211,7 +1230,7 @@ fn the_end_moves_after_the_data_a_close_waited_for() {
     );
     assert!(matches!(
         written,
-        Poll::Ready(Ok(Some(LentOutcome::Kept(_))))
+        Poll::Ready(Ok(Some(nitori_io::LentOutcome::Kept(_))))
     ));
     let fin = Some(DataMovedAdditionalInfo::FinSet);
     assert_eq!(
@@ -1728,7 +1747,7 @@ fn every_writer_of_a_stream_that_waits_for_connection_credit_is_woken() {
                 .poll_write_after(
                     &mut None,
                     &mut Context::from_waker(waker),
-                    None,
+                    &mut None,
                     &SendOptions::default(),
                     &mut Bytes::from_static(b"data"),
                 )
@@ -1739,4 +1758,485 @@ fn every_writer_of_a_stream_that_waits_for_connection_credit_is_woken() {
         .on_max_data(&mut publish, max_data(60))
         .expect("taken");
     assert_eq!((first_wakes.count(), second_wakes.count()), (1, 1));
+}
+
+#[test]
+fn one_visit_groups_only_equal_options() {
+    use nitori_call::Receiver;
+    use nitori_io::{Write, WriteLent};
+    let events = Recording::default();
+    let (_set, layer, _, _) = made_with(
+        Role::Client,
+        None::<kasen_handshake::extension::alpn::ProtocolName<Bytes>>,
+        100,
+        1000,
+        1000,
+        events.clone(),
+    );
+    let mut writer = layer.try_open_uni().unwrap();
+    events.taken();
+    let options = SendOptions::new(Urgency::new(1).unwrap(), AnyActiveLinkPath);
+    let cx = &mut Context::from_waker(Waker::noop());
+    {
+        let mut view = pin!(Pin::new(&mut writer).view());
+        for _ in 0..2 {
+            assert!(matches!(
+                <TestWriter<Recording> as Write<()>>::poll_write(
+                    view.as_mut(),
+                    cx,
+                    &mut &b"aa"[..],
+                    &()
+                ),
+                Poll::Ready(Ok(Some(_)))
+            ));
+        }
+        assert_eq!(events.taken(), []);
+        assert!(matches!(
+            <TestWriter<Recording> as Write<_>>::poll_write(
+                view.as_mut(),
+                cx,
+                &mut &b"b"[..],
+                &options
+            ),
+            Poll::Ready(Ok(Some(_)))
+        ));
+        assert_eq!(
+            events.taken(),
+            [moved(2, 0, 4, DataLocation::Application, None)]
+        );
+        assert!(matches!(
+            <TestWriter<Recording> as WriteLent<_>>::poll_write_lent(
+                view.as_mut(),
+                cx,
+                NonZeroUsize::MIN,
+                |lent| {
+                    lent.buffer().put_u8(9);
+                    Ok::<_, ()>(Filled {
+                        value: (),
+                        options: SendOptions::new(Urgency::new(2).unwrap(), AnyActiveLinkPath),
+                    })
+                }
+            ),
+            Poll::Ready(Ok(Some(_)))
+        ));
+        assert_eq!(
+            events.taken(),
+            [moved(2, 4, 1, DataLocation::Application, None)]
+        );
+    }
+    assert_eq!(
+        events.taken(),
+        [moved(2, 5, 1, DataLocation::Application, None)]
+    );
+    assert_eq!(*writer.send_options_mut(), SendOptions::default());
+    let mut end = writer.share.part.lock();
+    for (offset, urgency, bytes) in [
+        (4, Urgency::new(1).unwrap(), &b"b"[..]),
+        (5, Urgency::new(2).unwrap(), &[9][..]),
+        (0, Urgency::default(), &b"aaaa"[..]),
+    ] {
+        let next = end.sender.next_segment(&AnyActiveLinkPath).unwrap();
+        assert_eq!(
+            (next.offset, next.marker.parameters()),
+            (v(offset), &urgency)
+        );
+        let sent = end.sender.select(&AnyActiveLinkPath, 100).unwrap();
+        assert_eq!(sent.bytes.as_ref(), bytes);
+    }
+    assert!(end.sender.next_segment(&AnyActiveLinkPath).is_none());
+}
+
+mod option_panics {
+    use super::*;
+    use nitori_call::Receiver;
+    use nitori_io::{LentOutcome, Write, WriteLent};
+
+    thread_local! {
+        static PANIC_URGENCY:std::cell::Cell<bool>=const{std::cell::Cell::new(false)};
+        static PANIC_CLONE:std::cell::Cell<bool>=const{std::cell::Cell::new(false)};
+        static PANIC_DEFAULT:std::cell::Cell<bool>=const{std::cell::Cell::new(false)};
+    }
+    #[derive(Debug, PartialEq)]
+    struct Parameter {
+        fail: bool,
+        drops: Option<std::rc::Rc<std::cell::Cell<usize>>>,
+    }
+    impl Default for Parameter {
+        fn default() -> Self {
+            assert!(!PANIC_DEFAULT.take(), "default marker");
+            Self {
+                fail: false,
+                drops: None,
+            }
+        }
+    }
+    impl Clone for Parameter {
+        fn clone(&self) -> Self {
+            assert!(!self.fail && !PANIC_CLONE.get(), "marker clone");
+            Self {
+                fail: false,
+                drops: self.drops.clone(),
+            }
+        }
+    }
+    impl Drop for Parameter {
+        fn drop(&mut self) {
+            if let Some(drops) = &self.drops {
+                drops.set(drops.get() + 1);
+            }
+        }
+    }
+    impl SendUrgency for Parameter {
+        fn urgency(&self) -> Urgency {
+            assert!(!PANIC_URGENCY.get(), "urgency");
+            Urgency::default()
+        }
+    }
+    type CustomSet = LockedStreamSet<(), Ticket, Intake, Rfc9000StreamResets, Parameter>;
+    type CustomWriter = WriterOf<(), Ticket, Rfc9000StreamResets, Parameter, Intake, NoEvents>;
+    type Options = SendOptions<Parameter, AnyActiveLinkPath>;
+    fn writers() -> [CustomWriter; 4] {
+        let (source, _, _, _) = client_with_budget(
+            10000,
+            10000,
+            fixed(2 * (10 + SharedSendBufferBudget::PIECE_OVERHEAD)),
+        );
+        let mut set = <CustomSet as StreamSet<(), TestTypes, Rfc9000StreamResets>>::new(
+            source.shared.facts,
+            source.shared.config,
+            NoEvents,
+            Intake::default(),
+        );
+        let lender = ShareLender(set.shared.clone());
+        std::array::from_fn(|_| {
+            <CustomSet as ApplicationStreams<_, (), kasen_handshake::role::Client>>::try_open_uni(
+                &mut set,
+                &mut (),
+                &lender,
+            )
+            .unwrap()
+        })
+    }
+
+    #[test]
+    fn option_preparation_panic_passes_the_budget_turn() {
+        for fault in 0..4 {
+            let [mut first, mut retained, mut next, mut last] = writers();
+            let (a, wa) = counting();
+            let (b, wb) = counting();
+            let write = |writer: &mut CustomWriter, waker: &Waker| {
+                let mut view = pin!(Pin::new(writer).view());
+                <CustomWriter as Write<()>>::poll_write(
+                    view.as_mut(),
+                    &mut Context::from_waker(waker),
+                    &mut &b"0123456789"[..],
+                    &(),
+                )
+            };
+            assert!(matches!(
+                write(&mut first, Waker::noop()),
+                Poll::Ready(Ok(Some(_)))
+            ));
+            // Keep a second piece charged: releasing the entire budget
+            // broadcasts to everybody and masks a missed handoff.
+            assert!(matches!(
+                write(&mut retained, Waker::noop()),
+                Poll::Ready(Ok(Some(_)))
+            ));
+            assert!(write(&mut next, &wa).is_pending());
+            assert!(write(&mut last, &wb).is_pending());
+            first.reset(ApplicationErrorCode::new(v(1))).unwrap();
+            assert_eq!((a.count(), b.count()), (1, 0));
+            assert!(
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    if fault >= 2 {
+                        FAIL_CLONE.set(fault == 2);
+                        FAIL_HOLD.set(fault == 3);
+                        let _ = write(&mut next, &wa);
+                    } else if fault == 1 {
+                        PANIC_DEFAULT.set(true);
+                        let view = pin!(Pin::new(&mut next).view());
+                        let _ = <CustomWriter as WriteLent<Options>>::poll_write_lent(
+                            view,
+                            &mut Context::from_waker(&wa),
+                            NonZeroUsize::MIN,
+                            |_| Err::<Filled<(), Options>, _>(()),
+                        );
+                    } else {
+                        let param = Parameter {
+                            fail: true,
+                            drops: None,
+                        };
+                        *next.send_options_mut() = SendOptions::new(param, AnyActiveLinkPath);
+                        let _ = write(&mut next, &wa);
+                    }
+                }))
+                .is_err()
+            );
+            FAIL_CLONE.set(false);
+            FAIL_HOLD.set(false);
+            assert_eq!(b.count(), 1);
+            assert!(matches!(write(&mut last, &wb), Poll::Ready(Ok(Some(_)))));
+        }
+    }
+
+    #[test]
+    fn not_kept_drops_options_before_return() {
+        let [mut writer, ..] = writers();
+        let mut view = pin!(Pin::new(&mut writer).view());
+        for n in [0, 2] {
+            let drops = std::rc::Rc::new(std::cell::Cell::new(0));
+            let outcome = <CustomWriter as WriteLent<Options>>::poll_write_lent(
+                view.as_mut(),
+                &mut Context::from_waker(Waker::noop()),
+                NonZeroUsize::MIN,
+                |buf| {
+                    buf.buffer().get_mut().put_bytes(7, n);
+                    let marker = Parameter {
+                        fail: false,
+                        drops: Some(drops.clone()),
+                    };
+                    Ok::<_, ()>(Filled {
+                        value: (),
+                        options: SendOptions::new(marker, AnyActiveLinkPath),
+                    })
+                },
+            );
+            assert!(matches!(
+                outcome,
+                Poll::Ready(Ok(Some(LentOutcome::NotKept(()))))
+            ));
+            assert_eq!(drops.get(), 1);
+        }
+    }
+
+    #[test]
+    fn reported_short_write_never_closes_at_zero_on_urgency_panic() {
+        check_failed_return(false);
+    }
+    #[test]
+    fn failed_return_resets_waiting_data_before_pending_close() {
+        check_failed_return(true);
+    }
+    fn check_failed_return(waiting: bool) {
+        let [w, ..] = writers();
+        let mut writer = IntoShared::<nitori_sync::LocalShare>::into_shared(w);
+        let mut closer = writer.clone();
+        if waiting {
+            let mut view = pin!(Pin::new(&mut writer).view());
+            let result = <<CustomWriter as IntoShared<nitori_sync::LocalShare>>::Shared as Write<
+                (),
+            >>::poll_write(
+                view.as_mut(),
+                &mut Context::from_waker(Waker::noop()),
+                &mut &b"abcdef"[..],
+                &(),
+            );
+            assert!(matches!(result,Poll::Ready(Ok(Some(segment))) if segment.count.get()==6));
+        }
+        assert_eq!(
+            closer
+                .share
+                .part
+                .lock()
+                .sender
+                .next_segment(&AnyActiveLinkPath)
+                .map(|s| s.len),
+            waiting.then_some(6)
+        );
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let mut view = pin!(Pin::new(&mut writer).view());
+            let result = <<CustomWriter as IntoShared<nitori_sync::LocalShare>>::Shared as Write<
+                (),
+            >>::poll_write(
+                view.as_mut(),
+                &mut Context::from_waker(Waker::noop()),
+                &mut &b"123456"[..],
+                &(),
+            );
+            assert!(matches!(result,Poll::Ready(Ok(Some(segment))) if segment.count.get()==6));
+            closer.close().unwrap();
+            PANIC_URGENCY.set(true);
+        }));
+        PANIC_URGENCY.set(false);
+        assert!(result.is_err());
+        let end = closer.share.part.lock();
+        assert!(matches!(
+            end.sender.end_state(),
+            sakuya_stream_v1::send::SendEndState::Reset {
+                source: sakuya_stream_v1::send::EndSource::Policy,
+                ..
+            }
+        ));
+        assert!(end.sender.next_segment(&AnyActiveLinkPath).is_none());
+        assert!(!end.sender.is_closing());
+        assert_eq!(closer.share.shared.send_buffer_budget.used(), 0);
+    }
+
+    #[test]
+    fn default_fill_prepares_before_consumption_and_reuses_marker() {
+        let [mut writer, ..] = writers();
+        let mut view = pin!(Pin::new(&mut writer).view());
+        let consumed = std::cell::Cell::new(0);
+        let mut fill = || {
+            <CustomWriter as WriteLent<()>>::poll_write_lent(
+                view.as_mut(),
+                &mut Context::from_waker(Waker::noop()),
+                NonZeroUsize::MIN,
+                |buf| {
+                    consumed.set(consumed.get() + 1);
+                    buf.buffer().get_mut().put_u8(7);
+                    Ok::<_, ()>(Filled {
+                        value: (),
+                        options: (),
+                    })
+                },
+            )
+        };
+        PANIC_CLONE.set(true);
+        assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(&mut fill)).is_err());
+        assert_eq!(consumed.get(), 0);
+        PANIC_CLONE.set(false);
+        assert!(matches!(
+            fill(),
+            Poll::Ready(Ok(Some(LentOutcome::Kept(_))))
+        ));
+        PANIC_CLONE.set(true);
+        assert!(matches!(
+            fill(),
+            Poll::Ready(Ok(Some(LentOutcome::Kept(_))))
+        ));
+        PANIC_CLONE.set(false);
+        assert_eq!(consumed.get(), 2);
+    }
+
+    #[test]
+    fn persistent_parameter_clone_after_fill_cannot_discard_the_write() {
+        let [mut writer, ..] = writers();
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let view = pin!(Pin::new(&mut writer).view());
+            let outcome = <CustomWriter as WriteLent<()>>::poll_write_lent(
+                view,
+                &mut Context::from_waker(Waker::noop()),
+                NonZeroUsize::MIN,
+                |buf| {
+                    buf.buffer().get_mut().put_u8(19);
+                    PANIC_CLONE.set(true);
+                    Ok::<_, ()>(Filled {
+                        value: (),
+                        options: (),
+                    })
+                },
+            );
+            assert!(matches!(
+                outcome,
+                Poll::Ready(Ok(Some(LentOutcome::Kept(_))))
+            ));
+        }));
+        PANIC_CLONE.set(false);
+        // The strategy needs its own copy for publication after commit.
+        assert_eq!(
+            result.unwrap_err().downcast_ref::<&str>(),
+            Some(&"marker clone")
+        );
+        writer.close().unwrap();
+        let mut end = writer.share.part.lock();
+        assert_eq!(end.sender.end_state().final_size(), Some(v(1)));
+        assert_eq!(
+            end.sender
+                .select(&AnyActiveLinkPath, 10)
+                .unwrap()
+                .bytes
+                .as_ref(),
+            [19]
+        );
+    }
+}
+
+#[test]
+fn publisher_clone_precedes_open_and_accept() {
+    for bi in [false, true] {
+        let (mut set, layer, _, mut publish) = client(100, 1000);
+        let peer = if bi { 1 } else { 3 };
+        let clones = if bi { 2 } else { 1 };
+        // The test lender also clones the intake once on entry.
+        for n in 2..=clones + 2 {
+            FAIL_AT.set(n);
+            let failure = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                if bi {
+                    drop(layer.try_open_bi());
+                } else {
+                    drop(layer.try_open_uni());
+                }
+            }))
+            .unwrap_err();
+            assert_eq!(failure.downcast_ref::<&str>(), Some(&"intake clone"));
+            let state = layer.shared.set.lock().unwrap();
+            assert!(state.senders.is_empty() && state.receivers.is_empty());
+        }
+        let writer = if bi {
+            layer.try_open_bi().unwrap().0
+        } else {
+            layer.try_open_uni().unwrap()
+        };
+        assert_eq!(writer.share.stream_id, id(peer - 1));
+        lent(&mut set)
+            .on_stream_frame(
+                &mut publish,
+                EncryptionLevel::OneRtt,
+                stream_frame(peer, 0, 5),
+            )
+            .unwrap();
+        for n in 2..=clones + 1 {
+            FAIL_AT.set(n);
+            let failure = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                if bi {
+                    drop(now(layer.accept_bi()));
+                } else {
+                    drop(now(layer.accept_uni()));
+                }
+            }))
+            .unwrap_err();
+            assert_eq!(failure.downcast_ref::<&str>(), Some(&"intake clone"));
+            assert!(!layer.shared.receiver_of(id(peer)).unwrap().is_held());
+        }
+        let reader = if bi {
+            now(layer.accept_bi()).unwrap().1
+        } else {
+            now(layer.accept_uni()).unwrap()
+        };
+        assert_eq!(reader.stream_id, id(peer));
+    }
+}
+
+#[test]
+fn first_publication_during_unwind_cannot_interrupt_abandonment() {
+    for sending in [false, true] {
+        for hold in [false, true] {
+            let (_set, layer, intake, _) = client(100, 1000);
+            let (writer, reader) = layer.try_open_bi().unwrap();
+            let send = writer.share.part.clone();
+            let receive = reader.part.clone();
+            let failure = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let _ends = if sending {
+                    drop(reader);
+                    (Some(writer), None)
+                } else {
+                    drop(writer);
+                    (None, Some(reader))
+                };
+                FAIL_HOLD.set(hold);
+                intake.panics.store(!hold, Ordering::Relaxed);
+                panic!("outer");
+            }))
+            .unwrap_err();
+            intake.panics.store(false, Ordering::Relaxed);
+            assert!(!FAIL_HOLD.take());
+            assert_eq!(failure.downcast_ref::<&str>(), Some(&"outer"));
+            assert!(!send.is_held() && !receive.is_held());
+            assert!(send.lock().reset_due().is_some());
+            assert!(receive.lock().receiver.pending_stop().is_some());
+            assert!(layer.shared.set.try_lock().is_ok());
+        }
+    }
 }

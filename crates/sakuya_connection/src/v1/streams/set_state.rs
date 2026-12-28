@@ -101,7 +101,8 @@ mod final_size;
 use final_size::KeptEndWaits;
 mod part_events;
 pub(super) use part_events::{
-    Deferred, EventsDue, StreamEvents, part_made, part_reclaimed, state_after, state_before,
+    Deferred, Delivery, EventsDue, StreamEvents, part_made, part_reclaimed, state_after,
+    state_before,
 };
 mod part_waiters;
 pub(super) use part_waiters::{OnPanic, ReaderWakes, WriterWakes, wake_waiting};
@@ -211,28 +212,30 @@ pub(super) fn sync_ticket<K, P, H>(
     P: Clone + PartialEq,
     H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K>,
 {
-    let wanted = match (&mut *slot, wanted) {
-        (None, None) => return,
-        // most often: changed where it is, as an intent is large to move
-        (Some(kept), Some(wanted)) if same_but_for_room(&kept.intent, &wanted) => {
-            if kept.intent.min_lengths() != wanted.min_lengths() {
-                publish.resize(&mut kept.ticket, wanted.min_lengths());
+    crate::shared::writer_wakes::isolate(|| {
+        let wanted = match (&mut *slot, wanted) {
+            (None, None) => return,
+            // most often: changed where it is, as an intent is large to move
+            (Some(kept), Some(wanted)) if same_but_for_room(&kept.intent, &wanted) => {
+                if kept.intent.min_lengths() != wanted.min_lengths() {
+                    publish.resize(&mut kept.ticket, wanted.min_lengths());
+                }
+                let ready_len = ready_len_of(&wanted);
+                if ready_len_of(&kept.intent) != ready_len {
+                    publish.set_ready_len(&mut kept.ticket, ready_len);
+                }
+                kept.intent = wanted;
+                return;
             }
-            let ready_len = ready_len_of(&wanted);
-            if ready_len_of(&kept.intent) != ready_len {
-                publish.set_ready_len(&mut kept.ticket, ready_len);
-            }
-            kept.intent = wanted;
-            return;
+            (_, wanted) => wanted,
+        };
+        if let Some(kept) = slot.take() {
+            crate::shared::writer_wakes::isolate(|| publish.withdraw(kept.ticket));
         }
-        (_, wanted) => wanted,
-    };
-    if let Some(kept) = slot.take() {
-        publish.withdraw(kept.ticket);
-    }
-    *slot = wanted.map(|wanted| Ticketed {
-        ticket: publish.publish_to(wanted.clone(), AnyActiveLinkPath),
-        intent: wanted,
+        *slot = wanted.map(|wanted| Ticketed {
+            ticket: publish.publish_to(wanted.clone(), AnyActiveLinkPath),
+            intent: wanted,
+        });
     });
 }
 
@@ -276,7 +279,7 @@ where
     H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K>,
 {
     if let Some(kept) = slot.take() {
-        publish.withdraw(kept.ticket);
+        crate::shared::writer_wakes::isolate(|| publish.withdraw(kept.ticket));
     }
 }
 
@@ -473,6 +476,8 @@ impl EndFrameDelivery {
 /// it again before it returns goes ahead all the same.
 pub(super) struct SendingEnd<Lc, K, Rs: StreamResets, P> {
     pub(super) sender: SenderOf<Lc, Rs, P>,
+    // Independent writers see one snapshot throughout a direction change.
+    pub(super) reset_support: (usize, Rs::PeerSupport),
     /// No writer remains to give a move left on the active part.
     pub(super) writer_gone: bool,
     /// Only draining the queue through the reclaim releases the locked
@@ -579,15 +584,6 @@ enum EndTold {
     Reset,
 }
 
-/// What `loan` holds of the send buffer budget until it is given back: the
-/// bytes it may bring and the overhead of one piece. If they are put across two
-/// blocks, the second piece is counted when they are there.
-fn loan_budget(loan: &LoanOf) -> usize {
-    loan.granted()
-        .get()
-        .saturating_add(SharedSendBufferBudget::PIECE_OVERHEAD)
-}
-
 impl<Lc, K, Rs: StreamResets, P> SendingEnd<Lc, K, Rs, P>
 where
     P: Clone + PartialEq + Default + SendUrgency,
@@ -595,6 +591,7 @@ where
     pub(super) fn new(sender: SenderOf<Lc, Rs, P>) -> Self {
         Self {
             sender,
+            reset_support: Default::default(),
             writer_gone: false,
             last_event_queued: false,
             data: None,
@@ -620,16 +617,18 @@ where
     /// recording whether those who wait for it are to be woken
     /// ([`BudgetedSendAdmission::take_pending_wake`]).
     pub(super) fn sync_budget(&mut self) -> bool {
-        let buffer = &self.sender.composition().buffer;
-        let overhead = buffer
-            .retained_pieces()
-            .saturating_mul(SharedSendBufferBudget::PIECE_OVERHEAD);
-        let retained = buffer
-            .retained_bytes()
-            .saturating_add(overhead)
-            .saturating_add(self.fin_data.as_ref().map_or(0, fin_data::FinData::charge));
-        let flow_control = &mut self.sender.composition_mut().flow_control;
-        let released = flow_control.sync_retained_bytes_without_wake(retained) > 0;
+        let composition = self.sender.composition_mut();
+        let buffer = &composition.buffer;
+        let flow_control = &mut composition.flow_control;
+        let released = flow_control.sync_retained_charge(|| {
+            let overhead = buffer
+                .retained_pieces()
+                .checked_mul(SharedSendBufferBudget::PIECE_OVERHEAD)?;
+            buffer
+                .retained_bytes()
+                .checked_add(overhead)?
+                .checked_add(self.fin_data.as_ref().map_or(0, fin_data::FinData::charge))
+        }) > 0;
         let pending_wake = flow_control.take_pending_wake();
         let wake = released || pending_wake;
         self.budget_wake_pending |= wake;
@@ -703,9 +702,14 @@ where
             return Some(StreamIntent::Stream {
                 stream_id,
                 parameters: next.marker.parameters().clone(),
-                ready_len: self
-                    .sender
-                    .ready_len(&AnyActiveLinkPath, DatagramLimits::MAXIMUM),
+                ready_len: if std::thread::panicking()
+                    || matches!(self.sender.end_state(), SendEndState::Reset { .. })
+                {
+                    next.len.min(DatagramLimits::MAXIMUM)
+                } else {
+                    self.sender
+                        .ready_len(&AnyActiveLinkPath, DatagramLimits::MAXIMUM)
+                },
                 min: shortest_stream_frame(stream_id, next.offset, true),
             });
         }
@@ -728,15 +732,6 @@ where
         data_sync: DataIntentSync,
     ) {
         let stream_id = self.sender.stream_id();
-        let keep_data = self
-            .data
-            .as_ref()
-            .is_some_and(|slot| data_sync.keeps(&slot.intent))
-            && self.sends();
-        if !keep_data {
-            let data = self.data_due();
-            sync_ticket(&mut self.data, data, publish);
-        }
         let reset = self.reset_due().map(|target| StreamIntent::ResetStream {
             stream_id,
             len: target.frame(stream_id).encoded_len(),
@@ -750,6 +745,24 @@ where
                     len: stream_data_blocked_frame(stream_id, limit).encoded_len(),
                 });
         sync_ticket(&mut self.blocked, blocked, publish);
+        // Control frames never consult the application's marker. During
+        // unwind the driver can refresh an existing STREAM ticket itself.
+        if self.data.as_ref().is_some_and(|slot| {
+            std::thread::panicking()
+                || (self.sends()
+                    && !matches!(self.sender.end_state(), SendEndState::Reset { .. })
+                    && data_sync.keeps(&slot.intent))
+        }) {
+            return;
+        }
+        crate::shared::writer_wakes::isolate(|| {
+            let data = self.data_due();
+            if data.is_some() && matches!(self.sender.end_state(), SendEndState::Reset { .. }) {
+                // The old run may have been truncated. Never compare its marker.
+                forget_ticket(&mut self.data, publish);
+            }
+            sync_ticket(&mut self.data, data, publish);
+        });
     }
 
     /// Write STREAM frames into `packet`: as much of the next data as fits,
@@ -1501,9 +1514,8 @@ pub(super) struct SetState<Lc, K, P, S, R, Ps> {
     /// the facts' at first, that of the peer's transport parameters of this
     /// handshake once they replace the remembered ones.
     pub(super) peer_reset_support: Ps,
-    /// The wakers of those who wait to open a stream of each
-    /// directionality: woken in FIFO order up to the granted credit when
-    /// the peer's limit grows.
+    /// Broadcast observers never compete for a position in the opener FIFO.
+    observers: ByDirectionality<Option<super::credit::Observers>>,
     pub(super) open_waiters: ByDirectionality<StreamWaiters>,
     /// The wakers of those who wait to accept a stream of each
     /// directionality: woken in FIFO order, one for each stream the peer
@@ -1703,6 +1715,16 @@ impl<Lc, K, Rs: StreamResets, P> SendingEnd<Lc, K, Rs, P>
 where
     P: Clone + PartialEq + Default + SendUrgency,
 {
+    /// The identity check has run, including any implicit opening.
+    /// Only growth can change the result of a stream-credit wait.
+    pub(super) fn raise_stream_limit(&mut self, limit: VarInt, wakes: &mut WriterWakes) {
+        let previous = self.sender.peer_stream_limit();
+        self.sender.on_max_stream_data(limit);
+        if self.sender.peer_stream_limit() > previous {
+            self.wake_own_waits(wakes);
+        }
+    }
+
     /// One try of a write of `input` with `marker`: the data it took moves
     /// from the application to the transport, an event for `events`.
     /// Held back by the stream's limit, it keeps `waker` in `slot`, its
@@ -1866,18 +1888,15 @@ where
         slot: &mut Option<WaitSlot>,
         waker: LocalTask<'_>,
         wakes: &mut WriterWakes,
-    ) -> Result<LendOutcome<LoanOf>, WriteError<WriteLimitReasonOf<Rs, P>, Lc>> {
+    ) -> Result<LendOutcome<super::lending::RawLoan>, WriteError<WriteLimitReasonOf<Rs, P>, Lc>>
+    {
         if let Some(wait) = self.give_way(*slot) {
             return Ok(LendOutcome::Wait(wait));
         }
         let outcome = self.sender.lend(wanted);
         match &outcome {
             Ok(LendOutcome::Wait(wait)) => self.writer_waits(*wait, slot, waker, wakes),
-            Ok(LendOutcome::Lent(loan)) => {
-                let flow_control = &mut self.sender.composition_mut().flow_control;
-                flow_control.lend_admission(loan_budget(loan));
-                self.write_had_result(slot, wakes);
-            }
+            Ok(LendOutcome::Lent(_)) => self.write_had_result(slot, wakes),
             Err(_) => self.write_had_result(slot, wakes),
         }
         outcome
@@ -1893,7 +1912,7 @@ where
     pub(super) fn lend_into<E: SharedEvents>(
         &mut self,
         events: &StreamEvents<E>,
-        exchange: &mut LoanExchange<'_>,
+        exchange: &mut LoanExchange<'_, MarkerOf<P>>,
         marker: &MarkerOf<P>,
         wanted: NonZeroUsize,
         slot: &mut Option<WaitSlot>,
@@ -1911,7 +1930,10 @@ where
         }
         Ok(match self.lend_from(wanted, slot, waker, wakes)? {
             LendOutcome::Lent(lent) => {
-                *exchange.loan = Some(lent);
+                *exchange.loan = Some(LoanOf {
+                    raw: lent,
+                    markers: None,
+                });
                 wakes.only_lent = only_lends;
                 Ok(())
             }
@@ -1931,13 +1953,10 @@ where
     pub(super) fn give_loan_back<E: SharedEvents>(
         &mut self,
         events: &StreamEvents<E>,
-        loan: LoanOf,
+        loan: LoanOf<MarkerOf<P>>,
         marker: &MarkerOf<P>,
         wakes: &mut WriterWakes,
     ) {
-        let held = loan_budget(&loan);
-        let flow_control = &mut self.sender.composition_mut().flow_control;
-        flow_control.resume_admission(held);
         let before = self.sender.end_state();
         self.closing(events, |part| {
             let offset = part.sender.written_end();
@@ -1950,7 +1969,16 @@ where
                     part.wake_own_waits(wakes);
                 }
             });
-            returning.held().sender.append_loan(loan, marker);
+            let end = returning.held();
+            let marker = loan.markers.map_or(
+                sakuya_stream_sets::send::lending::ViewMarker::Borrowed(marker),
+                sakuya_stream_sets::send::lending::ViewMarker::Prepared,
+            );
+            let result = end.sender.append_view_loan(loan.raw, marker);
+            debug_assert!(!matches!(
+                result,
+                Err(sakuya_stream_sets::send::lending::LoanReturnError::WrongSender { .. })
+            ));
         });
         wakes.publish_prefix = true;
     }
@@ -2182,7 +2210,7 @@ where
     /// Read with `read`, which gives what the receiving part of `stream_id`
     /// gives; keep `waker` in `slot`, its handle's, when it has to wait, for
     /// the STREAM or RESET_STREAM frame, or the layer's end, that wakes it. A
-    /// read that has a result empties the slot, but for one into no room.
+    /// ready read clears the slot even when the destination has no room.
     ///
     /// The data read moves from the transport to the application, an event for
     /// `events`; so does the peer's reset the first time a read
@@ -2247,8 +2275,6 @@ where
                 readers.let_go(self.readers.keep(slot, waker.clone()));
                 Poll::Pending
             }
-            // took nothing, and says nothing of a read that waits
-            Ok(ReadOutcome::NoProgress) => Poll::Ready(result),
             other => {
                 readers.let_go(self.reader_stops_waiting(slot));
                 Poll::Ready(other)
@@ -2300,9 +2326,9 @@ where
     /// The reader gives the reading up: the receiving part hears that its
     /// reader was dropped, and nobody waits to read any more. The wakers of
     /// those who did, for the caller to drop once it let the part's lock go.
-    pub(super) fn give_up(&mut self) -> ReaderWakes {
+    pub(super) fn give_up(&mut self, readers: &mut ReaderWakes) {
         self.receiver.reader_dropped();
-        self.take_every_waiter()
+        readers.discard(self.take_every_waiter());
     }
 }
 
@@ -2334,9 +2360,11 @@ pub(super) fn read_block<X, Er>(
 /// grants `granted`, as it is made: the peer's limit for its type, an empty
 /// buffer, the codes of the resets its policies send by themselves, and the
 /// connection's send flow controller `connection`.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn new_sending_end<Lc, K, Rs: StreamResets, P>(
     facts: &StreamSetFacts<Rs::PeerSupport>,
     granted: &FlowControlParameters,
+    support: Rs::PeerSupport,
     id: StreamId,
     send_abandon_code: ApplicationErrorCode,
     destination_exhausted_code: ApplicationErrorCode,
@@ -2346,10 +2374,13 @@ pub(super) fn new_sending_end<Lc, K, Rs: StreamResets, P>(
 where
     P: Clone + PartialEq + Default + SendUrgency,
 {
+    let mut composition =
+        send_composition::<Rs, P>(send_abandon_code, destination_exhausted_code, budget);
+    Rs::set_peer_support(&mut composition.termination, support);
     SendingEnd::new(StreamSender::new(
         id,
         facts.send_limit(granted, id),
-        send_composition::<Rs, P>(send_abandon_code, destination_exhausted_code, budget),
+        composition,
         Arc::clone(connection),
     ))
 }
@@ -2516,6 +2547,7 @@ where
             granted_by_peer: facts.granted_by_peer,
             peer_reset_support: facts.peer_reset_support,
             open_waiters: ByDirectionality::default(),
+            observers: ByDirectionality::default(),
             accept_waiters: ByDirectionality::default(),
         }
     }
@@ -2527,7 +2559,7 @@ where
     /// not grow is ignored (RFC 9000 §19.11), as is any once the layer
     /// ended.
     #[must_use]
-    pub(super) fn on_max_streams(&mut self, frame: &MaxStreamsFrame) -> Vec<Waker> {
+    pub(super) fn on_max_streams(&mut self, frame: &MaxStreamsFrame) -> super::credit::Waiting {
         let directionality = frame.directionality();
         let old_limit = self.ledger.local_limit(directionality).get();
         if self.end.is_none()
@@ -2537,9 +2569,15 @@ where
         {
             let new_limit = self.ledger.local_limit(directionality).get();
             let delta = usize::try_from(new_limit.saturating_sub(old_limit)).unwrap_or(usize::MAX);
-            self.open_waiters.get_mut(directionality).take_up_to(delta)
+            let mut waiting = self
+                .open_waiters
+                .get_mut(directionality)
+                .take_up_to(delta)
+                .into();
+            self.broadcast(directionality, &mut waiting);
+            waiting
         } else {
-            Vec::new()
+            Default::default()
         }
     }
 
@@ -2743,7 +2781,7 @@ where
         &mut self,
         end: LayerEnd<Lc>,
         publish: &mut H,
-    ) -> Option<Vec<Waker>>
+    ) -> Option<super::credit::Waiting>
     where
         H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K>,
     {
@@ -2768,9 +2806,9 @@ where
         &mut self,
         granted: &FlowControlParameters,
         reset_support: Ps,
-    ) -> Vec<Waker> {
+    ) -> super::credit::Waiting {
         if self.end.is_some() {
-            return Vec::new();
+            return Default::default();
         }
         self.granted_by_peer = *granted;
         self.peer_reset_support = reset_support;
@@ -2788,13 +2826,39 @@ where
 }
 
 impl<Lc, K, P, S, R, Ps> SetState<Lc, K, P, S, R, Ps> {
-    /// Take all wakers waiting to open or accept a stream.
+    pub(super) fn observe(
+        &mut self,
+        dir: Directionality,
+        task: &Waker,
+        queue: &crate::shared::writer_wakes::Queue,
+    ) -> Option<sakuya_stream_v1::waker_registration::WakerRegistration> {
+        if self.ledger.local_opened(dir) < self.ledger.local_limit(dir).get() {
+            return None;
+        }
+        let observers = self
+            .observers
+            .get_mut(dir)
+            .get_or_insert_with(|| super::credit::Observers::new(queue.clone()));
+        Some(observers.register(task))
+    }
+    fn broadcast(&mut self, dir: Directionality, waiting: &mut super::credit::Waiting) {
+        if let Some(batch) = self.observers.get_mut(dir).take() {
+            waiting.broadcasts.push(batch);
+        }
+    }
+
+    /// Take all wakers waiting to open, observe or accept a stream.
     #[must_use]
-    pub(super) fn take_waiting(&mut self) -> Vec<Waker> {
-        let mut waiting = Vec::new();
+    pub(super) fn take_waiting(&mut self) -> super::credit::Waiting {
+        let mut waiting = super::credit::Waiting::default();
         for directionality in DIRECTIONALITIES {
-            waiting.extend(self.open_waiters.get_mut(directionality).take_all());
-            waiting.extend(self.accept_waiters.get_mut(directionality).take_all());
+            waiting
+                .tasks
+                .extend(self.open_waiters.get_mut(directionality).take_all());
+            waiting
+                .tasks
+                .extend(self.accept_waiters.get_mut(directionality).take_all());
+            self.broadcast(directionality, &mut waiting);
         }
         waiting
     }

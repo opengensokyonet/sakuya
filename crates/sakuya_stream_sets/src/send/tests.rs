@@ -124,12 +124,11 @@ fn write_takes_the_reserved_part_of_the_grant() {
     let attempt = flow.attempts[0];
     assert_eq!(
         (
-            attempt.offset,
             attempt.requested,
             attempt.ceiling,
             attempt.connection_available
         ),
-        (v(0), v(1000), v(1000), v(400))
+        (v(1000), v(1000), v(400))
     );
     assert_eq!(
         sender.composition.termination.events,
@@ -211,21 +210,21 @@ fn grant_beyond_the_ceiling_is_a_policy_violation() {
 }
 
 #[test]
-#[should_panic(expected = "for offset 1, not 0")]
-fn guard_for_another_offset_is_a_policy_violation() {
+#[should_panic(expected = "for another attempt")]
+fn guard_for_another_attempt_is_a_policy_violation() {
     let connection = new_connection(1000);
     let mut sender = test_sender(&connection, 100);
-    sender.composition.flow_control.foreign_offset = true;
+    sender.composition.flow_control.foreign_attempt = true;
     let mut input = source(10);
     let _ = sender.write(&mut input, &options());
 }
 
-/// A send buffer that claims its written end has reached `VarInt::MAX`.
-struct ExhaustedBuffer;
+/// A buffer with a fixed written end for testing admission.
+struct StubBuffer(VarInt);
 
-impl StreamSendBuffer<Bytes, Reservation, Options> for ExhaustedBuffer {
+impl StreamSendBuffer<Bytes, Reservation, Options> for StubBuffer {
     fn written_end(&self) -> VarInt {
-        VarInt::MAX
+        self.0
     }
 
     fn exposure_end(&self) -> VarInt {
@@ -292,7 +291,7 @@ fn write_at_the_largest_offset_is_a_permanent_error() {
         stream(),
         VarInt::MAX,
         SendComposition::new(
-            ExhaustedBuffer,
+            StubBuffer(VarInt::MAX),
             RecordingFlow::default(),
             ScriptedTermination::new(keep),
         ),
@@ -1806,4 +1805,225 @@ fn a_reset_reaches_reset_sent_and_reset_recvd() {
     assert_eq!(sender.send_state(), SendStreamState::DataSent);
     assert!(matches!(send_end(&mut sender), StreamEndFrame::Reset(_)));
     assert_eq!(sender.send_state(), SendStreamState::ResetSent);
+}
+
+#[test]
+fn direct_write_abandons_each_interrupted_admission_once() {
+    use sakuya_stream_v1::send_options::urgency::SendUrgency;
+    #[derive(Debug, PartialEq)]
+    struct Marker(u8);
+    impl Clone for Marker {
+        fn clone(&self) -> Self {
+            assert_ne!(self.0, 1, "marker");
+            Self(self.0)
+        }
+    }
+    impl SendUrgency for Marker {
+        fn urgency(&self) -> Urgency {
+            assert_ne!(self.0, 2, "placement");
+            Urgency::default()
+        }
+    }
+    struct Input;
+    impl Buf for Input {
+        fn remaining(&self) -> usize {
+            6
+        }
+        fn chunk(&self) -> &[u8] {
+            panic!("input")
+        }
+        fn advance(&mut self, _: usize) {
+            panic!("input")
+        }
+    }
+    let connection = new_connection(6);
+    let mut sender: StreamSender<
+        _,
+        Connection,
+        TestCloseCause,
+        LocalReset,
+        Bytes,
+        SendOptions<Marker, AnyActiveLinkPath>,
+    > = StreamSender::new(
+        stream(),
+        v(6),
+        SendComposition::new(
+            OffsetMapStreamSendBuffer::new(),
+            RecordingFlow::default(),
+            ResetOnAbandonTermination::new(CODE, EXHAUSTED_CODE),
+        ),
+        connection.clone(),
+    );
+    for fault in 0..3 {
+        let marker = SendOptions::new(Marker(fault), AnyActiveLinkPath);
+        assert!(
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                if fault == 0 {
+                    sender.write(&mut Input, &marker)
+                } else {
+                    sender.write(&mut source(6), &marker)
+                }
+            }))
+            .is_err()
+        );
+        assert_eq!(connection.reserved(), v(0));
+        assert_eq!(sender.written_end(), v(0));
+        assert_eq!(
+            sender.composition().flow_control.settlements,
+            vec![(v(6), None); usize::from(fault) + 1]
+        );
+    }
+    let ok = SendOptions::new(Marker(0), AnyActiveLinkPath);
+    assert_eq!(sender.write(&mut source(6), &ok).unwrap(), written(6));
+    assert_eq!(
+        sender.composition().flow_control.settlements[3..],
+        [(v(6), Some(v(6)))]
+    );
+}
+
+mod credit_fault {
+    use super::*;
+    use nitori_bytes::{SplitTo, SplitToError};
+    use sakuya_stream_v1::connection_send_credit::{AbsorbError, ConnectionCreditReservation};
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    pub(super) struct Controller {
+        inner: Arc<Connection>,
+        reserve: bool,
+        failing: AtomicBool,
+    }
+    #[derive(Debug)]
+    pub(super) struct Credit(Reservation, bool);
+
+    thread_local! {
+        static AMOUNT_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+
+    impl ConnectionSendFlowController for Controller {
+        type Reservation = Credit;
+        type WaitRegistration = <Connection as ConnectionSendFlowController>::WaitRegistration;
+        fn limit(&self) -> VarInt {
+            self.inner.limit()
+        }
+        fn available(&self) -> VarInt {
+            self.inner.available()
+        }
+        fn register_credit_waker(&self, task: &std::task::Waker) -> Self::WaitRegistration {
+            self.inner.register_credit_waker(task)
+        }
+        fn on_max_data(&self, max: VarInt) {
+            self.inner.on_max_data(max);
+        }
+        fn reserve_up_to(&self, id: StreamId, amount: VarInt) -> Option<Credit> {
+            let fail = self.failing.swap(false, Ordering::Relaxed);
+            assert!(!fail || !self.reserve, "reserve");
+            self.inner
+                .reserve_up_to(id, amount)
+                .map(|r| Credit(r, fail))
+        }
+    }
+    impl SplitTo for Credit {
+        fn split_to(&mut self, at: usize) -> Result<Self, SplitToError> {
+            self.0.split_to(at).map(|r| Self(r, false))
+        }
+    }
+    impl ConnectionCreditReservation for Credit {
+        fn amount(&self) -> VarInt {
+            AMOUNT_CALLS.set(AMOUNT_CALLS.get() + 1);
+            assert!(!self.1, "amount");
+            self.0.amount()
+        }
+        fn commit(self) -> VarInt {
+            self.0.commit()
+        }
+        fn release(self) -> VarInt {
+            self.0.release()
+        }
+        fn absorb(&mut self, other: Self) -> Result<(), AbsorbError<Self>> {
+            self.0
+                .absorb(other.0)
+                .map_err(|err| AbsorbError::ForeignController {
+                    other: Self(err.into_other(), false),
+                })
+        }
+    }
+    type Composition = SendComposition<
+        OffsetMapStreamSendBuffer<Bytes, Credit, Options>,
+        RecordingFlow,
+        ResetOnAbandonTermination,
+    >;
+    #[test]
+    fn cover_reuses_the_checked_amount() {
+        let connection = Arc::new(Controller {
+            inner: new_connection(12),
+            reserve: false,
+            failing: AtomicBool::new(false),
+        });
+        let mut sender: StreamSender<Composition, Controller, TestCloseCause> = StreamSender::new(
+            stream(),
+            v(12),
+            SendComposition::new(
+                OffsetMapStreamSendBuffer::new(),
+                RecordingFlow::default(),
+                ResetOnAbandonTermination::new(CODE, EXHAUSTED_CODE),
+            ),
+            connection.clone(),
+        );
+        for end in [6, 12] {
+            AMOUNT_CALLS.set(0);
+            assert_eq!(
+                sender.write(&mut source(6), &options()).unwrap(),
+                written(6)
+            );
+            assert_eq!(AMOUNT_CALLS.get(), 2);
+            assert_eq!(sender.written_end(), v(end));
+            assert_eq!(connection.inner.reserved(), v(end));
+        }
+    }
+
+    pub(super) fn check(
+        mut attempt: impl FnMut(&mut StreamSender<Composition, Controller, TestCloseCause>),
+    ) {
+        for reserve in [true, false] {
+            let connection = Arc::new(Controller {
+                inner: new_connection(6),
+                reserve,
+                failing: AtomicBool::new(true),
+            });
+            let mut sender = StreamSender::new(
+                stream(),
+                v(6),
+                SendComposition::new(
+                    OffsetMapStreamSendBuffer::new(),
+                    RecordingFlow::default(),
+                    ResetOnAbandonTermination::new(CODE, EXHAUSTED_CODE),
+                ),
+                connection.clone(),
+            );
+            let failure =
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| attempt(&mut sender)))
+                    .unwrap_err();
+            assert_eq!(
+                failure.downcast_ref::<&str>(),
+                Some(&if reserve { "reserve" } else { "amount" })
+            );
+            assert_eq!(connection.inner.reserved(), v(0));
+            assert_eq!(
+                sender.composition().flow_control.settlements,
+                [(v(6), None)]
+            );
+            attempt(&mut sender);
+            assert_eq!(sender.composition().flow_control.settlements.len(), 2);
+        }
+    }
+}
+
+#[test]
+fn direct_credit_panics_abandon_once_then_allow_retry() {
+    credit_fault::check(|sender| {
+        assert_eq!(
+            sender.write(&mut source(6), &options()).unwrap(),
+            written(6)
+        )
+    });
 }

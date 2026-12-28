@@ -1502,7 +1502,7 @@ fn acknowledging_a_prefix_preserves_the_locked_intent_and_releases_budget_once()
                 publish,
                 other,
                 &mut Context::from_waker(&waker),
-                None,
+                &mut None,
                 &mut input,
                 &SendOptions::default(),
             )
@@ -1682,11 +1682,11 @@ fn a_reset_is_sent_until_acknowledged() {
     assert_eq!(
         events(),
         [
-            Event::Withdrawn(StreamIntentKey::Stream(id(1))),
             Event::Published(StreamIntent::ResetStream {
                 stream_id: id(1),
                 len: 4,
             }),
+            Event::Withdrawn(StreamIntentKey::Stream(id(1))),
         ]
     );
     assert_eq!(

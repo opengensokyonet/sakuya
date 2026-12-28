@@ -26,6 +26,7 @@
 #[cfg(test)]
 mod tests;
 
+use crate::v1::streams::credit::LayerNotifications;
 use core::{
     fmt,
     future::Future,
@@ -66,6 +67,8 @@ pub trait LayerLender: Clone {
 /// One operation of a layer's component that may have to wait
 /// (`LayerOperation`), as a [`LayerCall`] runs it through the entry `A`.
 pub trait LayerOperation<A: LayerLender> {
+    /// Whether the operation may record stream events under the layer borrow.
+    const STREAM_EVENTS: bool = false;
     /// What it gives.
     type Output;
     /// The registration of its wait in the component.
@@ -143,35 +146,48 @@ impl<A: LayerLender, Op: LayerOperation<A>> Future for LayerCall<A, Op> {
     type Output = Result<Op::Output, LayerEndedError<A::CloseCause>>;
 
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-        let stage = &mut self.get_mut().stage;
-        let Stage::Running {
-            lender,
-            operation,
-            wait,
-        } = stage
-        else {
-            panic!("a LayerCall was polled after it gave its result");
-        };
-        let polled =
-            lender.with(|set, publish| operation.poll(set, publish, &*lender, wait, cx.waker()));
-        let result = match polled {
-            Ok(Poll::Pending) => return Poll::Pending,
-            Ok(Poll::Ready(output)) => Ok(output),
-            Err(ended) => Err(ended),
-        };
-        // the registration, if any, went with the result or with the layer
-        *stage = Stage::Done;
-        Poll::Ready(result)
+        crate::v1::streams::delivery::within(
+            Op::STREAM_EVENTS.then(crate::v1::streams::delivery::scope),
+            || {
+                let stage = &mut self.get_mut().stage;
+                let Stage::Running {
+                    lender,
+                    operation,
+                    wait,
+                } = stage
+                else {
+                    panic!("a LayerCall was polled after it gave its result");
+                };
+                let mut hold = None;
+                let task = crate::v1::streams::credit::independent(cx.waker());
+                let polled = lender.with(|set, publish| {
+                    hold = LayerNotifications::hold_notifications(set);
+                    operation.poll(set, publish, &*lender, wait, &task)
+                });
+                let result = match polled {
+                    Ok(Poll::Pending) => return Poll::Pending,
+                    Ok(Poll::Ready(output)) => Ok(output),
+                    Err(ended) => Err(ended),
+                };
+                // the registration, if any, went with the result or with the layer
+                *stage = Stage::Done;
+                Poll::Ready(result)
+            },
+        )
     }
 }
 
 impl<A: LayerLender, Op: LayerOperation<A>> Drop for LayerCall<A, Op> {
     fn drop(&mut self) {
+        let mut hold = None;
         if let Stage::Running { lender, wait, .. } = &mut self.stage
             && let Some(wait) = wait.take()
-            && let Ok(Some(next)) = lender.with(|set, _| Op::cancel_wait(set, wait))
+            && let Ok(Some(next)) = lender.with(|set, _| {
+                hold = LayerNotifications::hold_notifications(set);
+                Op::cancel_wait(set, wait)
+            })
         {
-            next.wake();
+            crate::shared::writer_wakes::wake_each([next]);
         }
     }
 }

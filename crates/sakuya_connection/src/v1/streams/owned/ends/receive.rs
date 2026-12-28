@@ -227,7 +227,7 @@ impl<A, Ij, Ro> LentStreamReceive<A, Ij, Ro> {
             // once the layer ended there is nothing to give back to, and
             // nobody waits
             let_go: |lender, id, what| {
-                let _ = lender.with(|set, publish| match what {
+                let _ = super::with_part(lender, |set, publish| match what {
                     LetGo::Part => {
                         set.reclaim_reader_through(&mut placed::<_, P, Ij>(publish), id);
                     }
@@ -289,7 +289,7 @@ where
             StreamId,
         ) -> R,
     ) -> Result<R, LayerEndedError<Lc>> {
-        self.lender.with(|set, publish| {
+        super::with_part(&self.lender, |set, publish| {
             self.keep_zero_rtt(set);
             op(set, &mut placed::<_, P, Ij>(publish), self.stream_id)
         })
@@ -312,7 +312,8 @@ where
             read_slot,
             ..
         } = self;
-        lender.with(|set, publish| {
+
+        super::with_part(lender, |set, publish| {
             note_zero_rtt(holder, set, *stream_id);
             op(set, &mut placed::<_, P, Ij>(publish), *stream_id, read_slot)
         })
@@ -430,14 +431,20 @@ impl<A, Ij, Ro, H: StreamHolder> IsExclusive for LentStreamReceive<A, Ij, Ro, H>
 /// that the application no longer holds the receiving part.
 impl<A, Ij, Ro, H: StreamHolder> Drop for LentStreamReceive<A, Ij, Ro, H> {
     fn drop(&mut self) {
-        drop(self.reset_wait.take());
-        drop(self.final_size_wait.take());
-        drop(self.accounted_wait.take());
-        if self.holder.take().is_some_and(H::let_go) {
-            (self.let_go)(&self.lender, self.stream_id, LetGo::Part);
-        } else if let Some(slot) = self.read_slot {
-            (self.let_go)(&self.lender, self.stream_id, LetGo::Wait(slot));
-        }
+        let waits = [
+            self.reset_wait.take(),
+            self.final_size_wait.take(),
+            self.accounted_wait.take(),
+        ];
+        let _cleanup = crate::v1::streams::set_state::OnPanic::new(self, |reader| {
+            if reader.holder.take().is_some_and(H::let_go) {
+                (reader.let_go)(&reader.lender, reader.stream_id, LetGo::Part);
+            } else if let Some(slot) = reader.read_slot {
+                (reader.let_go)(&reader.lender, reader.stream_id, LetGo::Wait(slot));
+            }
+        });
+        // Array drop runs the rest even when the first registration unwinds.
+        drop(waits);
     }
 }
 
@@ -474,6 +481,10 @@ where
     where
         Self: 'visit,
     {
+        let task = destination
+            .has_remaining_mut()
+            .then(|| crate::v1::streams::credit::independent(cx.waker()));
+        let cx = &mut Context::from_waker(task.as_ref().unwrap_or(Waker::noop()));
         host.get_pin_mut()
             .get_mut()
             .with_read_slot(|set, publish, id, slot| {
@@ -508,6 +519,8 @@ where
     where
         Self: 'visit,
     {
+        let task = crate::v1::streams::credit::independent(cx.waker());
+        let cx = &mut Context::from_waker(&task);
         host.get_pin_mut()
             .get_mut()
             .with_read_slot(|set, publish, id, slot| {
@@ -520,6 +533,33 @@ where
                     metadata: (),
                 })
             })
+    }
+}
+impl<A, Lc, K, Rs, P, E, Ij, Ro, H: StreamHolder> nitori_io::Skip
+    for LentStreamReceive<A, Ij, Ro, H>
+where
+    A: LayerLender<Set = OwnedStreamSet<Lc, K, Rs, P, E>, CloseCause = Lc>,
+    A::Publisher: StrategyPublisherForTicket<StreamIntent<P>, Ij, K>,
+    Rs: StreamResets,
+    P: Clone + PartialEq + Default + SendUrgency,
+    E: SharedEvents,
+{
+    type Count = usize;
+    fn poll_skip<'v, M: nitori_io::Min<usize, Output = usize> + Clone>(
+        host: core::pin::Pin<&mut Self::ReceiverView<'v>>,
+        cx: &mut Context<'_>,
+        maximum: M,
+    ) -> Poll<Result<Option<usize>, Self::Error>>
+    where
+        Self: 'v,
+    {
+        let Some(maximum) = NonZeroUsize::new(maximum.min(usize::MAX)) else {
+            let mut nothing: &mut [u8] = &mut [];
+            core::task::ready!(<Self as nitori_io::Read>::poll_read(host, cx, &mut nothing))?;
+            return Poll::Ready(Ok(Some(0)));
+        };
+        <Self as nitori_io::ReadChunk>::poll_read_chunk(host, cx, maximum)
+            .map_ok(|chunk| chunk.map(|s| bytes::Buf::remaining(&s.chunk)))
     }
 }
 
@@ -585,6 +625,7 @@ where
     fn poll_reset_received(&mut self, cx: &mut Context<'_>) -> Poll<Self::Error> {
         // dropped under no lock of the set
         let earlier = self.reset_wait.take();
+        let task = crate::v1::streams::credit::independent(cx.waker());
         let Self {
             lender,
             stream_id,
@@ -595,7 +636,7 @@ where
         let polled = lender
             .with(|set, _| {
                 note_zero_rtt(holder, set, *stream_id);
-                set.poll_held_reset_received(*stream_id, reset_wait, cx.waker())
+                set.poll_held_reset_received(*stream_id, reset_wait, &task)
             })
             .unwrap_or_else(|ended| Poll::Ready(ended.into()));
         drop(earlier);
@@ -620,9 +661,10 @@ where
         // dropped while nothing is borrowed
         let earlier = self.final_size_wait.take();
         let mut registration = None;
+        let task = crate::v1::streams::credit::independent(cx.waker());
         let polled = self
             .with_set(|set, _, id| {
-                set.poll_held_remote_final_size(id, &mut registration, cx.waker(), known)
+                set.poll_held_remote_final_size(id, &mut registration, &task, known)
             })
             .unwrap_or_else(|ended| Poll::Ready(Err(ended)));
         self.final_size_wait = registration;
@@ -651,9 +693,10 @@ where
         // dropped while nothing is borrowed
         let earlier = self.accounted_wait.take();
         let mut registration = None;
+        let task = crate::v1::streams::credit::independent(cx.waker());
         let polled = self
             .with_set(|set, _, id| {
-                set.poll_held_accounted_beyond(id, &mut registration, cx.waker(), offset)
+                set.poll_held_accounted_beyond(id, &mut registration, &task, offset)
             })
             .unwrap_or_else(|ended| Poll::Ready(Err(ended)));
         self.accounted_wait = registration;

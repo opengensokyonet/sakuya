@@ -59,10 +59,15 @@ pub(crate) fn borrow<S: SharedConnection, R>(
     connection: &S,
     op: impl FnOnce(&mut ConnectionDriver<S::Composition>) -> R,
 ) -> R {
-    let mut discarded = Discarded::default();
-    let out = connection.with(|driver| driver.deferring(&mut discarded, op));
-    drop(discarded);
-    out
+    crate::v1::streams::delivery::within(
+        crate::v1::streams::delivery::connection_scope::<S::Composition>(),
+        || {
+            let mut discarded = Discarded::default();
+            let out = connection.with(|driver| driver.deferring(&mut discarded, op));
+            drop(discarded);
+            out
+        },
+    )
 }
 
 /// The future that drives a connection in a wrapper

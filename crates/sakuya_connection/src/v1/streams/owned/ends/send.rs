@@ -10,7 +10,7 @@ use core::{
 };
 
 use bytes::{Buf, BytesMut};
-use nitori_io::{LentBuffer, LentOutcome};
+
 use nitori_sync::{IntoShared, IsExclusive, LocalShare, SendShare, SyncShare};
 use sakuya_stream_sets::resets::StreamResets;
 use sakuya_stream_v1::{
@@ -37,9 +37,8 @@ use crate::v1::application_handles::{
     layer_call::LayerLender,
     stream::{
         AllAcknowledgedError, CloseStream, LocalFinalSize, ResetStream, StreamIdAccess,
-        StreamWrite,
+        StreamSendOptions,
         holder::{ArcCounted, Exclusive, RcCounted, StreamHolder},
-        lending::StreamWriteLent,
     },
 };
 use crate::v1::streams::lending::{LentStorageView, LoanExchange, LoanOf, StorageLender};
@@ -157,22 +156,6 @@ where
     }
 }
 
-/// Only an acquired loan can hold notifications. The guard outlives the
-/// loan itself, including on an unwind through a custom layer lender.
-fn with_writer<A, Lc, K, Rs: StreamResets, P, E, R>(
-    lender: &A,
-    op: impl FnOnce(&mut A::Set, &mut A::Publisher) -> R,
-) -> Result<R, LayerEndedError<Lc>>
-where
-    A: LayerLender<Set = OwnedStreamSet<Lc, K, Rs, P, E>, CloseCause = Lc>,
-{
-    let mut writers = None;
-    lender.with(|set, publish| {
-        writers = Some(set.writers.hold());
-        op(set, publish)
-    })
-}
-
 /// The share of a stream's sending part in an [`OwnedStreamSet`]
 /// (`LentStreamSend`), which a stream writer holds: it keeps the entry `A` to
 /// its layer, and each operation borrows the layer once.
@@ -240,7 +223,7 @@ impl<A, Ij> LentStreamSend<A, Ij> {
             // once the layer ended there is nothing to give back to, and
             // nobody waits
             let_go: |lender, id, what| {
-                let _ = with_writer(lender, |set, publish| match what {
+                let _ = super::with_part(lender, |set, publish| match what {
                     LetGo::Part => {
                         set.reclaim_writer_through(&mut placed::<_, P, Ij>(publish), id);
                     }
@@ -376,7 +359,7 @@ where
         request: Rs::ResetRequest,
     ) -> Result<(), Rs::ResetRequestError<Lc>> {
         let id = self.stream_id;
-        with_writer(&self.lender, |set, publish| {
+        super::with_part(&self.lender, |set, publish| {
             set.reset_with_through(&mut placed::<_, P, Ij>(publish), id, request)
         })
         .unwrap_or_else(|ended| Err(ended.into()))
@@ -401,7 +384,7 @@ where
         adapt: impl FnOnce(&mut Rs::SendTermination, Rs::PeerSupport) -> R,
     ) -> Result<R, SendingEndedError<Lc>> {
         let id = self.stream_id;
-        with_writer(&self.lender, |set, publish| {
+        super::with_part(&self.lender, |set, publish| {
             set.adapt_termination_through(&mut placed::<_, P, Ij>(publish), id, adapt)
         })
         .unwrap_or_else(|ended| Err(ended.into()))
@@ -424,9 +407,10 @@ where
         // dropped while nothing is borrowed
         let earlier = registration.take();
         let id = self.stream_id;
+        let task = crate::v1::streams::credit::independent(cx.waker());
         let polled = self
             .lender
-            .with(|set, _| set.poll_held_reliable_acknowledged(id, registration, cx.waker()))
+            .with(|set, _| set.poll_held_reliable_acknowledged(id, registration, &task))
             .unwrap_or_else(|ended| Poll::Ready(Err(ended)));
         drop(earlier);
         polled
@@ -456,7 +440,7 @@ where
 
     fn close(&mut self) -> Result<(), CloseError<Lc>> {
         let id = self.stream_id;
-        with_writer(&self.lender, |set, publish| {
+        super::with_part(&self.lender, |set, publish| {
             set.close_through(&mut placed::<_, P, Ij>(publish), id)
         })
         .unwrap_or_else(|ended| Err(ended.into()))
@@ -479,9 +463,10 @@ where
             // dropped while nothing is borrowed
             let earlier = registration.take();
             let id = self.stream_id;
+            let task = crate::v1::streams::credit::independent(cx.waker());
             let polled = self
                 .lender
-                .with(|set, _| set.poll_held_all_acknowledged(id, &mut registration, cx.waker()))
+                .with(|set, _| set.poll_held_all_acknowledged(id, &mut registration, &task))
                 .unwrap_or_else(|ended| Poll::Ready(Err(ended.into())));
             drop(earlier);
             polled
@@ -489,7 +474,7 @@ where
     }
 }
 
-impl<A, Lc, K, Rs, P, E, Ij, H: StreamHolder> StreamWrite for LentStreamSend<A, Ij, H>
+impl<A, Lc, K, Rs, P, E, Ij, H: StreamHolder> StreamSendOptions for LentStreamSend<A, Ij, H>
 where
     A: LayerLender<Set = OwnedStreamSet<Lc, K, Rs, P, E>, CloseCause = Lc>,
     A::Publisher: StrategyPublisherForTicket<StreamIntent<P>, Ij, K>,
@@ -499,25 +484,69 @@ where
 {
     type Parameters = P;
     type Destination = AnyActiveLinkPath;
-    type WriteLimitReason = WriteLimitReasonOf<Rs, P>;
-    type WriteView<'v>
+}
+impl<A, Lc, K, Rs, P, E, Ij, H: StreamHolder> nitori_call::ReceiverFamily
+    for LentStreamSend<A, Ij, H>
+where
+    A: LayerLender<Set = OwnedStreamSet<Lc, K, Rs, P, E>, CloseCause = Lc>,
+    A::Publisher: StrategyPublisherForTicket<StreamIntent<P>, Ij, K>,
+    Rs: StreamResets,
+    P: Clone + PartialEq + Default + SendUrgency + 'static,
+    E: SharedEvents,
+{
+    type ReceiverView<'v>
         = LentStorageView<'v, Self>
     where
         Self: 'v;
-
-    fn write_view<'v>(&'v mut self, options: &'v MarkerOf<P>) -> LentStorageView<'v, Self> {
-        LentStorageView::new(self, options)
-    }
-
-    fn poll_write<'v, B: Buf + ?Sized>(
-        view: &mut LentStorageView<'v, Self>,
-        cx: &mut Context<'_>,
-        input: &mut B,
-    ) -> Poll<Result<WriteReport, WriteError<WriteLimitReasonOf<Rs, P>, Lc>>>
+}
+impl<A, Lc, K, Rs, P, E, Ij, H: StreamHolder> nitori_call::Receiver for LentStreamSend<A, Ij, H>
+where
+    A: LayerLender<Set = OwnedStreamSet<Lc, K, Rs, P, E>, CloseCause = Lc>,
+    A::Publisher: StrategyPublisherForTicket<StreamIntent<P>, Ij, K>,
+    Rs: StreamResets,
+    P: Clone + PartialEq + Default + SendUrgency + 'static,
+    E: SharedEvents,
+{
+    type Family = Self;
+    fn view<'v>(self: core::pin::Pin<&'v mut Self>) -> LentStorageView<'v, Self>
     where
         Self: 'v,
     {
-        view.poll_write(cx, input)
+        LentStorageView::new(self.get_mut())
+    }
+}
+impl<A, Lc, K, Rs, P, E, Ij, H: StreamHolder>
+    nitori_io::Write<sakuya_stream_v1::send_options::SendOptions<P, AnyActiveLinkPath>>
+    for LentStreamSend<A, Ij, H>
+where
+    A: LayerLender<Set = OwnedStreamSet<Lc, K, Rs, P, E>, CloseCause = Lc>,
+    A::Publisher: StrategyPublisherForTicket<StreamIntent<P>, Ij, K>,
+    Rs: StreamResets,
+    P: Clone + PartialEq + Default + SendUrgency + 'static,
+    E: SharedEvents,
+{
+    type Error = WriteError<WriteLimitReasonOf<Rs, P>, Lc>;
+    type Report = ();
+    fn poll_write<'v, B: Buf + ?Sized>(
+        host: core::pin::Pin<&mut Self::ReceiverView<'v>>,
+        cx: &mut Context<'_>,
+        input: &mut B,
+        options: &sakuya_stream_v1::send_options::SendOptions<P, AnyActiveLinkPath>,
+    ) -> Poll<
+        nitori_io::WriteResult<
+            Self,
+            sakuya_stream_v1::send_options::SendOptions<P, AnyActiveLinkPath>,
+        >,
+    >
+    where
+        Self: 'v,
+    {
+        host.get_mut()
+            .poll_write(cx, input, options)
+            .map_ok(|report| {
+                NonZeroUsize::new(usize::try_from(report.new_bytes.get()).expect("an input prefix"))
+                    .map(|count| nitori_io::WriteSegment { count, report: () })
+            })
     }
 }
 
@@ -530,18 +559,24 @@ where
     P: Clone + PartialEq + Default + SendUrgency + 'static,
     E: SharedEvents,
 {
+    type Retry = crate::v1::streams::set_state::Delivery<E>;
     fn poll_lend(
         &mut self,
         cx: &mut Context<'_>,
-        loan: &mut LoanExchange<'_>,
+        loan: &mut LoanExchange<'_, MarkerOf<P>>,
         options: &MarkerOf<P>,
         wanted: NonZeroUsize,
+        retry: &mut Option<Self::Retry>,
     ) -> Poll<Result<(), WriteError<WriteLimitReasonOf<Rs, P>, Lc>>> {
         let id = self.stream_id;
-        with_writer(&self.lender, |set, publish| {
+        super::with_part(&self.lender, |set, publish| {
             let publish = &mut placed::<_, P, Ij>(publish);
             let slot = &mut self.write_slot;
-            set.poll_lend_through(publish, id, slot, cx, loan, options, wanted)
+            let result = set.poll_lend_through(publish, id, slot, cx, loan, options, wanted);
+            if loan.deferred.is_some() {
+                *retry = set.events.required_drain();
+            }
+            result
         })
         .unwrap_or_else(|ended| Poll::Ready(Err(ended.into())))
     }
@@ -555,12 +590,12 @@ where
     fn poll_write_after<B: Buf + ?Sized>(
         &mut self,
         cx: &mut Context<'_>,
-        back: Option<LoanOf>,
+        back: &mut Option<LoanOf<MarkerOf<P>>>,
         options: &MarkerOf<P>,
         input: &mut B,
     ) -> Poll<Result<WriteReport, WriteError<WriteLimitReasonOf<Rs, P>, Lc>>> {
         let id = self.stream_id;
-        with_writer(&self.lender, |set, publish| {
+        super::with_part(&self.lender, |set, publish| {
             let publish = &mut placed::<_, P, Ij>(publish);
             let slot = &mut self.write_slot;
             set.poll_write_through(publish, id, slot, cx, back, input, options)
@@ -570,13 +605,19 @@ where
 
     fn finish_exchange(&mut self, deferred: Deferred) {
         let id = self.stream_id;
-        let _ = self.lender.with(|set, _| set.finish_exchange(id, deferred));
+        crate::v1::streams::delivery::within(
+            E::ENABLED.then(crate::v1::streams::delivery::scope),
+            || {
+                drop(deferred);
+                let _ = self.lender.with(|set, _| set.finish_exchange(id));
+            },
+        )
     }
 
-    fn give_back(&mut self, loan: LoanOf, options: &MarkerOf<P>) {
+    fn give_back(&mut self, loan: &mut Option<LoanOf<MarkerOf<P>>>, options: &MarkerOf<P>) {
         let id = self.stream_id;
         // once the layer ended, nothing takes it back
-        let _ = with_writer(&self.lender, |set, publish| {
+        let _ = super::with_part(&self.lender, |set, publish| {
             let publish = &mut placed::<_, P, Ij>(publish);
             set.give_loan_back_through(publish, id, loan, options)
         });
@@ -585,27 +626,45 @@ where
 
 /// The connection is borrowed to lend and again to take the loan back, not
 /// while `fill` runs: it may use the connection.
-impl<L, Lc, K, Rs, P, E, Ij, H: StreamHolder> StreamWriteLent for LentStreamSend<L, Ij, H>
+impl<A, Lc, K, Rs, P, E, Ij, H: StreamHolder>
+    nitori_io::WriteLent<sakuya_stream_v1::send_options::SendOptions<P, AnyActiveLinkPath>>
+    for LentStreamSend<A, Ij, H>
 where
-    L: LayerLender<Set = OwnedStreamSet<Lc, K, Rs, P, E>, CloseCause = Lc>,
-    L::Publisher: StrategyPublisherForTicket<StreamIntent<P>, Ij, K>,
+    A: LayerLender<Set = OwnedStreamSet<Lc, K, Rs, P, E>, CloseCause = Lc>,
+    A::Publisher: StrategyPublisherForTicket<StreamIntent<P>, Ij, K>,
     Rs: StreamResets,
     P: Clone + PartialEq + Default + SendUrgency + 'static,
     E: SharedEvents,
 {
     type Buffer<'l> = &'l mut BytesMut;
-
-    fn poll_write_lent<'v, T, A, Fill>(
-        view: &mut LentStorageView<'v, Self>,
+    fn poll_write_lent<'v, Value, Abort, Fill>(
+        host: core::pin::Pin<&mut Self::ReceiverView<'v>>,
         cx: &mut Context<'_>,
         wanted: NonZeroUsize,
         fill: Fill,
-    ) -> Poll<Result<LentOutcome<(), T, A>, WriteError<WriteLimitReasonOf<Rs, P>, Lc>>>
+    ) -> Poll<
+        nitori_io::WriteLentResult<
+            Self,
+            sakuya_stream_v1::send_options::SendOptions<P, AnyActiveLinkPath>,
+            Value,
+            Abort,
+        >,
+    >
     where
         Self: 'v,
-        Fill: for<'l> FnOnce(&mut LentBuffer<&'l mut BytesMut>) -> Result<T, A>,
+        Fill: for<'l> FnOnce(
+            &mut nitori_io::LentBuffer<Self::Buffer<'l>>,
+        ) -> Result<
+            nitori_io::Filled<
+                Value,
+                sakuya_stream_v1::send_options::SendOptions<P, AnyActiveLinkPath>,
+            >,
+            Abort,
+        >,
     {
-        view.poll_write_lent(cx, wanted, fill)
+        host.get_mut()
+            .poll_write_lent(cx, wanted, fill)
+            .map_ok(Some)
     }
 }
 
@@ -619,7 +678,7 @@ where
 {
     fn reset(&mut self, code: ApplicationErrorCode) -> Result<(), ResetError<Lc>> {
         let id = self.stream_id;
-        with_writer(&self.lender, |set, publish| {
+        super::with_part(&self.lender, |set, publish| {
             set.reset_through(&mut placed::<_, P, Ij>(publish), id, code)
         })
         .unwrap_or_else(|ended| Err(ended.into()))
@@ -642,9 +701,10 @@ where
         let earlier = self.final_size_wait.take();
         let id = self.stream_id;
         let mut registration = None;
+        let task = crate::v1::streams::credit::independent(cx.waker());
         let polled = self
             .lender
-            .with(|set, _| set.poll_held_local_final_size(id, &mut registration, cx.waker()))
+            .with(|set, _| set.poll_held_local_final_size(id, &mut registration, &task))
             .unwrap_or_else(|ended| Poll::Ready(Err(ended)));
         self.final_size_wait = registration;
         drop(earlier);

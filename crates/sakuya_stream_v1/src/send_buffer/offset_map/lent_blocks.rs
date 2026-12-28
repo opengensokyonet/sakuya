@@ -39,7 +39,7 @@ impl LentBlocks {
         Self(Filling::First { block, next })
     }
 
-    fn before(&self) -> &[u8] {
+    pub(super) fn before(&self) -> &[u8] {
         match &self.0 {
             Filling::Next {
                 before: Some(before),

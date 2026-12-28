@@ -72,7 +72,7 @@ fn admitted(budget: &SharedSendBufferBudget) -> BudgetedSendAdmission {
         SendEndState::Open,
         None,
     );
-    let attempt = WriteAttempt::new(VarInt::ZERO, BYTES, credit, None, credit, BYTES);
+    let attempt = WriteAttempt::new(BYTES, credit, None, credit, BYTES);
     let guard = admission.admit_write(&attempt, &context);
     assert!(guard.is_some());
     admission
@@ -260,5 +260,56 @@ fn handoff_checks_room_and_preserves_the_exact_wake_order() {
         budget.wake_next();
         budget.wake_all();
         check(&[0, 1, 2]);
+    });
+}
+
+#[test]
+fn two_live_loans_return_while_a_competing_stream_reserves() {
+    model(|| {
+        let budget = SharedSendBufferBudget::new(NonZeroUsize::new(2 * PIECE));
+        let mut admission = BudgetedSendAdmission::new(budget.clone());
+        let credit = VarInt::from_u32(1000);
+        let context = SendFlowContext::<LocalReset>::new(
+            StreamId::from(VarInt::from_u32(4)),
+            VarInt::ZERO,
+            VarInt::ZERO,
+            credit,
+            None,
+            SendEndState::Open,
+            None,
+        );
+        let mut grant = || {
+            let attempt = WriteAttempt::new(BYTES, credit, None, credit, BYTES);
+            let guard = admission.admit_write(&attempt, &context).unwrap();
+            <BudgetedSendAdmission as SendFlowControlPolicy<LocalReset>>::on_admission_lent(
+                &mut admission,
+                10,
+            );
+            guard
+        };
+        let first = grant();
+        let second = grant();
+        assert_eq!(budget.used(), 2 * PIECE);
+        let other = budget.clone();
+        let competing = thread::spawn(move || {
+            if other.reserve_up_to(BYTES) == BYTES {
+                assert_eq!(other.used(), 2 * PIECE);
+                other.release(PIECE);
+            }
+        });
+        <BudgetedSendAdmission as SendFlowControlPolicy<LocalReset>>::on_admission_resumed(
+            &mut admission,
+            10,
+        );
+        admission.on_admission_abandoned(second, &context);
+        <BudgetedSendAdmission as SendFlowControlPolicy<LocalReset>>::on_admission_resumed(
+            &mut admission,
+            10,
+        );
+        admission.on_admission_used(first, BYTES, &context);
+        competing.join().unwrap();
+        assert_eq!(budget.used(), PIECE);
+        drop(admission);
+        assert_eq!(budget.used(), 0);
     });
 }

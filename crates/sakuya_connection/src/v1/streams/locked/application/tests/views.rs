@@ -773,3 +773,152 @@ fn a_view_writes_with_its_options() {
     // other options, so another piece
     assert_eq!(pieces(&writer), [[1; 2], [2; 2]]);
 }
+
+#[test]
+fn publisher_preparation_panics_keep_the_loan_and_finish_close() {
+    for fail in [&FAIL_CLONE, &FAIL_HOLD] {
+        for mode in 0..3 {
+            let (mut set, layer, _, mut publish) = client(5000, 5000);
+            let mut writer = open_shared(&layer);
+            let mut closer = writer.clone();
+            let mut held = Some(view(&mut writer));
+            write(held.as_mut().unwrap(), 7, 6);
+            closer.close().unwrap();
+            fail.set(true);
+            let panic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match mode {
+                0 => drop(held.take()),
+                1 => {
+                    let _ = try_write(
+                        held.as_mut().unwrap(),
+                        &mut Bytes::from(vec![8; 2048]),
+                        Waker::noop(),
+                    );
+                }
+                _ => {
+                    let options = SendOptions::new(Urgency::new(1).unwrap(), AnyActiveLinkPath);
+                    let _ = <SharedWriter as Write<_>>::poll_write(
+                        Pin::new(held.as_mut().unwrap()),
+                        &mut Context::from_waker(Waker::noop()),
+                        &mut &b"x"[..],
+                        &options,
+                    );
+                }
+            }));
+            assert!(panic.is_err());
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(held)));
+            fail.set(false);
+            assert_eq!(pieces(&closer), [[7; 6]]);
+            assert_eq!(final_size(&closer), Some(v(6)));
+            let sent = closer.share.part.lock().send_all();
+            for summary in sent {
+                lent(&mut set)
+                    .on_frame_delivered(&mut publish, StreamSetFrameSummary::Stream(summary));
+            }
+            assert_eq!(layer.shared.send_buffer_budget.used(), 0);
+        }
+    }
+}
+
+#[test]
+fn persistent_clone_failure_during_fill_unwind_returns_the_loan() {
+    let (mut set, layer, _, mut publish) = client(5000, 5000);
+    let mut writer = open_shared(&layer);
+    let mut closer = writer.clone();
+    let panic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let mut held = view(&mut writer);
+        write(&mut held, 7, 6);
+        closer.close().unwrap();
+        try_fill(&mut held, 1, |_| -> Result<(), ()> {
+            FAIL_CLONE.set(true);
+            panic!("fill")
+        });
+    }))
+    .unwrap_err();
+    FAIL_CLONE.set(false);
+    assert_eq!(panic.downcast_ref::<&str>(), Some(&"fill"));
+    assert_eq!(pieces(&closer), [[7; 6]]);
+    assert_eq!(final_size(&closer), Some(v(6)));
+    let sent = closer.share.part.lock().send_all();
+    for summary in sent {
+        lent(&mut set).on_frame_delivered(&mut publish, StreamSetFrameSummary::Stream(summary));
+    }
+    assert_eq!(layer.shared.send_buffer_budget.used(), 0);
+}
+
+#[test]
+fn last_writer_survives_persistent_clone_failure_during_fill_unwind() {
+    let (_set, layer, _, _) = client(5000, 5000);
+    let mut part = None;
+    let panic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let (writer, reader) = layer.try_open_bi().unwrap();
+        let mut writer = IntoShared::<SyncShare>::into_shared(writer);
+        part = Some((writer.share.part.clone(), reader.part.clone()));
+        let mut held = view(&mut writer);
+        write(&mut held, 7, 6);
+        try_fill(&mut held, 1, |_| -> Result<(), ()> {
+            FAIL_CLONE.set(true);
+            panic!("fill")
+        });
+    }))
+    .unwrap_err();
+    FAIL_CLONE.set(false);
+    assert_eq!(panic.downcast_ref::<&str>(), Some(&"fill"));
+    let (part, reader) = part.unwrap();
+    assert!(!reader.is_held());
+    assert!(reader.lock().receiver.pending_stop().is_some());
+    let end = part.lock();
+    assert_eq!(end.sender.written_end(), v(6));
+    assert!(matches!(
+        end.sender.end_state(),
+        sakuya_stream_v1::send::SendEndState::Reset { .. }
+    ));
+    assert_eq!(layer.shared.send_buffer_budget.used(), 0);
+}
+
+#[test]
+fn explicit_fill_then_default_fill_keeps_options_separate() {
+    let (_set, layer, _, _) = client(5000, 5000);
+    let mut writer = open_shared(&layer);
+    let urgent = Urgency::new(0).unwrap();
+    assert_ne!(urgent, Urgency::default());
+    {
+        let mut view = view(&mut writer);
+        let filled =
+            <SharedWriter as WriteLent<SendOptions<Urgency, AnyActiveLinkPath>>>::poll_write_lent(
+                Pin::new(&mut view),
+                &mut Context::from_waker(Waker::noop()),
+                NonZeroUsize::MIN,
+                |buf| {
+                    buf.buffer().put_u8(1);
+                    Ok::<_, ()>(Filled {
+                        value: (),
+                        options: SendOptions::new(urgent, AnyActiveLinkPath),
+                    })
+                },
+            );
+        assert!(matches!(
+            filled,
+            Poll::Ready(Ok(Some(LentOutcome::Kept(_))))
+        ));
+        fill(&mut view, 2, 1);
+    }
+    let mut end = writer.share.part.lock();
+    for (expected, byte) in [(urgent, 1), (Urgency::default(), 2)] {
+        assert_eq!(
+            *end.sender
+                .next_segment(&AnyActiveLinkPath)
+                .unwrap()
+                .marker
+                .parameters(),
+            expected
+        );
+        assert_eq!(
+            end.sender
+                .select(&AnyActiveLinkPath, 5)
+                .unwrap()
+                .bytes
+                .as_ref(),
+            [byte]
+        );
+    }
+}

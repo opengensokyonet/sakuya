@@ -102,7 +102,7 @@ impl Subscriptions {
     pub(super) fn notify(&mut self) {
         for waiter in self.0.drain(..).filter_map(|weak| weak.upgrade()) {
             waiter.changed.store(true, Ordering::Release);
-            waiter.waker.wake();
+            crate::shared::writer_wakes::isolate(|| waiter.waker.wake());
         }
     }
 }

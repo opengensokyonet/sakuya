@@ -71,7 +71,7 @@ use crate::{
             stream::{
                 AbortReading, AccountedEnd, CloseStream, IsReadingEnded, LocalFinalSize,
                 RemoteFinalSize, ResetReceived, ResetStream, StopStream, StreamIdAccess,
-                StreamWrite, lending::StreamWriteLent,
+                StreamSendOptions,
             },
             stream_layer::ApplicationStreams,
         },
@@ -138,13 +138,19 @@ type Place = (In<0>, In<0>);
 /// streams are reset as RFC 9000 has it, but for what a test asks of their
 /// termination policy.
 trait ComparedSet:
-    StreamSet<(), TestTypes, ExtensionTestResets, SendParameters = Urgency>
+    super::credit::StreamLimits
+    + StreamSet<(), TestTypes, ExtensionTestResets, SendParameters = Urgency>
     + ApplicationStreams<
         Lender<Self>,
         Place,
         role::Client,
         SendStream: LocalFinalSize<CloseCause = ()>
-                        + StreamWrite<Parameters = Urgency, Destination = AnyActiveLinkPath>
+                        + StreamSendOptions<Parameters = Urgency, Destination = AnyActiveLinkPath>
+                        + Receiver<
+            Family = <Self as ApplicationStreams<Lender<Self>, Place, role::Client>>::SendStream,
+        > + Unpin
+                        + nitori_io::Write<TestOptions, Report = ()>
+                        + for<'v> nitori_call::ReceiverFamily<ReceiverView<'v>: Unpin>
                         + IntoShared<LocalShare, Shared: ComparedWriter>,
         ReceiveStream: RemoteFinalSize<CloseCause = ()>
                            + AccountedEnd
@@ -165,12 +171,12 @@ type LockWatch = Box<dyn Fn() -> bool + Send + Sync>;
 
 /// What the steps do with a writer.
 trait ComparedWriter:
-    StreamWrite<
-        CloseCause = (),
-        Parameters = Urgency,
-        Destination = AnyActiveLinkPath,
-        WriteLimitReason: Debug,
-    > + StreamWriteLent
+    StreamSendOptions<Parameters = Urgency, Destination = AnyActiveLinkPath>
+    + CloseStream<CloseCause = ()>
+    + Receiver<Family = Self>
+    + Unpin
+    + nitori_io::WriteLent<TestOptions, Report = (), Error: Debug>
+    + for<'v> nitori_call::ReceiverFamily<ReceiverView<'v>: Unpin>
     + ResetStream
     + LocalFinalSize
     + StreamIdAccess
@@ -180,12 +186,12 @@ trait ComparedWriter:
 }
 
 impl<W> ComparedWriter for W where
-    W: StreamWrite<
-            CloseCause = (),
-            Parameters = Urgency,
-            Destination = AnyActiveLinkPath,
-            WriteLimitReason: Debug,
-        > + StreamWriteLent
+    W: StreamSendOptions<Parameters = Urgency, Destination = AnyActiveLinkPath>
+        + CloseStream<CloseCause = ()>
+        + Receiver<Family = W>
+        + Unpin
+        + nitori_io::WriteLent<TestOptions, Report = (), Error: Debug>
+        + for<'v> nitori_call::ReceiverFamily<ReceiverView<'v>: Unpin>
         + ResetStream
         + LocalFinalSize
         + StreamIdAccess
@@ -197,11 +203,12 @@ impl<W> ComparedWriter for W where
 /// What the steps do with a reader.
 trait ComparedReader:
     Read<Error: Debug>
+    + nitori_io::Skip<Count = usize>
     + Receiver<Family = Self>
     + StopStream<CloseCause = ()>
     + AbortReading
     + IsReadingEnded
-    + ResetReceived<Error: Debug>
+    + ResetReceived<Error = super::set_state::ReadErrorOf<(), ExtensionTestResets>>
     + RemoteFinalSize<CloseCause = ()>
     + AccountedEnd
     + StreamIdAccess
@@ -213,11 +220,12 @@ trait ComparedReader:
 
 impl<R> ComparedReader for R where
     R: Read<Error: Debug>
+        + nitori_io::Skip<Count = usize>
         + Receiver<Family = R>
         + StopStream<CloseCause = ()>
         + AbortReading
         + IsReadingEnded
-        + ResetReceived<Error: Debug>
+        + ResetReceived<Error = super::set_state::ReadErrorOf<(), ExtensionTestResets>>
         + RemoteFinalSize<CloseCause = ()>
         + AccountedEnd
         + StreamIdAccess
@@ -352,3 +360,40 @@ fn assert_same(names: [&str; 2], run: impl Fn(u64) -> [Vec<Step>; 2]) {
 /// How many sequences run, and the steps the layer ends in one of.
 const SEEDS: u64 = 1000;
 const STEPS: usize = 200;
+
+type TestOptions = sakuya_stream_v1::send_options::SendOptions<Urgency, AnyActiveLinkPath>;
+fn visit<'v, W: Receiver<Family = W> + Unpin + nitori_call::ReceiverFamily>(
+    w: &'v mut W,
+    options: &TestOptions,
+) -> (W::ReceiverView<'v>, TestOptions) {
+    (core::pin::Pin::new(w).view(), *options)
+}
+fn write_segment<'v, W>(
+    view: &mut (W::ReceiverView<'v>, TestOptions),
+    cx: &mut core::task::Context<'_>,
+    input: &mut (impl bytes::Buf + ?Sized),
+) -> core::task::Poll<Result<sakuya_stream_v1::send::write::WriteReport, W::Error>>
+where
+    W: nitori_io::Write<TestOptions, Report = ()> + 'v,
+    W::ReceiverView<'v>: Unpin,
+{
+    W::poll_write(core::pin::Pin::new(&mut view.0), cx, input, &view.1).map_ok(|seg| {
+        sakuya_stream_v1::send::write::WriteReport::new(
+            sakuya_var_int::VarInt::try_from(seg.map_or(0, |s| s.count.get())).unwrap(),
+        )
+    })
+}
+fn lend_segment<'v, W: ComparedWriter, T, A>(
+    view: &mut (W::ReceiverView<'v>, TestOptions),
+    cx: &mut core::task::Context<'_>,
+    wanted: core::num::NonZeroUsize,
+    fill: impl for<'l> FnOnce(&mut nitori_io::LentBuffer<W::Buffer<'l>>) -> Result<T, A>,
+) -> core::task::Poll<Result<nitori_io::LentOutcome<(), T, A>, W::Error>> {
+    W::poll_write_lent(core::pin::Pin::new(&mut view.0), cx, wanted, |buf| {
+        fill(buf).map(|value| nitori_io::Filled {
+            value,
+            options: view.1,
+        })
+    })
+    .map_ok(|o| o.expect("the stream lent storage"))
+}

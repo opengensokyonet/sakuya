@@ -131,7 +131,7 @@ impl<Lc, Support, Params> StreamNotices<Lc, Support, Params> {
             pending.driver.clone()
         };
         if let Some(driver) = driver {
-            driver.wake_by_ref();
+            crate::shared::writer_wakes::isolate(|| driver.wake_by_ref());
         }
     }
 

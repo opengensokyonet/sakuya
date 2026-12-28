@@ -100,7 +100,7 @@ impl Sending {
             &mut publisher(),
             id,
             &mut Context::from_waker(Waker::noop()),
-            None,
+            &mut None,
             &mut Bytes::from(vec![1; len]),
             &SendOptions::default(),
         );

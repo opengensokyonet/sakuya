@@ -135,7 +135,7 @@ use sakuya_connection::{
             capabilities::ConnectionCloseCause,
             established_layer::EstablishedLayerHandle,
             layer_call::LayerLender,
-            stream::{StreamWrite, StreamWriter, holder::StreamHolder},
+            stream::{StreamSendOptions, StreamWriter, holder::StreamHolder},
             stream_layer::StreamLayerLender,
         },
         close::TransportClose,
@@ -220,6 +220,10 @@ impl StreamResets for ReliableStreamResets {
     type ResetFrame = ResetStreamAtFrame;
     type ResetRequest = ResetStreamAtRequest;
     type ResetRequestError<Lc> = ResetAtError<Lc>;
+
+    fn set_peer_support(policy: &mut Self::SendTermination, support: Self::PeerSupport) {
+        policy.set_peer_support(support);
+    }
 
     fn send_termination(
         abandon_code: ApplicationErrorCode,
@@ -334,7 +338,7 @@ impl<Prev: Protocol> ProtocolStep<Prev> for Part {
 
 // ---- the stream writer ----
 
-/// What a stream's sending part can be asked besides [`StreamWrite`] in a
+/// What a stream's sending part can be asked besides [`StreamSendOptions`] in a
 /// composition with the extension (`ResetStreamAt`): to reset at a reliable
 /// size.
 ///
@@ -452,7 +456,7 @@ impl<E: ResetStreamAt + ?Sized> ResetStreamAt for &mut E {
 }
 
 /// The writer resets through its share.
-impl<E: StreamWrite + ResetStreamAt> ResetStreamAt for StreamWriter<E> {
+impl<E: StreamSendOptions + ResetStreamAt> ResetStreamAt for StreamWriter<E> {
     fn reset_at(
         &mut self,
         code: ApplicationErrorCode,

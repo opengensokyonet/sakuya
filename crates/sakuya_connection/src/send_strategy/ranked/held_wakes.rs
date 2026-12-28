@@ -80,9 +80,7 @@ impl HeldWakes {
 
 /// Wake each of `wakers`.
 fn wake_each(wakers: Vec<Waker>) {
-    for waker in wakers {
-        waker.wake();
-    }
+    crate::shared::writer_wakes::wake_each(wakers);
 }
 
 /// Puts off the wakes the intake of the ranked strategy and its tickets

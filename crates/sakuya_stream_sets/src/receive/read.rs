@@ -149,7 +149,8 @@ where
     ///   suppressed ([`ResetPresentation::Suppress`]) and every byte arrived:
     ///   the reads end with the normal end of the stream.
     /// - A normal end of the stream is neither, before and after a read
-    ///   returned it.
+    ///   returned it. Abandoning reading after EOF yields `Abandoned` here
+    ///   while ordinary reads continue to return EOF.
     /// - Otherwise it is the error a read made now would return: the reader
     ///   was dropped, the layer ended, reading was abandoned, or a local limit
     ///   ended the delivery.
@@ -159,7 +160,12 @@ where
     /// limit below the data that arrived, can have the reads end otherwise.
     pub fn reset_received(&self) -> Option<ReadError<C::Reason, Lc, F>> {
         if let Some(settled) = self.settled() {
-            return settled.err();
+            return settled.err().or_else(|| match &self.reading {
+                Reading::Committed(Committed::End { abandoned }) => {
+                    abandoned.map(|code| ReadError::Abandoned { code })
+                }
+                _ => None,
+            });
         }
         if let Some(error) = self.policy_destruction() {
             return Some(error);
@@ -198,7 +204,7 @@ where
             }));
         }
         match &self.reading {
-            Reading::Committed(Committed::End) => return Some(Ok(Settled::End)),
+            Reading::Committed(Committed::End { .. }) => return Some(Ok(Settled::End)),
             Reading::Committed(Committed::Error(error)) => return Some(Err(error.clone())),
             Reading::Open | Reading::ReaderDropped { .. } => {}
         }
@@ -230,7 +236,7 @@ where
     fn end_or_wait<T>(&mut self) -> Result<ReadOutcome<T>, ReadError<C::Reason, Lc, F>> {
         match self.judge_end() {
             Some(Ok(())) => {
-                self.reading = Reading::Committed(Committed::End);
+                self.reading = Reading::Committed(Committed::End { abandoned: None });
                 self.destroy_buffer(Destruction::Forced);
                 self.notify_termination(TerminationEvent::ReadResultCommitted);
                 Ok(ReadOutcome::End)

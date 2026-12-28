@@ -241,14 +241,12 @@ fn clones_exchange_stream_halves_and_driver_drop_ends_all_access() {
     handle
         .with_stream_access(|access| {
             let mut data = Vec::new();
-            assert!(matches!(
-                access
-                    .reader(&peer_receive)
-                    .unwrap()
-                    .poll_read_into(&mut cx, &mut data),
-                Poll::Ready(Ok(4))
-            ));
-            assert_eq!(data, b"peer");
+            let mut reader = access.reader(&peer_receive).unwrap();
+
+            skip_one(&mut reader, &mut cx);
+            let read = nitori_io::PollReadExt::poll_read(Pin::new(&mut reader), &mut cx, &mut data);
+            assert!(matches!(read, Poll::Ready(Ok(Some(s))) if s.count.get() == 3));
+            assert_eq!(data, b"eer");
             assert!(access.writer(&peer_send).is_some());
         })
         .unwrap();
@@ -932,4 +930,15 @@ fn writer_notifications_leave_the_application_slot_and_connection_first() {
             "{finish:?}"
         );
     }
+}
+
+fn skip_one<R: nitori_io::Skip<Count = usize> + nitori_call::Receiver<Family = R> + Unpin>(
+    reader: &mut R,
+    cx: &mut Context<'_>,
+) {
+    let view = core::pin::pin!(nitori_call::Receiver::view(Pin::new(reader)));
+    assert!(matches!(
+        R::poll_skip(view, cx, 1usize),
+        Poll::Ready(Ok(Some(1)))
+    ));
 }

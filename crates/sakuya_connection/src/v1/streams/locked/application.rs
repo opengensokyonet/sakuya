@@ -48,7 +48,8 @@
 //!
 //! The events of the streams ([`SharedEvents`]) are given here as on the
 //! driver's side: every operation, and dropping a share, gives the change of
-//! its part's state as this side's, under the part's lock. A write gives
+//! its part's state as this side's. Changes are recorded under the part's
+//! lock and delivered after all locks and enclosing borrows end. A write gives
 //! the data it took, a close the end of the stream, and a read the data it
 //! gave the application and, the first time, the peer's reset, as moves
 //! between the application and the transport; opening a stream gives its
@@ -74,7 +75,7 @@ use sakuya_stream_v1::waker_registration::WakerRegistration;
 
 use bytes::{Buf, BufMut, BytesMut};
 use kasen_handshake::role;
-use nitori_io::{ChunkSegment, LentBuffer, LentOutcome, Read, ReadChunk, ReadSegment};
+use nitori_io::{ChunkSegment, Read, ReadChunk, ReadSegment};
 use sakuya_stream_v1::{
     connection::{LayerEnd, LayerEndedError},
     receive::{read::ReadOutcome, stop::StopError},
@@ -110,9 +111,8 @@ use crate::{
             stream::{
                 AbortReading, AccountedEnd, AllAcknowledgedError, CloseStream, IsReadingEnded,
                 LocalFinalSize, RemoteFinalSize, RemoteTermination, ResetReceived, ResetStream,
-                StopStream, StreamWrite, StreamWriter,
+                StopStream, StreamSendOptions, StreamWriter,
                 holder::{Exclusive, StreamHolder},
-                lending::StreamWriteLent,
             },
         },
         events::{EventInitiator, NoEvents, SharedEvents},
@@ -129,6 +129,19 @@ mod sharing;
 
 // ---- what one operation on a part reaches ----
 
+enum Publisher<'a, H> {
+    Prepared(H),
+    Borrowed(&'a mut H),
+}
+impl<H> Publisher<'_, H> {
+    fn get(&mut self) -> &mut H {
+        match self {
+            Self::Prepared(p) => p,
+            Self::Borrowed(p) => p,
+        }
+    }
+}
+
 /// What one operation on a sending part reaches (`SendingAccess`): the
 /// part, the set's shared state, and a clone of the handle there that its
 /// intents are published through. A share holds the first two; a
@@ -137,7 +150,7 @@ mod sharing;
 pub(super) struct SendingAccess<'a, Lc, K, Rs: StreamResets, P, H, E> {
     part: &'a SendingPart<Lc, K, Rs, P>,
     pub(super) shared: &'a StreamSetShare<Lc, K, H, Rs, P, E>,
-    publish: H,
+    publish: Publisher<'a, H>,
 }
 
 impl<'a, Lc, K, Rs: StreamResets, P, H, E> SendingAccess<'a, Lc, K, Rs, P, H, E>
@@ -185,7 +198,8 @@ where
         }
         // During unwinding the change itself decides whether there is
         // anything to publish, under the same lock as the return.
-        let _hold = (!std::thread::panicking()).then(|| self.publish.hold_wakes());
+        let _hold =
+            (!std::thread::panicking()).then(|| super::hold_publication(self.publish.get()));
         self.end_once_done()?;
         let (part, shared) = (self.part, self.shared);
         #[cfg(test)]
@@ -209,7 +223,7 @@ where
             part,
             end,
             id,
-            &mut self.publish,
+            self.publish.get(),
             EventInitiator::Local,
             |end, _, _, wakes| change(end, wakes),
         ))
@@ -247,15 +261,7 @@ where
     /// The writer of `slot`, which is dropped, waits no more. Nothing else of
     /// the part changes.
     pub(super) fn stop_waiting(&self, slot: WaitSlot) {
-        let mut wakes = WriterWakes::default();
-        self.part
-            .lock()
-            .writer_stops_waiting(&mut Some(slot), &mut wakes);
-        wakes.settle(
-            &self.shared.send_buffer_budget,
-            &self.shared.connection_send,
-            &self.shared.writers,
-        );
+        self.shared.withdraw_writer(self.part, slot);
     }
 
     /// The writer of `slot` waits for `wait` with `waker`, under the part's
@@ -298,7 +304,7 @@ where
     }
 
     /// Writes from `input` into the part, waiting in `slot` as
-    /// [`StreamWrite::poll_write`] and the [module documentation](self) say.
+    /// [`nitori_io::Write::poll_write`] and the [module documentation](self) say.
     /// `back` is given back first, under the same lock: what was put there is
     /// sent also when `input`, which is the application's, panics.
     #[allow(clippy::type_complexity)] // the write's result
@@ -306,7 +312,7 @@ where
         &mut self,
         slot: &mut Option<WaitSlot>,
         cx: &mut Context<'_>,
-        mut back: Option<LoanOf>,
+        back: &mut Option<LoanOf<MarkerOf<P>>>,
         marker: &MarkerOf<P>,
         input: &mut B,
     ) -> Poll<Result<WriteReport, WriteError<WriteLimitReasonOf<Rs, P>, Lc>>> {
@@ -332,7 +338,7 @@ where
         &mut self,
         slot: &mut Option<WaitSlot>,
         cx: &mut Context<'_>,
-        loan: &mut LoanExchange<'_>,
+        loan: &mut LoanExchange<'_, MarkerOf<P>>,
         marker: &MarkerOf<P>,
         wanted: NonZeroUsize,
     ) -> Poll<Result<(), WriteError<WriteLimitReasonOf<Rs, P>, Lc>>> {
@@ -345,10 +351,19 @@ where
     /// Gives `loan` back to the part ([`SendingEnd::give_loan_back`]). Once
     /// the driver panicked, or the layer ended with the part done, the part
     /// is not changed any more, and nothing is appended.
-    pub(super) fn give_loan_back(&mut self, loan: LoanOf, marker: &MarkerOf<P>) {
+    pub(super) fn give_loan_back(
+        &mut self,
+        loan: &mut Option<LoanOf<MarkerOf<P>>>,
+        marker: &MarkerOf<P>,
+    ) {
         let events = &self.shared.events;
         self.drop_from_part(false, |part, wakes| {
-            part.give_loan_back(events, loan, marker, wakes)
+            part.give_loan_back(
+                events,
+                loan.take().expect("one loan to return"),
+                marker,
+                wakes,
+            )
         });
     }
 
@@ -384,7 +399,7 @@ where
         let local = prepared_task.held();
         // A clone or a retry can unwind before replacing a budget wait.
         // Keep the old slot protected across both, outside the part lock.
-        let mut polling = OnPanic::new((self, slot, false), |(access, slot, replacing)| {
+        let mut polling = OnPanic::new((self, slot, true), |(access, slot, replacing)| {
             if replacing && let Some(old) = slot.take() {
                 access.stop_waiting(old);
             }
@@ -497,7 +512,7 @@ where
         // nothing is registered, one after it clears what is. A panic of
         // the driver marked after this wakes the writer's waker; once
         // one is marked, the set is not changed any more
-        let _hold = self.publish.hold_wakes();
+        let _hold = super::hold_publication(self.publish.get());
         let mut set = lock(&self.shared.set);
         if let Some(ended) = self.shared.panic_end().or(set.end.as_ref()) {
             return Err(LayerEndedError::new(ended.clone()));
@@ -508,7 +523,7 @@ where
             return Ok(false);
         }
         set.connection.data_blocked_signal.on_write_blocked(limit);
-        set.sync_intents(&mut self.publish);
+        set.sync_intents(self.publish.get());
         Ok(true)
     }
 
@@ -532,8 +547,9 @@ where
         if let Some(marked) = self.shared.panic_end() {
             return Err(LayerEndedError::new(marked.clone()).into());
         }
-        let support = self.shared.peer_reset_support_or_ended()?;
+        self.shared.peer_reset_support_or_ended()?;
         self.with_part(|end, wakes| {
+            let support = end.reset_support.1;
             end.end_locally(wakes, |sender| Rs::reset_with(sender, support, request))
         })?
     }
@@ -546,8 +562,11 @@ where
         if let Some(marked) = self.shared.panic_end() {
             return Err(LayerEndedError::new(marked.clone()).into());
         }
-        let support = self.shared.peer_reset_support_or_ended()?;
-        self.with_part(|end, _| end.adapt_termination(|policy| adapt(policy, support)))?
+        self.shared.peer_reset_support_or_ended()?;
+        self.with_part(|end, _| {
+            let support = end.reset_support.1;
+            end.adapt_termination(|policy| adapt(policy, support))
+        })?
     }
 
     /// See [`CloseStream::flush`]: a view hands its writes over as it is
@@ -568,11 +587,12 @@ where
         registration: &mut Option<WakerRegistration>,
         cx: &mut Context<'_>,
     ) -> Poll<Result<(), AllAcknowledgedError<Lc>>> {
+        let task = self.shared.writers.terminal_task(cx.waker());
         let mut end = self.part.lock();
         if let Some(marked) = self.shared.panic_end() {
             return Poll::Ready(Err(LayerEndedError::new(marked.clone()).into()));
         }
-        end.poll_all_acknowledged(registration, cx.waker())
+        end.poll_all_acknowledged(registration, &task)
     }
 
     /// One poll of [`LocalFinalSize`], with `registration` empty. Once the
@@ -583,11 +603,12 @@ where
         cx: &mut Context<'_>,
     ) -> Poll<Result<VarInt, LayerEndedError<Lc>>> {
         self.end_once_done()?;
+        let task = self.shared.writers.terminal_task(cx.waker());
         let mut end = self.part.lock();
         if let Some(marked) = self.shared.panic_end() {
             return Poll::Ready(Err(LayerEndedError::new(marked.clone())));
         }
-        end.poll_local_final_size(registration, cx.waker())
+        end.poll_local_final_size(registration, &task)
     }
 
     /// [`poll_local_final_size`](Self::poll_local_final_size) for a holder
@@ -597,13 +618,16 @@ where
         cx: &mut Context<'_>,
     ) -> Poll<Result<VarInt, LayerEndedError<Lc>>> {
         self.end_once_done()?;
+        let task = self.shared.writers.terminal_task(cx.waker());
         let mut end = self.part.lock();
         if let Some(marked) = self.shared.panic_end() {
             return Poll::Ready(Err(LayerEndedError::new(marked.clone())));
         }
-        let (polled, earlier) = end.poll_borrowed_local_final_size(cx.waker());
+        let (polled, earlier) = end.poll_borrowed_local_final_size(&task);
         drop(end);
-        drop(earlier);
+        for old in earlier {
+            self.shared.writers.release(old);
+        }
         polled
     }
 
@@ -614,11 +638,12 @@ where
         registration: &mut Option<WakerRegistration>,
         cx: &mut Context<'_>,
     ) -> Poll<Result<VarInt, LayerEndedError<Lc>>> {
+        let task = self.shared.writers.terminal_task(cx.waker());
         let mut end = self.part.lock();
         if let Some(marked) = self.shared.panic_end() {
             return Poll::Ready(Err(LayerEndedError::new(marked.clone())));
         }
-        end.poll_reliable_acknowledged(registration, cx.waker())
+        end.poll_reliable_acknowledged(registration, &task)
     }
 }
 
@@ -628,7 +653,7 @@ pub(super) struct ReceivingAccess<'a, Lc, K, Rs: StreamResets, P, H, E> {
     part: &'a ReceivingPart<Lc, K, Rs, P>,
     stream_id: StreamId,
     shared: &'a StreamSetShare<Lc, K, H, Rs, P, E>,
-    publish: H,
+    publish: Publisher<'a, H>,
 }
 
 impl<Lc, K, Rs: StreamResets, P, H, E> ReceivingAccess<'_, Lc, K, Rs, P, H, E>
@@ -657,7 +682,7 @@ where
         of: ReceivingChange,
         change: impl FnOnce(&mut ReceivingEnd<Lc, K, Rs, P>, &mut ReaderWakes) -> R,
     ) -> Result<R, LayerEndedError<Lc>> {
-        let _hold = self.publish.hold_wakes();
+        let _hold = super::hold_publication(self.publish.get());
         if let Some(marked) = self.shared.panic_end() {
             // before the wakes that are held
             drop(end);
@@ -672,9 +697,13 @@ where
             self.part,
             end,
             self.stream_id,
-            &mut self.publish,
+            self.publish.get(),
             EventInitiator::Local,
-            of,
+            if _hold.is_none() && matches!(of, ReceivingChange::GivesUp) {
+                ReceivingChange::Unpublished
+            } else {
+                of
+            },
             |end, _, readers| Ok::<_, !>(change(end, readers)),
         );
         Ok(result)
@@ -685,21 +714,11 @@ where
     /// is forgotten, and the stream is reclaimed if it is done. Once the
     /// driver panicked, nothing changes.
     pub(super) fn give_up(&mut self) {
-        // outside the part's lock also when what follows panics
-        let mut readers = ReaderWakes::default();
-        let _ = self.with_locked_part(self.part.lock(), ReceivingChange::GivesUp, |end, _| {
-            readers = end.give_up();
-        });
-        // dropped under no lock, as a waker may use the stream
-        readers.drop_without_waking();
-    }
-
-    /// The reader of `slot`, which is dropped, waits no more. Nothing else of
-    /// the part changes.
-    fn stop_waiting(&self, slot: WaitSlot) {
-        let waker = self.part.lock().reader_stops_waiting(&mut Some(slot));
-        // under no lock, as a waker may use the stream
-        drop(waker);
+        let _ = self.with_locked_part(
+            self.part.lock(),
+            ReceivingChange::GivesUp,
+            ReceivingEnd::give_up,
+        );
     }
 
     /// Read at most `maximum` bytes with `read`, which gives what the
@@ -720,11 +739,18 @@ where
         ) -> Result<ReadOutcome<R>, ReadErrorOf<Lc, Rs>>,
     ) -> Poll<Result<ReadOutcome<R>, ReadErrorOf<Lc, Rs>>> {
         let (shared, stream_id, part) = (self.shared, self.stream_id, self.part);
+        let task = (maximum != 0).then(|| crate::v1::streams::credit::independent(cx.waker()));
+        let mut prepared = OnPanic::new(task, |task| {
+            if let Some(task) = task {
+                shared.writers.release(task);
+            }
+        });
+        let task = prepared.held().as_ref().unwrap_or(Waker::noop());
         let mut end = part.lock();
         if end.takes_small_read(maximum)
             && !shared.peer_blocked.load(Ordering::Relaxed)
             && !std::thread::panicking()
-            && !shared.events.recorded()
+            && !E::ENABLED
             && shared.panic_end().is_none()
             // What gives no data gives the same again below. What does finds
             // the slot empty: whoever waited was taken out as the data came.
@@ -734,7 +760,7 @@ where
         }
         let result = self.with_locked_part(end, ReceivingChange::Reader, |end, readers| {
             let events = &shared.events;
-            end.poll_read_with(stream_id, events, slot, cx.waker(), readers, read)
+            end.poll_read_with(stream_id, events, slot, task, readers, read)
         });
         result.unwrap_or_else(|ended| Poll::Ready(Err(ended.into())))
     }
@@ -745,11 +771,16 @@ where
         registration: &mut Option<WakerRegistration>,
         cx: &mut Context<'_>,
     ) -> Poll<ReadErrorOf<Lc, Rs>> {
+        let mut prepared = OnPanic::new(
+            crate::v1::streams::credit::independent(cx.waker()),
+            |task| self.shared.writers.release(task),
+        );
+        let task = prepared.held();
         let mut end = self.part.lock();
         if let Some(marked) = self.shared.panic_end() {
             return Poll::Ready(LayerEndedError::new(marked.clone()).into());
         }
-        end.poll_reset_received(registration, cx.waker())
+        end.poll_reset_received(registration, task)
     }
 
     /// One poll of [`RemoteFinalSize`], with `registration` empty.
@@ -759,11 +790,16 @@ where
         cx: &mut Context<'_>,
         known: Option<RemoteTermination>,
     ) -> Poll<Result<RemoteTermination, LayerEndedError<Lc>>> {
+        let mut prepared = OnPanic::new(
+            crate::v1::streams::credit::independent(cx.waker()),
+            |task| self.shared.writers.release(task),
+        );
+        let task = prepared.held();
         let mut end = self.part.lock();
         if let Some(marked) = self.shared.panic_end() {
             return Poll::Ready(Err(LayerEndedError::new(marked.clone())));
         }
-        end.poll_remote_final_size(registration, cx.waker(), known)
+        end.poll_remote_final_size(registration, task, known)
     }
 
     /// [`poll_remote_final_size`](Self::poll_remote_final_size) for a holder
@@ -773,13 +809,20 @@ where
         cx: &mut Context<'_>,
         known: Option<RemoteTermination>,
     ) -> Poll<Result<RemoteTermination, LayerEndedError<Lc>>> {
+        let mut prepared = OnPanic::new(
+            crate::v1::streams::credit::independent(cx.waker()),
+            |task| self.shared.writers.release(task),
+        );
+        let task = prepared.held();
         let mut end = self.part.lock();
         if let Some(marked) = self.shared.panic_end() {
             return Poll::Ready(Err(LayerEndedError::new(marked.clone())));
         }
-        let (polled, earlier) = end.poll_borrowed_remote_final_size(cx.waker(), known);
+        let (polled, earlier) = end.poll_borrowed_remote_final_size(task, known);
         drop(end);
-        drop(earlier);
+        for old in earlier {
+            self.shared.writers.release(old);
+        }
         polled
     }
 
@@ -790,13 +833,20 @@ where
         cx: &mut Context<'_>,
         offset: VarInt,
     ) -> Poll<Result<VarInt, LayerEndedError<Lc>>> {
+        let mut prepared = OnPanic::new(
+            crate::v1::streams::credit::independent(cx.waker()),
+            |task| self.shared.writers.release(task),
+        );
+        let task = prepared.held();
         let mut end = self.part.lock();
         if let Some(marked) = self.shared.panic_end() {
             return Poll::Ready(Err(LayerEndedError::new(marked.clone())));
         }
-        let (polled, earlier) = end.poll_borrowed_accounted_beyond(cx.waker(), offset);
+        let (polled, earlier) = end.poll_borrowed_accounted_beyond(task, offset);
         drop(end);
-        drop(earlier);
+        for old in earlier {
+            self.shared.writers.release(old);
+        }
         polled
     }
 
@@ -817,11 +867,16 @@ where
         cx: &mut Context<'_>,
         offset: VarInt,
     ) -> Poll<Result<VarInt, LayerEndedError<Lc>>> {
+        let mut prepared = OnPanic::new(
+            crate::v1::streams::credit::independent(cx.waker()),
+            |task| self.shared.writers.release(task),
+        );
+        let task = prepared.held();
         let mut end = self.part.lock();
         if let Some(marked) = self.shared.panic_end() {
             return Poll::Ready(Err(LayerEndedError::new(marked.clone())));
         }
-        end.poll_accounted_beyond(registration, cx.waker(), offset)
+        end.poll_accounted_beyond(registration, task, offset)
     }
 
     /// Read into `destination` and return the number of bytes read: 0 at the
@@ -877,7 +932,69 @@ where
     }
 }
 
-impl<Lc, K, H: Clone, Rs: StreamResets, P, E> StreamSetShare<Lc, K, H, Rs, P, E> {
+impl<Lc, K, H: Clone, Rs: StreamResets, P: Clone + PartialEq + Default + SendUrgency, E>
+    StreamSetShare<Lc, K, H, Rs, P, E>
+where
+    H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K> + HoldWakes,
+    E: SharedEvents,
+{
+    pub(super) fn withdraw_writer(&self, part: &SendingPart<Lc, K, Rs, P>, slot: WaitSlot) {
+        let mut wakes = WriterWakes::default();
+        part.lock()
+            .writer_stops_waiting(&mut Some(slot), &mut wakes);
+        wakes.settle(
+            &self.send_buffer_budget,
+            &self.connection_send,
+            &self.writers,
+        );
+    }
+
+    fn withdraw_reader(&self, part: &ReceivingPart<Lc, K, Rs, P>, slot: WaitSlot) {
+        let old = part.lock().reader_stops_waiting(&mut Some(slot));
+        if let Some(old) = old {
+            self.writers.release(old);
+        }
+    }
+
+    pub(super) fn abandon_writer(&self, part: &SendingPart<Lc, K, Rs, P>, publish: &mut H) {
+        SendingAccess {
+            part,
+            shared: self,
+            publish: Publisher::Borrowed(publish),
+        }
+        .give_up();
+    }
+
+    pub(super) fn abandon_reader(
+        &self,
+        part: &ReceivingPart<Lc, K, Rs, P>,
+        stream_id: StreamId,
+        publish: &mut H,
+    ) {
+        ReceivingAccess {
+            part,
+            shared: self,
+            stream_id,
+            publish: Publisher::Borrowed(publish),
+        }
+        .give_up();
+    }
+
+    pub(super) fn write_access<'a>(
+        &'a self,
+        part: &'a SendingPart<Lc, K, Rs, P>,
+        slot: &mut Option<WaitSlot>,
+    ) -> SendingAccess<'a, Lc, K, Rs, P, H, E> {
+        let preparing = OnPanic::new(slot, |slot| {
+            if let Some(old) = slot.take() {
+                self.withdraw_writer(part, old);
+            }
+        });
+        let access = self.sending_access(part);
+        preparing.disarm();
+        access
+    }
+
     /// What an operation on the sending part `part` reaches, publishing
     /// through a clone of the set's intake.
     pub(super) fn sending_access<'a>(
@@ -887,7 +1004,7 @@ impl<Lc, K, H: Clone, Rs: StreamResets, P, E> StreamSetShare<Lc, K, H, Rs, P, E>
         SendingAccess {
             part,
             shared: self,
-            publish: self.intake.clone(),
+            publish: Publisher::Prepared(self.intake.clone()),
         }
     }
 
@@ -902,7 +1019,7 @@ impl<Lc, K, H: Clone, Rs: StreamResets, P, E> StreamSetShare<Lc, K, H, Rs, P, E>
             part,
             stream_id,
             shared: self,
-            publish: self.intake.clone(),
+            publish: Publisher::Prepared(self.intake.clone()),
         }
     }
 }
@@ -940,6 +1057,8 @@ pub struct LockedStreamSendShare<
     holder: Option<C>,
     /// Where the part keeps this handle's last pending write.
     write_slot: Option<WaitSlot>,
+    // Prepared while acquiring the holder. Drop must never clone an intake.
+    abandon: Option<H>,
     /// Registration of this handle's last pending [`LocalFinalSize`] poll.
     final_size_wait: Option<WakerRegistration>,
 }
@@ -971,6 +1090,7 @@ pub struct LockedStreamReceiveShare<
     stream_id: StreamId,
     shared: Arc<StreamSetShare<Lc, K, H, Rs, P, E>>,
     holder: Option<C>,
+    abandon: Option<H>,
     /// Where the part keeps this handle's last pending read.
     read_slot: Option<WaitSlot>,
     /// Registration of this handle's last pending [`ResetReceived`] poll.
@@ -1016,6 +1136,7 @@ where
             part: Arc::clone(&self.part),
             stream_id: self.stream_id,
             shared: Arc::clone(&self.shared),
+            abandon: self.abandon.clone(),
             holder: self.holder.clone(),
             write_slot: None,
             final_size_wait: None,
@@ -1037,6 +1158,7 @@ where
             part: Arc::clone(&self.part),
             stream_id: self.stream_id,
             shared: Arc::clone(&self.shared),
+            abandon: self.abandon.clone(),
             holder: self.holder.clone(),
             read_slot: None,
             reset_wait: None,
@@ -1165,9 +1287,16 @@ where
         // Even on that unwind the holder must return its write turn.
         let _cleanup = OnPanic::new(self, |writer| {
             if writer.holder.take().is_some_and(C::let_go) {
-                writer.access().give_up();
+                SendingAccess {
+                    part: &writer.part,
+                    shared: &writer.shared,
+                    publish: Publisher::Prepared(
+                        writer.abandon.take().expect("live writer has a publisher"),
+                    ),
+                }
+                .give_up();
             } else if let Some(slot) = writer.write_slot {
-                writer.access().stop_waiting(slot);
+                writer.shared.withdraw_writer(&writer.part, slot);
             }
         });
         drop(final_size);
@@ -1228,7 +1357,7 @@ where
     }
 }
 
-impl<Lc, K, Rs: StreamResets, P, H, E, C> StreamWrite
+impl<Lc, K, Rs: StreamResets, P, H, E, C> StreamSendOptions
     for LockedStreamSendShare<Lc, K, Rs, P, H, E, C>
 where
     P: Clone + PartialEq + Default + SendUrgency,
@@ -1238,25 +1367,68 @@ where
 {
     type Parameters = P;
     type Destination = AnyActiveLinkPath;
-    type WriteLimitReason = WriteLimitReasonOf<Rs, P>;
-    type WriteView<'v>
+}
+
+impl<Lc, K, Rs: StreamResets, P, H, E, C> nitori_call::ReceiverFamily
+    for LockedStreamSendShare<Lc, K, Rs, P, H, E, C>
+where
+    P: Clone + PartialEq + Default + SendUrgency,
+    H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K> + HoldWakes + Clone,
+    E: SharedEvents,
+    C: StreamHolder,
+{
+    type ReceiverView<'v>
         = LentStorageView<'v, Self>
     where
         Self: 'v;
-
-    fn write_view<'v>(&'v mut self, options: &'v MarkerOf<P>) -> LentStorageView<'v, Self> {
-        LentStorageView::new(self, options)
-    }
-
-    fn poll_write<'v, B: Buf + ?Sized>(
-        view: &mut LentStorageView<'v, Self>,
-        cx: &mut Context<'_>,
-        input: &mut B,
-    ) -> Poll<Result<WriteReport, WriteError<WriteLimitReasonOf<Rs, P>, Lc>>>
+}
+impl<Lc, K, Rs: StreamResets, P, H, E, C> nitori_call::Receiver
+    for LockedStreamSendShare<Lc, K, Rs, P, H, E, C>
+where
+    P: Clone + PartialEq + Default + SendUrgency,
+    H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K> + HoldWakes + Clone,
+    E: SharedEvents,
+    C: StreamHolder,
+{
+    type Family = Self;
+    fn view<'v>(self: core::pin::Pin<&'v mut Self>) -> LentStorageView<'v, Self>
     where
         Self: 'v,
     {
-        view.poll_write(cx, input)
+        LentStorageView::new(self.get_mut())
+    }
+}
+impl<Lc, K, Rs: StreamResets, P, H, E, C>
+    nitori_io::Write<sakuya_stream_v1::send_options::SendOptions<P, AnyActiveLinkPath>>
+    for LockedStreamSendShare<Lc, K, Rs, P, H, E, C>
+where
+    P: Clone + PartialEq + Default + SendUrgency,
+    H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K> + HoldWakes + Clone,
+    E: SharedEvents,
+    C: StreamHolder,
+{
+    type Error = WriteError<WriteLimitReasonOf<Rs, P>, Lc>;
+    type Report = ();
+    fn poll_write<'v, B: Buf + ?Sized>(
+        host: core::pin::Pin<&mut Self::ReceiverView<'v>>,
+        cx: &mut Context<'_>,
+        input: &mut B,
+        options: &sakuya_stream_v1::send_options::SendOptions<P, AnyActiveLinkPath>,
+    ) -> Poll<
+        nitori_io::WriteResult<
+            Self,
+            sakuya_stream_v1::send_options::SendOptions<P, AnyActiveLinkPath>,
+        >,
+    >
+    where
+        Self: 'v,
+    {
+        host.get_mut()
+            .poll_write(cx, input, options)
+            .map_ok(|report| {
+                NonZeroUsize::new(usize::try_from(report.new_bytes.get()).expect("an input prefix"))
+                    .map(|count| nitori_io::WriteSegment { count, report: () })
+            })
     }
 }
 
@@ -1269,56 +1441,67 @@ where
     E: SharedEvents,
     C: StreamHolder,
 {
+    type Return = H;
+    fn prepare_return(&self) -> Option<H> {
+        Some(self.shared.intake.clone())
+    }
+    fn finish_return(
+        &mut self,
+        loan: &mut Option<LoanOf<MarkerOf<P>>>,
+        options: &MarkerOf<P>,
+        publish: Option<H>,
+    ) {
+        SendingAccess {
+            shared: &self.shared,
+            part: &self.part,
+            publish: Publisher::Prepared(publish.expect("prepared before lending")),
+        }
+        .give_loan_back(loan, options);
+    }
     fn poll_lend(
         &mut self,
         cx: &mut Context<'_>,
-        loan: &mut LoanExchange<'_>,
+        loan: &mut LoanExchange<'_, MarkerOf<P>>,
         options: &MarkerOf<P>,
         wanted: NonZeroUsize,
+        _retry: &mut Option<Self::Retry>,
     ) -> Poll<Result<(), WriteError<WriteLimitReasonOf<Rs, P>, Lc>>> {
-        self.shared.sending_access(&self.part).poll_lend(
-            &mut self.write_slot,
-            cx,
-            loan,
-            options,
-            wanted,
-        )
+        self.shared
+            .write_access(&self.part, &mut self.write_slot)
+            .poll_lend(&mut self.write_slot, cx, loan, options, wanted)
     }
 
     fn withdraw_write(&mut self) {
         if let Some(slot) = self.write_slot.take() {
-            self.access().stop_waiting(slot);
+            self.shared.withdraw_writer(&self.part, slot);
         }
     }
 
     fn poll_write_after<B: Buf + ?Sized>(
         &mut self,
         cx: &mut Context<'_>,
-        back: Option<LoanOf>,
+        back: &mut Option<LoanOf<MarkerOf<P>>>,
         options: &MarkerOf<P>,
         input: &mut B,
     ) -> Poll<Result<WriteReport, WriteError<WriteLimitReasonOf<Rs, P>, Lc>>> {
-        self.shared.sending_access(&self.part).poll_write_after(
-            &mut self.write_slot,
-            cx,
-            back,
-            options,
-            input,
-        )
+        self.shared
+            .write_access(&self.part, &mut self.write_slot)
+            .poll_write_after(&mut self.write_slot, cx, back, options, input)
     }
 
     fn finish_exchange(&mut self, deferred: Deferred) {
         self.access().finish_exchange(deferred);
     }
 
-    fn give_back(&mut self, loan: LoanOf, options: &MarkerOf<P>) {
+    fn give_back(&mut self, loan: &mut Option<LoanOf<MarkerOf<P>>>, options: &MarkerOf<P>) {
         self.access().give_loan_back(loan, options);
     }
 }
 
 /// The sending part lends without its lock: `fill` may use the stream and its
 /// connection.
-impl<Lc, K, Rs: StreamResets, P, H, E, C> StreamWriteLent
+impl<Lc, K, Rs: StreamResets, P, H, E, C>
+    nitori_io::WriteLent<sakuya_stream_v1::send_options::SendOptions<P, AnyActiveLinkPath>>
     for LockedStreamSendShare<Lc, K, Rs, P, H, E, C>
 where
     P: Clone + PartialEq + Default + SendUrgency,
@@ -1327,18 +1510,34 @@ where
     C: StreamHolder,
 {
     type Buffer<'l> = &'l mut BytesMut;
-
-    fn poll_write_lent<'v, T, A, Fill>(
-        view: &mut LentStorageView<'v, Self>,
+    fn poll_write_lent<'v, Value, Abort, Fill>(
+        host: core::pin::Pin<&mut Self::ReceiverView<'v>>,
         cx: &mut Context<'_>,
         wanted: NonZeroUsize,
         fill: Fill,
-    ) -> Poll<Result<LentOutcome<(), T, A>, WriteError<WriteLimitReasonOf<Rs, P>, Lc>>>
+    ) -> Poll<
+        nitori_io::WriteLentResult<
+            Self,
+            sakuya_stream_v1::send_options::SendOptions<P, AnyActiveLinkPath>,
+            Value,
+            Abort,
+        >,
+    >
     where
         Self: 'v,
-        Fill: for<'l> FnOnce(&mut LentBuffer<&'l mut BytesMut>) -> Result<T, A>,
+        Fill: for<'l> FnOnce(
+            &mut nitori_io::LentBuffer<Self::Buffer<'l>>,
+        ) -> Result<
+            nitori_io::Filled<
+                Value,
+                sakuya_stream_v1::send_options::SendOptions<P, AnyActiveLinkPath>,
+            >,
+            Abort,
+        >,
     {
-        view.poll_write_lent(cx, wanted, fill)
+        host.get_mut()
+            .poll_write_lent(cx, wanted, fill)
+            .map_ok(Some)
     }
 }
 
@@ -1381,14 +1580,28 @@ where
     /// Once the driver panicked, nothing is given up: the part is not
     /// changed any more.
     fn drop(&mut self) {
-        drop(self.reset_wait.take());
-        drop(self.final_size_wait.take());
-        drop(self.accounted_wait.take());
-        if self.holder.take().is_some_and(C::let_go) {
-            self.access().give_up();
-        } else if let Some(slot) = self.read_slot {
-            self.access().stop_waiting(slot);
-        }
+        let waits = [
+            self.reset_wait.take(),
+            self.final_size_wait.take(),
+            self.accounted_wait.take(),
+        ];
+        let _cleanup = crate::v1::streams::set_state::OnPanic::new(self, |reader| {
+            if reader.holder.take().is_some_and(C::let_go) {
+                ReceivingAccess {
+                    part: &reader.part,
+                    shared: &reader.shared,
+                    stream_id: reader.stream_id,
+                    publish: Publisher::Prepared(
+                        reader.abandon.take().expect("live reader has a publisher"),
+                    ),
+                }
+                .give_up();
+            } else if let Some(slot) = reader.read_slot {
+                reader.shared.withdraw_reader(&reader.part, slot);
+            }
+        });
+        // Array drop runs the rest even when the first registration unwinds.
+        drop(waits);
     }
 }
 
@@ -1620,6 +1833,32 @@ where
             })
     }
 }
+impl<Lc, K, Rs: StreamResets, P, H, Ro, E, C> nitori_io::Skip
+    for LockedStreamReceiveShare<Lc, K, Rs, P, H, Ro, E, C>
+where
+    P: Clone + PartialEq + Default + SendUrgency,
+    H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K> + HoldWakes + Clone,
+    E: SharedEvents,
+    C: StreamHolder,
+{
+    type Count = usize;
+    fn poll_skip<'v, M: nitori_io::Min<usize, Output = usize> + Clone>(
+        host: core::pin::Pin<&mut Self::ReceiverView<'v>>,
+        cx: &mut Context<'_>,
+        maximum: M,
+    ) -> Poll<Result<Option<usize>, Self::Error>>
+    where
+        Self: 'v,
+    {
+        let Some(maximum) = NonZeroUsize::new(maximum.min(usize::MAX)) else {
+            let mut nothing: &mut [u8] = &mut [];
+            core::task::ready!(<Self as nitori_io::Read>::poll_read(host, cx, &mut nothing))?;
+            return Poll::Ready(Ok(Some(0)));
+        };
+        <Self as nitori_io::ReadChunk>::poll_read_chunk(host, cx, maximum)
+            .map_ok(|chunk| chunk.map(|s| bytes::Buf::remaining(&s.chunk)))
+    }
+}
 
 /// A server's reader tells whether the stream had data in 0-RTT packets,
 /// which may be replayed (RFC 9001 §9.2); a client receives none
@@ -1699,11 +1938,16 @@ where
         let mut sending = new_sending_end(
             &self.facts,
             &set.granted_by_peer,
+            set.peer_reset_support,
             id,
             self.config.send_abandon_code,
             self.config.destination_exhausted_code,
             &self.connection_send,
             &self.send_buffer_budget,
+        );
+        sending.reset_support = (
+            self.reset_revision.load(Ordering::Relaxed),
+            set.peer_reset_support,
         );
         part_made(&self.events, &mut sending, EventInitiator::Local);
         let sending = Arc::new(LockedStreamEnd::new(sending));
@@ -1734,6 +1978,15 @@ where
         waiter: Option<StreamWaiter<'_>>,
         held: bool,
     ) -> Result<FoundStream<Lc, K, Rs, P>, OpenRefused<Lc>> {
+        // Direct held access has no LayerCall to prepare the task.
+        let mut prepared = waiter.as_ref().map(|w| {
+            OnPanic::new(crate::v1::streams::credit::independent(w.waker), |task| {
+                self.writers.release(task)
+            })
+        });
+        let waiter = waiter
+            .zip(prepared.as_mut())
+            .map(|(w, task)| StreamWaiter::new(w.token, task.held()));
         let set = lock(&self.set);
         // once the driver panicked, the set is not changed any more
         if let Some(end) = self.panic_end().or(set.end.as_ref()) {
@@ -1756,18 +2009,22 @@ where
         waiter: Option<StreamWaiter<'_>>,
         held: bool,
     ) -> Option<FoundStream<Lc, K, Rs, P>> {
-        let _hold = publish.hold_wakes();
+        let _hold = super::hold_publication(publish);
         // declared before the lock, which is then let go first also when what
         // follows panics: dropping a waker runs the code of its task
-        let let_go;
+        let mut release = OnPanic::new(None, |old| {
+            if let Some(task) = old {
+                self.writers.release(task);
+            }
+        });
         // let go before the hold, also when what follows panics
         let mut set = set;
         let opened;
-        (opened, let_go) = set.open_local(directionality, waiter);
+        (opened, *release.held()) = set.open_local(directionality, waiter);
         let opened = opened.map(|id| (id, self.create_local_stream(&mut set, id, held)));
         set.sync_intents(publish);
         drop(set);
-        drop(let_go);
+        drop(release);
         if let Some((id, made)) = &opened {
             self.give_events_of_made(*id, EventInitiator::Local, made);
         }
@@ -1785,6 +2042,11 @@ where
         waiter: StreamWaiter<'_>,
         held: bool,
     ) -> Poll<Result<FoundStream<Lc, K, Rs, P>, LayerEnd<Lc>>> {
+        let mut prepared = OnPanic::new(
+            crate::v1::streams::credit::independent(waiter.waker),
+            |task| self.writers.release(task),
+        );
+        let waiter = StreamWaiter::new(waiter.token, prepared.held());
         let set = lock(&self.set);
         if let Some(end) = self.panic_end().or(set.end.as_ref()) {
             waiter.forget();
@@ -1803,10 +2065,14 @@ where
         held: bool,
     ) -> Poll<FoundStream<Lc, K, Rs, P>> {
         // declared before the lock, as in `open_in`
-        let let_go;
+        let mut release = OnPanic::new(None, |old| {
+            if let Some(task) = old {
+                self.writers.release(task);
+            }
+        });
         let mut set = set;
         let accepted;
-        (accepted, let_go) = set.accept_peer(directionality, waiter);
+        (accepted, *release.held()) = set.accept_peer(directionality, waiter);
         let mut made = false;
         let accepted = accepted.map(|id| {
             if !set.receivers.contains_key(&id) {
@@ -1825,7 +2091,7 @@ where
             (id, parts)
         });
         drop(set);
-        drop(let_go);
+        drop(release);
         if made && let Some((id, parts)) = &accepted {
             self.give_events_of_made(*id, EventInitiator::Remote, parts);
         }
@@ -1841,8 +2107,26 @@ impl<Lc, K, H, Rs: StreamResets, P, E> StreamSetShare<Lc, K, H, Rs, P, E> {
             return None;
         }
         let cancelled = lock(&self.set).cancel_wait(wait);
-        drop(cancelled.removed);
+        if let Some(old) = cancelled.removed {
+            self.writers.release(old);
+        }
         cancelled.next
+    }
+}
+
+/// Acquire before locking or claiming either direction.
+struct PreparedHandles<H, P> {
+    writer: Option<(H, P)>,
+    reader: Option<H>,
+}
+
+impl<H: Clone, P: Default> PreparedHandles<H, P> {
+    fn prepare(intake: &H, direction: Directionality, local: bool) -> Self {
+        let both = direction == Directionality::Bidirectional;
+        Self {
+            writer: (local || both).then(|| (intake.clone(), P::default())),
+            reader: (!local || both).then(|| intake.clone()),
+        }
     }
 }
 
@@ -1852,6 +2136,7 @@ fn handles<Lc, K, Rs: StreamResets, P, H, Ro, E>(
     shared: &Arc<StreamSetShare<Lc, K, H, Rs, P, E>>,
     id: StreamId,
     parts: StreamParts<Lc, K, Rs, P>,
+    abandon: PreparedHandles<H, P>,
 ) -> (
     Option<StreamWriter<LockedStreamSendShare<Lc, K, Rs, P, H, E>>>,
     Option<LockedStreamReceiveShare<Lc, K, Rs, P, H, Ro, E>>,
@@ -1863,20 +2148,26 @@ where
 {
     let (sending, receiving) = parts;
     let writer = sending.map(|part| {
-        StreamWriter::new(LockedStreamSendShare {
-            part,
-            stream_id: id,
-            shared: Arc::clone(shared),
-            holder: Some(Exclusive::default()),
-            write_slot: None,
-            final_size_wait: None,
-        })
+        let (publish, parameters) = abandon.writer.expect("prepared writer");
+        StreamWriter::with_parameters(
+            LockedStreamSendShare {
+                part,
+                stream_id: id,
+                shared: Arc::clone(shared),
+                holder: Some(Exclusive::default()),
+                write_slot: None,
+                abandon: Some(publish),
+                final_size_wait: None,
+            },
+            parameters,
+        )
     });
     let reader = receiving.map(|part| LockedStreamReceiveShare {
         part,
         stream_id: id,
         shared: Arc::clone(shared),
         holder: Some(Exclusive::default()),
+        abandon: abandon.reader,
         read_slot: None,
         reset_wait: None,
         final_size_wait: None,

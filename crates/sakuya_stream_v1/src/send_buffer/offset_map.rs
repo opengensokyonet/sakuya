@@ -10,7 +10,7 @@ use super::{
 use crate::connection_send_credit::ConnectionCreditReservation;
 use crate::send_options::SendOptions;
 use crate::send_options::destination::{DestinationFallback, StreamSendDestination, Unfulfilled};
-use crate::send_options::urgency::SendUrgency;
+use crate::send_options::urgency::{SendUrgency, Urgency};
 use bytes::{Buf, BytesMut};
 use core::fmt;
 use core::num::NonZeroUsize;
@@ -70,7 +70,7 @@ pub struct OffsetMapStreamSendBuffer<B, R, M: SendMarker> {
     /// reset.
     pieces: Pieces<Piece<B, M>>,
     /// The sum of [`Buf::remaining`] over all pieces currently in `pieces`.
-    retained_bytes: usize,
+    retained_bytes: u64,
     /// The pieces waiting to be sent, by destination.
     waiting: Waiting<CurrentDestinationOf<M>>,
     visibility: VisibilitySettlement<R>,
@@ -88,6 +88,7 @@ pub struct OffsetMapStreamSendBuffer<B, R, M: SendMarker> {
 struct Piece<B, M> {
     bytes: PieceBytes<B>,
     marker: M,
+    urgency: Urgency,
     state: PieceState,
 }
 
@@ -141,10 +142,21 @@ impl<B: AsRef<[u8]>> AsRef<[u8]> for PieceBytes<B> {
     }
 }
 
+impl<B: SplitTo, M> Piece<B, M> {
+    // Discarding a suffix never needs a second marker.
+    fn truncate(&mut self, at: usize) {
+        self.bytes = match self.bytes.split_to(at) {
+            Ok(head) => head,
+            Err(error) => unreachable!("interior piece boundary: {error}"),
+        };
+    }
+}
+
 impl<B: SplitTo, M: Clone> Piece<B, M> {
     /// Cuts the piece at `at`, an interior point, and returns what lies
     /// behind, with the same state and a copy of the marker.
     fn cut(&mut self, at: usize) -> Self {
+        let marker = self.marker.clone();
         let head = match self.bytes.split_to(at) {
             Ok(head) => head,
             // invariant: `at` lies inside the piece.
@@ -152,7 +164,8 @@ impl<B: SplitTo, M: Clone> Piece<B, M> {
         };
         Self {
             bytes: core::mem::replace(&mut self.bytes, head),
-            marker: self.marker.clone(),
+            marker,
+            urgency: self.urgency,
             state: self.state,
         }
     }
@@ -236,8 +249,16 @@ impl<B, R, M: SendMarker> OffsetMapStreamSendBuffer<B, R, M> {
     pub const LARGEST_LOAN: usize = Self::LEAST_ROOM - 1 + Self::LARGEST_BLOCK;
 
     /// Total number of bytes currently retained in the buffer: what has not
-    /// been acknowledged and not abandoned by a reset.
+    /// been acknowledged and not abandoned by a reset. Saturates at
+    /// `usize::MAX` for shared data on narrow targets. The internal count
+    /// remains exact so subsequent acknowledgments still release bytes.
     pub fn retained_bytes(&self) -> usize {
+        usize::try_from(self.retained_bytes).unwrap_or(usize::MAX)
+    }
+
+    /// Exact outstanding byte count, including shared data beyond the
+    /// address space on narrow platforms.
+    pub fn retained_bytes_exact(&self) -> u64 {
         self.retained_bytes
     }
 
@@ -375,35 +396,46 @@ where
         Ok(parts)
     }
 
+    fn placement(&mut self, marker: &SendOptions<P, D>) -> waiting::Placement<D::Current> {
+        let destination = marker.destination().current();
+        // Extend the cached run up to the previous append. The new tail can
+        // be compared lazily on the next append or selection.
+        self.waiting
+            .count_run(&destination, parameters_and_len(&self.pieces));
+        self.waiting
+            .prepare(destination, marker.parameters().urgency())
+    }
+
     /// Keeps `bytes`, covered already, at `offset` as a piece that waits to
     /// be sent; nothing if there are none.
-    fn insert(&mut self, offset: VarInt, bytes: PieceBytes<B>, marker: SendOptions<P, D>) {
+    fn insert(
+        &mut self,
+        placement: &mut waiting::Placement<D::Current>,
+        offset: VarInt,
+        bytes: PieceBytes<B>,
+        marker: SendOptions<P, D>,
+    ) {
         let len = bytes.len();
         if len == 0 {
             return;
         }
         self.count_retained(len);
-        let destination = marker.destination().current();
-        self.waiting
-            .append(destination.clone(), marker.parameters().urgency(), offset);
+        self.waiting.append(placement, offset);
         self.pieces.push(
             offset,
             Piece {
                 bytes,
                 marker,
+                urgency: placement.urgency,
                 state: PieceState::Waiting,
             },
         );
-        self.waiting
-            .count_run(&destination, parameters_and_len(&self.pieces));
     }
 
     /// Counts `len` more bytes as kept.
     fn count_retained(&mut self, len: usize) {
-        self.retained_bytes = self
-            .retained_bytes
-            .checked_add(len)
-            .expect("retained bytes fit in usize");
+        // Retained ranges are disjoint and below the VarInt written end.
+        self.retained_bytes += len as u64;
     }
 
     /// Makes `at` a piece boundary if a piece whose state `split` accepts
@@ -423,11 +455,8 @@ where
         }
         let tail = piece.cut(len_between(start, at));
         if tail.state == PieceState::Waiting {
-            self.waiting.add(
-                tail.marker.destination().current(),
-                tail.marker.parameters().urgency(),
-                at,
-            );
+            self.waiting
+                .add(tail.marker.destination().current(), tail.urgency, at);
         }
         self.pieces.insert_behind(before, at, tail);
         position
@@ -445,11 +474,11 @@ where
         let mut changed = Vec::new();
         pieces.remove(positions, |offset, piece| {
             let len = piece.bytes.len();
-            debug_assert!(*retained_bytes >= len, "retained_bytes underflow");
-            *retained_bytes -= len;
+            debug_assert!(*retained_bytes >= len as u64, "retained_bytes underflow");
+            *retained_bytes -= len as u64;
             if piece.state == PieceState::Waiting {
                 let destination = piece.marker.destination().current();
-                waiting.remove(&destination, piece.marker.parameters().urgency(), offset);
+                waiting.remove(&destination, piece.urgency, offset);
                 note_changed(&mut changed, destination);
             }
         });
@@ -471,11 +500,7 @@ where
             DestinationFallback::Degraded => {
                 piece.state = PieceState::Waiting;
                 let destination = piece.marker.destination().current();
-                self.waiting.add(
-                    destination.clone(),
-                    piece.marker.parameters().urgency(),
-                    offset,
-                );
+                self.waiting.add(destination.clone(), piece.urgency, offset);
                 note_changed(&mut changes.pending_changed, destination);
             }
             DestinationFallback::Exhausted => {
@@ -510,8 +535,9 @@ where
         data: CoveredBytes<B, R, SendOptions<P, D>>,
     ) -> Result<(), AppendError<B, R, SendOptions<P, D>>> {
         let offset = self.written_end;
+        let mut placement = self.placement(data.marker());
         let (bytes, marker) = self.cover(data)?;
-        self.insert(offset, PieceBytes::Whole(bytes), marker);
+        self.insert(&mut placement, offset, PieceBytes::Whole(bytes), marker);
         Ok(())
     }
 
@@ -525,14 +551,30 @@ where
         FinalSizeBeyondWrittenEndError::check(final_size, self.written_end)
             .context(apply_reset_error::FinalSizeBeyondWrittenEndSnafu)?;
         self.visibility
-            .fix_final_size(final_size)
+            .check_final_size(final_size)
             .context(apply_reset_error::FixFinalSizeSnafu)?;
 
         // Data at and beyond the reliable size loses its eligibility for
         // sending, whatever its state; the piece straddling the reliable size
         // is cut there.
-        let first = self.split_at(reliable_size, 0, |_| true);
+        let first = self.pieces.position_from(reliable_size, 0);
+        if let Some(before) = first.checked_sub(1)
+            && let Some((start, piece)) = self.pieces.get_mut(before)
+            && end_of(start, piece.bytes.len()) > reliable_size
+        {
+            let keep = len_between(start, reliable_size);
+            let discarded = piece.bytes.len() - keep;
+            piece.truncate(keep);
+            if piece.state == PieceState::Waiting {
+                self.waiting
+                    .invalidate_run(&piece.marker.destination().current());
+            }
+            self.retained_bytes -= discarded as u64;
+        }
         self.remove(first..self.pieces.end());
+        self.visibility
+            .fix_final_size(final_size)
+            .context(apply_reset_error::FixFinalSizeSnafu)?;
         self.input = Input::Reset(retention);
         self.room = None;
         Ok(())
@@ -690,21 +732,7 @@ where
         &mut self,
         data: CoveredBytes<LentBlocks, R, SendOptions<P, D>>,
     ) -> Result<(), AppendError<LentBlocks, R, SendOptions<P, D>>> {
-        let mut offset = self.written_end;
-        let (storage, marker) = self.cover(data)?;
-        let parts = storage.into_parts();
-        // most loans end in the block they began in
-        if let Some(before) = parts.before.filter(|before| !before.is_empty()) {
-            let behind = end_of(offset, before.len());
-            self.append_extendable(offset, before, marker.clone());
-            offset = behind;
-        }
-        if let Some(mut last) = parts.last {
-            let room = last.split_off(last.len());
-            self.keep_room(room, parts.allocated);
-            self.append_extendable(offset, last, marker);
-        }
-        Ok(())
+        self.append_lent_with_spare(data, None)
     }
 
     fn take_back(&mut self, storage: LentBlocks) {
@@ -727,6 +755,53 @@ where
     D: StreamSendDestination + Clone + PartialEq,
     D::Current: Clone + Eq,
 {
+    /// Append a loan using a copy of its marker prepared before filling
+    /// if the data spans both blocks. Without a spare, clone on demand.
+    ///
+    /// # Errors
+    /// As for [`LendingSendBuffer::append_lent`].
+    pub fn append_lent_with_spare(
+        &mut self,
+        data: CoveredBytes<LentBlocks, R, SendOptions<P, D>>,
+        mut spare: Option<SendOptions<P, D>>,
+    ) -> Result<(), AppendError<LentBlocks, R, SendOptions<P, D>>> {
+        let mut offset = self.written_end;
+        let mut placement = self.placement(data.marker());
+        // A successful join leaves this copy unused. Keep it alive until both
+        // blocks are indexed, even if its destructor unwinds.
+        let mut before_marker = (!data.bytes().before().is_empty()).then(|| {
+            spare
+                .take_if(|copy| &*copy == data.marker())
+                .unwrap_or_else(|| data.marker().clone())
+        });
+        let two = before_marker.is_some();
+        let join = self.pieces.last_mut().is_some_and(|(start, last)| {
+            end_of(start, last.bytes.len()) == offset
+                && last.state == PieceState::Waiting
+                && &last.marker == data.marker()
+        });
+        let (storage, marker) = self.cover(data)?;
+        let parts = storage.into_parts();
+        // most loans end in the block they began in
+        if let Some(before) = parts.before.filter(|before| !before.is_empty()) {
+            let behind = end_of(offset, before.len());
+            self.append_extendable(&mut placement, join, offset, before, &mut before_marker);
+            offset = behind;
+        }
+        if let Some(mut last) = parts.last {
+            let room = last.split_off(last.len());
+            self.keep_room(room, parts.allocated);
+            self.append_extendable(
+                &mut placement,
+                join && !two,
+                offset,
+                last,
+                &mut Some(marker),
+            );
+        }
+        Ok(())
+    }
+
     /// Takes the room of a block a loan leaves, which was of `allocated` bytes
     /// if the loan allocated it. What it holds is not kept.
     fn keep_room(&mut self, mut room: BytesMut, allocated: Option<NonZeroUsize>) {
@@ -749,42 +824,43 @@ where
     /// Keeps `bytes`, covered already and written into lent storage, at
     /// `offset`, joined to the data before it where that can be; nothing if
     /// there are none.
-    fn append_extendable(&mut self, offset: VarInt, bytes: BytesMut, marker: SendOptions<P, D>) {
+    fn append_extendable(
+        &mut self,
+        placement: &mut waiting::Placement<D::Current>,
+        join: bool,
+        offset: VarInt,
+        bytes: BytesMut,
+        marker: &mut Option<SendOptions<P, D>>,
+    ) {
         if bytes.is_empty() {
             return;
         }
         let joined = match self.pieces.last_mut() {
-            Some((start, last))
-                if end_of(start, last.bytes.len()) == offset
-                    && last.state == PieceState::Waiting
-                    && last.marker == marker =>
-            {
-                match &mut last.bytes {
-                    PieceBytes::Extendable(kept) => {
-                        let len = bytes.len();
-                        match kept.try_unsplit(bytes) {
-                            Ok(()) => Ok(len),
-                            Err(bytes) => Err(bytes),
-                        }
+            Some((_, last)) if join => match &mut last.bytes {
+                PieceBytes::Extendable(kept) => {
+                    let len = bytes.len();
+                    match kept.try_unsplit(bytes) {
+                        Ok(()) => Ok(len),
+                        Err(bytes) => Err(bytes),
                     }
-                    PieceBytes::Whole(_) => Err(bytes),
                 }
-            }
+                PieceBytes::Whole(_) => Err(bytes),
+            },
             _ => Err(bytes),
         };
         match joined {
             Ok(len) => {
                 self.count_retained(len);
-                if let Some((start, last)) = self.pieces.last_mut() {
-                    self.waiting.grown(
-                        &last.marker.destination().current(),
-                        last.marker.parameters().urgency(),
-                        start,
-                        len,
-                    );
+                if let Some((start, _)) = self.pieces.last_mut() {
+                    self.waiting.grown(placement, start, len);
                 }
             }
-            Err(bytes) => self.insert(offset, PieceBytes::Extendable(bytes), marker),
+            Err(bytes) => self.insert(
+                placement,
+                offset,
+                PieceBytes::Extendable(bytes),
+                marker.take().expect("prepared block marker"),
+            ),
         }
     }
 }

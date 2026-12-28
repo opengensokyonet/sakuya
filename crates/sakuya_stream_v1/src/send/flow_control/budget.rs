@@ -74,6 +74,9 @@ struct SharedSendBufferBudgetInner {
     /// one, which stays without one.
     limit: Option<AtomicUsize>,
     used: AtomicUsize,
+    // Already retained data can split after admission. If the new charge
+    // does not fit, stop granting until that stream reconciles or leaves.
+    overflowing: AtomicUsize,
     /// How many of the bytes of `used` are of lent storage.
     lent: AtomicUsize,
     /// The wakers of the writes waiting for room.
@@ -106,6 +109,7 @@ impl SharedSendBufferBudget {
             inner: Arc::new(SharedSendBufferBudgetInner {
                 limit: limit.map(|cap| AtomicUsize::new(cap.get())),
                 used: AtomicUsize::new(0),
+                overflowing: AtomicUsize::new(0),
                 lent: AtomicUsize::new(0),
                 wakers: WakerRegistry::default(),
             }),
@@ -162,7 +166,12 @@ impl SharedSendBufferBudget {
     /// Counts `bytes` of what is reserved as lent storage: whether nothing
     /// else is reserved, so that whoever waits is to be woken.
     fn lend(&self, bytes: usize) -> bool {
-        self.inner.lent.fetch_add(bytes, Ordering::SeqCst);
+        self.inner
+            .lent
+            .try_update(Ordering::SeqCst, Ordering::SeqCst, |lent| {
+                lent.checked_add(bytes)
+            })
+            .expect("lent send budget exhausted");
         // Whoever released the last data either sees what is lent above, or
         // is seen here: both change `used`, one after the other.
         let used = self.inner.used.fetch_add(0, Ordering::SeqCst);
@@ -178,14 +187,24 @@ impl SharedSendBufferBudget {
     /// a write takes [`PIECE_OVERHEAD`](Self::PIECE_OVERHEAD) of them beside
     /// its data.
     pub fn available(&self) -> Option<usize> {
-        self.cap().map(|cap| cap.saturating_sub(self.used()))
+        self.cap().map(|cap| {
+            if self.overflowing() {
+                0
+            } else {
+                cap.saturating_sub(self.used())
+            }
+        })
+    }
+
+    fn overflowing(&self) -> bool {
+        self.inner.overflowing.load(Ordering::SeqCst) != 0
     }
 
     /// Whether a write of at least one byte can currently be reserved under
     /// the budget.
     pub fn has_room(&self) -> bool {
         self.cap()
-            .is_none_or(|cap| Self::room_for_write(cap, self.used()) > 0)
+            .is_none_or(|cap| !self.overflowing() && Self::room_for_write(cap, self.used()) > 0)
     }
 
     /// The bytes of data one more write may have under the ceiling `cap` with
@@ -194,7 +213,7 @@ impl SharedSendBufferBudget {
     /// the whole ceiling, so that writes go on under a ceiling of any size.
     fn room_for_write(cap: usize, used: usize) -> usize {
         if used == 0 {
-            cap
+            cap.min(usize::MAX - Self::PIECE_OVERHEAD)
         } else {
             cap.saturating_sub(used)
                 .saturating_sub(Self::PIECE_OVERHEAD)
@@ -224,18 +243,16 @@ impl SharedSendBufferBudget {
             let cap = cap.load(Ordering::SeqCst);
             let used = self.inner.used.load(Ordering::SeqCst);
             let grant = wanted_usize.min(Self::room_for_write(cap, used));
-            if grant == 0 {
+            if grant == 0 || self.overflowing() {
                 return VarInt::ZERO;
             }
+            let Some(total) = Self::reserved_for(grant).and_then(|n| used.checked_add(n)) else {
+                return VarInt::ZERO;
+            };
             if self
                 .inner
                 .used
-                .compare_exchange(
-                    used,
-                    used.saturating_add(Self::reserved_for(grant)),
-                    Ordering::SeqCst,
-                    Ordering::SeqCst,
-                )
+                .compare_exchange(used, total, Ordering::SeqCst, Ordering::SeqCst)
                 .is_ok()
             {
                 // invariant: `grant <= wanted_usize <= wanted.get()`, so it fits in `VarInt`.
@@ -246,20 +263,25 @@ impl SharedSendBufferBudget {
     }
 
     /// What a write of `data` bytes reserves: nothing without data.
-    fn reserved_for(data: usize) -> usize {
+    fn reserved_for(data: usize) -> Option<usize> {
         if data == 0 {
-            0
+            Some(0)
         } else {
-            data.saturating_add(Self::PIECE_OVERHEAD)
+            data.checked_add(Self::PIECE_OVERHEAD)
         }
     }
 
     /// Reserves `bytes` more, past the ceiling if need be: data already kept
     /// was split into more pieces.
-    fn reserve_kept(&self, bytes: usize) {
-        if self.inner.limit.is_some() {
-            self.inner.used.fetch_add(bytes, Ordering::SeqCst);
-        }
+    fn reserve_kept(&self, bytes: usize) -> bool {
+        bytes == 0
+            || self
+                .inner
+                .used
+                .try_update(Ordering::SeqCst, Ordering::SeqCst, |used| {
+                    used.checked_add(bytes)
+                })
+                .is_ok()
     }
 
     /// Returns `bytes` to the budget and wakes waiting writers as
@@ -362,6 +384,7 @@ pub struct BudgetedSendAdmission {
     /// How much of `charged` is of lent storage.
     lent: usize,
     pending_wake: bool,
+    overflowing: bool,
 }
 
 impl BudgetedSendAdmission {
@@ -374,6 +397,7 @@ impl BudgetedSendAdmission {
             pending_grant: 0,
             lent: 0,
             pending_wake: false,
+            overflowing: false,
         }
     }
 
@@ -400,7 +424,7 @@ impl BudgetedSendAdmission {
     /// [`sync_retained_bytes_without_wake`](Self::sync_retained_bytes_without_wake).
     pub fn sync_retained_bytes(&mut self, retained: usize) -> usize {
         let released = self.sync_retained_bytes_without_wake(retained);
-        if released > 0 {
+        if self.take_pending_wake() || released > 0 {
             self.budget.wake_for_released();
         }
         released
@@ -421,25 +445,49 @@ impl BudgetedSendAdmission {
     /// Returns by how many bytes what this stream holds of the budget fell, 0
     /// if it rose; callers holding external locks should invoke
     /// [`SharedSendBufferBudget::wake_for_released`] after dropping them when
-    /// this returns a non-zero count.
+    /// this returns a non-zero count or [`Self::take_pending_wake`] reports a wake.
     pub fn sync_retained_bytes_without_wake(&mut self, retained: usize) -> usize {
+        self.sync_retained_charge(|| Some(retained))
+    }
+
+    /// Reconcile a checked charge without waking. Unbounded streams skip
+    /// the calculation. An unrepresentable post-split charge blocks new
+    /// reservations until a later reconciliation can account for it.
+    pub fn sync_retained_charge(&mut self, charge: impl FnOnce() -> Option<usize>) -> usize {
         if self.budget.limit().is_none() {
-            self.charged = 0;
-            self.pending_grant = 0;
             return 0;
         }
-        let retained = retained.saturating_add(self.lent);
-        let held = self
-            .charged
-            .saturating_add(core::mem::take(&mut self.pending_grant));
-        self.charged = retained;
+        let Some(retained) = charge().and_then(|n| n.checked_add(self.lent)) else {
+            self.block_overflow();
+            return 0;
+        };
+        // Both amounts are disjoint parts of the shared reservation.
+        let held = self.charged + self.pending_grant;
         let released = held.saturating_sub(retained);
         if released > 0 {
             self.budget.release_without_wake(released);
-        } else {
-            self.budget.reserve_kept(retained - held);
+        } else if !self.budget.reserve_kept(retained - held) {
+            self.block_overflow();
+            return 0;
+        }
+        self.charged = retained;
+        self.pending_grant = 0;
+        if self.clear_overflow() {
+            self.pending_wake = true;
         }
         released
+    }
+
+    fn block_overflow(&mut self) {
+        if !self.overflowing {
+            self.budget.inner.overflowing.fetch_add(1, Ordering::SeqCst);
+            self.overflowing = true;
+        }
+    }
+
+    fn clear_overflow(&mut self) -> bool {
+        core::mem::take(&mut self.overflowing)
+            && self.budget.inner.overflowing.fetch_sub(1, Ordering::SeqCst) == 1
     }
 
     /// Counts `bytes` of the admission not yet settled as lent storage: it
@@ -453,10 +501,16 @@ impl BudgetedSendAdmission {
         if bytes == 0 {
             return;
         }
+        let charged = self
+            .charged
+            .checked_add(bytes)
+            .expect("grant already reserved");
+        let lent = self.lent.checked_add(bytes).expect("loan already charged");
+        let wake = self.budget.lend(bytes);
         self.pending_grant -= bytes;
-        self.charged = self.charged.saturating_add(bytes);
-        self.lent = self.lent.saturating_add(bytes);
-        if self.budget.lend(bytes) {
+        self.charged = charged;
+        self.lent = lent;
+        if wake {
             self.pending_wake = true;
         }
     }
@@ -469,10 +523,14 @@ impl BudgetedSendAdmission {
         if bytes == 0 {
             return;
         }
+        let pending = self
+            .pending_grant
+            .checked_add(bytes)
+            .expect("pending budget fits");
         self.budget.end_loan(bytes);
         self.lent -= bytes;
-        self.charged = self.charged.saturating_sub(bytes);
-        self.pending_grant = self.pending_grant.saturating_add(bytes);
+        self.charged -= bytes;
+        self.pending_grant = pending;
     }
 
     /// Returns whether whoever waits for the budget is to be woken since the
@@ -498,11 +556,17 @@ impl Drop for BudgetedSendAdmission {
         if self.lent > 0 {
             self.budget.end_loan(core::mem::take(&mut self.lent));
         }
-        let remaining = self.charged.saturating_add(self.pending_grant);
+        let remaining = self
+            .charged
+            .checked_add(self.pending_grant)
+            .expect("held budget fits");
         self.charged = 0;
         self.pending_grant = 0;
+        let last = self.clear_overflow();
         if remaining > 0 {
             self.budget.release(remaining);
+        } else if last {
+            self.budget.wake_for_released();
         }
     }
 }
@@ -524,9 +588,14 @@ impl<T: LocalResetTarget> SendFlowControlPolicy<T> for BudgetedSendAdmission {
         if granted == VarInt::ZERO {
             return None;
         }
-        let reserved = SharedSendBufferBudget::reserved_for(
-            usize::try_from(granted.get()).unwrap_or(usize::MAX),
-        );
+        let reserved = if self.budget.limit().is_some() {
+            SharedSendBufferBudget::reserved_for(
+                usize::try_from(granted.get()).expect("bounded grant fits"),
+            )
+            .expect("grant includes overhead")
+        } else {
+            0
+        };
         let guard = if granted == attempt.ceiling {
             let Some(guard) = self.inner.admit_write(attempt, context) else {
                 self.release_without_wake(reserved);
@@ -546,6 +615,26 @@ impl<T: LocalResetTarget> SendFlowControlPolicy<T> for BudgetedSendAdmission {
         Some(guard)
     }
 
+    fn on_admission_lent(&mut self, granted: usize) {
+        if self.budget.limit().is_some() {
+            self.lend_admission(
+                SharedSendBufferBudget::reserved_for(granted).expect("reserved grant"),
+            );
+            let unused = core::mem::take(&mut self.pending_grant);
+            self.release_without_wake(unused);
+        }
+    }
+
+    fn on_admission_resumed(&mut self, granted: usize) {
+        if self.budget.limit().is_some() {
+            let stale = core::mem::take(&mut self.pending_grant);
+            self.release_without_wake(stale);
+            self.resume_admission(
+                SharedSendBufferBudget::reserved_for(granted).expect("reserved grant"),
+            );
+        }
+    }
+
     fn on_admission_used(
         &mut self,
         guard: AdmissionGuard,
@@ -554,16 +643,25 @@ impl<T: LocalResetTarget> SendFlowControlPolicy<T> for BudgetedSendAdmission {
     ) {
         if self.budget.limit().is_some() {
             let used_usize = usize::try_from(used.get()).unwrap_or(usize::MAX);
-            let pending = core::mem::take(&mut self.pending_grant);
-            let charge = SharedSendBufferBudget::reserved_for(used_usize);
-            self.charged = self.charged.saturating_add(charge);
+            let pending = self.pending_grant;
+            let charge = SharedSendBufferBudget::reserved_for(used_usize).expect("reserved grant");
+            let charged = self
+                .charged
+                .checked_add(charge)
+                .expect("charged budget fits");
             if let Some(unused) = pending.checked_sub(charge) {
                 self.release_without_wake(unused);
             } else {
                 // reconciled since it was admitted, which gave back what it
                 // held; the data is kept nevertheless
-                self.budget.reserve_kept(charge - pending);
+                if !self.budget.reserve_kept(charge - pending) {
+                    self.block_overflow();
+                    self.inner.on_admission_used(guard, used, context);
+                    return;
+                }
             }
+            self.charged = charged;
+            self.pending_grant = 0;
         } else {
             self.pending_grant = 0;
         }
@@ -585,4 +683,79 @@ impl<T: LocalResetTarget> SendFlowControlPolicy<T> for BudgetedSendAdmission {
     fn wants_stream_data_blocked(&self, context: &SendFlowContext<T>) -> bool {
         self.inner.wants_stream_data_blocked(context)
     }
+}
+
+#[test]
+fn first_unrepresentable_piece_is_rejected() {
+    let largest = usize::MAX - SharedSendBufferBudget::PIECE_OVERHEAD;
+    assert_eq!(
+        SharedSendBufferBudget::reserved_for(largest),
+        Some(usize::MAX)
+    );
+    assert_eq!(SharedSendBufferBudget::reserved_for(largest + 1), None);
+}
+
+#[test]
+fn maximum_first_grant_agrees_with_room() {
+    let room = SharedSendBufferBudget::room_for_write(usize::MAX, 0);
+    assert_eq!(room, usize::MAX - SharedSendBufferBudget::PIECE_OVERHEAD);
+    assert_eq!(SharedSendBufferBudget::reserved_for(room), Some(usize::MAX));
+    let budget = SharedSendBufferBudget::new(NonZeroUsize::new(usize::MAX));
+    assert!(budget.has_room());
+    let grant = budget.reserve_up_to(VarInt::MAX);
+    assert_eq!(grant.get(), VarInt::MAX.get().min(room as u64));
+    assert_ne!(grant, VarInt::ZERO);
+    budget.release(budget.used());
+}
+
+#[test]
+fn unbounded_skips_charge_and_overflow_blocks_until_reconciled() {
+    let mut free = BudgetedSendAdmission::new(SharedSendBufferBudget::new(None));
+    assert_eq!(free.sync_retained_charge(|| panic!("unbounded")), 0);
+    let budget = SharedSendBufferBudget::new(NonZeroUsize::new(usize::MAX));
+    let mut policy = BudgetedSendAdmission::new(budget.clone());
+    for _ in 0..2 {
+        policy.sync_retained_charge(|| {
+            usize::MAX.checked_add(SharedSendBufferBudget::PIECE_OVERHEAD)
+        });
+        assert!(!budget.has_room());
+        assert_eq!(budget.reserve_up_to(VarInt::MAX), VarInt::ZERO);
+        assert_eq!(budget.used(), 0);
+    }
+    policy.sync_retained_bytes_without_wake(1);
+    assert!(policy.take_pending_wake());
+    assert!(budget.has_room());
+}
+
+#[test]
+fn clearing_last_overflow_wakes_another_stream_without_release() {
+    use std::{
+        sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        },
+        task::Wake,
+    };
+    #[derive(Default)]
+    struct Task(AtomicUsize);
+    impl Wake for Task {
+        fn wake(self: Arc<Self>) {
+            self.0.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+    let budget = SharedSendBufferBudget::new(NonZeroUsize::new(usize::MAX));
+    let mut a = BudgetedSendAdmission::new(budget.clone());
+    let mut b = BudgetedSendAdmission::new(budget.clone());
+    a.sync_retained_bytes(usize::MAX - 1);
+    b.sync_retained_bytes(1);
+    b.sync_retained_bytes(2);
+    let c = Arc::new(Task::default());
+    let _waiting = budget.register_waker(&Waker::from(c.clone()));
+    a.sync_retained_bytes(0);
+    assert!(!budget.has_room());
+    assert_eq!(c.0.load(Ordering::SeqCst), 0);
+    assert_eq!(b.sync_retained_bytes(2), 0);
+    assert!(budget.has_room());
+    assert_eq!(c.0.load(Ordering::SeqCst), 1);
+    assert!(!b.take_pending_wake());
 }

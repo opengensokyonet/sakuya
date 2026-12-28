@@ -20,7 +20,23 @@ use sakuya_stream_v1::connection::{AbortCause, CloseReason, LayerEnd};
 use super::*;
 use common::RunsOnDrop;
 
-type Shared = Rc<RefCell<ConnectionDriver<Client>>>;
+#[derive(Clone)]
+struct RefusedPoisoned {
+    driver: Rc<RefCell<ConnectionDriver<Client>>>,
+    lock: Option<Rc<std::sync::Mutex<()>>>,
+}
+impl nitori_sync::SharedState for RefusedPoisoned {
+    type State = ConnectionDriver<Client>;
+    fn with<R>(&self, op: impl FnOnce(&mut Self::State) -> R) -> R {
+        let _held = self
+            .lock
+            .as_ref()
+            .map(|lock| lock.try_lock().expect("connection reentered or poisoned"));
+        op(&mut self.driver.borrow_mut())
+    }
+}
+thread_local! {static REFUSE:std::cell::Cell<bool>=const{std::cell::Cell::new(false)};}
+type Shared = RefusedPoisoned;
 type Handle = ConnectionHandle<Shared>;
 type Owner = SharedConnectionDriver<Shared>;
 type Live = Running<Owner, SelectedStreams<ClientChoices, Parts, LockedStreamSetFamily>>;
@@ -57,8 +73,12 @@ fn start(clock: &TlsClock) -> (Running<Owner>, Handle, NetworkStart) {
     advance_to(ms(0));
     let (started, routing, link) = start_client();
     let shared = Rc::new(RefCell::new(started.driver));
-    let handle = ConnectionHandle::new(shared.clone());
     let connection = Rc::downgrade(&shared);
+    let shared = RefusedPoisoned {
+        driver: shared,
+        lock: REFUSE.take().then(Rc::default),
+    };
+    let handle = ConnectionHandle::new(shared.clone());
     let running = Running::new(SharedConnectionDriver::new(shared));
     let flow = client_configuration(clock, 1).run_direct(HandshakeIo::new(started.handshake));
     (
@@ -362,14 +382,18 @@ fn the_selected_locked_set_accepts_a_stream_and_wakes_on_application_close() {
                 let mut reader = access.reader(&local_reader).unwrap();
                 let mut received = Vec::new();
                 assert!(matches!(
-                    reader.poll_read_into(&mut cx, &mut received),
-                    Poll::Ready(Ok(n)) if n == REQUEST.len()
+                    nitori_io::PollReadExt::poll_read(Pin::new(&mut reader),&mut cx, &mut received),
+                    Poll::Ready(Ok(Some(s))) if s.count.get() == REQUEST.len()
                 ));
                 assert_eq!(received, REQUEST);
                 assert_eq!(reader.received_zero_rtt(), NoSuchMethod);
                 assert!(matches!(
-                    reader.poll_read_into(&mut cx, &mut received),
-                    Poll::Ready(Ok(0))
+                    nitori_io::PollReadExt::poll_read(
+                        Pin::new(&mut reader),
+                        &mut cx,
+                        &mut received
+                    ),
+                    Poll::Ready(Ok(None))
                 ));
                 let mut writer = access.writer(&local_writer).unwrap();
                 write_through_a_view(&mut writer, &mut cx, REPLY);
@@ -558,11 +582,14 @@ fn the_borrowed_halves_reset_stop_and_abandon_a_stream() {
             ));
 
             let mut read = access.reader(&reader).unwrap();
-            assert!(read.poll_read_into(&mut cx, &mut Vec::new()).is_pending());
+            assert!(
+                nitori_io::PollReadExt::poll_read(Pin::new(&mut read), &mut cx, &mut Vec::new())
+                    .is_pending()
+            );
             read.stop(code(6)).unwrap();
             read.abort_reading(code(7));
             assert!(matches!(
-                read.poll_read_into(&mut cx, &mut Vec::new()),
+                nitori_io::PollReadExt::poll_read(Pin::new(&mut read),&mut cx, &mut Vec::new()),
                 Poll::Ready(Err(ReadError::Abandoned { code: given })) if given == code(7)
             ));
         })
@@ -714,3 +741,162 @@ fn a_wait_over_several_borrows_is_polled_again_with_its_registration() {
 
 #[path = "shared/application.rs"]
 mod application;
+
+#[test]
+fn running_stream_callback_can_borrow_connection_again() {
+    REFUSE.set(true);
+    let (mut client, handle, _network, _server) = connected();
+    let seen = Rc::new(std::cell::Cell::new(false));
+    let observed = Rc::clone(&seen);
+    events::on_stream(move || {
+        assert!(Waiting::new(handle.closed()).poll().is_pending());
+        observed.set(true);
+    });
+    let _stream = client
+        .with_stream_access(|access| {
+            access
+                .open_held(Directionality::Bidirectional, None)
+                .unwrap()
+        })
+        .unwrap();
+    assert!(seen.get());
+}
+
+#[test]
+fn running_callback_panic_does_not_poison_host_on_drop() {
+    REFUSE.set(true);
+    let (mut client, handle, _network, _server) = connected();
+    struct Injected;
+    events::on_stream(|| std::panic::panic_any(Injected));
+    let err = catch_unwind(AssertUnwindSafe(move || {
+        let _stream = client
+            .with_stream_access(|access| {
+                access
+                    .open_held(Directionality::Bidirectional, None)
+                    .unwrap()
+            })
+            .unwrap();
+    }))
+    .expect_err("callback panics");
+    assert!(err.is::<Injected>());
+    assert!(Waiting::new(handle.closed()).poll().is_ready());
+}
+
+#[test]
+fn selected_reader_zero_skip_withdraws_borrowed_wait() {
+    use nitori_call::Receiver;
+    use std::{
+        sync::Arc,
+        task::{Wake, Waker},
+    };
+    struct Task;
+    impl Wake for Task {
+        fn wake(self: Arc<Self>) {
+            panic!("withdrawn reader")
+        }
+    }
+    use std::task::{RawWaker, RawWakerVTable};
+    static VT: RawWakerVTable = RawWakerVTable::new(
+        |_| panic!("zero skip cloned"),
+        |_| panic!("wake"),
+        |_| panic!("wake"),
+        |_| {},
+    );
+    // SAFETY: callbacks never dereference the pointer or access shared state.
+    let unused = unsafe { Waker::from_raw(RawWaker::new(core::ptr::null(), &VT)) };
+    let (mut client, _handle, _network, _server) = connected();
+    let task = Arc::new(Task);
+    let waker = Waker::from(task.clone());
+    let cx = &mut Context::from_waker(&waker);
+    client
+        .with_stream_access(|access| {
+            let HeldStream::Bidirectional { reader, .. } = access
+                .open_held(Directionality::Bidirectional, None)
+                .unwrap()
+            else {
+                panic!("bidirectional")
+            };
+            let mut read = access.reader(&reader).unwrap();
+            let mut view = std::pin::pin!(Pin::new(&mut read).view());
+            type Reader<'a> = SelectedReader<'a, ClientChoices, Parts, LockedStreamSetFamily>;
+            assert!(
+                <Reader<'_> as nitori_io::Skip>::poll_skip(view.as_mut(), cx, 1usize).is_pending()
+            );
+            assert_eq!(Arc::strong_count(&task), 3);
+            assert!(matches!(
+                <Reader<'_> as nitori_io::Skip>::poll_skip(
+                    view.as_mut(),
+                    &mut Context::from_waker(&unused),
+                    0usize
+                ),
+                Poll::Ready(Ok(Some(0)))
+            ));
+            assert_eq!(Arc::strong_count(&task), 3);
+        })
+        .unwrap();
+    assert_eq!(Arc::strong_count(&task), 2);
+}
+
+#[test]
+fn selected_writer_ack_repoll_and_cancellation_release_after_access() {
+    use sakuya_connection::v1::application_handles::stream::CloseStream as _;
+    let (mut client, handle, _network, _server) = connected();
+    let free = Rc::new(RefCell::new(Vec::new()));
+    common::on_waker_drop(Some(Rc::new({
+        let free = free.clone();
+        move || {
+            let entered = catch_unwind(AssertUnwindSafe(|| {
+                assert!(Waiting::new(handle.closed()).poll().is_pending());
+            }));
+            free.borrow_mut().push(entered.is_ok());
+        }
+    })));
+    let (writer, _reader) = client
+        .with_stream_access(|access| {
+            let HeldStream::Bidirectional { writer, reader } = access
+                .open_held(Directionality::Bidirectional, None)
+                .unwrap()
+            else {
+                panic!("bidirectional")
+            };
+            (writer, reader)
+        })
+        .unwrap();
+    let mut registration = None;
+    for expected in 0..2 {
+        client
+            .with_stream_access(|access| {
+                let mut selected = access.writer(&writer).unwrap();
+                assert!(
+                    selected
+                        .poll_all_acknowledged(
+                            &mut registration,
+                            &mut Context::from_waker(&RunsOnDrop::waker())
+                        )
+                        .is_pending()
+                );
+                assert!(free.borrow().is_empty());
+            })
+            .unwrap();
+        assert_eq!(free.borrow().len(), expected);
+    }
+    client
+        .with_stream_access(|access| {
+            let mut selected = access.writer(&writer).unwrap();
+            drop(registration.take());
+            {
+                let mut wait = std::pin::pin!(selected.all_acknowledged());
+                for _ in 0..2 {
+                    assert!(
+                        wait.as_mut()
+                            .poll(&mut Context::from_waker(&RunsOnDrop::waker()))
+                            .is_pending()
+                    );
+                }
+            }
+            assert_eq!(*free.borrow(), [true]);
+        })
+        .unwrap();
+    common::on_waker_drop(None);
+    assert_eq!(*free.borrow(), [true; 4]);
+}

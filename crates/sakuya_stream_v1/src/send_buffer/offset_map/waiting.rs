@@ -14,6 +14,13 @@ pub(super) struct Waiting<C> {
     groups: Vec<WaitingGroup<C>>,
 }
 
+/// All destination and parameter lookups finish before credit is committed.
+pub(super) struct Placement<C> {
+    index: usize,
+    new: Option<C>,
+    pub(super) urgency: Urgency,
+}
+
 /// The place of a piece in the order that pieces are sent in.
 type Key = (Urgency, VarInt);
 
@@ -39,8 +46,8 @@ struct WaitingGroup<C> {
 /// all.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Run {
-    /// The bytes in the pieces.
-    len: usize,
+    /// The sum of disjoint stream ranges can exceed a narrow address space.
+    len: u64,
     pieces: usize,
     last: Key,
     /// Whether the piece behind `last` is known to have other parameters.
@@ -66,7 +73,7 @@ impl<C> WaitingGroup<C> {
         let mut run = match self.run {
             Some(run) => run,
             None => Run {
-                len: piece(self.first.1)?.1,
+                len: piece(self.first.1)?.1 as u64,
                 pieces: 1,
                 last: self.first,
                 ended: false,
@@ -83,7 +90,7 @@ impl<C> WaitingGroup<C> {
                 run.ended = true;
                 break;
             }
-            run.len += len;
+            run.len += len as u64;
             run.pieces += 1;
             run.last = key;
         }
@@ -130,7 +137,7 @@ impl<C: Eq> Waiting<C> {
     ) -> usize {
         self.index_of(destination)
             .and_then(|index| self.groups[index].counted(piece))
-            .map_or(0, |run| run.len)
+            .map_or(0, |run| usize::try_from(run.len).unwrap_or(usize::MAX))
     }
 
     /// Keeps what [`run_len`](Self::run_len) counts for `destination`.
@@ -147,12 +154,11 @@ impl<C: Eq> Waiting<C> {
 
     /// The piece at `offset` with `urgency`, which waits for `destination`,
     /// has `len` bytes more.
-    pub(super) fn grown(&mut self, destination: &C, urgency: Urgency, offset: VarInt, len: usize) {
-        if let Some(index) = self.index_of(destination)
-            && let Some(run) = &mut self.groups[index].run
-            && (urgency, offset) <= run.last
+    pub(super) fn grown(&mut self, placement: &Placement<C>, offset: VarInt, len: usize) {
+        if let Some(run) = &mut self.groups[placement.index].run
+            && (placement.urgency, offset) <= run.last
         {
-            run.len += len;
+            run.len += len as u64;
         }
     }
 
@@ -162,11 +168,24 @@ impl<C: Eq> Waiting<C> {
         self.insert(destination, (urgency, offset)).run = None;
     }
 
-    /// Adds the piece at `offset` with `urgency`, which was just written, to
+    pub(super) fn prepare(&self, destination: C, urgency: Urgency) -> Placement<C> {
+        let index = self.index_of(&destination);
+        Placement {
+            index: index.unwrap_or(self.groups.len()),
+            new: index.is_none().then_some(destination),
+            urgency,
+        }
+    }
+
+    /// Adds the piece just written to
     /// the group of `destination`.
-    pub(super) fn append(&mut self, destination: C, urgency: Urgency, offset: VarInt) {
-        let key = (urgency, offset);
-        let group = self.insert(destination, key);
+    pub(super) fn append(&mut self, placement: &mut Placement<C>, offset: VarInt) {
+        let key = (placement.urgency, offset);
+        if let Some(destination) = placement.new.take() {
+            self.groups.push(WaitingGroup::new(destination, key));
+            return;
+        }
+        let group = self.insert_at(placement.index, key);
         // Behind the run, it may continue it.
         group.run = group.run.filter(|run| key > run.last).map(|run| Run {
             ended: false,
@@ -178,6 +197,10 @@ impl<C: Eq> Waiting<C> {
         let Some(index) = self.index_of(&destination) else {
             return self.groups.push_mut(WaitingGroup::new(destination, key));
         };
+        self.insert_at(index, key)
+    }
+
+    fn insert_at(&mut self, index: usize, key: Key) -> &mut WaitingGroup<C> {
         let group = &mut self.groups[index];
         if key < group.first {
             let second = core::mem::replace(&mut group.first, key);
@@ -186,6 +209,12 @@ impl<C: Eq> Waiting<C> {
             group.others.insert(key);
         }
         group
+    }
+
+    pub(super) fn invalidate_run(&mut self, destination: &C) {
+        if let Some(index) = self.index_of(destination) {
+            self.groups[index].run = None;
+        }
     }
 
     /// Removes the piece at `offset` with `urgency` from the group of
@@ -212,7 +241,7 @@ impl<C: Eq> Waiting<C> {
         };
         let group = &mut self.groups[index];
         let run = group.run.map(|run| Run {
-            len: run.len - taken,
+            len: run.len - taken as u64,
             ..run
         });
         match rest {

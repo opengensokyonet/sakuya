@@ -8,7 +8,7 @@ use core::{
 };
 
 use bytes::{Buf, BufMut, BytesMut};
-use nitori_io::{LentBuffer, LentOutcome};
+
 use sakuya_stream_sets::resets::StreamResets;
 use sakuya_stream_v1::{
     connection::LayerEndedError,
@@ -34,7 +34,7 @@ use crate::{
             stream::{
                 AbortReading, AccountedEnd, AllAcknowledgedError, CloseStream, LocalFinalSize,
                 RemoteFinalSize, RemoteTermination, ResetStream, StopStream, StreamIdAccess,
-                StreamWrite, lending::StreamWriteLent,
+                StreamSendOptions,
             },
         },
         send::SendTypes,
@@ -186,9 +186,8 @@ where
     /// wait that outlasts this borrow: while it is `Pending`, `registration`
     /// holds the wait, until it is dropped; once it is `Ready`, it is empty.
     ///
-    /// What an earlier poll left in `registration` is dropped with its waker,
-    /// while the connection is borrowed; a caller that takes it out first
-    /// drops it outside.
+    /// Each poll withdraws its previous registration. The connection
+    /// releases the executor's waker after the borrow ends.
     ///
     /// # Errors
     ///
@@ -198,13 +197,8 @@ where
         registration: &mut Option<WakerRegistration>,
         cx: &mut Context<'_>,
     ) -> Poll<Result<(), AllAcknowledgedError<CloseCauseOf<T, P>>>> {
-        // dropped under no lock of the set
-        let earlier = registration.take();
-        let polled = self
-            .streams
-            .poll_all_acknowledged(self.id, registration, cx);
-        drop(earlier);
-        polled
+        self.streams
+            .poll_all_acknowledged(self.id, registration, cx)
     }
 }
 
@@ -246,15 +240,11 @@ where
 
     fn all_acknowledged(&mut self) -> Self::AllAcknowledged<'_> {
         let mut registration = None;
-        poll_fn(move |cx| {
-            drop(registration.take());
-            self.streams
-                .poll_all_acknowledged(self.id, &mut registration, cx)
-        })
+        poll_fn(move |cx| self.poll_all_acknowledged(&mut registration, cx))
     }
 }
 
-impl<T, P, F> StreamWrite for SelectedWriter<'_, T, P, F>
+impl<T, P, F> StreamSendOptions for SelectedWriter<'_, T, P, F>
 where
     T: Choices,
     P: ConnectionErrorsOf + StreamSetPositions,
@@ -271,28 +261,94 @@ where
 {
     type Parameters = SendParametersOf<T>;
     type Destination = AnyActiveLinkPath;
-    type WriteLimitReason = WriteLimitReasonOf<T, P, F>;
-    type WriteView<'v>
+}
+
+impl<T, P, F> nitori_call::ReceiverFamily for SelectedWriter<'_, T, P, F>
+where
+    T: Choices,
+    P: ConnectionErrorsOf + StreamSetPositions,
+    SendTypes<T, P>: HostSendStrategyTypes,
+    F: StreamSetFamily<SendParameters = SendParametersOf<T>>
+        + ComponentPublishing<SendTypes<T, P>, StreamIntent<SendParametersOf<T>>>,
+    PublisherOf<T, P>: StrategyPublisherFor<StreamIntent<SendParametersOf<T>>, P::Intent> + 'static,
+    SelectedSetOf<T, P, F>: HeldEnds<
+            CloseCauseOf<T, P>,
+            SendTypes<T, P>,
+            StreamResetsOfParts<P>,
+            SendParameters = SendParametersOf<T>,
+        >,
+{
+    type ReceiverView<'v>
         = LentStorageView<'v, Self>
     where
         Self: 'v;
-
-    fn write_view<'v>(
-        &'v mut self,
-        options: &'v SendOptions<SendParametersOf<T>, AnyActiveLinkPath>,
-    ) -> LentStorageView<'v, Self> {
-        LentStorageView::new(self, options)
-    }
-
-    fn poll_write<'v, B: Buf + ?Sized>(
-        view: &mut LentStorageView<'v, Self>,
-        cx: &mut Context<'_>,
-        input: &mut B,
-    ) -> Poll<Result<WriteReport, WriteError<WriteLimitReasonOf<T, P, F>, CloseCauseOf<T, P>>>>
+}
+impl<T, P, F> nitori_call::Receiver for SelectedWriter<'_, T, P, F>
+where
+    T: Choices,
+    P: ConnectionErrorsOf + StreamSetPositions,
+    SendTypes<T, P>: HostSendStrategyTypes,
+    F: StreamSetFamily<SendParameters = SendParametersOf<T>>
+        + ComponentPublishing<SendTypes<T, P>, StreamIntent<SendParametersOf<T>>>,
+    PublisherOf<T, P>: StrategyPublisherFor<StreamIntent<SendParametersOf<T>>, P::Intent> + 'static,
+    SelectedSetOf<T, P, F>: HeldEnds<
+            CloseCauseOf<T, P>,
+            SendTypes<T, P>,
+            StreamResetsOfParts<P>,
+            SendParameters = SendParametersOf<T>,
+        >,
+{
+    type Family = Self;
+    fn view<'v>(self: core::pin::Pin<&'v mut Self>) -> LentStorageView<'v, Self>
     where
         Self: 'v,
     {
-        view.poll_write(cx, input)
+        LentStorageView::new(self.get_mut())
+    }
+}
+impl<T, P, F>
+    nitori_io::Write<
+        sakuya_stream_v1::send_options::SendOptions<SendParametersOf<T>, AnyActiveLinkPath>,
+    > for SelectedWriter<'_, T, P, F>
+where
+    T: Choices,
+    P: ConnectionErrorsOf + StreamSetPositions,
+    SendTypes<T, P>: HostSendStrategyTypes,
+    F: StreamSetFamily<SendParameters = SendParametersOf<T>>
+        + ComponentPublishing<SendTypes<T, P>, StreamIntent<SendParametersOf<T>>>,
+    PublisherOf<T, P>: StrategyPublisherFor<StreamIntent<SendParametersOf<T>>, P::Intent> + 'static,
+    SelectedSetOf<T, P, F>: HeldEnds<
+            CloseCauseOf<T, P>,
+            SendTypes<T, P>,
+            StreamResetsOfParts<P>,
+            SendParameters = SendParametersOf<T>,
+        >,
+{
+    type Error = WriteError<WriteLimitReasonOf<T, P, F>, CloseCauseOf<T, P>>;
+    type Report = ();
+    fn poll_write<'v, B: Buf + ?Sized>(
+        host: core::pin::Pin<&mut Self::ReceiverView<'v>>,
+        cx: &mut Context<'_>,
+        input: &mut B,
+        options: &sakuya_stream_v1::send_options::SendOptions<
+            SendParametersOf<T>,
+            AnyActiveLinkPath,
+        >,
+    ) -> Poll<
+        nitori_io::WriteResult<
+            Self,
+            sakuya_stream_v1::send_options::SendOptions<SendParametersOf<T>, AnyActiveLinkPath>,
+        >,
+    >
+    where
+        Self: 'v,
+    {
+        host.get_mut()
+            .poll_write(cx, input, options)
+            .map_ok(|report| {
+                NonZeroUsize::new(usize::try_from(report.new_bytes.get()).expect("an input prefix"))
+                    .map(|count| nitori_io::WriteSegment { count, report: () })
+            })
     }
 }
 
@@ -315,9 +371,10 @@ where
     fn poll_lend(
         &mut self,
         cx: &mut Context<'_>,
-        loan: &mut LoanExchange<'_>,
+        loan: &mut LoanExchange<'_, SendOptions<SendParametersOf<T>, AnyActiveLinkPath>>,
         options: &SendOptions<SendParametersOf<T>, AnyActiveLinkPath>,
         wanted: NonZeroUsize,
+        _retry: &mut Option<Self::Retry>,
     ) -> Poll<Result<(), WriteError<WriteLimitReasonOf<T, P, F>, CloseCauseOf<T, P>>>> {
         self.streams
             .poll_lend::<P::Intent, _>(self.publisher, self.id, cx, loan, options, wanted)
@@ -330,7 +387,7 @@ where
     fn poll_write_after<B: Buf + ?Sized>(
         &mut self,
         cx: &mut Context<'_>,
-        back: Option<LoanOf>,
+        back: &mut Option<LoanOf<SendOptions<SendParametersOf<T>, AnyActiveLinkPath>>>,
         options: &SendOptions<SendParametersOf<T>, AnyActiveLinkPath>,
         input: &mut B,
     ) -> Poll<Result<WriteReport, WriteError<WriteLimitReasonOf<T, P, F>, CloseCauseOf<T, P>>>>
@@ -351,7 +408,7 @@ where
 
     fn give_back(
         &mut self,
-        loan: LoanOf,
+        loan: &mut Option<LoanOf<SendOptions<SendParametersOf<T>, AnyActiveLinkPath>>>,
         options: &SendOptions<SendParametersOf<T>, AnyActiveLinkPath>,
     ) {
         self.streams
@@ -361,7 +418,10 @@ where
 
 /// The connection stays borrowed while `fill` runs, as it is by this half:
 /// `fill` cannot use it.
-impl<T, P, F> StreamWriteLent for SelectedWriter<'_, T, P, F>
+impl<T, P, F>
+    nitori_io::WriteLent<
+        sakuya_stream_v1::send_options::SendOptions<SendParametersOf<T>, AnyActiveLinkPath>,
+    > for SelectedWriter<'_, T, P, F>
 where
     T: Choices,
     P: ConnectionErrorsOf + StreamSetPositions,
@@ -377,20 +437,34 @@ where
         >,
 {
     type Buffer<'l> = &'l mut BytesMut;
-
-    fn poll_write_lent<'v, R, A, Fill>(
-        view: &mut LentStorageView<'v, Self>,
+    fn poll_write_lent<'v, Value, Abort, Fill>(
+        host: core::pin::Pin<&mut Self::ReceiverView<'v>>,
         cx: &mut Context<'_>,
         wanted: NonZeroUsize,
         fill: Fill,
     ) -> Poll<
-        Result<LentOutcome<(), R, A>, WriteError<WriteLimitReasonOf<T, P, F>, CloseCauseOf<T, P>>>,
+        nitori_io::WriteLentResult<
+            Self,
+            sakuya_stream_v1::send_options::SendOptions<SendParametersOf<T>, AnyActiveLinkPath>,
+            Value,
+            Abort,
+        >,
     >
     where
         Self: 'v,
-        Fill: for<'l> FnOnce(&mut LentBuffer<&'l mut BytesMut>) -> Result<R, A>,
+        Fill: for<'l> FnOnce(
+            &mut nitori_io::LentBuffer<Self::Buffer<'l>>,
+        ) -> Result<
+            nitori_io::Filled<
+                Value,
+                sakuya_stream_v1::send_options::SendOptions<SendParametersOf<T>, AnyActiveLinkPath>,
+            >,
+            Abort,
+        >,
     {
-        view.poll_write_lent(cx, wanted, fill)
+        host.get_mut()
+            .poll_write_lent(cx, wanted, fill)
+            .map_ok(Some)
     }
 }
 
@@ -415,7 +489,7 @@ where
     }
 }
 
-impl<T, P, F> SelectedReader<'_, T, P, F>
+impl<T, P, F> nitori_call::ReceiverFamily for SelectedReader<'_, T, P, F>
 where
     T: Choices,
     P: ConnectionErrorsOf + StreamSetPositions,
@@ -430,37 +504,136 @@ where
             SendParameters = SendParametersOf<T>,
         >,
 {
-    /// Reads into `destination`; `Ok(0)` at the end of the stream or for no
-    /// room, and `Pending` with the waker of `cx` kept while nothing is
-    /// there to read.
-    ///
-    /// # Errors
-    ///
-    /// The receiving part's [`ReadError`].
-    #[allow(clippy::type_complexity)] // the read's result
-    pub fn poll_read_into<O: BufMut + ?Sized>(
-        &mut self,
+    type ReceiverView<'v>
+        = nitori_call::DirectView<'v, Self>
+    where
+        Self: 'v;
+}
+impl<T, P, F> nitori_call::Receiver for SelectedReader<'_, T, P, F>
+where
+    T: Choices,
+    P: ConnectionErrorsOf + StreamSetPositions,
+    SendTypes<T, P>: HostSendStrategyTypes,
+    F: StreamSetFamily<SendParameters = SendParametersOf<T>>
+        + ComponentPublishing<SendTypes<T, P>, StreamIntent<SendParametersOf<T>>>,
+    PublisherOf<T, P>: StrategyPublisherFor<StreamIntent<SendParametersOf<T>>, P::Intent> + 'static,
+    SelectedSetOf<T, P, F>: HeldEnds<
+            CloseCauseOf<T, P>,
+            SendTypes<T, P>,
+            StreamResetsOfParts<P>,
+            SendParameters = SendParametersOf<T>,
+        >,
+{
+    type Family = Self;
+    fn view<'v>(self: core::pin::Pin<&'v mut Self>) -> nitori_call::DirectView<'v, Self>
+    where
+        Self: 'v,
+    {
+        nitori_call::DirectView(self)
+    }
+}
+impl<T, P, F> nitori_io::Read for SelectedReader<'_, T, P, F>
+where
+    T: Choices,
+    P: ConnectionErrorsOf + StreamSetPositions,
+    SendTypes<T, P>: HostSendStrategyTypes,
+    F: StreamSetFamily<SendParameters = SendParametersOf<T>>
+        + ComponentPublishing<SendTypes<T, P>, StreamIntent<SendParametersOf<T>>>,
+    PublisherOf<T, P>: StrategyPublisherFor<StreamIntent<SendParametersOf<T>>, P::Intent> + 'static,
+    SelectedSetOf<T, P, F>: HeldEnds<
+            CloseCauseOf<T, P>,
+            SendTypes<T, P>,
+            StreamResetsOfParts<P>,
+            SendParameters = SendParametersOf<T>,
+        >,
+{
+    type Error = ReadErrorOf<T, P, F>;
+    type Metadata = ();
+    fn poll_read<'v, O: BufMut + ?Sized>(
+        host: core::pin::Pin<&mut Self::ReceiverView<'v>>,
         cx: &mut Context<'_>,
         destination: &mut O,
-    ) -> Poll<Result<usize, ReadErrorOf<T, P, F>>> {
-        self.streams
-            .poll_read_into::<P::Intent, _, _>(self.publisher, self.id, cx, destination)
+    ) -> Poll<nitori_io::ReadResult<Self>>
+    where
+        Self: 'v,
+    {
+        let this = host.get_pin_mut().get_mut();
+        this.streams
+            .poll_read_into::<P::Intent, _, _>(this.publisher, this.id, cx, destination)
+            .map_ok(|n| {
+                NonZeroUsize::new(n).map(|count| nitori_io::ReadSegment {
+                    count,
+                    metadata: (),
+                })
+            })
     }
-
-    /// Reads a block of at most `maximum` bytes; `None` at the end of the
-    /// stream, and otherwise as [`poll_read_into`](Self::poll_read_into).
-    ///
-    /// # Errors
-    ///
-    /// As [`poll_read_into`](Self::poll_read_into).
-    #[allow(clippy::type_complexity)] // the read's result
-    pub fn poll_read_chunk(
-        &mut self,
+}
+impl<T, P, F> nitori_io::ReadChunk for SelectedReader<'_, T, P, F>
+where
+    T: Choices,
+    P: ConnectionErrorsOf + StreamSetPositions,
+    SendTypes<T, P>: HostSendStrategyTypes,
+    F: StreamSetFamily<SendParameters = SendParametersOf<T>>
+        + ComponentPublishing<SendTypes<T, P>, StreamIntent<SendParametersOf<T>>>,
+    PublisherOf<T, P>: StrategyPublisherFor<StreamIntent<SendParametersOf<T>>, P::Intent> + 'static,
+    SelectedSetOf<T, P, F>: HeldEnds<
+            CloseCauseOf<T, P>,
+            SendTypes<T, P>,
+            StreamResetsOfParts<P>,
+            SendParameters = SendParametersOf<T>,
+        >,
+{
+    type Chunk = ChunkOf<T, P, F>;
+    fn poll_read_chunk<'v>(
+        host: core::pin::Pin<&mut Self::ReceiverView<'v>>,
         cx: &mut Context<'_>,
         maximum: NonZeroUsize,
-    ) -> Poll<Result<Option<ChunkOf<T, P, F>>, ReadErrorOf<T, P, F>>> {
-        self.streams
-            .poll_read_chunk::<P::Intent, _>(self.publisher, self.id, cx, maximum)
+    ) -> Poll<nitori_io::ChunkResult<Self>>
+    where
+        Self: 'v,
+    {
+        let this = host.get_pin_mut().get_mut();
+        this.streams
+            .poll_read_chunk::<P::Intent, _>(this.publisher, this.id, cx, maximum)
+            .map_ok(|chunk| {
+                chunk.map(|chunk| nitori_io::ChunkSegment {
+                    chunk,
+                    metadata: (),
+                })
+            })
+    }
+}
+impl<T, P, F> nitori_io::Skip for SelectedReader<'_, T, P, F>
+where
+    T: Choices,
+    P: ConnectionErrorsOf + StreamSetPositions,
+    SendTypes<T, P>: HostSendStrategyTypes,
+    F: StreamSetFamily<SendParameters = SendParametersOf<T>>
+        + ComponentPublishing<SendTypes<T, P>, StreamIntent<SendParametersOf<T>>>,
+    PublisherOf<T, P>: StrategyPublisherFor<StreamIntent<SendParametersOf<T>>, P::Intent> + 'static,
+    SelectedSetOf<T, P, F>: HeldEnds<
+            CloseCauseOf<T, P>,
+            SendTypes<T, P>,
+            StreamResetsOfParts<P>,
+            SendParameters = SendParametersOf<T>,
+        >,
+{
+    type Count = usize;
+    fn poll_skip<'v, M: nitori_io::Min<usize, Output = usize> + Clone>(
+        host: core::pin::Pin<&mut Self::ReceiverView<'v>>,
+        cx: &mut Context<'_>,
+        maximum: M,
+    ) -> Poll<Result<Option<usize>, Self::Error>>
+    where
+        Self: 'v,
+    {
+        let Some(maximum) = NonZeroUsize::new(maximum.min(usize::MAX)) else {
+            let mut nothing: &mut [u8] = &mut [];
+            core::task::ready!(<Self as nitori_io::Read>::poll_read(host, cx, &mut nothing))?;
+            return Poll::Ready(Ok(Some(0)));
+        };
+        <Self as nitori_io::ReadChunk>::poll_read_chunk(host, cx, maximum)
+            .map_ok(|chunk| chunk.map(|s| bytes::Buf::remaining(&s.chunk)))
     }
 }
 

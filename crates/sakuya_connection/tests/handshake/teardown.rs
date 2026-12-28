@@ -477,11 +477,23 @@ fn a_replaced_waker_of_the_driving_future_is_dropped_once_the_connection_is_let_
 
 #[test]
 fn a_panic_as_a_dropped_driver_wakes_the_handshake_still_drops_its_tree() {
+    drop_with_failing_handshake_wake(false);
+}
+
+#[test]
+fn handshake_cancellation_preserves_the_unwinding_driver_panic() {
+    drop_with_failing_handshake_wake(true);
+}
+
+fn drop_with_failing_handshake_wake(unwinding: bool) {
+    struct OuterPanic;
     struct InjectedPanic;
-    struct PanicsWhenWoken;
+    #[derive(Default)]
+    struct PanicsWhenWoken(AtomicBool);
 
     impl Wake for PanicsWhenWoken {
         fn wake(self: Arc<Self>) {
+            self.0.store(true, Ordering::SeqCst);
             panic_any(InjectedPanic);
         }
     }
@@ -490,10 +502,11 @@ fn a_panic_as_a_dropped_driver_wakes_the_handshake_still_drops_its_tree() {
     let (routing, receiver) = Routing::new(&[cid(&CLIENT_CID)]);
     let mut started = make_client(Bytes::new(), &routing, receiver, &link(), None);
     assert!(Outer::new().poll(&mut started.driver).is_pending());
+    let task = Arc::new(PanicsWhenWoken::default());
     assert!(
         started
             .handshake
-            .poll_stopped(&mut Context::from_waker(&Arc::new(PanicsWhenWoken).into()))
+            .poll_stopped(&mut Context::from_waker(&task.clone().into()))
             .is_pending()
     );
 
@@ -503,10 +516,21 @@ fn a_panic_as_a_dropped_driver_wakes_the_handshake_still_drops_its_tree() {
         move || drops.set(drops.get() + 1)
     })));
     let driver = started.driver;
-    let unwound = catch_unwind(AssertUnwindSafe(|| drop(driver)));
+    let failure = catch_unwind(AssertUnwindSafe(|| {
+        let _driver = driver;
+        if unwinding {
+            panic_any(OuterPanic);
+        }
+    }))
+    .unwrap_err();
     common::on_link_wait_drop(None);
 
-    assert!(unwound.is_err_and(|payload| payload.is::<InjectedPanic>()));
+    assert!(task.0.load(Ordering::SeqCst));
+    if unwinding {
+        assert!(failure.is::<OuterPanic>());
+    } else {
+        assert!(failure.is::<InjectedPanic>());
+    }
     assert!(drops.get() > 0, "the tree is dropped all the same");
     drop(started.handshake);
 }

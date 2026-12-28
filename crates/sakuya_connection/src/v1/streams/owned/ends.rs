@@ -27,6 +27,27 @@ use crate::v1::application_handles::{
     stream_layer::ApplicationStreams,
 };
 
+/// Keep notifications outside the entire borrow, including through a
+/// custom layer lender and during unwind.
+fn with_part<A, Lc, K, Rs: StreamResets, P, E: SharedEvents, R>(
+    lender: &A,
+    op: impl FnOnce(&mut A::Set, &mut A::Publisher) -> R,
+) -> Result<R, sakuya_stream_v1::connection::LayerEndedError<Lc>>
+where
+    A: LayerLender<Set = OwnedStreamSet<Lc, K, Rs, P, E>, CloseCause = Lc>,
+{
+    crate::v1::streams::delivery::within(
+        E::ENABLED.then(crate::v1::streams::delivery::scope),
+        || {
+            let mut notifications = None;
+            lender.with(|set, publish| {
+                notifications = Some(set.writers.hold());
+                op(set, publish)
+            })
+        },
+    )
+}
+
 /// What a handle has the set let go of as it is dropped (`LetGo`).
 enum LetGo {
     /// The part: it was the last handle.
@@ -90,8 +111,9 @@ where
         lender: &A,
     ) -> Result<BothEnds<A, Ij, Ro>, TryOpenStreamError<Lc>> {
         let publish = &mut placed::<_, P, Ij>(publish);
+        let prepared = (lender.clone(), lender.clone(), P::default());
         set.open_next(publish, Directionality::Bidirectional, None)
-            .map(|id| both_ends(lender, id))
+            .map(|id| both_ends(prepared, id))
             .ok_or(TryOpenStreamError::AtLimit)
     }
 
@@ -101,14 +123,19 @@ where
         lender: &A,
     ) -> Result<StreamWriter<LentStreamSend<A, Ij>>, TryOpenStreamError<Lc>> {
         let publish = &mut placed::<_, P, Ij>(publish);
+        let prepared = (lender.clone(), P::default());
         set.open_next(publish, Directionality::Unidirectional, None)
-            .map(|id| writer(lender.clone(), id))
+            .map(|id| writer(prepared.0, id, prepared.1))
             .ok_or(TryOpenStreamError::AtLimit)
     }
 }
 
 /// The writer of `id`, a stream the set just opened or accepted.
-fn writer<A, Lc, K, Rs, P, E, Ij>(lender: A, id: StreamId) -> StreamWriter<LentStreamSend<A, Ij>>
+fn writer<A, Lc, K, Rs, P, E, Ij>(
+    lender: A,
+    id: StreamId,
+    parameters: P,
+) -> StreamWriter<LentStreamSend<A, Ij>>
 where
     A: LayerLender<Set = OwnedStreamSet<Lc, K, Rs, P, E>, CloseCause = Lc>,
     A::Publisher: StrategyPublisherForTicket<StreamIntent<P>, Ij, K>,
@@ -116,11 +143,14 @@ where
     P: Clone + PartialEq + Default + SendUrgency + 'static,
     E: SharedEvents,
 {
-    StreamWriter::new(LentStreamSend::new(lender, id))
+    StreamWriter::with_parameters(LentStreamSend::new(lender, id), parameters)
 }
 
 /// The writer and the reader of `id`, as [`writer`].
-fn both_ends<A, Lc, K, Rs, P, E, Ij, Ro>(lender: &A, id: StreamId) -> BothEnds<A, Ij, Ro>
+fn both_ends<A, Lc, K, Rs, P, E, Ij, Ro>(
+    (sending, receiving, parameters): (A, A, P),
+    id: StreamId,
+) -> BothEnds<A, Ij, Ro>
 where
     A: LayerLender<Set = OwnedStreamSet<Lc, K, Rs, P, E>, CloseCause = Lc>,
     A::Publisher: StrategyPublisherForTicket<StreamIntent<P>, Ij, K>,
@@ -128,10 +158,10 @@ where
     P: Clone + PartialEq + Default + SendUrgency + 'static,
     E: SharedEvents,
 {
-    // The host's wrapper makes both clones before there is a handle: one
-    // dropped here, as a clone panics, would borrow the layer again.
-    let (sending, receiving) = (lender.clone(), lender.clone());
-    (writer(sending, id), LentStreamReceive::new(receiving, id))
+    (
+        writer(sending, id, parameters),
+        LentStreamReceive::new(receiving, id),
+    )
 }
 
 /// Opening a bidirectional stream (`OpenBi`).
@@ -153,6 +183,7 @@ where
     P: Clone + PartialEq + Default + SendUrgency + 'static,
     E: SharedEvents,
 {
+    const STREAM_EVENTS: bool = E::ENABLED;
     type Output = BothEnds<A, Ij, Ro>;
     type WaitRegistration = StreamWaiterToken;
 
@@ -166,8 +197,9 @@ where
     ) -> Poll<BothEnds<A, Ij, Ro>> {
         let publish = &mut placed::<_, P, Ij>(publish);
         let waiter = StreamWaiter::new(wait, waker);
+        let prepared = (lender.clone(), lender.clone(), P::default());
         set.open_next(publish, Directionality::Bidirectional, Some(waiter))
-            .map_or(Poll::Pending, |id| Poll::Ready(both_ends(lender, id)))
+            .map_or(Poll::Pending, |id| Poll::Ready(both_ends(prepared, id)))
     }
 
     fn cancel_wait(
@@ -197,6 +229,7 @@ where
     P: Clone + PartialEq + Default + SendUrgency + 'static,
     E: SharedEvents,
 {
+    const STREAM_EVENTS: bool = E::ENABLED;
     type Output = StreamWriter<LentStreamSend<A, Ij>>;
     type WaitRegistration = StreamWaiterToken;
 
@@ -210,8 +243,11 @@ where
     ) -> Poll<StreamWriter<LentStreamSend<A, Ij>>> {
         let publish = &mut placed::<_, P, Ij>(publish);
         let waiter = StreamWaiter::new(wait, waker);
+        let prepared = (lender.clone(), P::default());
         set.open_next(publish, Directionality::Unidirectional, Some(waiter))
-            .map_or(Poll::Pending, |id| Poll::Ready(writer(lender.clone(), id)))
+            .map_or(Poll::Pending, |id| {
+                Poll::Ready(writer(prepared.0, id, prepared.1))
+            })
     }
 
     fn cancel_wait(
@@ -241,6 +277,7 @@ where
     P: Clone + PartialEq + Default + SendUrgency + 'static,
     E: SharedEvents,
 {
+    const STREAM_EVENTS: bool = E::ENABLED;
     type Output = BothEnds<A, Ij, Ro>;
     type WaitRegistration = StreamWaiterToken;
 
@@ -253,9 +290,10 @@ where
         waker: &Waker,
     ) -> Poll<BothEnds<A, Ij, Ro>> {
         let waiter = StreamWaiter::new(wait, waker);
+        let prepared = (lender.clone(), lender.clone(), P::default());
         set.accept_next(Directionality::Bidirectional, waiter)
             .map(|id| {
-                let (writer, reader) = both_ends(lender, id);
+                let (writer, reader) = both_ends(prepared, id);
                 reader.keep_zero_rtt(set);
                 (writer, reader)
             })
@@ -288,6 +326,7 @@ where
     P: Clone + PartialEq + Default + SendUrgency + 'static,
     E: SharedEvents,
 {
+    const STREAM_EVENTS: bool = E::ENABLED;
     type Output = LentStreamReceive<A, Ij, Ro>;
     type WaitRegistration = StreamWaiterToken;
 
@@ -300,9 +339,10 @@ where
         waker: &Waker,
     ) -> Poll<LentStreamReceive<A, Ij, Ro>> {
         let waiter = StreamWaiter::new(wait, waker);
+        let receiving = lender.clone();
         set.accept_next(Directionality::Unidirectional, waiter)
             .map(|id| {
-                let reader = LentStreamReceive::new(lender.clone(), id);
+                let reader = LentStreamReceive::new(receiving, id);
                 reader.keep_zero_rtt(set);
                 reader
             })

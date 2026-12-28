@@ -3,6 +3,7 @@
 //! replaces it, and a result or dropping the handle withdraws it. The waits of
 //! other handles stay, also those of the same task.
 
+use crate::v1::streams::comparison_tests::{visit, write_segment};
 use core::{
     fmt::Debug,
     future::Future as _,
@@ -26,7 +27,7 @@ use super::{
         SendBufferLimit, StreamWaiter, held_ends::HeldEnds, locked::tests::TestTypes,
         test_resets::ExtensionTestResets,
     },
-    ComparedSet, ComparedWriter, Locked, Owned, StreamWrite,
+    ComparedSet, ComparedWriter, Locked, Owned,
     final_size::{Harness, PEER_UNI, Receiving, Sending, Task, Writer, on_both_sets, read, v},
 };
 
@@ -61,8 +62,8 @@ fn woken(tasks: &[Task]) -> Vec<usize> {
 fn write<W: ComparedWriter>(writer: &mut W, waker: &Waker, len: usize) -> Option<u64> {
     let options = SendOptions::new(Urgency::default(), AnyActiveLinkPath);
     let mut input = Bytes::from(vec![1; len]);
-    let written = W::poll_write(
-        &mut writer.write_view(&options),
+    let written = write_segment::<W>(
+        &mut visit(writer, &options),
         &mut Context::from_waker(waker),
         &mut input,
     );
@@ -280,8 +281,8 @@ fn a_writer_that_waits_for_something_else_keeps_one_waker<S: ComparedSet>() {
     let options = SendOptions::new(Urgency::default(), AnyActiveLinkPath);
     let mut input = Bytes::from(vec![1; 60]);
     let mut writes = 0;
-    while Writer::<S>::poll_write(
-        &mut writer.write_view(&options),
+    while write_segment::<Writer<S>>(
+        &mut visit(&mut writer, &options),
         &mut polls[1].cx(),
         &mut input,
     )
@@ -320,8 +321,8 @@ fn a_shared_writer_takes_along_the_wait_of_the_exclusive_one<S: ComparedSet>() {
     let options = SendOptions::new(Urgency::default(), AnyActiveLinkPath);
     let mut input = Bytes::from(vec![1; 110]);
     let polls: [Task; 2] = tasks();
-    while <Sending<S> as StreamWrite>::poll_write(
-        &mut writer.write_view(&options),
+    while write_segment::<Sending<S>>(
+        &mut visit(&mut writer, &options),
         &mut polls[0].cx(),
         &mut input,
     )
@@ -354,7 +355,7 @@ where
                     publish,
                     sending,
                     &mut task.cx(),
-                    None,
+                    &mut None,
                     &mut Bytes::from(vec![1; len]),
                     &SendOptions::default(),
                 )

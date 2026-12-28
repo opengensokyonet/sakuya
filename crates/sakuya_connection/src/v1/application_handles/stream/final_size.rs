@@ -9,7 +9,7 @@ use core::task::{Context, Poll};
 use sakuya_stream_v1::connection::LayerEndedError;
 use sakuya_var_int::VarInt;
 
-use super::{StreamWrite, StreamWriter};
+use super::{StreamSendOptions, StreamWriter};
 use crate::v1::application_handles::capabilities::ConnectionCloseCause;
 
 /// How the peer ended its sending side, with the final size it stated then.
@@ -173,7 +173,7 @@ impl<E: LocalFinalSize + ?Sized> LocalFinalSize for &mut E {
 }
 
 /// The writer waits through its share.
-impl<E: StreamWrite + LocalFinalSize> LocalFinalSize for StreamWriter<E> {
+impl<E: StreamSendOptions + LocalFinalSize> LocalFinalSize for StreamWriter<E> {
     fn poll_final_size(
         &mut self,
         cx: &mut Context<'_>,

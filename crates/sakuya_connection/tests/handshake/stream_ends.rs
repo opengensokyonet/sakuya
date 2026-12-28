@@ -136,6 +136,8 @@ fn end_as(ending: Ending) {
     let mut open = None;
     let mut unread = None;
     let mut waits = None;
+    let mut observer = None;
+    let dir = sakuya_wire_v1::stream_id::Directionality::Bidirectional;
     // of the server
     let mut accepted = Vec::new();
     let mut sent = None;
@@ -242,6 +244,8 @@ fn end_as(ending: Ending) {
             while let Ok(stream) = client.try_open_bi() {
                 others.push(stream);
             }
+            let wait = observer.insert(Waiting::new(client.wait_for_credit(dir)));
+            assert!(wait.poll().is_pending());
             let opening = Waiting::new(client.open_bi());
             let accepting = Waiting::new(client.accept_bi());
             let (reset_wait, acknowledged, write, read, opening, accepting, _) = waits.insert((
@@ -309,6 +313,13 @@ fn end_as(ending: Ending) {
     });
     assert_eq!(ended, ending != Ending::DriverDropped);
     assert_eq!((&request[..], &answer[..]), (&b"ping"[..], &b"pong"[..]));
+
+    let client = client.expect("established layer");
+    let mut observer = observer.expect("waiting for credit");
+    assert!(observer.wakes() > 0);
+    assert!(matches!(observer.poll(),Poll::Ready(Err(error)) if ending.is(error.end())));
+    assert!(matches!(client.can_open(dir),Err(error) if ending.is(error.end())));
+    assert!(matches!(client.peer_limit(dir),Err(error) if ending.is(error.end())));
 
     // the drivers were dropped with the run
     let (mut writer, mut reader) = finished.expect("opened");

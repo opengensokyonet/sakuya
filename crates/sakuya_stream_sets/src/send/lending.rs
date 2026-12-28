@@ -19,9 +19,9 @@
 //! come to when it is appended. A close in between waits for it: the stream
 //! ends where it is once the last loan is back
 //! ([`StreamSender::is_closing`]).
-use super::StreamSender;
 use super::write::Admitted;
-use bytes::Buf;
+use super::{EndPhase, StreamSender};
+use bytes::{Buf, Bytes};
 use core::num::NonZeroUsize;
 use sakuya_stream_v1::connection_send_credit::{
     ConnectionCreditReservation, ConnectionSendFlowController,
@@ -33,6 +33,11 @@ use sakuya_stream_v1::send::write::{WriteError, WriteReport, WriteWait};
 use sakuya_stream_v1::send_buffer::SendMarker;
 use sakuya_stream_v1::send_buffer::covered_bytes::CoveredBytes;
 use sakuya_stream_v1::send_buffer::lending::{LendingSendBuffer, LentStorage as _};
+use sakuya_stream_v1::{
+    send::composition::SendComposition,
+    send_buffer::offset_map::{LentBlocks, OffsetMapStreamSendBuffer},
+    send_options::{SendOptions, destination::AnyActiveLinkPath, urgency::SendUrgency},
+};
 use sakuya_var_int::VarInt;
 
 /// Storage a stream sender lent for the writes of one view, or for one write,
@@ -46,6 +51,7 @@ use sakuya_var_int::VarInt;
 #[derive(Debug)]
 #[must_use = "a loan is given back to its stream sender"]
 pub struct StreamLoan<S, R> {
+    owner: std::sync::Arc<()>,
     storage: S,
     granted: NonZeroUsize,
     guard: AdmissionGuard,
@@ -72,6 +78,22 @@ impl<S, R> StreamLoan<S, R> {
         &mut self.storage
     }
 }
+
+/// Why returning storage did not append a write.
+#[derive(Debug, snafu::Snafu)]
+pub enum LoanReturnError<L> {
+    /// Return this loan to the sender which issued it.
+    #[snafu(display("loan belongs to another sender"))]
+    WrongSender {
+        /// The original storage and credit, still outstanding.
+        loan: Box<L>,
+    },
+    /// The sender took its storage back without committing data.
+    #[snafu(display("loan returned without a write"))]
+    NotKept,
+}
+
+type ReturnResult<T, S, R> = Result<T, LoanReturnError<StreamLoan<S, R>>>;
 
 /// The outcome of [`StreamSender::lend`] that did not fail.
 #[derive(Debug)]
@@ -119,7 +141,7 @@ where
             remaining => wanted_bytes.min(remaining),
         };
         let Admitted {
-            guard,
+            mut admission,
             mut reservation,
         } = match self.admit(requested)? {
             Ok(admitted) => admitted,
@@ -131,18 +153,22 @@ where
         let reserved = usize::try_from(reservation.amount().get())
             .map_or(wanted.get(), |reserved| reserved.min(wanted.get()));
         let reserved = NonZeroUsize::new(reserved).unwrap_or(NonZeroUsize::MIN);
-        let storage = self.composition.lend(reserved);
+        let sender = &mut *admission.sender;
+        let storage = sender.composition.lend(reserved);
         let granted =
             NonZeroUsize::new(reserved.get().min(storage.room())).unwrap_or(NonZeroUsize::MIN);
         if granted < reserved {
             reservation = first_of(reservation, granted.get());
         }
         let lent = reservation.amount();
-        self.lent = self.lent.saturating_add(lent);
+        let owner = sender.loan_owner.get_or_insert_default().clone();
+        sender.composition.on_admission_lent(granted.get());
+        sender.lent = sender.lent.checked_add(lent).expect("loan within credit");
         Ok(LendOutcome::Lent(StreamLoan {
+            owner,
             storage,
             granted,
-            guard,
+            guard: admission.take(),
             reservation,
             lent,
         }))
@@ -151,21 +177,51 @@ where
     /// Appends what was put into the storage of `loan` with a copy of
     /// `marker`, and gives the rest of its credit back.
     ///
-    /// Returns `None`, and keeps nothing, if nothing was put there or more
-    /// than was granted, or if the stream was reset or its layer ended; the
-    /// next write reports which. What was granted before still counts
-    /// otherwise: a stream that was closed meanwhile takes what was put there,
+    /// Returns [`LoanReturnError::NotKept`], and keeps nothing, if nothing was put there or more
+    /// than was granted, if the stream was reset or its layer ended, or if
+    /// a previous view return lost reported bytes. Otherwise the prior
+    /// grant still counts: a stream that was closed meanwhile takes what was put there,
     /// and if this was the last loan, that commits the close
     /// ([`is_closing`](Self::is_closing)); so does one whose write limit
     /// narrowed meanwhile, also past the limit.
+    ///
+    /// # Errors
+    /// A foreign loan comes back intact in [`LoanReturnError::WrongSender`].
     pub fn append_loan(
         &mut self,
         loan: StreamLoan<C::Storage, K::Reservation>,
         marker: &M,
-    ) -> Option<WriteReport>
+    ) -> ReturnResult<WriteReport, C::Storage, K::Reservation>
     where
         M: Clone,
     {
+        self.append_using(
+            loan,
+            || marker.clone(),
+            |composition, data| composition.append_lent(data),
+            None,
+        )
+    }
+
+    #[allow(clippy::type_complexity)]
+    fn append_using(
+        &mut self,
+        loan: StreamLoan<C::Storage, K::Reservation>,
+        marker: impl FnOnce() -> M,
+        append: impl FnOnce(
+            &mut C,
+            CoveredBytes<C::Storage, K::Reservation, M>,
+        ) -> Result<
+            (),
+            sakuya_stream_v1::send_buffer::AppendError<C::Storage, K::Reservation, M>,
+        >,
+        failed: Option<fn(&mut Self)>,
+    ) -> ReturnResult<WriteReport, C::Storage, K::Reservation> {
+        let loan = self.check_loan(loan)?;
+        if matches!(self.end, EndPhase::Damaged) {
+            self.return_unused(loan);
+            return Err(LoanReturnError::NotKept);
+        }
         let put = loan.storage.remaining();
         let offset = self.written_end();
         let end = VarInt::try_from(put)
@@ -173,9 +229,10 @@ where
             .and_then(|put| offset.checked_add(put));
         let fits = put > 0 && put <= loan.granted.get() && end.is_some();
         if !fits || self.is_connection_closed() || self.end.committed().is_some() {
-            self.take_back_loan(loan);
-            return None;
+            self.return_unused(loan);
+            return Err(LoanReturnError::NotKept);
         }
+        let granted = loan.granted.get();
         let StreamLoan {
             storage,
             guard,
@@ -183,35 +240,95 @@ where
             lent,
             ..
         } = loan;
-        self.returning_loan(lent, |sender| {
-            let reservation = first_of(reservation, put);
-            let used = reservation.amount();
-            let data = match CoveredBytes::new(storage, reservation, marker.clone()) {
-                Ok(data) => data,
-                // invariant: the reservation was cut at the length of the data.
-                Err(error) => unreachable!("lent storage does not match its reservation: {error}"),
-            };
-            match sender.composition.append_lent(data) {
-                Ok(()) => {}
-                // invariant: no end is committed, and the data was checked above. A send
-                // buffer that still refuses the data breaks the
-                // `LendingSendBuffer` contract.
-                Err(error) => unreachable!("an open send buffer refused admitted data: {error}"),
+        self.returning_loan(lent, failed.is_none(), |sender, may_close| {
+            let used = VarInt::try_from(put).expect("checked loan size");
+            let appended = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                sender.composition.on_admission_resumed(granted);
+                let reservation = first_of(reservation, put);
+                let data = match CoveredBytes::new(storage, reservation, marker()) {
+                    Ok(data) => data,
+                    // invariant: the reservation was cut at the length of the data.
+                    Err(error) => {
+                        unreachable!("lent storage does not match its reservation: {error}")
+                    }
+                };
+                match append(&mut sender.composition, data) {
+                    Ok(()) => {}
+                    // invariant: no end is committed, and the data was checked above. A send
+                    // buffer that still refuses the data breaks the
+                    // `LendingSendBuffer` contract.
+                    Err(error) => {
+                        unreachable!("an open send buffer refused admitted data: {error}")
+                    }
+                }
+            }));
+            if sender.written_end() == offset
+                && let Err(payload) = appended
+            {
+                if failed.is_some() {
+                    sender.end = EndPhase::Damaged;
+                }
+                let context = sender.flow_context();
+                // Preserve the append failure even if either recovery callback fails.
+                let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    sender.composition.on_admission_abandoned(guard, &context);
+                }));
+                if let Some(failed) = failed {
+                    let _ =
+                        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| failed(sender)));
+                }
+                std::panic::resume_unwind(payload);
             }
+            *may_close = true;
             let end = sender.written_end();
             let context = sender.flow_context();
             sender.composition.on_admission_used(guard, used, &context);
             sender.dispatch_termination(SendTerminationEvent::DataAppended {
                 appended_range: offset..end,
             });
-            Some(WriteReport::new(used))
+            // A temporary marker can unwind after all bytes were stored.
+            if let Err(payload) = appended {
+                std::panic::resume_unwind(payload);
+            }
+            Ok(WriteReport::new(used))
         })
     }
 
     /// Takes `loan` back without keeping what was put into its storage, and
     /// gives all of its credit back. If a close waited for it as the last
     /// loan, this commits the close ([`is_closing`](Self::is_closing)).
-    pub fn take_back_loan(&mut self, loan: StreamLoan<C::Storage, K::Reservation>) {
+    ///
+    /// # Errors
+    /// A foreign loan comes back intact in [`LoanReturnError::WrongSender`].
+    pub fn take_back_loan(
+        &mut self,
+        loan: StreamLoan<C::Storage, K::Reservation>,
+    ) -> ReturnResult<(), C::Storage, K::Reservation> {
+        let loan = self.check_loan(loan)?;
+        self.return_unused(loan);
+        Ok(())
+    }
+
+    #[allow(clippy::type_complexity)]
+    fn check_loan(
+        &self,
+        loan: StreamLoan<C::Storage, K::Reservation>,
+    ) -> ReturnResult<StreamLoan<C::Storage, K::Reservation>, C::Storage, K::Reservation> {
+        if self
+            .loan_owner
+            .as_ref()
+            .is_some_and(|owner| std::sync::Arc::ptr_eq(owner, &loan.owner))
+        {
+            Ok(loan)
+        } else {
+            Err(LoanReturnError::WrongSender {
+                loan: Box::new(loan),
+            })
+        }
+    }
+
+    fn return_unused(&mut self, loan: StreamLoan<C::Storage, K::Reservation>) {
+        let granted = loan.granted.get();
         let StreamLoan {
             storage,
             guard,
@@ -219,7 +336,8 @@ where
             lent,
             ..
         } = loan;
-        self.returning_loan(lent, |sender| {
+        self.returning_loan(lent, true, |sender, _| {
+            sender.composition.on_admission_resumed(granted);
             drop(reservation);
             sender.composition.take_back(storage);
             let context = sender.flow_context();
@@ -228,28 +346,37 @@ where
     }
 
     /// Once the last loan leaves the count there may be no further return
-    /// to finish a pending close. Commit at the actual written end even if
-    /// an admission or termination callback unwinds.
-    fn returning_loan<R>(&mut self, lent: VarInt, apply: impl FnOnce(&mut Self) -> R) -> R {
+    /// to finish a pending close. A reported write must reach the buffer
+    /// before its return can commit a FIN, even if recovery itself fails.
+    fn returning_loan<R>(
+        &mut self,
+        lent: VarInt,
+        may_close: bool,
+        apply: impl FnOnce(&mut Self, &mut bool) -> R,
+    ) -> R {
         struct Returning<'a, S> {
             sender: &'a mut S,
             close: fn(&mut S, bool),
             notify: bool,
+            may_close: bool,
         }
 
         impl<S> Drop for Returning<'_, S> {
             fn drop(&mut self) {
-                (self.close)(self.sender, self.notify);
+                if self.may_close {
+                    (self.close)(self.sender, self.notify);
+                }
             }
         }
 
-        self.lent = self.lent.saturating_sub(lent);
+        self.lent = self.lent.checked_sub(lent).expect("outstanding loan");
         let mut returning = Returning {
             sender: self,
             close: Self::close_once_returned,
             notify: false,
+            may_close,
         };
-        let result = apply(returning.sender);
+        let result = apply(returning.sender, &mut returning.may_close);
         returning.notify = true;
         result
     }
@@ -262,5 +389,78 @@ fn first_of<R: ConnectionCreditReservation>(mut reservation: R, len: usize) -> R
         Ok(first) => first,
         // invariant: the callers checked that it covers `len` bytes.
         Err(error) => unreachable!("a loan's credit is below its data: {error}"),
+    }
+}
+
+type Options<P> = SendOptions<P, AnyActiveLinkPath>;
+
+impl<K, Lc, T, P, F, H>
+    StreamSender<
+        SendComposition<OffsetMapStreamSendBuffer<Bytes, K::Reservation, Options<P>>, F, H>,
+        K,
+        Lc,
+        T,
+        Bytes,
+        Options<P>,
+    >
+where
+    K: ConnectionSendFlowController,
+    T: LocalResetTarget,
+    P: SendUrgency + Clone + PartialEq,
+    F: SendFlowControlPolicy<T>,
+    H: SendTerminationPolicy<T>,
+{
+    /// Append a view's loan with the marker copies prepared before filling.
+    /// A pre-commit failure abandons the reported write through the
+    /// termination policy, even when a close is waiting for the return.
+    /// If no reset is installed, new writes and loans fail as closed,
+    /// outstanding loans return [`LoanReturnError::NotKept`] on append,
+    /// and no FIN is possible. Reset explicitly or end the layer.
+    ///
+    /// # Errors
+    /// As for [`Self::append_loan`].
+    pub fn append_view_loan(
+        &mut self,
+        loan: StreamLoan<LentBlocks, K::Reservation>,
+        marker: ViewMarker<'_, Options<P>>,
+    ) -> ReturnResult<WriteReport, LentBlocks, K::Reservation> {
+        let (primary, spare) = match marker {
+            ViewMarker::Prepared(markers) => {
+                (std::borrow::Cow::Owned(markers.primary), markers.spare)
+            }
+            ViewMarker::Borrowed(marker) => (std::borrow::Cow::Borrowed(marker), None),
+        };
+        self.append_using(
+            loan,
+            || primary.into_owned(),
+            |composition, data| composition.buffer.append_lent_with_spare(data, spare),
+            Some(|sender| sender.dispatch_termination(SendTerminationEvent::WriterAbandoned)),
+        )
+    }
+}
+
+/// The sole source of options for the bytes in a returned view.
+pub enum ViewMarker<'a, M> {
+    /// Options supplied by the fill.
+    Borrowed(&'a M),
+    /// Copies made before the fill consumed input.
+    Prepared(LoanMarkers<M>),
+}
+
+/// Marker copies for a loan. The second is needed only when a previously
+/// allocated block and the next one can both receive data.
+pub struct LoanMarkers<M> {
+    primary: M,
+    spare: Option<M>,
+}
+
+impl<M: Clone> LoanMarkers<M> {
+    /// Prepare the markers before consuming any application input.
+    pub fn prepare<R>(loan: &StreamLoan<LentBlocks, R>, marker: &M) -> Self {
+        let room = loan.storage().block_room();
+        Self {
+            primary: marker.clone(),
+            spare: (room > 0 && room < loan.granted().get()).then(|| marker.clone()),
+        }
     }
 }
