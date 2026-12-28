@@ -10,7 +10,7 @@ Each package has its own documentation in its `src/lib.rs`; `cargo doc --workspa
 
 ### Wire formats
 
-- `crates/sakuya_var_int`: the variable-length integers of QUIC (RFC 9000 §16), read and written whole in memory over `Buf` and `BufMut`, and decoded and encoded with `nitori_codec` on sources and sinks for formats on byte streams; it depends on `nitori_codec`, `nitori_io` and `nitori_call`, and builds without the standard library, for the HTTP packages of iku.
+- `crates/sakuya_var_int`: the variable-length integers of QUIC (RFC 9000 §16), read and written whole in memory over `Buf` and `BufMut`, and decoded and encoded with `nitori_codec` and `nitori_tlv` on sources and sinks for formats on byte streams; it depends on `nitori_codec`, `nitori_tlv`, `nitori_io` and `nitori_call`, and builds without the standard library, for the HTTP packages of iku.
 - `crates/sakuya_wire`: the wire-level value types that every QUIC version shares (RFC 8999: versions, raw connection IDs, version-independent headers) and the composition of parts (`parts`), read and written whole in memory over `Buf` and `BufMut`; it depends on `nitori_io`.
 - `crates/sakuya_wire_v1`: the wire-level value types of QUIC version 1 (RFC 9000: connection IDs, stream IDs, packet numbers, version 1 headers and packets, frames, parameters and transport parameters); it depends on `sakuya_wire`, `sakuya_var_int` and `nitori_io`.
 - `crates/sakuya_wire_v2`: the QUIC version 2 header definitions (RFC 9369: the version number, long-header packet type bits, a recognizer for version 1 and 2 long headers), sharing the frames, parameters and short headers of version 1; it depends on `sakuya_wire` and `sakuya_wire_v1`.
