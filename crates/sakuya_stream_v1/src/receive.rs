@@ -20,6 +20,7 @@ use sakuya_var_int::VarInt;
 
 pub mod composition;
 pub mod flow_control;
+pub mod peer;
 pub mod read;
 pub mod remote_reset;
 pub mod stop;

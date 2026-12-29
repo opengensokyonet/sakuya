@@ -102,16 +102,16 @@ impl<L: sakuya_link::Link + 'static> QuicBitLink<L> {
 
 // A by-value guard may be given the last handle *inside* a shared loan.
 // Keep rejected handles until the outermost synchronous lender has
-// unlocked, even during unwinding. Only rejection needs type erasure:
+// unlocked, even during unwinding. Release needs type erasure:
 // nested loans may involve unrelated link types, including !Send ones.
 std::thread_local! {
-    static REJECTED: core::cell::RefCell<Option<Vec<Box<dyn core::any::Any>>>> = const {core::cell::RefCell::new(None)};
+    static RELEASES: core::cell::RefCell<Option<Vec<Box<dyn core::any::Any>>>> = const {core::cell::RefCell::new(None)};
 }
 
 pub(crate) struct LinkLoan(bool);
 impl LinkLoan {
     pub(crate) fn enter() -> Self {
-        Self(REJECTED.with_borrow_mut(|pending| {
+        Self(RELEASES.with_borrow_mut(|pending| {
             let outer = pending.is_none();
             pending.get_or_insert_with(Vec::new);
             outer
@@ -121,22 +121,60 @@ impl LinkLoan {
 impl Drop for LinkLoan {
     fn drop(&mut self) {
         if self.0 {
-            drop(REJECTED.with_borrow_mut(Option::take));
+            drop(RELEASES.with_borrow_mut(Option::take));
         }
     }
 }
+fn release_after_loan<L: 'static>(link: &mut Option<L>) {
+    if link.is_some() && core::mem::needs_drop::<L>() {
+        RELEASES.with_borrow_mut(|pending| {
+            if let Some(pending) = pending
+                && let Some(link) = link.take()
+            {
+                pending.push(Box::new(link));
+            }
+        });
+    }
+}
+
 impl<L> Drop for QuicBitLink<L> {
     fn drop(&mut self) {
-        if self.link.is_some() {
-            REJECTED.with_borrow_mut(|pending| {
-                if let Some(pending) = pending
-                    && let Some(link) = self.link.take()
-                {
-                    pending.push(Box::new(link));
-                }
-            });
-        }
+        release_after_loan(&mut self.link);
     }
+}
+
+/// A retained link or link-path identity. Removal inside a shared
+/// connection or application loan releases the endpoint values on this
+/// thread after the outermost synchronous loan. No Send bound is needed.
+#[derive(Debug)]
+pub struct DeferredLinkId<L: 'static>(Option<L>);
+
+impl<L> DeferredLinkId<L> {
+    /// Protect an owned identity immediately upon acquiring it.
+    pub fn new(id: L) -> Self {
+        Self(Some(id))
+    }
+}
+
+impl<L> core::ops::Deref for DeferredLinkId<L> {
+    type Target = L;
+    fn deref(&self) -> &L {
+        self.0.as_ref().expect("only drop removes the identity")
+    }
+}
+impl<L> Drop for DeferredLinkId<L> {
+    fn drop(&mut self) {
+        release_after_loan(&mut self.0);
+    }
+}
+
+#[cfg(feature = "test-util")]
+/// Run a test operation with the same thread-local link retention as a
+/// connection loan. Deferred identities are released on this thread when
+/// the outermost loan returns or unwinds. No connection lock is acquired.
+pub fn with_link_loan<R>(op: impl FnOnce() -> R) -> R {
+    let _loan = LinkLoan::enter();
+    op()
 }
 
 /// Root state shared by ordinary packet processing and closing.

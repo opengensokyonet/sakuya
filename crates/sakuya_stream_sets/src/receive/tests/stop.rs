@@ -119,7 +119,7 @@ fn request_after_local_termination() {
     assert_eq!(
         receiver.read_chunk(NonZeroUsize::MAX),
         Err(ReadError::BufferDestroyed {
-            reason: SharedTerminationReason::new("stopped"),
+            reason: "stopped",
             trigger: TerminationEvent::StopSent,
             remote: None,
         })

@@ -23,7 +23,7 @@ use sakuya_connection::{
         Choices, CloseCauseOf,
         application_handles::{
             capabilities::ConnectionCloseCause,
-            connection::{ConnectionAccess, ConnectionHandle},
+            connection::{ConnectionAccess, ConnectionHandle, ConnectionHandleStateOf},
             entry::ConnectionLoan,
         },
         close::CloseReasonRecord,
@@ -119,6 +119,7 @@ type LinkOf<S> = <ChoicesOf<S> as ConnectionChoices>::Link;
 
 type WatchNeeds<T, P> = List![
     Ref<AddressDiscoveryStateOf<T, P>>,
+    Ref<ConnectionHandleStateOf<T, P>>,
     Ref<CloseReasonRecord<CloseCauseOf<T, P>>>,
 ];
 
@@ -202,7 +203,7 @@ where
         let seen =
             self.lend_connection::<WatchNeeds<ChoicesOf<S>, ProtocolOf<S>>, (), _>(
                 |loan| match loan {
-                    ConnectionLoan::Live(list_pat![state, _]) => state.observations.changes(),
+                    ConnectionLoan::Live(list_pat![state, _, _]) => state.observations.changes(),
                     ConnectionLoan::Ended(_) => 0,
                 },
             );
@@ -230,7 +231,7 @@ where
         self.connection
             .lend_connection::<WatchNeeds<ChoicesOf<S>, ProtocolOf<S>>, (), _>(|loan| {
                 let (state, record) = match loan {
-                    ConnectionLoan::Live(list_pat![state, record]) => (state, record),
+                    ConnectionLoan::Live(list_pat![state, _, record]) => (state, record),
                     ConnectionLoan::Ended(ended) => {
                         return Err(ConnectionClosedError::new(ended.reason));
                     }
@@ -254,30 +255,36 @@ where
         // Dropping the wait withdraws its waker.
         let mut registration: Option<WakerRegistration> = None;
         poll_fn(move |cx| {
-            let (found, registered) = self
-                .connection
+            let mut task = Some(cx.waker().clone());
+            self.connection
                 .lend_connection::<WatchNeeds<ChoicesOf<S>, ProtocolOf<S>>, (), _>(|loan| {
-                    let (state, record) = match loan {
-                        ConnectionLoan::Live(list_pat![state, record]) => (state, record),
+                    // Withdraw under the same loan that installs the new
+                    // proxy. Its executor task is released after the loan.
+                    drop(registration.take());
+                    let (state, handle, record) = match loan {
+                        ConnectionLoan::Live(list_pat![state, handle, record]) => {
+                            (state, handle, record)
+                        }
                         ConnectionLoan::Ended(ended) => {
                             let closed = ConnectionClosedError::new(ended.reason);
-                            return (Poll::Ready(Err(closed)), None);
+                            return Poll::Ready(Err(closed));
                         }
                     };
                     if let Some(reason) = record.reason() {
                         let closed = ConnectionClosedError::new(reason.clone());
-                        return (Poll::Ready(Err(closed)), None);
+                        return Poll::Ready(Err(closed));
                     }
                     if state.observations.changes() != self.seen {
-                        return (Poll::Ready(Ok(())), None);
+                        return Poll::Ready(Ok(()));
                     }
-                    let registered = state.observations.register(cx.waker());
-                    (Poll::Pending, Some(registered))
-                });
-            // The waker of the poll before is dropped here, where the
-            // connection is not borrowed.
-            drop(core::mem::replace(&mut registration, registered));
-            found
+                    let wakes = handle.deferred_wakes();
+                    registration = Some(
+                        state
+                            .observations
+                            .register(task.take().expect("one registration per poll"), wakes),
+                    );
+                    Poll::Pending
+                })
         })
     }
 }

@@ -11,6 +11,7 @@
 
 use alloc::vec::Vec;
 use core::net::SocketAddr;
+use sakuya_connection::protocol::DeferredLinkId;
 
 use sakuya_var_int::{VarInt, VarIntField};
 use sakuya_wire_address_discovery::ObservedAddressFrame;
@@ -28,25 +29,28 @@ pub(crate) enum ReportsDue {
 /// The connection's link paths, by logical path `K` and link `L`, with the
 /// report each of them has.
 #[derive(Debug)]
-pub(crate) struct LinkPaths<K, L> {
+pub(crate) struct LinkPaths<K: 'static, L: 'static, Id: 'static> {
     /// Whether this side provides observations and the peer wants them.
     reporting: bool,
     next_sequence: u64,
-    paths: Vec<LogicalPathReports<K, L>>,
+    paths: Vec<LogicalPathReports<K, L, Id>>,
 }
 
 #[derive(Debug)]
-struct LogicalPathReports<K, L> {
-    path: K,
+struct LogicalPathReports<K: 'static, L: 'static, Id: 'static> {
+    path: DeferredLinkId<K>,
     /// The newest sequence number given to one of its link paths, which may
     /// have ended.
     newest: Option<VarInt>,
-    link_paths: Vec<LinkPathReport<L>>,
+    link_paths: Vec<LinkPathReport<L, Id>>,
 }
 
 #[derive(Debug)]
-struct LinkPathReport<L> {
-    link: L,
+struct LinkPathReport<L: 'static, Id: 'static> {
+    link: DeferredLinkId<L>,
+    // Build once per path. Even single-path identification clones both
+    // endpoints, so computing this during a report lookup is not harmless.
+    identifier: DeferredLinkId<Id>,
     /// The peer's address on the link path, if it has one.
     address: Option<SocketAddr>,
     role: Role,
@@ -78,7 +82,7 @@ enum Delivery {
     Delivered,
 }
 
-impl<K, L> Default for LinkPaths<K, L> {
+impl<K, L, Id> Default for LinkPaths<K, L, Id> {
     fn default() -> Self {
         Self {
             reporting: false,
@@ -88,7 +92,7 @@ impl<K, L> Default for LinkPaths<K, L> {
     }
 }
 
-impl<L> LinkPathReport<L> {
+impl<L, Id> LinkPathReport<L, Id> {
     /// Give the link path a report of its own, of the next sequence number.
     fn renew(&mut self, next_sequence: &mut u64, newest: &mut Option<VarInt>) -> ReportsDue {
         if self.address.is_none() {
@@ -121,15 +125,16 @@ impl<L> LinkPathReport<L> {
     }
 }
 
-impl<K: PartialEq, L: PartialEq> LinkPaths<K, L> {
-    /// The link of the link path that `is` accepts.
-    pub(crate) fn link_where(&self, is: impl Fn(&K, &L) -> bool) -> Option<&L> {
-        self.paths.iter().find_map(|path| {
-            path.link_paths
-                .iter()
-                .map(|link_path| &link_path.link)
-                .find(|link| is(&path.path, link))
-        })
+impl<K: PartialEq, L: PartialEq, Id> LinkPaths<K, L, Id> {
+    pub(crate) fn link_for(&self, id: &Id) -> Option<&L>
+    where
+        Id: PartialEq,
+    {
+        self.paths
+            .iter()
+            .flat_map(|path| &path.link_paths)
+            .find(|entry| *entry.identifier == *id)
+            .map(|entry| &*entry.link)
     }
 
     /// The peer turned out to want what this side provides: every link path
@@ -152,13 +157,19 @@ impl<K: PartialEq, L: PartialEq> LinkPaths<K, L> {
     /// peer is seen at `address`.
     pub(crate) fn started(
         &mut self,
-        path: K,
-        link: L,
+        path: &K,
+        link: &L,
+        identifier: Id,
         address: Option<SocketAddr>,
         is_active: bool,
-    ) -> ReportsDue {
+    ) -> ReportsDue
+    where
+        K: Clone,
+        L: Clone,
+    {
         let mut link_path = LinkPathReport {
-            link,
+            identifier: DeferredLinkId::new(identifier),
+            link: DeferredLinkId::new(link.clone()),
             address,
             role: if is_active {
                 Role::Active
@@ -167,11 +178,11 @@ impl<K: PartialEq, L: PartialEq> LinkPaths<K, L> {
             },
             report: None,
         };
-        let index = match self.paths.iter().position(|known| known.path == path) {
+        let index = match self.paths.iter().position(|known| *known.path == *path) {
             Some(index) => index,
             None => {
                 self.paths.push(LogicalPathReports {
-                    path,
+                    path: DeferredLinkId::new(path.clone()),
                     newest: None,
                     link_paths: Vec::new(),
                 });
@@ -193,11 +204,11 @@ impl<K: PartialEq, L: PartialEq> LinkPaths<K, L> {
 
     /// The link path of `path` over `link` ended.
     pub(crate) fn ended(&mut self, path: &K, link: &L) {
-        let Some(index) = self.paths.iter().position(|known| known.path == *path) else {
+        let Some(index) = self.paths.iter().position(|known| *known.path == *path) else {
             return;
         };
         let path = &mut self.paths[index];
-        path.link_paths.retain(|link_path| link_path.link != *link);
+        path.link_paths.retain(|link_path| *link_path.link != *link);
         if path.link_paths.is_empty() {
             self.paths.swap_remove(index);
         }
@@ -205,12 +216,12 @@ impl<K: PartialEq, L: PartialEq> LinkPaths<K, L> {
 
     /// The logical path `path` now sends over `active`, or over no link.
     pub(crate) fn activated(&mut self, path: &K, active: Option<&L>) -> ReportsDue {
-        let Some(path) = self.paths.iter_mut().find(|known| known.path == *path) else {
+        let Some(path) = self.paths.iter_mut().find(|known| *known.path == *path) else {
             return ReportsDue::Unchanged;
         };
         let mut due = ReportsDue::Unchanged;
         for link_path in &mut path.link_paths {
-            if active == Some(&link_path.link) {
+            if active == Some(&*link_path.link) {
                 if link_path.role == Role::Active {
                     continue;
                 }
@@ -239,9 +250,9 @@ impl<K: PartialEq, L: PartialEq> LinkPaths<K, L> {
         let link_path = self
             .paths
             .iter_mut()
-            .filter(|known| known.path == *path)
+            .filter(|known| *known.path == *path)
             .flat_map(|known| &mut known.link_paths)
-            .find(|link_path| link_path.link == *link);
+            .find(|link_path| *link_path.link == *link);
         if let Some(LinkPathReport {
             role: Role::Candidate,
             report: Some(report),
@@ -261,7 +272,7 @@ impl<K: PartialEq, L: PartialEq> LinkPaths<K, L> {
             .find(|known| is(&known.path))?
             .link_paths
             .iter()
-            .find(|link_path| link_path.link == *link)?
+            .find(|link_path| *link_path.link == *link)?
             .frame()
     }
 
@@ -303,7 +314,7 @@ impl<K: PartialEq, L: PartialEq> LinkPaths<K, L> {
     }
 }
 
-impl<K, L> LogicalPathReports<K, L> {
+impl<K, L, Id> LogicalPathReports<K, L, Id> {
     /// Report the address of the active link path again if another link path
     /// got a newer report.
     fn keep_active_newest(&mut self, next_sequence: &mut u64) -> ReportsDue {

@@ -7,7 +7,7 @@
 //! bytes each — share one read position and one terminal result. A read
 //! returns, in this order of priority:
 //!
-//! 1. [`ReadError::ReaderDropped`] once the reader was dropped;
+//! 1. [`ReadError::Unavailable`] once the reader was dropped;
 //! 2. [`ReadError::LayerEnded`], once the connection closed;
 //! 3. the committed terminal result (end of stream or a terminal error,
 //!    [`ReadError::Abandoned`] among them);
@@ -31,6 +31,7 @@
 use crate::connection::LayerEndedError;
 use crate::receive::remote_reset::{RemoteReset, RemoteResetFacts};
 use crate::receive::termination::TerminationEvent;
+use core::error::Error;
 use core::fmt;
 use core::ops::Deref;
 use sakuya_wire_v1::application_error::ApplicationErrorCode;
@@ -52,10 +53,9 @@ pub enum ReadOutcome<T> {
 
 /// A shared handle to a reason of the receive termination policy.
 ///
-/// The stream receiver wraps each reason the policy gives once, and every
-/// read error that reports it receives a clone of the same handle, so the
-/// reason itself needs neither `Clone` nor `Send` and `Sync`. Two handles are
-/// equal when their reasons are.
+/// A policy may choose this as its reason type to share a value that
+/// cannot be cloned. Repeated read errors clone the handle. Two handles
+/// are equal when their reasons are.
 pub struct SharedTerminationReason<R>(Arc<R>);
 
 impl<R> SharedTerminationReason<R> {
@@ -93,19 +93,36 @@ impl<R: PartialEq> PartialEq for SharedTerminationReason<R> {
 
 impl<R: Eq> Eq for SharedTerminationReason<R> {}
 
+/// A direct read attempted after the last reader was dropped.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Snafu)]
+#[snafu(display("the stream reader was dropped"))]
+pub struct ReaderDroppedError;
+
+/// The errors a live handle can report. Its access failure is uninhabited.
+pub type LiveReadError<R, Lc, F = RemoteReset> = ReadError<R, Lc, F, !>;
+
 /// A terminal read error.
 ///
 /// `R` is the receive termination policy's reason type, `Lc` the type of the
 /// connection's local close cause and `F` the type of the reset facts of the
-/// stream. Every variant can be reported repeatedly: a
-/// local reason is reported as a [`SharedTerminationReason`], cloned for each
-/// report.
+/// stream. Direct receiver calls can fail with [`ReaderDroppedError`].
+/// [`LiveReadError`] excludes that case by setting `D` to the never type.
+/// Repeated reports clone the policy payload. With
+/// [`FollowingTermination`](super::termination::FollowingTermination), `R = !`
+/// excludes all three local policy failures.
 #[derive(Debug, PartialEq, Eq, Snafu)]
-pub enum ReadError<R, Lc, F: RemoteResetFacts = RemoteReset> {
-    /// The stream reader was dropped; the receive direction takes no more
-    /// reads.
-    #[snafu(display("the stream reader was dropped"))]
-    ReaderDropped,
+pub enum ReadError<
+    R,
+    Lc,
+    F: RemoteResetFacts = RemoteReset,
+    D: Error + 'static = ReaderDroppedError,
+> {
+    /// A direct receiver call no longer has a reader.
+    #[snafu(display("cannot read from this stream receiver"))]
+    Unavailable {
+        /// Why direct access failed.
+        source: D,
+    },
     /// The connection has closed.
     #[snafu(transparent)]
     LayerEnded {
@@ -140,7 +157,7 @@ pub enum ReadError<R, Lc, F: RemoteResetFacts = RemoteReset> {
     #[snafu(display("the receive buffer was destroyed locally"))]
     BufferDestroyed {
         /// The receive termination policy's reason.
-        reason: SharedTerminationReason<R>,
+        reason: R,
         /// The event during which the destruction took effect.
         trigger: TerminationEvent<F::Change>,
         /// The reset facts, if the peer reset the stream too.
@@ -151,7 +168,7 @@ pub enum ReadError<R, Lc, F: RemoteResetFacts = RemoteReset> {
     #[snafu(display("delivery of the stream reached the delivery limit"))]
     DeliveryLimitReached {
         /// The receive termination policy's reason.
-        reason: SharedTerminationReason<R>,
+        reason: R,
         /// The event during which the limit took effect.
         trigger: TerminationEvent<F::Change>,
         /// The reset facts, if the peer reset the stream too.
@@ -162,7 +179,7 @@ pub enum ReadError<R, Lc, F: RemoteResetFacts = RemoteReset> {
     #[snafu(display("the gap at the read position lies beyond the acceptance limit"))]
     AcceptanceLimitReached {
         /// The receive termination policy's reason.
-        reason: SharedTerminationReason<R>,
+        reason: R,
         /// The event during which the limit took effect.
         trigger: TerminationEvent<F::Change>,
         /// The reset facts, if the peer reset the stream too.
@@ -170,10 +187,14 @@ pub enum ReadError<R, Lc, F: RemoteResetFacts = RemoteReset> {
     },
 }
 
-impl<R, Lc, F: RemoteResetFacts> Clone for ReadError<R, Lc, F> {
+impl<R: Clone, Lc, F: RemoteResetFacts, D: Error + Clone + 'static> Clone
+    for ReadError<R, Lc, F, D>
+{
     fn clone(&self) -> Self {
         match self {
-            Self::ReaderDropped => Self::ReaderDropped,
+            Self::Unavailable { source } => Self::Unavailable {
+                source: source.clone(),
+            },
             Self::LayerEnded { source } => Self::LayerEnded {
                 source: source.clone(),
             },
@@ -210,5 +231,45 @@ impl<R, Lc, F: RemoteResetFacts> Clone for ReadError<R, Lc, F> {
                 remote: *remote,
             },
         }
+    }
+}
+
+impl<R, Lc, F: RemoteResetFacts> TryFrom<ReadError<R, Lc, F>> for LiveReadError<R, Lc, F> {
+    type Error = ReaderDroppedError;
+
+    fn try_from(error: ReadError<R, Lc, F>) -> Result<Self, Self::Error> {
+        Ok(match error {
+            ReadError::Unavailable { source } => return Err(source),
+            ReadError::LayerEnded { source } => Self::LayerEnded { source },
+            ReadError::Abandoned { code } => Self::Abandoned { code },
+            ReadError::Reset { reset, complete } => Self::Reset { reset, complete },
+            ReadError::BufferDestroyed {
+                reason,
+                trigger,
+                remote,
+            } => Self::BufferDestroyed {
+                reason,
+                trigger,
+                remote,
+            },
+            ReadError::DeliveryLimitReached {
+                reason,
+                trigger,
+                remote,
+            } => Self::DeliveryLimitReached {
+                reason,
+                trigger,
+                remote,
+            },
+            ReadError::AcceptanceLimitReached {
+                reason,
+                trigger,
+                remote,
+            } => Self::AcceptanceLimitReached {
+                reason,
+                trigger,
+                remote,
+            },
+        })
     }
 }

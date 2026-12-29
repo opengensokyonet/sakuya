@@ -34,7 +34,7 @@ fn delivery_limit(
     remote: Option<RemoteReset>,
 ) -> ChunkRead {
     Err(ReadError::DeliveryLimitReached {
-        reason: SharedTerminationReason::new(reason),
+        reason,
         trigger,
         remote,
     })
@@ -46,7 +46,7 @@ fn acceptance_limit(
     remote: Option<RemoteReset>,
 ) -> ChunkRead {
     Err(ReadError::AcceptanceLimitReached {
-        reason: SharedTerminationReason::new(reason),
+        reason,
         trigger,
         remote,
     })
@@ -58,7 +58,7 @@ fn destroyed(
     remote: Option<RemoteReset>,
 ) -> ChunkRead {
     Err(ReadError::BufferDestroyed {
-        reason: SharedTerminationReason::new(reason),
+        reason,
         trigger,
         remote,
     })
@@ -259,16 +259,16 @@ struct Unshared(u32);
 struct DestroyOnReset;
 
 impl ReceiveTerminationPolicy for DestroyOnReset {
-    type Reason = Unshared;
+    type Reason = SharedTerminationReason<Unshared>;
 
     fn on_termination_event(
         &mut self,
         event: TerminationEvent,
         _view: &TerminationView,
-    ) -> TerminationDecision<Unshared> {
+    ) -> TerminationDecision<Self::Reason> {
         match event {
             TerminationEvent::RemoteReset => TerminationDecision::new(BoundaryAction::Destroy {
-                reason: Unshared(7),
+                reason: SharedTerminationReason::new(Unshared(7)),
             }),
             _ => TerminationDecision::keep(),
         }
@@ -325,17 +325,23 @@ fn read_after_reader_drop_fails() {
     receiver.reader_dropped();
     assert_eq!(
         receiver.read_chunk(NonZeroUsize::MAX),
-        Err(ReadError::ReaderDropped)
+        Err(ReadError::Unavailable {
+            source: ReaderDroppedError
+        })
     );
     assert_eq!(
         receiver.read_into(&mut Vec::new()),
-        Err(ReadError::ReaderDropped)
+        Err(ReadError::Unavailable {
+            source: ReaderDroppedError
+        })
     );
     // A later connection close does not reopen reading.
     receiver.layer_ended(LayerEnd::ConnectionClosed(close_reason()));
     assert_eq!(
         receiver.read_chunk(NonZeroUsize::MAX),
-        Err(ReadError::ReaderDropped)
+        Err(ReadError::Unavailable {
+            source: ReaderDroppedError
+        })
     );
 }
 

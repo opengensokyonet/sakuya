@@ -3,12 +3,12 @@
 use core::marker::PhantomData;
 
 use nitori_driver::{
-    need::{At, Defer, Members, Mut, OwnKey, Pos, Ref, Under, View},
+    need::{At, Defer, Members, Mut, Pos, Ref, Under, View},
     nitori_hetero::{List, list_pat},
     react::{Deferred, NodeEnding, NodeStarted, Reaction, ReactionPoint},
 };
 use sakuya_connection::{
-    clock::LinkIdOf,
+    clock::{ConnectionChoices, LinkIdOf},
     kind::{self, PathEntryKey},
     part::FirstParameterPosition,
     role::{ActiveLinkPath, ActiveLinkPathChanged},
@@ -21,6 +21,7 @@ use sakuya_connection::{
             CloseReasonWritten, PathChallengePendingChanged, PeerTransportParametersKnown,
         },
         connection_ids::PeerOf,
+        link::LinkClone,
         parameters::PeerTransportParameters,
         path_validation::PathValidationOf,
         send::PendingProbePings,
@@ -97,7 +98,7 @@ where
     P: LogicalPathKeys + PartStarts<T, P> + 'static,
 {
     type Needs = List![
-        OwnKey<LinkIdOf<T>>,
+        At<LinkClone<<T as ConnectionChoices>::Link>, Ref<LinkClone<<T as ConnectionChoices>::Link>>>,
         Ref<PathEntryKey<P>>,
         Under<PathEntryKey<P>, Ref<ActiveLinkPath<LinkIdOf<T>>>>,
         Mut<AddressDiscoveryStateOf<T, P>>,
@@ -105,11 +106,15 @@ where
     ];
 
     fn run<I: Pos>(list_pat![link, path, sides, state, pending]: View<'_, Self::Needs, I>, (): ()) {
-        let is_active = sides.iter().any(|(_, active)| active.is_active(&link));
-        let address = link.peer.socket_address();
-        let due = state
-            .link_paths
-            .started(path.0.clone(), link, address, is_active);
+        let is_active = sides.iter().any(|(_, active)| active.is_active(link.id()));
+        let address = link.id().peer.socket_address();
+        let due = state.link_paths.started(
+            &path.0,
+            link.id(),
+            P::link_path_identifier(&path.0, link.id()),
+            address,
+            is_active,
+        );
         if due == ReportsDue::Due {
             pending.defer();
         }
@@ -151,7 +156,7 @@ where
     P: LogicalPathKeys + PartStarts<T, P> + 'static,
 {
     type Needs = List![
-        OwnKey<LinkIdOf<T>>,
+        At<LinkClone<<T as ConnectionChoices>::Link>, Ref<LinkClone<<T as ConnectionChoices>::Link>>>,
         Ref<PathEntryKey<P>>,
         Under<PendingProbePings, Ref<PathValidationOf<T>>>,
         Mut<AddressDiscoveryStateOf<T, P>>,
@@ -160,7 +165,7 @@ where
     fn run<I: Pos>(list_pat![link, path, validation, state]: View<'_, Self::Needs, I>, (): ()) {
         // The challenge wakes the planner of the link path itself.
         if validation.iter().any(|(_, validation)| validation.is_due()) {
-            state.link_paths.challenge_due(&path.0, &link);
+            state.link_paths.challenge_due(&path.0, link.id());
         }
     }
 }
@@ -175,13 +180,16 @@ where
     P: LogicalPathKeys + PartStarts<T, P> + 'static,
 {
     type Needs = List![
-        OwnKey<LinkIdOf<T>>,
+        At<
+            LinkClone<<T as ConnectionChoices>::Link>,
+            Ref<LinkClone<<T as ConnectionChoices>::Link>>,
+        >,
         Ref<PathEntryKey<P>>,
         Mut<AddressDiscoveryStateOf<T, P>>,
     ];
 
     fn run<I: Pos>(list_pat![link, path, state]: View<'_, Self::Needs, I>, (): ()) {
-        state.link_paths.ended(&path.0, &link);
+        state.link_paths.ended(&path.0, link.id());
     }
 }
 
@@ -194,10 +202,13 @@ where
     T: Choices,
     P: LogicalPathKeys + PartStarts<T, P> + 'static,
 {
-    type Needs = List![OwnKey<LinkIdOf<T>>, Mut<AddressDiscoveryStateOf<T, P>>,];
+    type Needs = List![
+        Ref<LinkClone<<T as ConnectionChoices>::Link>>,
+        Mut<AddressDiscoveryStateOf<T, P>>,
+    ];
 
     fn run<I: Pos>(list_pat![link, state]: View<'_, Self::Needs, I>, (): ()) {
-        state.observations.link_ended(&link);
+        state.observations.link_ended(link.id());
     }
 }
 

@@ -341,6 +341,14 @@ impl<C, F, X, A> ConnectionHandleState<C, F, X, A> {
         }
     }
 
+    /// Notification queue shared by the driver, application loans and
+    /// extension components of this connection. See [`crate::shared::DeferredWakes`]
+    /// for participating borrows and cancellation. Obtaining this value
+    /// alone does not establish a protected borrow.
+    pub fn deferred_wakes(&self) -> crate::shared::DeferredWakes {
+        crate::shared::DeferredWakes(self.kept.writers())
+    }
+
     /// Whether the application took the handle of the layer before the
     /// handshake completed.
     pub(crate) fn early_taken(&self) -> bool {

@@ -37,6 +37,7 @@ mod ended;
 pub(crate) mod handshake_watch;
 mod host;
 mod kept;
+mod poll;
 
 pub(crate) use ended::EndedNodesOf;
 pub(crate) use kept::RetainedCell;
@@ -47,11 +48,7 @@ pub use kept::{
 };
 
 use alloc::{sync::Arc, vec::Vec};
-use core::{
-    future::Future,
-    pin::Pin,
-    task::{Context, Poll, Waker},
-};
+use core::task::Waker;
 
 use crate::protocol::IncompatibleQuicBitError;
 use crate::v1::continuation::Attachment;
@@ -434,6 +431,18 @@ impl<C: ConnectionComposition> ConnectionDriver<C> {
         }
     }
 
+    /// Keep stream events outside the tree operation and its writer wakes.
+    /// A surrounding deferring borrow already holds the writer queue.
+    pub(crate) fn with_loan<R>(&mut self, op: impl FnOnce(&mut Self) -> R) -> R {
+        use crate::v1::streams::delivery;
+
+        let _links = crate::protocol::LinkLoan::enter();
+        delivery::within(delivery::connection_scope::<C>(), || {
+            let _writers = (!self.deferring).then(|| self.writers.hold());
+            op(self)
+        })
+    }
+
     /// Run `op` on the driver, and wake the future that drives the
     /// connection if `op` unwinds. `Ended` once that future was dropped.
     /// The nodes that ended in it are given up.
@@ -445,19 +454,21 @@ impl<C: ConnectionComposition> ConnectionDriver<C> {
         &mut self,
         op: impl FnOnce(&mut Driver<C::Driver>) -> Result<R, OperateError>,
     ) -> Result<R, OperateError> {
-        self.give_up_after_panic();
-        let driver = match &mut self.tree {
-            Tree::Running(driver) => &mut **driver,
-            Tree::Dropped(after) => return Err(*after),
-        };
-        self.entered = true;
-        let notice = UnwindNotice(self.outer.as_ref());
-        let out = op(driver);
-        notice.disarm();
-        let ended = EndedInEntry::take_from(driver);
-        self.entered = false;
-        self.give_up_ended(ended);
-        out
+        self.with_loan(|this| {
+            this.give_up_after_panic();
+            let driver = match &mut this.tree {
+                Tree::Running(driver) => &mut **driver,
+                Tree::Dropped(after) => return Err(*after),
+            };
+            this.entered = true;
+            let notice = UnwindNotice(this.outer.as_ref());
+            let out = op(driver);
+            notice.disarm();
+            let ended = EndedInEntry::take_from(driver);
+            this.entered = false;
+            this.give_up_ended(ended);
+            out
+        })
     }
 
     /// Run `op`, which uses what the owner of the connection selected and
@@ -520,7 +531,6 @@ impl<C: ConnectionComposition> ConnectionDriver<C> {
     where
         C::Driver: Lend<K, N>,
     {
-        let _links = crate::protocol::LinkLoan::enter();
         self.enter(|driver| driver.lend::<K, N, R>(at, f))
     }
 
@@ -570,100 +580,13 @@ impl<C: ConnectionComposition> ConnectionDriver<C> {
     }
 }
 
-impl<C: ConnectionComposition> Future for ConnectionDriver<C> {
-    type Output = CloseReason<CloseCauseOf<C::Choices, C::Protocol>>;
-
-    /// Run the tree; see [`Driver`]'s poll. Ready once the root ended, after
-    /// a panic through an entry, or once the future that drives it was
-    /// dropped.
-    ///
-    /// # Panics
-    ///
-    /// When polled again after it completed.
-    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-        self.get_mut()
-            .poll_entry(cx, false, |driver, cx| Pin::new(driver).poll(cx))
-    }
-}
-
-impl<C: ConnectionComposition> ConnectionDriver<C> {
-    pub(crate) fn wake_driver(&self) {
-        if let Some(waker) = &self.outer {
-            crate::shared::writer_wakes::isolate(|| waker.wake_by_ref());
-        }
-    }
-
-    pub(crate) fn poll_attached<X>(
-        &mut self,
-        cx: &mut Context<'_>,
-        application: &mut v1::packet_service::Attached<X>,
-    ) -> Poll<<Self as Future>::Output>
-    where
-        v1::packet_service::Attached<X>: nitori_driver::call::Respond<C::Driver>,
-    {
-        self.poll_entry(cx, true, |driver, cx| driver.poll_with(cx, application))
-    }
-
-    fn poll_entry(
-        &mut self,
-        cx: &mut Context<'_>,
-        attached: bool,
-        poll: impl FnOnce(&mut Driver<C::Driver>, &mut Context<'_>) -> Poll<()>,
-    ) -> Poll<<Self as Future>::Output> {
-        let this = self;
-        assert!(!this.completed, "a connection is not polled after it ended");
-        this.poll_handshake_watch(cx.waker());
-        // Do not admit another packet until this owner has selected a
-        // representation. A close or an abandoned handshake still runs.
-        if matches!(this.attachment, Attachment::Choosing(_))
-            || matches!(this.attachment, Attachment::Selected) && !attached
-        {
-            use crate::v1::application_handles::atomic_caps::RecordCloseCap;
-            use nitori_driver::need::Cap;
-            let waiting = this.lend_public::<_, Cap<RecordCloseCap<C::Choices, C::Protocol>>, _>(
-                &KeyAddress::here(),
-                |mut close| close.wait_at_selection(cx.waker()),
-            );
-            if let Ok(Some(wait @ Some(_))) = waiting {
-                let replaced = core::mem::replace(&mut this.selection_wait, wait);
-                this.discarded.selection_wait.extend(replaced);
-                this.keep_outer(cx.waker());
-                this.drop_discarded();
-                return Poll::Pending;
-            }
-            this.attachment = Attachment::Transport;
-        }
-        this.give_up_after_panic();
-        this.keep_outer(cx.waker());
-        let driver = match &mut this.tree {
-            Tree::Running(driver) => &mut **driver,
-            Tree::Dropped(_) => return Poll::Ready(this.complete()),
-        };
-        this.entered = true;
-        let polled = poll(driver, cx);
-        let ended = EndedInEntry::take_from(driver);
-        this.entered = false;
-        this.give_up_ended(ended);
-        // Once ready, the root has ended, so outside records are settled, and
-        // its tree was given up; keep the driver so subsequent entries
-        // continue to report `OperateError::Ended`.
-        polled.map(|()| this.complete())
-    }
-
-    /// The driving future is done: the reason it returns.
-    fn complete(&mut self) -> CloseReason<CloseCauseOf<C::Choices, C::Protocol>> {
-        self.completed = true;
-        self.give_up_waits();
-        self.drop_discarded();
-        self.close_reason_once_ended()
-    }
-}
-
 impl<C: ConnectionComposition> Drop for ConnectionDriver<C> {
     fn drop(&mut self) {
-        self.give_up_waits();
-        self.give_up_tree(OperateError::Ended);
-        drop(core::mem::take(&mut self.discarded));
+        self.with_loan(|driver| {
+            driver.give_up_waits();
+            driver.give_up_tree(OperateError::Ended);
+            drop(core::mem::take(&mut driver.discarded));
+        });
     }
 }
 

@@ -6,7 +6,13 @@
 //! With the part a composition resets its streams reliably
 //! ([`ReliableStreamResets`]): a stream writer may reset at a reliable
 //! size ([`ResetStreamAt`]), which RESET_STREAM_AT announces, and a stream
-//! reader keeps the reliable size of the peer's. The part has no intents
+//! reader keeps the reliable size of the peer's. The common
+//! [send observation](sakuya_connection::v1::application_handles::stream::LocalSend)
+//! reports a [confirmed reset](sakuya_stream_reset_stream_at::send::ConfirmedResetAt)
+//! that distinguishes a plain reset from a reliable reset with a zero prefix.
+//! The [receive observation](sakuya_connection::v1::application_handles::stream::PeerReceive)
+//! reports the peer's [reset facts](RemoteResetAt) before prefix delivery.
+//! The part has no intents
 //! and no frame sources of its own: the reset frames of version 1's streams
 //! are those of the reset kind, RESET_STREAM_AT among them.
 //!
@@ -45,7 +51,6 @@
 //!
 //! [draft-ietf-quic-reliable-stream-reset-11]: https://www.ietf.org/archive/id/draft-ietf-quic-reliable-stream-reset-11.html
 #![feature(associated_type_defaults)]
-#![feature(impl_trait_in_assoc_type)]
 #![warn(missing_docs)]
 
 extern crate self as sakuya_connection_reset_stream_at;
@@ -64,11 +69,7 @@ pub mod driver_declarations {
     pub use super::driver_part::{ReadPeerResetStreamAt, ReceiveResetStreamAt};
 }
 
-use core::{
-    future::{Future, poll_fn},
-    marker::PhantomData,
-    task::{Context, Poll},
-};
+use core::marker::PhantomData;
 
 use bytes::{Buf, Bytes};
 use nitori_bytes::SplitTo;
@@ -98,7 +99,6 @@ use sakuya_stream_v1::{
     send_buffer::{SendMarker, StreamSendBuffer},
     send_options::urgency::SendUrgency,
     stream_id_ledger::ReceivingPartFrameType,
-    waker_registration::WakerRegistration,
 };
 use sakuya_var_int::VarInt;
 use sakuya_wire::parts::{List0, Lookup, PartsError, Sum, Sum0};
@@ -360,46 +360,6 @@ pub trait ResetStreamAt: ConnectionCloseCause {
         code: ApplicationErrorCode,
         reliable_size: VarInt,
     ) -> Result<(), ResetAtError<Self::CloseCause>>;
-
-    /// The future of [`reliable_acknowledged`](Self::reliable_acknowledged).
-    type ReliableAcknowledged<'a>: Future<Output = Result<VarInt, LayerEndedError<Self::CloseCause>>>
-        + 'a
-    where
-        Self: 'a;
-
-    /// Done once the data below the reliable size, and the frame that ends the
-    /// stream, were acknowledged by the peer: the reliable size then. It is the
-    /// final size after a normal close, and zero after a reset that keeps no
-    /// data. While the stream is neither closed nor reset, it waits.
-    ///
-    /// The reliable size can be lowered while this waits, also by the reset
-    /// that answers the peer's STOP_SENDING: it waits for the new one, so a
-    /// caller that needs a prefix delivered compares the size it gets.
-    /// Dropping the future withdraws the wait.
-    ///
-    /// # Errors
-    ///
-    /// How the layer ended, if it did before. Asked after the layer ended, it
-    /// may give that for a stream that was acknowledged in time, too, as
-    /// [`all_acknowledged`](sakuya_connection::v1::application_handles::stream::CloseStream::all_acknowledged)
-    /// may.
-    fn reliable_acknowledged(&mut self) -> Self::ReliableAcknowledged<'_>;
-
-    /// One poll of [`reliable_acknowledged`](Self::reliable_acknowledged),
-    /// for a caller that keeps its wait beside the writer, which the future
-    /// borrows. While it is `Pending`, the waker of `cx` is registered in
-    /// `registration`: the caller keeps that until the next poll, which
-    /// replaces it, and drops it to withdraw the wait. It is empty once the
-    /// result is given.
-    ///
-    /// # Errors
-    ///
-    /// As [`reliable_acknowledged`](Self::reliable_acknowledged).
-    fn poll_reliable_acknowledged(
-        &mut self,
-        registration: &mut Option<WakerRegistration>,
-        cx: &mut Context<'_>,
-    ) -> Poll<Result<VarInt, LayerEndedError<Self::CloseCause>>>;
 }
 
 /// [`ResetStreamAt::reset_at`] fails; `C` is this endpoint's reason for
@@ -429,144 +389,7 @@ impl<C> From<LayerEndedError<C>> for ResetAtError<C> {
 }
 
 /// A borrowed share resets as the share does.
-impl<E: ResetStreamAt + ?Sized> ResetStreamAt for &mut E {
-    fn reset_at(
-        &mut self,
-        code: ApplicationErrorCode,
-        reliable_size: VarInt,
-    ) -> Result<(), ResetAtError<E::CloseCause>> {
-        (**self).reset_at(code, reliable_size)
-    }
-
-    type ReliableAcknowledged<'a>
-        = E::ReliableAcknowledged<'a>
-    where
-        Self: 'a;
-
-    fn reliable_acknowledged(&mut self) -> Self::ReliableAcknowledged<'_> {
-        (**self).reliable_acknowledged()
-    }
-
-    fn poll_reliable_acknowledged(
-        &mut self,
-        registration: &mut Option<WakerRegistration>,
-        cx: &mut Context<'_>,
-    ) -> Poll<Result<VarInt, LayerEndedError<E::CloseCause>>> {
-        (**self).poll_reliable_acknowledged(registration, cx)
-    }
-}
-
-/// The writer resets through its share.
-impl<E: StreamSendOptions + ResetStreamAt> ResetStreamAt for StreamWriter<E> {
-    fn reset_at(
-        &mut self,
-        code: ApplicationErrorCode,
-        reliable_size: VarInt,
-    ) -> Result<(), ResetAtError<E::CloseCause>> {
-        self.share.reset_at(code, reliable_size)
-    }
-
-    type ReliableAcknowledged<'a>
-        = E::ReliableAcknowledged<'a>
-    where
-        Self: 'a;
-
-    fn reliable_acknowledged(&mut self) -> Self::ReliableAcknowledged<'_> {
-        self.share.reliable_acknowledged()
-    }
-
-    fn poll_reliable_acknowledged(
-        &mut self,
-        registration: &mut Option<WakerRegistration>,
-        cx: &mut Context<'_>,
-    ) -> Poll<Result<VarInt, LayerEndedError<E::CloseCause>>> {
-        self.share.poll_reliable_acknowledged(registration, cx)
-    }
-}
-
-/// A share of a locked stream set resets at a reliable size with what the
-/// peer's parameters allow, those of this handshake once they are known
-/// ([`LockedStreamSendShare::reset_with`]).
-impl<Lc, K, P, H, E, C> ResetStreamAt
-    for LockedStreamSendShare<Lc, K, ReliableStreamResets, P, H, E, C>
-where
-    P: Clone + PartialEq + Default + SendUrgency,
-    H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K> + HoldWakes + Clone,
-    E: SharedEvents,
-    C: StreamHolder,
-{
-    fn reset_at(
-        &mut self,
-        code: ApplicationErrorCode,
-        reliable_size: VarInt,
-    ) -> Result<(), ResetAtError<Lc>> {
-        self.reset_with(ResetStreamAtRequest {
-            code,
-            reliable_size,
-        })
-    }
-
-    type ReliableAcknowledged<'a>
-        = impl Future<Output = Result<VarInt, LayerEndedError<Lc>>> + 'a
-    where
-        Self: 'a;
-
-    fn reliable_acknowledged(&mut self) -> Self::ReliableAcknowledged<'_> {
-        let mut registration = None;
-        poll_fn(move |cx| self.poll_reliable_acknowledged(&mut registration, cx))
-    }
-
-    fn poll_reliable_acknowledged(
-        &mut self,
-        registration: &mut Option<WakerRegistration>,
-        cx: &mut Context<'_>,
-    ) -> Poll<Result<VarInt, LayerEndedError<Lc>>> {
-        // the share's own method, which is no part of the trait
-        LockedStreamSendShare::poll_reliable_acknowledged(self, registration, cx)
-    }
-}
-
-/// The sending part of a stream of an owned stream set resets at a reliable
-/// size with what the peer's parameters allow, those of this handshake once
-/// they are known ([`LentStreamSend::reset_with`]).
-impl<A, Lc, K, P, E, Ij, H: StreamHolder> ResetStreamAt for LentStreamSend<A, Ij, H>
-where
-    A: LayerLender<Set = OwnedStreamSet<Lc, K, ReliableStreamResets, P, E>, CloseCause = Lc>,
-    A::Publisher: StrategyPublisherForTicket<StreamIntent<P>, Ij, K>,
-    P: Clone + PartialEq + Default + SendUrgency,
-    E: SharedEvents,
-{
-    fn reset_at(
-        &mut self,
-        code: ApplicationErrorCode,
-        reliable_size: VarInt,
-    ) -> Result<(), ResetAtError<Lc>> {
-        self.reset_with(ResetStreamAtRequest {
-            code,
-            reliable_size,
-        })
-    }
-
-    type ReliableAcknowledged<'a>
-        = impl Future<Output = Result<VarInt, LayerEndedError<Lc>>> + 'a
-    where
-        Self: 'a;
-
-    fn reliable_acknowledged(&mut self) -> Self::ReliableAcknowledged<'_> {
-        let mut registration = None;
-        poll_fn(move |cx| self.poll_reliable_acknowledged(&mut registration, cx))
-    }
-
-    fn poll_reliable_acknowledged(
-        &mut self,
-        registration: &mut Option<WakerRegistration>,
-        cx: &mut Context<'_>,
-    ) -> Poll<Result<VarInt, LayerEndedError<Lc>>> {
-        // the share's own method, which is no part of the trait
-        LentStreamSend::poll_reliable_acknowledged(self, registration, cx)
-    }
-}
-
+mod writer;
 // ---- the handle of the layer ----
 
 /// Asking an established layer whether its peer takes RESET_STREAM_AT

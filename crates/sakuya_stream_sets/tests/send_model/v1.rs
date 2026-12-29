@@ -36,6 +36,11 @@ mod dialect {
         }
     }
 
+    pub fn confirmed(code: ApplicationErrorCode, reliable: Option<VarInt>) -> ApplicationErrorCode {
+        assert_eq!(reliable, None);
+        code
+    }
+
     pub fn effective(target: Target) -> EffectiveReset {
         EffectiveReset {
             code: target.error_code,

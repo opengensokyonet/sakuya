@@ -7,6 +7,7 @@ use nitori_crypto_aws_lc::AwsLcBackend;
 use nitori_driver::call::Respond;
 use nitori_hetero::list;
 use nitori_io::PollWriteExt as _;
+use sakuya_connection::v1::application_handles::stream::LocalSend as _;
 use sakuya_connection::{
     clock::ConnectionChoices,
     connection_driver::ConnectionComposition,
@@ -232,8 +233,19 @@ where
     ));
 }
 
-#[test]
-fn a_direct_client_selects_owned_streams_and_answers_the_servers_first_stream() {
+struct DirectSelection {
+    client: Running<ConnectionDriver<Client>>,
+    flow: Option<DirectFunction<Client>>,
+    client_outer: Outer,
+    client_routing: Routing,
+    client_link: TestLinkId,
+    server: Direct<ServerDriver>,
+    server_outer: Outer,
+    server_routing: Routing,
+    server_link: TestLinkId,
+}
+
+fn direct_at_selection() -> DirectSelection {
     common::reset_links();
     events::reset();
     advance_to(ms(0));
@@ -271,6 +283,65 @@ fn a_direct_client_selects_owned_streams_and_answers_the_servers_first_stream() 
         }
         assert!(tick < 100, "client did not reach its component choice");
     }
+    DirectSelection {
+        client,
+        flow,
+        client_outer,
+        client_routing,
+        client_link,
+        server,
+        server_outer,
+        server_routing,
+        server_link,
+    }
+}
+
+macro_rules! direct_open_test {
+    ($name:ident, $family:ty) => {
+        #[test]
+        fn $name() {
+            let selection = direct_at_selection();
+            let mut client = selection
+                .client
+                .select(UseStreams::<$family>::new(Default::default()), InDriver)
+                .unwrap();
+            let before = events::shared_recorded(Role::Client);
+            let _stream = client
+                .with_stream_access(|access| {
+                    let stream = access
+                        .open_held(Directionality::Bidirectional, None)
+                        .unwrap();
+                    assert_eq!(events::shared_recorded(Role::Client), before);
+                    stream
+                })
+                .unwrap();
+            let after = events::shared_recorded(Role::Client);
+            assert!(
+                after[before.len()..]
+                    .iter()
+                    .any(|event| matches!(event, events::SharedRecorded::StreamState { .. }))
+            );
+        }
+    };
+}
+
+direct_open_test!(direct_locked_defers_stream_events, LockedStreamSetFamily);
+direct_open_test!(direct_owned_defers_stream_events, OwnedStreamSetFamily);
+
+#[test]
+fn a_direct_client_selects_owned_streams_and_answers_the_servers_first_stream() {
+    let DirectSelection {
+        client,
+        mut flow,
+        client_outer,
+        client_routing,
+        client_link,
+        mut server,
+        server_outer,
+        server_routing,
+        server_link,
+    } = direct_at_selection();
+    let mut cx = Context::from_waker(client_outer.waker());
     let Ok(mut client) = client.select(
         UseStreams::<OwnedStreamSetFamily>::new(Default::default()),
         InDriver,
@@ -333,7 +404,7 @@ fn a_direct_client_selects_owned_streams_and_answers_the_servers_first_stream() 
     ));
     assert!(input.is_empty());
     writer.close().unwrap();
-    let mut acknowledged = std::pin::pin!(writer.all_acknowledged());
+    let mut acknowledged = std::pin::pin!(writer.confirmation());
     let start = common::now();
     for tick in 0..=100 {
         advance_to(start + ms(tick));

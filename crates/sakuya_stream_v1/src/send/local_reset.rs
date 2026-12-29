@@ -40,6 +40,13 @@ use sakuya_wire_v1::stream_id::StreamId;
 /// size, and a target that [`establish`](Self::establish) returns has the
 /// final size it was given and the error code of the request.
 pub trait LocalResetTarget: Copy + fmt::Debug + Eq {
+    /// The acknowledged reset payload, excluding the fixed final size.
+    type Confirmed: Copy + fmt::Debug + Eq;
+
+    /// Projects the payload of this target when its acknowledgement
+    /// completes the stream. It must distinguish all reset frame kinds.
+    fn confirmed(&self) -> Self::Confirmed;
+
     /// A reset request: a target without its final size.
     type Request: Copy + fmt::Debug + Eq;
 
@@ -137,6 +144,12 @@ pub struct LocalReset {
 }
 
 impl LocalResetTarget for LocalReset {
+    type Confirmed = ApplicationErrorCode;
+
+    fn confirmed(&self) -> Self::Confirmed {
+        self.error_code
+    }
+
     type Request = ApplicationErrorCode;
     type Frame = ResetStreamFrame;
     type Conflict = !;

@@ -233,12 +233,10 @@ fn an_acknowledgment_wakes_outside_the_locks() {
     );
     writer.close().expect("open");
     let (seen, waker) = probe(&layer);
-    let mut registration = None;
+
     assert!(
         writer
-            .share
-            .access()
-            .poll_all_acknowledged(&mut registration, &mut Context::from_waker(&waker))
+            .poll_confirmed(&mut Context::from_waker(&waker))
             .is_pending()
     );
     drop(waker);

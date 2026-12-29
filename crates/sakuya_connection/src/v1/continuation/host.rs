@@ -53,7 +53,7 @@ impl<C: ConnectionComposition> sealed::Owner for ConnectionDriver<C> {}
 impl<C: ConnectionComposition> DriverOwner for ConnectionDriver<C> {
     type Composition = C;
     fn with_driver<O>(&mut self, op: impl FnOnce(&mut ConnectionDriver<C>) -> O) -> O {
-        op(self)
+        self.with_loan(op)
     }
     fn with_driver_keeping<O>(
         &mut self,
@@ -61,11 +61,16 @@ impl<C: ConnectionComposition> DriverOwner for ConnectionDriver<C> {
         op: impl FnOnce(&mut ConnectionDriver<C>) -> O,
     ) -> O {
         let _links = crate::protocol::LinkLoan::enter();
-        let mut take = TakeEnded {
-            discarded: Discarded::default(),
-            ended,
-        };
-        self.deferring(&mut take.discarded, op)
+        crate::v1::streams::delivery::within(
+            crate::v1::streams::delivery::connection_scope::<C>(),
+            || {
+                let mut take = TakeEnded {
+                    discarded: Discarded::default(),
+                    ended,
+                };
+                self.deferring(&mut take.discarded, op)
+            },
+        )
     }
 }
 

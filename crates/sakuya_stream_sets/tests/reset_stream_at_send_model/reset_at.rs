@@ -4,7 +4,7 @@ mod dialect {
     use super::model::{EffectiveReset, ResetFailure, SenderOf, TestCloseCause};
     use bytes::Bytes;
     use sakuya_stream_reset_stream_at::send::{
-        LocalResetAt, LocalResetAtFrame, PeerResetStreamAtSupport, ResetAtError,
+        ConfirmedResetAt, LocalResetAt, LocalResetAtFrame, PeerResetStreamAtSupport, ResetAtError,
         ResetAtWithFinalSizeError,
     };
     use sakuya_stream_sets::reset_stream_at::send::ResetStreamAtSender;
@@ -96,6 +96,16 @@ mod dialect {
             (Some(reliable), Some(size)) => {
                 Ok(sender.reset_at_with_final_size(SUPPORT, code, reliable, size)?)
             }
+        }
+    }
+
+    pub fn confirmed(code: ApplicationErrorCode, reliable: Option<VarInt>) -> ConfirmedResetAt {
+        match reliable {
+            Some(reliable_size) => ConfirmedResetAt::Reliable {
+                code,
+                reliable_size,
+            },
+            None => ConfirmedResetAt::Plain(code),
         }
     }
 

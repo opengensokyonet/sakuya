@@ -1,6 +1,7 @@
 //! The handles the set gives, over a layer that lends the set and its
 //! publisher.
 
+use crate::v1::application_handles::stream::{LocalSend as _, ResetWhen};
 use alloc::rc::Rc;
 use core::{cell::RefCell, future::Future, pin::Pin};
 
@@ -17,7 +18,7 @@ use super::{
 use crate::v1::application_handles::{
     layer_call::{LayerCall, LayerLender, LayerOperation},
     stream::{
-        AbortReading, CloseStream, IsReadingEnded, ResetReceived, ResetStream, StopStream,
+        AbortReading, CloseStream, PeerReceive, ReadProgress, ResetStream, StopStream,
         StreamIdAccess, StreamWriter,
     },
     stream_layer::ApplicationStreams,
@@ -217,8 +218,7 @@ fn an_accepted_reader_reads_its_stream_and_gives_it_back_when_dropped() {
     assert!(layer.is_reclaimed(3), "nobody reads it any more");
 }
 
-/// The stream ID is in the handle, so it is told whatever became of the
-/// stream.
+/// Stream IDs survive reclamation.
 #[test]
 fn a_handle_tells_its_stream_id_once_its_stream_was_reset_or_reclaimed() {
     let layer = Layer::new();
@@ -382,7 +382,7 @@ fn a_servers_reader_tells_of_zero_rtt_data_also_after_the_layer() {
         writer.close(),
         Err(sakuya_stream_v1::send::finish::CloseError::LayerEnded { .. })
     ));
-    let acknowledged = core::pin::pin!(writer.all_acknowledged());
+    let acknowledged = core::pin::pin!(writer.confirmation());
     assert!(
         acknowledged
             .poll(&mut Context::from_waker(Waker::noop()))
@@ -501,34 +501,34 @@ fn a_reader_waits_for_a_reset_without_reading() {
     let (_second_writer, mut ended) = layer.accepted_bi::<role::Client>();
     let (wakes, waker) = counting();
     let cx = &mut Context::from_waker(&waker);
-    assert!(reader.poll_reset_received(cx).is_pending());
-    assert!(ended.poll_reset_received(cx).is_pending());
+    assert!(reader.poll_peer_reset(cx, ResetWhen::Any).is_pending());
+    assert!(ended.poll_peer_reset(cx, ResetWhen::Any).is_pending());
     layer.reset(1, 10);
     assert_eq!(wakes.0.load(Ordering::Relaxed), 1);
     assert!(matches!(
-        reader.poll_reset_received(cx),
-        Poll::Ready(ReadError::Reset { reset, .. }) if reset.code == code(2)
+        reader.poll_peer_reset(cx, ResetWhen::Any),
+        Poll::Ready(Ok(Some(reset))) if reset.code == code(2)
     ));
-    assert!(!reader.is_reading_ended());
+    assert!(!reader.reading_ended().unwrap());
     let maximum = NonZeroUsize::new(64).unwrap();
     let read = core::pin::pin!(reader.read_chunk_unpin(maximum)).poll(cx);
     assert!(matches!(read, Poll::Ready(Ok(Some(segment))) if segment.chunk.len() == 4));
     let read = core::pin::pin!(reader.read_chunk_unpin(maximum)).poll(cx);
     assert!(matches!(read, Poll::Ready(Err(ReadError::Reset { .. }))));
-    assert!(reader.is_reading_ended());
+    assert!(reader.reading_ended().unwrap());
 
-    assert!(!ended.is_reading_ended());
+    assert!(!ended.reading_ended().unwrap());
     layer.end(LayerEnd::ZeroRttRejected);
     assert_eq!(wakes.0.load(Ordering::Relaxed), 2);
     assert!(matches!(
-        ended.poll_reset_received(cx),
-        Poll::Ready(ReadError::LayerEnded { .. })
+        ended.poll_peer_reset(cx, ResetWhen::Any),
+        Poll::Ready(Err(_))
     ));
-    assert!(ended.is_reading_ended());
+    assert!(ended.reading_ended().is_err());
 }
 
 #[test]
-fn a_copy_that_abandons_ends_the_wait_for_a_reset() {
+fn abandonment_does_not_resolve_a_peer_wait() {
     let layer = Layer::new();
     layer.data(1, 4, false);
     let (_writer, reader) = layer.accepted_bi::<role::Client>();
@@ -536,15 +536,15 @@ fn a_copy_that_abandons_ends_the_wait_for_a_reset() {
     let mut waiting = kept.clone();
     let (wakes, waker) = counting();
     let cx = &mut Context::from_waker(&waker);
-    assert!(waiting.poll_reset_received(cx).is_pending());
-    assert!(!kept.is_reading_ended());
+    assert!(waiting.poll_peer_reset(cx, ResetWhen::Any).is_pending());
+    assert!(!kept.reading_ended().unwrap());
     kept.abort_reading(code(4));
-    assert_eq!(wakes.0.load(Ordering::Relaxed), 1);
+    assert_eq!(wakes.0.load(Ordering::Relaxed), 0);
     assert!(matches!(
-        waiting.poll_reset_received(cx),
-        Poll::Ready(ReadError::Abandoned { code: given }) if given == code(4)
+        waiting.poll_peer_reset(cx, ResetWhen::Any),
+        Poll::Pending
     ));
-    assert!(waiting.is_reading_ended());
+    assert!(waiting.reading_ended().unwrap());
 }
 
 #[test]
@@ -554,18 +554,17 @@ fn the_drivers_panic_ends_the_wait_for_a_reset() {
     let (_writer, mut reader) = layer.accepted_bi::<role::Client>();
     let (wakes, waker) = counting();
     let cx = &mut Context::from_waker(&waker);
-    assert!(reader.poll_reset_received(cx).is_pending());
+    assert!(reader.poll_peer_reset(cx, ResetWhen::Any).is_pending());
     super::lent(&mut layer.0.borrow_mut().set).driver_panicked(LayerEnd::ZeroRttRejected);
     assert_eq!(wakes.0.load(Ordering::Relaxed), 1);
     assert!(matches!(
-        reader.poll_reset_received(cx),
-        Poll::Ready(ReadError::LayerEnded { .. })
+        reader.poll_peer_reset(cx, ResetWhen::Any),
+        Poll::Ready(Err(_))
     ));
-    assert!(reader.is_reading_ended());
+    assert!(reader.reading_ended().is_err());
 }
 
-/// The end of the layer wakes and ends a reset wait on a stream that was
-/// already reclaimed after a normal end, and drops its waker.
+/// Reclaimed FINs no longer retain a task. Layer errors still take precedence.
 #[test]
 fn the_layers_end_ends_the_wait_on_a_reclaimed_stream() {
     let layer = Layer::new();
@@ -587,28 +586,27 @@ fn the_layers_end_ends_the_wait_on_a_reclaimed_stream() {
         Poll::Ready(Ok(None))
     ));
     assert!(layer.0.borrow().set.set.held_receivers.contains_key(&id(3)));
-    assert!(kept.is_reading_ended());
+    assert!(kept.reading_ended().unwrap());
 
     let (wakes, waker) = counting();
-    assert!(
-        kept.poll_reset_received(&mut Context::from_waker(&waker))
-            .is_pending()
+    assert_eq!(
+        kept.poll_peer_reset(&mut Context::from_waker(&waker), ResetWhen::Any),
+        Poll::Ready(Ok(None))
     );
     drop(waker);
-    assert_eq!(Arc::strong_count(&wakes), 2);
+    assert_eq!(Arc::strong_count(&wakes), 1);
 
     layer.end(LayerEnd::ZeroRttRejected);
-    assert_eq!(wakes.0.load(Ordering::Relaxed), 1);
+    assert_eq!(wakes.0.load(Ordering::Relaxed), 0);
     assert_eq!(Arc::strong_count(&wakes), 1);
     assert!(matches!(
-        kept.poll_reset_received(&mut Context::from_waker(Waker::noop())),
-        Poll::Ready(ReadError::LayerEnded { source })
+        kept.poll_peer_reset(&mut Context::from_waker(Waker::noop()), ResetWhen::Any),
+        Poll::Ready(Err(source))
             if source == LayerEndedError::new(LayerEnd::ZeroRttRejected)
     ));
 }
 
-/// The driver's panic also wakes and ends a reset wait on a reclaimed stream,
-/// and drops its waker.
+/// Reclaimed FINs no longer retain a task. Layer errors still take precedence.
 #[test]
 fn the_drivers_panic_ends_the_wait_on_a_reclaimed_stream() {
     let layer = Layer::new();
@@ -632,19 +630,19 @@ fn the_drivers_panic_ends_the_wait_on_a_reclaimed_stream() {
     assert!(layer.0.borrow().set.set.held_receivers.contains_key(&id(3)));
 
     let (wakes, waker) = counting();
-    assert!(
-        kept.poll_reset_received(&mut Context::from_waker(&waker))
-            .is_pending()
+    assert_eq!(
+        kept.poll_peer_reset(&mut Context::from_waker(&waker), ResetWhen::Any),
+        Poll::Ready(Ok(None))
     );
     drop(waker);
-    assert_eq!(Arc::strong_count(&wakes), 2);
+    assert_eq!(Arc::strong_count(&wakes), 1);
 
     super::lent(&mut layer.0.borrow_mut().set).driver_panicked(LayerEnd::ZeroRttRejected);
-    assert_eq!(wakes.0.load(Ordering::Relaxed), 1);
+    assert_eq!(wakes.0.load(Ordering::Relaxed), 0);
     assert_eq!(Arc::strong_count(&wakes), 1);
     assert!(matches!(
-        kept.poll_reset_received(&mut Context::from_waker(Waker::noop())),
-        Poll::Ready(ReadError::LayerEnded { source })
+        kept.poll_peer_reset(&mut Context::from_waker(Waker::noop()), ResetWhen::Any),
+        Poll::Ready(Err(source))
             if source == LayerEndedError::new(LayerEnd::ZeroRttRejected)
     ));
 }
@@ -660,7 +658,7 @@ fn polling_with_a_new_waker_replaces_and_drops_the_earlier_one() {
     let (second, second_waker) = counting();
     assert!(
         reader
-            .poll_reset_received(&mut Context::from_waker(&first_waker))
+            .poll_peer_reset(&mut Context::from_waker(&first_waker), ResetWhen::Any)
             .is_pending()
     );
     drop(first_waker);
@@ -668,7 +666,7 @@ fn polling_with_a_new_waker_replaces_and_drops_the_earlier_one() {
 
     assert!(
         reader
-            .poll_reset_received(&mut Context::from_waker(&second_waker))
+            .poll_peer_reset(&mut Context::from_waker(&second_waker), ResetWhen::Any)
             .is_pending()
     );
     drop(second_waker);
@@ -680,8 +678,8 @@ fn polling_with_a_new_waker_replaces_and_drops_the_earlier_one() {
     assert_eq!(second.0.load(Ordering::Relaxed), 1);
     assert_eq!(Arc::strong_count(&second), 1);
     assert!(matches!(
-        reader.poll_reset_received(&mut Context::from_waker(Waker::noop())),
-        Poll::Ready(ReadError::Reset { .. })
+        reader.poll_peer_reset(&mut Context::from_waker(Waker::noop()), ResetWhen::Any),
+        Poll::Ready(Ok(Some(_)))
     ));
 }
 
@@ -697,7 +695,7 @@ fn dropping_a_waiting_share_withdraws_its_waker() {
 
     let (wakes, waker) = counting();
     assert!(
-        kept.poll_reset_received(&mut Context::from_waker(&waker))
+        kept.poll_peer_reset(&mut Context::from_waker(&waker), ResetWhen::Any)
             .is_pending()
     );
     drop(waker);
@@ -744,13 +742,13 @@ fn last_waker_wakes_once_on_layer_end_and_reader_traits_hold() {
     let (second, second_waker) = counting();
     assert!(
         reader
-            .poll_reset_received(&mut Context::from_waker(&first_waker))
+            .poll_peer_reset(&mut Context::from_waker(&first_waker), ResetWhen::Any)
             .is_pending()
     );
     drop(first_waker);
     assert!(
         reader
-            .poll_reset_received(&mut Context::from_waker(&second_waker))
+            .poll_peer_reset(&mut Context::from_waker(&second_waker), ResetWhen::Any)
             .is_pending()
     );
     drop(second_waker);

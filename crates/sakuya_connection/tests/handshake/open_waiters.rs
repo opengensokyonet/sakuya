@@ -186,3 +186,114 @@ fn a_woken_accept_that_is_dropped_wakes_the_next() {
     });
     assert!(tested, "the client's stream woke the first");
 }
+
+#[test]
+fn cancelling_credit_inside_a_connection_loan_defers_the_last_drop() {
+    cancel_credit(false);
+}
+
+#[test]
+fn cancelling_credit_after_max_streams_detaches_the_batch_still_withdraws() {
+    cancel_credit(true);
+}
+
+fn cancel_credit(after_transfer: bool) {
+    use super::{ClientChoices, ClientDriver, Parts, common};
+    use sakuya_connection::{
+        shared::SharedConnection,
+        v1::{
+            application_handles::shared_stream::StreamAccess, send::SendTypes, streams::StreamSet,
+        },
+    };
+    use sakuya_var_int::VarIntField;
+    use sakuya_wire_v1::{
+        frame::max_streams::MaxStreamsFrame, stream_count::StreamCount,
+        stream_id::Directionality::Bidirectional,
+    };
+    use std::{cell::Cell, rc::Rc};
+
+    struct Probe {
+        wakes: Arc<CountingWake>,
+        _last: Waker,
+    }
+    impl Wake for Probe {
+        fn wake(self: Arc<Self>) {
+            self.wakes.wake_by_ref();
+        }
+    }
+
+    handshake(Options::default(), |run| {
+        let Poll::Ready(Ok(layer)) = poll_now(run.client_handle.established()) else {
+            return false;
+        };
+        let opened: Vec<_> = (0..4).map(|_| layer.try_open_bi().unwrap()).collect();
+        assert!(!layer.can_open(Bidirectional).unwrap());
+
+        let wakes = Arc::new(CountingWake::default());
+        let drops = Rc::new(Cell::new(0));
+        let old = common::on_waker_drop(Some(Rc::new({
+            let drops = drops.clone();
+            move || drops.set(drops.get() + 1)
+        })));
+        let mut wait = Box::pin(layer.wait_for_credit(Bidirectional));
+        let task = Waker::from(Arc::new(Probe {
+            wakes: wakes.clone(),
+            _last: common::RunsOnDrop::waker(),
+        }));
+        assert!(
+            wait.as_mut()
+                .poll(&mut Context::from_waker(&task))
+                .is_pending()
+        );
+        drop(task);
+        assert_eq!(drops.get(), 0);
+
+        // A separate wait proves the broadcast really selected this batch.
+        let live = Arc::new(CountingWake::default());
+        let mut other = Box::pin(layer.wait_for_credit(Bidirectional));
+        assert!(
+            other
+                .as_mut()
+                .poll(&mut Context::from_waker(&Waker::from(live.clone())))
+                .is_pending()
+        );
+        let grant = |cancel: Option<_>| {
+            ClientDriver::lend_streams(layer.reach(), |set, publish| {
+                let frame = MaxStreamsFrame::new(
+                    Bidirectional,
+                    VarIntField::shortest(StreamCount::new(5).unwrap()),
+                );
+                StreamSet::<_, SendTypes<ClientChoices, Parts>, _>::on_max_streams(
+                    set, publish, frame,
+                )
+                .unwrap();
+                assert_eq!(live.count(), 0);
+                // The registry is already in the connection's batch. Its
+                // selection must see this withdrawal even though release
+                // is queued behind the broadcast.
+                drop(cancel);
+                drops.get()
+            })
+            .unwrap()
+        };
+        if after_transfer {
+            assert_eq!(grant(Some(wait)), 0);
+        } else {
+            SharedConnection::with(&run.client, |_| {
+                drop(wait);
+                assert_eq!(drops.get(), 0);
+            });
+            assert_eq!(drops.get(), 1);
+            assert_eq!(wakes.count(), 0);
+            assert_eq!(grant(None), 1);
+        }
+        common::on_waker_drop(old);
+        assert_eq!(drops.get(), 1);
+        assert_eq!(wakes.count(), 0);
+        assert_eq!(live.count(), 1);
+        assert!(layer.can_open(Bidirectional).unwrap());
+        ready(other).unwrap();
+        drop(opened);
+        true
+    });
+}

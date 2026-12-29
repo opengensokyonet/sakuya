@@ -320,17 +320,31 @@ where
     where
         Attached<Application<S, D>>: Respond<C::Driver>,
     {
+        // The transport and selected components can each retain the driver
+        // task. Its callbacks must also wait for an outer application slot.
+        let task = crate::shared::DeferredWakes(self.writers.clone()).wrap(cx.waker().clone());
+        self.poll_prepared(&task)
+    }
+
+    pub(super) fn poll_prepared(
+        &mut self,
+        task: &core::task::Waker,
+    ) -> Poll<Result<Selection, CloseReason<CloseCauseOf<T, P>>>>
+    where
+        Attached<Application<S, D>>: Respond<C::Driver>,
+    {
+        let cx = &mut Context::from_waker(task);
         self.with_layer(|driver, layer| {
             // What the components are notified of from here on is applied
             // before this poll returns, or wakes `cx`. After a panic they are
             // not lent again, and this poll ends the connection.
             // Lock order: `with_layer` borrows `SharedConnection` while any
             // surrounding `ApplicationSlot` is already borrowed
-            // (`ApplicationSlot` -> `SharedConnection`). Neither `register`
-            // nor a waker it drops may reenter either wrapper.
+            // (`ApplicationSlot` -> `SharedConnection`). Even a dormant
+            // participant may replace its previous task during registration.
             if !driver.is_stopped() {
                 driver.with_selected(|_| {
-                    <Application<S, D> as Layer<C>>::register(&mut layer.0, cx.waker());
+                    <Application<S, D> as Layer<C>>::register(&mut layer.0, task);
                 });
             }
             match driver.poll_attached(cx, layer) {

@@ -1,5 +1,6 @@
 use super::*;
-use sakuya_stream_v1::send::{EndSource, StreamResetError};
+
+use sakuya_stream_v1::send::StreamResetError;
 use sakuya_wire_v1::frame::stop_sending::StopSendingFrame;
 
 fn stop(code: u32) -> StopSendingFrame {
@@ -51,9 +52,10 @@ fn a_blocked_write_wakes_and_keeps_the_first_stop_code() {
         Err(FlushError::Reset { source: expected })
     );
     assert_eq!(
-        now(writer.all_acknowledged()),
-        Err(AllAcknowledgedError::Reset { source: expected })
+        writer.poll_stopped(&mut cx),
+        Poll::Ready(Ok(Some(ApplicationErrorCode::new(v(7)))))
     );
+    assert!(writer.poll_confirmed(&mut cx).is_pending());
     assert!(poll_once(pin!(reader.read_chunk_unpin(NonZeroUsize::MAX)), &waker).is_pending());
 }
 
@@ -66,15 +68,11 @@ fn a_later_stop_does_not_replace_the_applications_reset() {
     lent(&mut set)
         .on_stop_sending(&mut publish, stop(7))
         .unwrap();
-    let result = now(writer.all_acknowledged());
-    drop(writer);
     assert_eq!(
-        result,
-        Err(AllAcknowledgedError::Reset {
-            source: StreamResetError::Local {
-                reset_code,
-                initiated_by: EndSource::Application
-            }
-        })
+        writer.poll_stopped(&mut Context::from_waker(Waker::noop())),
+        Poll::Ready(Ok(Some(ApplicationErrorCode::new(v(7)))))
+    );
+    assert!(
+        matches!(now(writer.flush()),Err(FlushError::Reset{source:StreamResetError::Local{reset_code:code,..}}) if code==reset_code)
     );
 }

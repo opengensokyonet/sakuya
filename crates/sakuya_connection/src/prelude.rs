@@ -15,8 +15,7 @@ pub use crate::v1::application_handles::{
         AcceptStreams, CloseLayerConnection, OpenStreams, PeerStreamLimit, StreamCredit,
     },
     stream::{
-        AbortReading, AccountedEnd, CloseStream, IsReadingEnded, LocalFinalSize, RemoteFinalSize,
-        RemoteTermination, ResetReceived, ResetStream, StopStream, StreamIdAccess,
-        StreamSendOptions,
+        AbortReading, CloseStream, LocalSend, PeerReceive, ReadProgress, ResetStream, StopStream,
+        StreamIdAccess, StreamSendOptions,
     },
 };

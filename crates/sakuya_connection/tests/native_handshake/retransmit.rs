@@ -1,5 +1,6 @@
 //! Send 1-RTT stream data again after the original datagram was lost.
 
+use sakuya_connection::v1::application_handles::stream::LocalSend as _;
 use std::{
     cell::RefCell,
     pin::Pin,
@@ -146,7 +147,7 @@ fn a_lost_one_rtt_stream_is_retransmitted_after_pto_and_acknowledged() {
                 .unwrap()
                 .expect("the client has recovery state")
         };
-        let mut acknowledged = || poll_now(writer.all_acknowledged());
+        let mut acknowledged = || poll_now(writer.confirmation());
 
         let sent_at = common::now() + ms(1);
         advance_to(sent_at);
@@ -193,7 +194,7 @@ fn a_lost_one_rtt_stream_is_retransmitted_after_pto_and_acknowledged() {
                 // the stream.
                 received = Some((data, reply, reader));
             }
-            if matches!(acknowledged(), Poll::Ready(Ok(()))) {
+            if matches!(acknowledged(), Poll::Ready(Ok(_))) {
                 break;
             }
         }
@@ -201,7 +202,7 @@ fn a_lost_one_rtt_stream_is_retransmitted_after_pto_and_acknowledged() {
         assert_eq!(bytes::Buf::chunk(&data.chunk), DATA);
         assert_eq!(client_count.load(Ordering::Relaxed), 1);
         assert_eq!(server_count.load(Ordering::Relaxed), 1);
-        assert!(matches!(acknowledged(), Poll::Ready(Ok(()))));
+        assert!(matches!(acknowledged(), Poll::Ready(Ok(_))));
         assert_eq!(backoff(), 0, "the ACK reset the sending path's PTO");
     });
 }

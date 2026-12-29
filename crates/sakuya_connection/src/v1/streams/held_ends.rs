@@ -7,22 +7,26 @@
 //! crate implement it; it is not named outside the crate, though the bounds
 //! of the owner's public items ask for it.
 
+use crate::v1::application_handles::stream::ObservationPoll;
+use crate::v1::application_handles::stream::{
+    PeerReceiveResult, PeerReceiveTarget, SendProgress, SendTarget,
+};
 use core::{
     num::NonZeroUsize,
     task::{Context, Poll, Waker},
 };
+use sakuya_stream_v1::send::local_reset::LocalResetTarget;
 
 use bytes::{Buf, BufMut};
 use sakuya_stream_sets::resets::StreamResets;
 use sakuya_stream_v1::{
     connection::LayerEndedError,
-    receive::{read::ReadError, stop::StopError},
+    receive::{read::LiveReadError as ReadError, stop::StopError},
     send::{
         finish::{CloseError, ResetError},
         write::{FlushError, WriteError, WriteReport},
     },
     send_options::{SendOptions, destination::AnyActiveLinkPath},
-    waker_registration::WakerRegistration,
 };
 use sakuya_var_int::VarInt;
 use sakuya_wire_v1::{
@@ -37,10 +41,7 @@ use super::{
     set_state::Deferred,
 };
 use crate::v1::{
-    application_handles::{
-        established_layer::TryOpenStreamError,
-        stream::{AllAcknowledgedError, RemoteTermination},
-    },
+    application_handles::established_layer::TryOpenStreamError,
     send_planning::{HostSendStrategyTypes, StrategyPublisherForTicket, StrategyPublisherOf},
 };
 
@@ -238,78 +239,38 @@ pub trait HeldEnds<Lc, I: HostSendStrategyTypes, X: StreamResets>: StreamSet<Lc,
     /// As [`CloseStream::flush`](crate::v1::application_handles::stream::CloseStream::flush).
     fn flush(&mut self, id: StreamId) -> Result<(), FlushError<Lc>>;
 
-    /// Whether every byte and the FIN of the sending part of `id` were
-    /// acknowledged; `Pending` while they are not, with the waker of `cx`
-    /// registered in `registration`. Withdraw the previous poll's registration
-    /// before registering again. Its task defers executor destruction until
-    /// the connection borrow ends. This changes no intent.
-    ///
-    /// # Errors
-    ///
-    /// As [`CloseStream::all_acknowledged`](crate::v1::application_handles::stream::CloseStream::all_acknowledged).
-    fn poll_all_acknowledged(
-        &mut self,
-        id: StreamId,
-        registration: &mut Option<WakerRegistration>,
-        cx: &mut Context<'_>,
-    ) -> Poll<Result<(), AllAcknowledgedError<Lc>>>;
-
-    /// Waits for the peer's end of the receiving part of `id` to differ from
-    /// `known`, as [`RemoteFinalSize`] says, with the waker of `cx` kept in
-    /// the part: the wait goes on once this call returned, until the next such
-    /// call or until the half is given up. It changes no intent.
-    ///
-    /// # Errors
-    ///
-    /// As [`RemoteFinalSize`].
-    ///
-    /// [`RemoteFinalSize`]: crate::v1::application_handles::stream::RemoteFinalSize
-    fn poll_remote_final_size(
+    /// The borrowed handle’s `poll_send` operation.
+    fn poll_send(
         &mut self,
         id: StreamId,
         cx: &mut Context<'_>,
-        known: Option<RemoteTermination>,
-    ) -> Poll<Result<RemoteTermination, LayerEndedError<Lc>>>;
-
-    /// The accounted end of the receiving part of `id`.
-    ///
-    /// # Errors
-    ///
-    /// How the layer ended, once it did.
+        target: SendTarget,
+    ) -> ObservationPoll<SendProgress<<X::Local as LocalResetTarget>::Confirmed>, Lc>;
+    /// The borrowed handle’s `poll_stopped` operation.
+    fn poll_stopped(
+        &mut self,
+        id: StreamId,
+        cx: &mut Context<'_>,
+    ) -> Poll<Result<Option<ApplicationErrorCode>, LayerEndedError<Lc>>>;
+    /// The borrowed handle’s `withdraw_send_wait` operation.
+    fn withdraw_send_wait(&mut self, id: StreamId);
+    /// The borrowed handle’s `withdraw_stop_wait` operation.
+    fn withdraw_stop_wait(&mut self, id: StreamId);
+    /// The borrowed handle’s `poll_peer` operation.
+    fn poll_peer(
+        &mut self,
+        id: StreamId,
+        cx: &mut Context<'_>,
+        target: PeerReceiveTarget,
+    ) -> ObservationPoll<PeerReceiveResult<X::Remote>, Lc>;
+    /// The borrowed handle’s `withdraw_peer_wait` operation.
+    fn withdraw_peer_wait(&mut self, id: StreamId);
+    /// The borrowed handle’s `accounted_end` operation.
     fn accounted_end(&self, id: StreamId) -> Result<VarInt, LayerEndedError<Lc>>;
-
-    /// Waits for the accounted end of the receiving part of `id` to be beyond
-    /// `offset`, as [`AccountedEnd`] says, with the waker kept as by
-    /// [`poll_remote_final_size`](Self::poll_remote_final_size). It changes no
-    /// intent.
-    ///
-    /// # Errors
-    ///
-    /// As [`AccountedEnd`].
-    ///
-    /// [`AccountedEnd`]: crate::v1::application_handles::stream::AccountedEnd
-    fn poll_accounted_beyond(
-        &mut self,
-        id: StreamId,
-        cx: &mut Context<'_>,
-        offset: VarInt,
-    ) -> Poll<Result<VarInt, LayerEndedError<Lc>>>;
-
-    /// Waits for the final size of the sending part of `id`, as
-    /// [`LocalFinalSize`] says, with the waker kept as by
-    /// [`poll_remote_final_size`](Self::poll_remote_final_size). It changes no
-    /// intent.
-    ///
-    /// # Errors
-    ///
-    /// As [`LocalFinalSize`].
-    ///
-    /// [`LocalFinalSize`]: crate::v1::application_handles::stream::LocalFinalSize
-    fn poll_local_final_size(
-        &mut self,
-        id: StreamId,
-        cx: &mut Context<'_>,
-    ) -> Poll<Result<VarInt, LayerEndedError<Lc>>>;
+    /// The borrowed handle’s `delivered_end` operation.
+    fn delivered_end(&self, id: StreamId) -> Result<VarInt, LayerEndedError<Lc>>;
+    /// The borrowed handle’s `reading_ended` operation.
+    fn reading_ended(&self, id: StreamId) -> Result<bool, LayerEndedError<Lc>>;
 
     /// Reads from the receiving part of `id` into `destination`; `Ok(0)`
     /// at the end of the stream or for no room, as nitori_io's `Read` has

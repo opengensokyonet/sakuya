@@ -1,10 +1,14 @@
 //! What the set does for holders that reach it through its owner outside
 //! the connection ([`HeldEnds`]).
 
+use crate::v1::application_handles::stream::{
+    PeerReceiveResult, PeerReceiveTarget, SendProgress, SendTarget,
+};
 use core::{
     num::NonZeroUsize,
     task::{Context, Poll, Waker},
 };
+use sakuya_stream_v1::send::local_reset::LocalResetTarget;
 
 use bytes::{Buf, BufMut, Bytes};
 use sakuya_stream_sets::resets::StreamResets;
@@ -18,7 +22,6 @@ use sakuya_stream_v1::{
     },
     send_buffer::{StreamSendBuffer, offset_map::OffsetMapStreamSendBuffer},
     send_options::{destination::AnyActiveLinkPath, urgency::SendUrgency},
-    waker_registration::WakerRegistration,
 };
 use sakuya_var_int::VarInt;
 use sakuya_wire_v1::{
@@ -30,10 +33,7 @@ use super::{LockedStreamSet, application::OpenRefused};
 use crate::{
     send_strategy::{HoldWakes, IntentPublisher, IntentTicketWithdraw},
     v1::{
-        application_handles::{
-            established_layer::TryOpenStreamError,
-            stream::{AllAcknowledgedError, RemoteTermination},
-        },
+        application_handles::established_layer::TryOpenStreamError,
         events::SharedEvents,
         send_planning::{HostSendStrategyTypes, StrategyPublisherOf},
         streams::{
@@ -230,71 +230,89 @@ where
         }
     }
 
-    fn poll_all_acknowledged(
+    fn poll_send(
         &mut self,
         id: StreamId,
-        registration: &mut Option<WakerRegistration>,
         cx: &mut Context<'_>,
-    ) -> Poll<Result<(), AllAcknowledgedError<Lc>>> {
-        drop(registration.take());
-        match self.shared.held_sending(id) {
-            Some(part) => self
-                .shared
+        target: SendTarget,
+    ) -> Poll<Result<SendProgress<<Rs::Local as LocalResetTarget>::Confirmed>, LayerEndedError<Lc>>>
+    {
+        let part = self
+            .shared
+            .held_sending(id)
+            .ok_or_else(|| held_part_gone(id))?;
+        self.shared
+            .sending_access(&part)
+            .poll_send(&mut Some(WaitSlot::BORROWED), cx, target)
+    }
+    fn poll_stopped(
+        &mut self,
+        id: StreamId,
+        cx: &mut Context<'_>,
+    ) -> Poll<Result<Option<ApplicationErrorCode>, LayerEndedError<Lc>>> {
+        let part = self
+            .shared
+            .held_sending(id)
+            .ok_or_else(|| held_part_gone(id))?;
+        self.shared
+            .sending_access(&part)
+            .poll_stopped(&mut Some(WaitSlot::BORROWED), cx)
+    }
+    fn withdraw_send_wait(&mut self, id: StreamId) {
+        if let Some(part) = self.shared.held_sending(id) {
+            self.shared
                 .sending_access(&part)
-                .poll_all_acknowledged(registration, cx),
-            None => Poll::Ready(Err(held_part_gone(id).into())),
+                .withdraw_send_wait(&mut Some(WaitSlot::BORROWED))
         }
     }
-
-    fn poll_local_final_size(
-        &mut self,
-        id: StreamId,
-        cx: &mut Context<'_>,
-    ) -> Poll<Result<VarInt, LayerEndedError<Lc>>> {
-        match self.shared.held_sending(id) {
-            Some(part) => self
-                .shared
+    fn withdraw_stop_wait(&mut self, id: StreamId) {
+        if let Some(part) = self.shared.held_sending(id) {
+            self.shared
                 .sending_access(&part)
-                .poll_borrowed_local_final_size(cx),
-            None => Poll::Ready(Err(held_part_gone(id))),
+                .withdraw_stop_wait(&mut Some(WaitSlot::BORROWED))
         }
     }
-
-    fn poll_remote_final_size(
+    fn poll_peer(
         &mut self,
         id: StreamId,
         cx: &mut Context<'_>,
-        known: Option<RemoteTermination>,
-    ) -> Poll<Result<RemoteTermination, LayerEndedError<Lc>>> {
-        match self.shared.held_receiving(id) {
-            Some(part) => self
-                .shared
+        target: PeerReceiveTarget,
+    ) -> Poll<Result<PeerReceiveResult<Rs::Remote>, LayerEndedError<Lc>>> {
+        let part = self
+            .shared
+            .held_receiving(id)
+            .ok_or_else(|| held_part_gone(id))?;
+        self.shared
+            .receiving_access(&part, id)
+            .poll_peer(&mut Some(WaitSlot::BORROWED), cx, target)
+    }
+    fn withdraw_peer_wait(&mut self, id: StreamId) {
+        if let Some(part) = self.shared.held_receiving(id) {
+            self.shared
                 .receiving_access(&part, id)
-                .poll_borrowed_remote_final_size(cx, known),
-            None => Poll::Ready(Err(held_part_gone(id))),
+                .withdraw_peer_wait(&mut Some(WaitSlot::BORROWED))
         }
     }
-
     fn accounted_end(&self, id: StreamId) -> Result<VarInt, LayerEndedError<Lc>> {
-        match self.shared.held_receiving(id) {
-            Some(part) => self.shared.receiving_access(&part, id).accounted_end(),
-            None => Err(held_part_gone(id)),
-        }
+        let part = self
+            .shared
+            .held_receiving(id)
+            .ok_or_else(|| held_part_gone(id))?;
+        self.shared.receiving_access(&part, id).accounted_end()
     }
-
-    fn poll_accounted_beyond(
-        &mut self,
-        id: StreamId,
-        cx: &mut Context<'_>,
-        offset: VarInt,
-    ) -> Poll<Result<VarInt, LayerEndedError<Lc>>> {
-        match self.shared.held_receiving(id) {
-            Some(part) => self
-                .shared
-                .receiving_access(&part, id)
-                .poll_borrowed_accounted_beyond(cx, offset),
-            None => Poll::Ready(Err(held_part_gone(id))),
-        }
+    fn delivered_end(&self, id: StreamId) -> Result<VarInt, LayerEndedError<Lc>> {
+        let part = self
+            .shared
+            .held_receiving(id)
+            .ok_or_else(|| held_part_gone(id))?;
+        self.shared.receiving_access(&part, id).delivered_end()
+    }
+    fn reading_ended(&self, id: StreamId) -> Result<bool, LayerEndedError<Lc>> {
+        let part = self
+            .shared
+            .held_receiving(id)
+            .ok_or_else(|| held_part_gone(id))?;
+        self.shared.receiving_access(&part, id).reading_ended()
     }
 
     fn poll_read_into<Ij, Kp, O: BufMut + ?Sized>(

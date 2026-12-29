@@ -1,8 +1,8 @@
-//! The application's buffer panics after a read put the last byte of the
-//! reliable part into it: that byte was delivered, so who waits for the reset
-//! is woken all the same, with no driver's panic to do it.
+//! A stricter reset threshold survives a panic during reliable delivery.
+//! A later frame shortens the prefix and wakes the original registration.
 
 use core::pin::pin;
+use sakuya_connection::v1::application_handles::stream::{PeerReceive as _, ResetWhen};
 use std::{
     panic::{AssertUnwindSafe, catch_unwind},
     sync::{Arc, Mutex, atomic::Ordering},
@@ -15,9 +15,7 @@ use nitori_sync::{IntoShared, LocalShare, SyncShare};
 use sakuya_connection::{
     send_strategy::ranked::KeyIntentTicket,
     v1::{
-        application_handles::{
-            layer_call::LayerCall, stream::ResetReceived, stream_layer::ApplicationStreams,
-        },
+        application_handles::{layer_call::LayerCall, stream_layer::ApplicationStreams},
         events::NoEvents,
         streams::owned::{OwnedStreamSet, OwnedStreamSetConfig},
     },
@@ -70,7 +68,7 @@ unsafe impl BufMut for PanickingBuffer {
 /// A share waits for the reset, and another reads the reliable part, all of
 /// it, into the buffer that panics. `$waker` gives the waker of the wait, from
 /// the count of its wakes and the share that waits.
-macro_rules! the_wait_for_the_reset_is_woken {
+macro_rules! reset_precedes_read_panic {
     ($layer:expr, $Set:ty, $Ij:ty, $Share:ty, $waker:expr) => {{
         let layer: Layer<$Set> = $layer;
         layer.data();
@@ -87,8 +85,11 @@ macro_rules! the_wait_for_the_reset_is_woken {
         let waker: Waker = $waker(Arc::clone(&wakes), &waiting);
         let mut cx = Context::from_waker(&waker);
         resets(&layer);
-        assert!(waiting.poll_reset_received(&mut cx).is_pending());
-
+        let lower = ResetWhen::OwedBelow(sakuya_var_int::VarInt::from_u32(10));
+        assert!(waiting.poll_peer_reset(&mut cx, lower).is_pending());
+        drop(waker);
+        assert_eq!(Arc::strong_count(&wakes), 2);
+        assert_eq!(wakes.0.load(Ordering::SeqCst), 0);
         let mut into = PanickingBuffer::new();
         let unwound = catch_unwind(AssertUnwindSafe(|| {
             let _ = Pin::new(&mut reading).poll_read(&mut context(), &mut into);
@@ -96,13 +97,20 @@ macro_rules! the_wait_for_the_reset_is_woken {
         assert!(unwound.is_err(), "the buffer was not asked again");
         assert_eq!(into.filled, 10);
 
-        assert_eq!(wakes.0.load(Ordering::SeqCst), 1, "nobody was woken");
-        assert!(waiting.poll_reset_received(&mut cx).is_ready());
+        assert_eq!(wakes.0.load(Ordering::SeqCst), 0);
+        assert_eq!(Arc::strong_count(&wakes), 2);
+        $crate::publisher_panics::shorten(&layer);
+        assert_eq!(wakes.0.load(Ordering::SeqCst), 1);
+        assert_eq!(Arc::strong_count(&wakes), 1);
+        assert!(matches!(
+            waiting.poll_peer_reset(&mut context(), lower),
+            Poll::Ready(Ok(Some(reset))) if reset.reliable_size().get() == 9
+        ));
     }};
 }
 
 #[test]
-fn a_panic_of_the_buffer_in_the_locked_sets_read_wakes_the_wait_for_the_reset() {
+fn a_panic_of_the_buffer_in_the_locked_sets_read_preserves_the_reset() {
     let layer = Layer::new(
         LockedStreamSetConfig::default(),
         SendingState::default(),
@@ -114,12 +122,12 @@ fn a_panic_of_the_buffer_in_the_locked_sets_read_wakes_the_wait_for_the_reset() 
             reader: Mutex::new(waiting.clone()),
         }))
     };
-    the_wait_for_the_reset_is_woken!(layer, ReliableSet, (), SyncShare, waker);
+    reset_precedes_read_panic!(layer, ReliableSet, (), SyncShare, waker);
 }
 
 #[test]
-fn a_panic_of_the_buffer_in_the_owned_sets_read_wakes_the_wait_for_the_reset() {
+fn a_panic_of_the_buffer_in_the_owned_sets_read_preserves_the_reset() {
     type Set = OwnedStreamSet<(), KeyIntentTicket, ReliableStreamResets>;
     let layer = Layer::new(OwnedStreamSetConfig::default(), NoEvents, ());
-    the_wait_for_the_reset_is_woken!(layer, Set, _, LocalShare, |wakes, _| Waker::from(wakes));
+    reset_precedes_read_panic!(layer, Set, _, LocalShare, |wakes, _| Waker::from(wakes));
 }

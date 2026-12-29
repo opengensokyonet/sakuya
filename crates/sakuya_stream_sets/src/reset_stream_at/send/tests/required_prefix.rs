@@ -104,8 +104,11 @@ fn stop_sending_before_the_prefix_resets_with_the_write_that_completes_it() {
     let mut prefix = source(3);
     sender.write(&mut prefix, &options()).unwrap();
     assert_eq!(prefix.len(), 1);
+    assert_eq!(sender.stopped(), core::task::Poll::Pending);
     sender.on_stop_sending(CODE);
+    assert_eq!(sender.stopped(), core::task::Poll::Ready(Ok(Some(CODE))));
     sender.on_stop_sending(OTHER_CODE);
+    assert_eq!(sender.stopped(), core::task::Poll::Ready(Ok(Some(CODE))));
     assert_eq!(sender.end_state(), SendEndState::Open);
     sender.on_max_stream_data(v(1000));
     sender.write(&mut prefix, &options()).unwrap();

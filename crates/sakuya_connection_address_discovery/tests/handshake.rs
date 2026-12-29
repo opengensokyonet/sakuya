@@ -658,3 +658,6 @@ fn a_close_ends_a_watch_at_once() {
         assert!(read_tells_the_close(&mut watch), "{closing:?}");
     }
 }
+
+#[path = "handshake/notifications.rs"]
+mod notifications;

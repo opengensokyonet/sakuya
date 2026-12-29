@@ -94,6 +94,13 @@ impl fmt::Debug for SharedSendBufferBudget {
 }
 
 impl SharedSendBufferBudget {
+    #[cfg(feature = "test-util")]
+    /// Exhaust budget wait IDs for this instance and its clones in tests.
+    /// Existing waits are unchanged. Every new registration will panic.
+    pub fn exhaust_registrations(&self) {
+        self.inner.wakers.exhaust_registrations();
+    }
+
     /// What a piece of data kept in a send buffer counts beside its bytes:
     /// 150. With 64 one-byte pieces or more in an
     /// [`OffsetMapStreamSendBuffer`](crate::send_buffer::offset_map::OffsetMapStreamSendBuffer)

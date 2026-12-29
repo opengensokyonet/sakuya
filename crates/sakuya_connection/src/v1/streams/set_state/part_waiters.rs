@@ -22,7 +22,7 @@ use core::task::Waker;
 use sakuya_stream_v1::{
     connection_send_credit::AtomicConnectionSendFlowController,
     send::{flow_control::SharedSendBufferBudget, write::WriteWait},
-    waker_registration::{WakerRegistration, WakerRegistry},
+    waker_registration::WakerRegistration,
 };
 use smallvec::SmallVec;
 
@@ -83,31 +83,24 @@ pub(in crate::v1::streams) fn wake_waiting(
 }
 
 /// What the changes of a receiving part, made under its lock, leave to be done
-/// once the lock is let go: the readers waiting for data or an end, and those
-/// waiting for a reset without reading, to wake, and the wakers to drop.
+/// once the lock is let go. Byte reads and peer observations can each
+/// contribute tasks to wake or release.
 #[derive(Default)]
 #[must_use = "whoever waited is woken only once it is settled"]
 pub(in crate::v1::streams) struct ReaderWakes {
     readers: PartWaiters,
-    discarded: SmallVec<[WakerRegistry; 1]>,
     /// Dropped without being woken.
     dropped: PartWaiters,
-    registered: SmallVec<[WakerRegistry; 1]>,
 }
 
 impl ReaderWakes {
-    /// Collect every one of `readers` and any reset-wait registry
-    /// `registered`.
-    pub(super) fn taken_from(
-        readers: &mut WaitSlots<Waker>,
-        registered: Option<WakerRegistry>,
-    ) -> Self {
+    /// Collect the pending byte reads. Peer observations are selected separately.
+    pub(super) fn taken_from(readers: &mut WaitSlots<Waker>) -> Self {
         let mut out = Self::default();
         // most frames find nobody waiting
         if !readers.is_empty() {
             out.readers.extend(readers.take());
         }
-        out.registered.extend(registered);
         out
     }
 
@@ -121,38 +114,23 @@ impl ReaderWakes {
         self.readers.append(&mut readers);
     }
 
-    /// Wake the waits registered in `registry` too.
-    pub(super) fn wake_also(&mut self, registry: Option<WakerRegistry>) {
-        self.registered.extend(registry);
-    }
-
-    /// Append `other`'s wakers and registries to `self`.
+    /// Append `other`'s wakers to `self`.
     pub(in crate::v1::streams) fn extend(&mut self, mut other: Self) {
         self.readers.append(&mut other.readers);
-        self.discarded.append(&mut other.discarded);
         self.dropped.append(&mut other.dropped);
-        self.registered.append(&mut other.registered);
     }
 
     /// A selected reader can still be inside the shared connection.
     pub(in crate::v1::streams) fn notify(self, queue: &Queue) {
-        if self.discarded.is_empty()
-            && self.readers.is_empty()
-            && self.registered.is_empty()
-            && self.dropped.is_empty()
-        {
+        if self.readers.is_empty() && self.dropped.is_empty() {
             return;
         }
         let _batch = queue.hold();
-        for registry in self.discarded {
-            queue.discard(registry);
-        }
+
         for task in self.readers {
             queue.wake(task);
         }
-        for waits in self.registered {
-            queue.broadcast(waits);
-        }
+
         for task in self.dropped {
             queue.release(task);
         }
@@ -162,8 +140,6 @@ impl ReaderWakes {
     pub(in crate::v1::streams) fn discard(&mut self, mut other: Self) {
         self.dropped.append(&mut other.readers);
         self.dropped.append(&mut other.dropped);
-        self.discarded.append(&mut other.registered);
-        self.discarded.append(&mut other.discarded);
     }
 }
 
@@ -180,8 +156,6 @@ pub(in crate::v1::streams) struct WriterWakes {
     dropped: PartWaiters,
     /// The waits for what the streams share, withdrawn.
     released: SmallVec<[SharedWait; 1]>,
-    /// Those who wait for an acknowledgment, woken.
-    registered: SmallVec<[WakerRegistry; 1]>,
     /// Whether those who wait for the send buffer budget are to be woken, as
     /// bytes of it were given back or nothing but lent storage is reserved.
     pub(super) budget_released: bool,
@@ -214,11 +188,6 @@ impl WriterWakes {
     pub(super) fn repoll(&mut self, kept: &mut Waker, local: Waker, task: Waker) {
         self.dropped.push(core::mem::replace(kept, local));
         self.woken.push(task);
-    }
-
-    /// Wake everyone registered in `waits`, who wait no more.
-    pub(super) fn wake_registered(&mut self, waits: Option<WakerRegistry>) {
-        self.registered.extend(waits);
     }
 
     /// Drop each of `wakers`, who wait no more, without waking it.
@@ -288,10 +257,7 @@ impl WriterWakes {
     /// Whether no waker and no registration was taken out.
     #[inline]
     fn is_empty(&self) -> bool {
-        self.woken.is_empty()
-            && self.dropped.is_empty()
-            && self.released.is_empty()
-            && self.registered.is_empty()
+        self.woken.is_empty() && self.dropped.is_empty() && self.released.is_empty()
     }
 
     /// Wake and drop what was taken out.
@@ -305,9 +271,7 @@ impl WriterWakes {
         for task in self.woken {
             queue.wake(task);
         }
-        for waits in self.registered {
-            queue.broadcast(waits);
-        }
+
         for task in self.dropped {
             queue.release(task);
         }

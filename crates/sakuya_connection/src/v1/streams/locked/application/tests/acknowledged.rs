@@ -10,7 +10,7 @@ fn dropped_waits_for_acknowledgment_leave_no_waker() {
     let kept: Vec<_> = (0..1000)
         .map(|_| {
             let (wakes, waker) = counting();
-            assert!(poll_once(pin!(writer.all_acknowledged()), &waker).is_pending());
+            assert!(poll_once(pin!(writer.confirmation()), &waker).is_pending());
             wakes
         })
         .filter(|wakes| Arc::strong_count(wakes) > 1)

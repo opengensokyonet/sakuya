@@ -13,15 +13,9 @@
 //! of its error, the wakers it woke, the frames written, and the intents
 //! published.
 //!
-//! The sets may differ in two things:
-//!
-//! - Once the layer ended,
-//!   [`all_acknowledged`](crate::v1::application_handles::stream::CloseStream::all_acknowledged)
-//!   may tell of a stream that was acknowledged or reset before, or of the
-//!   layer's end.
-//! - The locked set puts off what a small read makes due until the next read
-//!   that is not small. A read into no room comes after each read here: it is
-//!   never small, and so has both sets ask for the same.
+//! The locked set defers reporting small reads until the next larger read.
+//! A read into no room flushes that report here so both sets are compared
+//! at the same point. After layer end, both must report the layer error.
 
 mod blocked;
 mod events_panics;
@@ -69,9 +63,8 @@ use crate::{
         application_handles::{
             layer_call::LayerLender,
             stream::{
-                AbortReading, AccountedEnd, CloseStream, IsReadingEnded, LocalFinalSize,
-                RemoteFinalSize, ResetReceived, ResetStream, StopStream, StreamIdAccess,
-                StreamSendOptions,
+                AbortReading, CloseStream, LocalSend, PeerReceive, ReadProgress, ResetStream,
+                StopStream, StreamIdAccess, StreamSendOptions,
             },
             stream_layer::ApplicationStreams,
         },
@@ -144,17 +137,20 @@ trait ComparedSet:
         Lender<Self>,
         Place,
         role::Client,
-        SendStream: LocalFinalSize<CloseCause = ()>
-                        + StreamSendOptions<Parameters = Urgency, Destination = AnyActiveLinkPath>
+        SendStream: LocalSend<
+            CloseCause = (),
+            Reset = sakuya_wire_v1::application_error::ApplicationErrorCode,
+        > + StreamSendOptions<Parameters = Urgency, Destination = AnyActiveLinkPath>
                         + Receiver<
             Family = <Self as ApplicationStreams<Lender<Self>, Place, role::Client>>::SendStream,
         > + Unpin
                         + nitori_io::Write<TestOptions, Report = ()>
                         + for<'v> nitori_call::ReceiverFamily<ReceiverView<'v>: Unpin>
                         + IntoShared<LocalShare, Shared: ComparedWriter>,
-        ReceiveStream: RemoteFinalSize<CloseCause = ()>
-                           + AccountedEnd
-                           + IntoShared<LocalShare, Shared: ComparedReader>,
+        ReceiveStream: PeerReceive<
+            CloseCause = (),
+            Reset = sakuya_stream_v1::receive::remote_reset::RemoteReset,
+        > + IntoShared<LocalShare, Shared: ComparedReader>,
     > + 'static
 {
     fn made(facts: StreamSetFacts<bool>, limit: SendBufferLimit, intake: &Intake) -> Self;
@@ -178,7 +174,7 @@ trait ComparedWriter:
     + nitori_io::WriteLent<TestOptions, Report = (), Error: Debug>
     + for<'v> nitori_call::ReceiverFamily<ReceiverView<'v>: Unpin>
     + ResetStream
-    + LocalFinalSize
+    + LocalSend<Reset = sakuya_wire_v1::application_error::ApplicationErrorCode>
     + StreamIdAccess
     + Clone
     + 'static
@@ -193,7 +189,7 @@ impl<W> ComparedWriter for W where
         + nitori_io::WriteLent<TestOptions, Report = (), Error: Debug>
         + for<'v> nitori_call::ReceiverFamily<ReceiverView<'v>: Unpin>
         + ResetStream
-        + LocalFinalSize
+        + LocalSend<Reset = sakuya_wire_v1::application_error::ApplicationErrorCode>
         + StreamIdAccess
         + Clone
         + 'static
@@ -207,10 +203,8 @@ trait ComparedReader:
     + Receiver<Family = Self>
     + StopStream<CloseCause = ()>
     + AbortReading
-    + IsReadingEnded
-    + ResetReceived<Error = super::set_state::ReadErrorOf<(), ExtensionTestResets>>
-    + RemoteFinalSize<CloseCause = ()>
-    + AccountedEnd
+    + ReadProgress
+    + PeerReceive<CloseCause = (), Reset = sakuya_stream_v1::receive::remote_reset::RemoteReset>
     + StreamIdAccess
     + Clone
     + Unpin
@@ -224,10 +218,8 @@ impl<R> ComparedReader for R where
         + Receiver<Family = R>
         + StopStream<CloseCause = ()>
         + AbortReading
-        + IsReadingEnded
-        + ResetReceived<Error = super::set_state::ReadErrorOf<(), ExtensionTestResets>>
-        + RemoteFinalSize<CloseCause = ()>
-        + AccountedEnd
+        + ReadProgress
+        + PeerReceive<CloseCause = (), Reset = sakuya_stream_v1::receive::remote_reset::RemoteReset>
         + StreamIdAccess
         + Clone
         + Unpin

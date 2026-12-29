@@ -3,6 +3,7 @@
 use super::*;
 use nitori_io::PollWriteExt as _;
 use nitori_sync::{IntoShared, LocalShare};
+
 use sakuya_connection::v1::streams::send::SendingEndedError;
 use sakuya_connection_reset_stream_at::required_prefix::{
     PrefixRequirementError, RequirePrefix as _,
@@ -190,9 +191,13 @@ macro_rules! stop_while_the_connection_has_no_credit {
                     }
                 }
                 completed
-                    && match poll_now(writer.reliable_acknowledged()) {
+                    && match poll_now(writer.confirmation()) {
                         Poll::Ready(size) => {
-                            assert_eq!(size.expect("the connection is open"), v(3));
+                            assert!(matches!(
+                                size.unwrap().end,
+                                ConfirmedEnd::Reset(ConfirmedResetAt::Reliable { reliable_size, .. })
+                                    if reliable_size == v(3)
+                            ));
                             true
                         }
                         Poll::Pending => false,
@@ -257,9 +262,13 @@ macro_rules! stop_while_the_send_buffer_is_full {
                         }
                     }
                     rest.is_empty()
-                        && match poll_now(writer.reliable_acknowledged()) {
+                        && match poll_now(writer.confirmation()) {
                             Poll::Ready(size) => {
-                                assert_eq!(size.expect("the connection is open"), v(3));
+                                assert!(matches!(
+                                    size.unwrap().end,
+                                    ConfirmedEnd::Reset(ConfirmedResetAt::Reliable { reliable_size, .. })
+                                        if reliable_size == v(3)
+                                ));
                                 true
                             }
                             Poll::Pending => false,
@@ -288,7 +297,7 @@ impl std::task::Wake for Wakes {
 /// The peer asked to stop, and the stream stays open for the rest of the
 /// prefix. It is closed while storage of it is filled, so the reset comes
 /// when that is given back, whether it completes the prefix or not: it wakes
-/// who waits for the acknowledgments since the close.
+/// the final size observer installed during the close.
 macro_rules! closed_while_storage_is_filled {
     ($client:ident) => {{
         for filled in [true, false] {
@@ -296,6 +305,8 @@ macro_rules! closed_while_storage_is_filled {
             let mut server_layer: Option<ServerLayer> = None;
             let mut accepted = None;
             let mut ticks_since_stop = 0;
+            let stopped = std::sync::Arc::new(Wakes::default());
+            let stop_task = std::task::Waker::from(stopped.clone());
             run!($client, true, 65_536, |client_handle, server_handle| {
                 if streams.is_none()
                     && let Poll::Ready(layer) = poll_now(client_handle.established())
@@ -306,6 +317,7 @@ macro_rules! closed_while_storage_is_filled {
                     writer.require_prefix(v(3)).expect("the stream is open");
                     ready(writer.write_all_unpin(Bytes::from_static(b"a"), ()))
                         .expect("the data is written");
+                    assert!(writer.poll_stopped(&mut std::task::Context::from_waker(&stop_task)).is_pending());
                     streams = Some((writer, reader));
                 }
                 if server_layer.is_none()
@@ -325,6 +337,11 @@ macro_rules! closed_while_storage_is_filled {
                 if let Some((writer, _)) = &mut streams
                     && ticks_since_stop > 50
                 {
+                    assert_eq!(stopped.0.load(std::sync::atomic::Ordering::Relaxed), 1);
+                    assert!(matches!(
+                        writer.poll_stopped(&mut std::task::Context::from_waker(&stop_task)),
+                        Poll::Ready(Ok(Some(c))) if c == code(9)
+                    ));
                     ready(writer.share.flush()).expect("open until the prefix is written");
                     let mut other = writer.clone();
                     let wakes = std::sync::Arc::new(Wakes::default());
@@ -336,7 +353,8 @@ macro_rules! closed_while_storage_is_filled {
                         NonZeroUsize::new(2).expect("not zero"),
                         |lent| {
                             closes.close().expect("open");
-                            let mut wait = Box::pin(closes.all_acknowledged());
+                            let mut wait =
+                                Box::pin(std::future::poll_fn(|cx| closes.poll_final_size(cx)));
                             let polled = wait
                                 .as_mut()
                                 .poll(&mut std::task::Context::from_waker(&waker));
@@ -359,7 +377,7 @@ macro_rules! closed_while_storage_is_filled {
                     assert!(matches!(
                         wait.as_mut()
                             .poll(&mut std::task::Context::from_waker(&waker)),
-                        Poll::Ready(Err(_))
+                        Poll::Ready(Ok(_))
                     ));
                     true
                 } else {

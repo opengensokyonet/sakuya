@@ -275,7 +275,8 @@ where
         OtherPaths::new(
             Some(&mut others as &mut dyn OtherLogicalPaths<T, P>),
             Some(&mut others_sides as &mut dyn OtherSendSides<T, P>),
-        ),
+        )
+        .with_carrier(link),
     ))
 }
 

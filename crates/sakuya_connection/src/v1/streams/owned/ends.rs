@@ -54,6 +54,10 @@ enum LetGo {
     Part,
     /// The wait of the handle, in this slot.
     Wait(WaitSlot),
+    Observations {
+        progress: Option<WaitSlot>,
+        stop: Option<WaitSlot>,
+    },
 }
 
 /// The writer and the reader of a bidirectional stream.

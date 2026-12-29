@@ -81,6 +81,112 @@ fn set_role(run: &Run, settling: Option<Duration>) {
 
 exchange_measurement!(measure_exchanges_on_the_locked_stream_set);
 
+fn fins(id: sakuya_wire_v1::stream_id::StreamId) -> usize {
+    use common::events::{SharedRecorded, shared_recorded};
+    use sakuya_connection::v1::events::DataMovedAdditionalInfo;
+    use sakuya_wire_v1::role::Role;
+
+    shared_recorded(Role::Client)
+        .iter()
+        .filter(|event| {
+            matches!(event, SharedRecorded::StreamDataMoved(moved)
+                if moved.stream_id == id
+                    && moved.additional_info == Some(DataMovedAdditionalInfo::FinSet))
+        })
+        .count()
+}
+
+#[test]
+fn shared_connection_defers_stream_events_until_unlock() {
+    use sakuya_connection::shared::SharedConnection;
+
+    handshake(Options::default(), |run| {
+        let Poll::Ready(Ok(layer)) = poll_now(run.client_handle.established()) else {
+            return false;
+        };
+        let (mut writer, _reader) = layer.try_open_bi().unwrap();
+        let id = writer.stream_id();
+        let before = fins(id);
+        SharedConnection::with(&run.client, |_| {
+            writer.close().unwrap();
+            assert_eq!(fins(id), before);
+        });
+        assert_eq!(fins(id), before + 1);
+        true
+    });
+}
+
+#[test]
+fn direct_owner_defers_stream_events_until_the_outer_loan_ends() {
+    use sakuya_connection::v1::continuation::DriverOwner;
+
+    handshake(Options::default(), |run| {
+        let Poll::Ready(Ok(layer)) = poll_now(run.client_handle.established()) else {
+            return false;
+        };
+        let (mut writer, _reader) = layer.try_open_bi().unwrap();
+        let id = writer.stream_id();
+        let before = fins(id);
+        DriverOwner::with_driver(&mut *run.client.borrow_mut(), |driver| {
+            writer.close().unwrap();
+            assert_eq!(fins(id), before);
+            driver.operate_named(|_| ()).unwrap();
+            assert_eq!(fins(id), before);
+        });
+        assert_eq!(fins(id), before + 1);
+        true
+    });
+}
+
+#[test]
+fn direct_operation_defers_stream_events_until_the_tree_is_released() {
+    handshake(Options::default(), |run| {
+        let Poll::Ready(Ok(layer)) = poll_now(run.client_handle.established()) else {
+            return false;
+        };
+        let (mut writer, _reader) = layer.try_open_bi().unwrap();
+        let id = writer.stream_id();
+        let before = fins(id);
+        run.client
+            .borrow_mut()
+            .operate_named(|_| {
+                writer.close().unwrap();
+                assert_eq!(fins(id), before);
+            })
+            .unwrap();
+        assert_eq!(fins(id), before + 1);
+        true
+    });
+}
+
+#[test]
+fn direct_poll_defers_stream_events_from_a_packet_callback() {
+    use sakuya_wire_v1::role::Role;
+
+    handshake(Options::default(), |run| {
+        if !run.confirmed() {
+            return false;
+        }
+        let layer = ready(run.client_handle.established()).unwrap();
+        let (mut send, _response) = layer.try_open_bi().unwrap();
+        let (mut writer, _reader) = layer.try_open_bi().unwrap();
+        ready(send.write_all_unpin(Bytes::from_static(b"ping"), ())).unwrap();
+        let id = writer.stream_id();
+        let before = fins(id);
+        common::events::on_packet_sent(Role::Client, move || {
+            writer.close().unwrap();
+            assert_eq!(fins(id), before);
+        });
+        assert!(
+            common::Outer::new()
+                .poll(&mut *run.client.borrow_mut())
+                .is_pending()
+        );
+        assert_eq!(fins(id), before + 1);
+        true
+    });
+}
+
 /// A request and its answer on a stream through the shared connection
 /// of the locked set: the layer's handle opens and accepts it.
 #[test]

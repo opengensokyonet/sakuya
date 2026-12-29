@@ -42,21 +42,31 @@ impl<W> WaitSlots<W> {
         }
     }
 
+    #[cfg(test)]
+    pub(in crate::v1::streams) fn exhaust(&mut self) {
+        self.last = WaitSlot(NonZeroU64::MAX);
+    }
+
     pub(super) fn is_empty(&self) -> bool {
         self.waiting.is_empty()
     }
 
-    /// Have `wait` in `slot`, which is given here to a handle that has none.
-    /// Returns what was there.
-    pub(super) fn keep(&mut self, slot: &mut Option<WaitSlot>, wait: W) -> Option<W> {
-        if let Some(kept) = self.get_mut(*slot) {
+    /// Reserve before taking ownership of any task. Exhaustion aborts the
+    /// operation while the caller's unlocked cleanup still owns the waker.
+    pub(super) fn reserve(&mut self, slot: &mut Option<WaitSlot>) -> WaitSlot {
+        *slot.get_or_insert_with(|| {
+            let Some(next) = self.last.0.checked_add(1) else {
+                panic!("stream wait slot IDs exhausted");
+            };
+            self.last = WaitSlot(next);
+            self.last
+        })
+    }
+
+    pub(super) fn keep(&mut self, slot: WaitSlot, wait: W) -> Option<W> {
+        if let Some(kept) = self.get_mut(Some(slot)) {
             return Some(core::mem::replace(kept, wait));
         }
-        let slot = *slot.get_or_insert_with(|| {
-            // invariant: no handles are made as often as this counts
-            self.last = WaitSlot(self.last.0.saturating_add(1));
-            self.last
-        });
         self.waiting.push((slot, wait));
         None
     }
@@ -76,6 +86,10 @@ impl<W> WaitSlots<W> {
         Some(self.waiting.remove(place).1)
     }
 
+    pub(super) fn iter(&self) -> impl Iterator<Item = &W> {
+        self.waiting.iter().map(|(_, wait)| wait)
+    }
+
     /// Whether `is` holds for what is in any slot.
     pub(super) fn any(&self, mut is: impl FnMut(&W) -> bool) -> bool {
         self.waiting.iter().any(|(_, wait)| is(wait))
@@ -85,6 +99,9 @@ impl<W> WaitSlots<W> {
     /// it came.
     pub(super) fn take_where(&mut self, takes: impl Fn(&W) -> bool) -> SmallVec<[W; 1]> {
         let mut taken = SmallVec::new();
+        if !self.any(&takes) {
+            return taken;
+        }
         let mut kept = SmallVec::new();
         for (slot, wait) in self.waiting.drain(..) {
             if takes(&wait) {
@@ -110,7 +127,8 @@ fn taking_alternating_handles_preserves_both_orders_and_their_slots() {
     let mut waits = WaitSlots::new();
     let mut slots = [None; 64];
     for (index, slot) in slots.iter_mut().enumerate() {
-        assert!(waits.keep(slot, index).is_none());
+        let id = waits.reserve(slot);
+        assert!(waits.keep(id, index).is_none());
     }
     let taken = waits.take_where(|index| index % 2 == 0);
     assert!(taken.into_iter().eq((0..64).step_by(2)));
@@ -121,4 +139,76 @@ fn taking_alternating_handles_preserves_both_orders_and_their_slots() {
         );
     }
     assert!(waits.take().eq((1..64).step_by(2)));
+}
+
+#[test]
+fn exhaustion_never_reuses_the_last_slot() {
+    use super::part_waiters::WaitingWriter;
+    use std::{
+        sync::{
+            Arc, Mutex, Weak,
+            atomic::{AtomicBool, Ordering},
+        },
+        task::{Wake, Waker},
+    };
+    struct Probe {
+        waits: Weak<Mutex<WaitSlots<WaitingWriter>>>,
+        outside: Arc<AtomicBool>,
+    }
+    impl Wake for Probe {
+        fn wake(self: Arc<Self>) {
+            panic!("rejected registration")
+        }
+    }
+    impl Drop for Probe {
+        fn drop(&mut self) {
+            let waits = self.waits.upgrade().unwrap();
+            self.outside.store(
+                !matches!(waits.try_lock(), Err(std::sync::TryLockError::WouldBlock)),
+                Ordering::SeqCst,
+            );
+        }
+    }
+    let mut table = WaitSlots::new();
+    table.last = WaitSlot(NonZeroU64::new(u64::MAX - 1).unwrap());
+    let mut first = None;
+    let id = table.reserve(&mut first);
+    assert!(
+        table
+            .keep(
+                id,
+                WaitingWriter {
+                    waker: Waker::noop().clone(),
+                    shared: None
+                }
+            )
+            .is_none()
+    );
+    let waits = Arc::new(Mutex::new(table));
+    let outside = Arc::new(AtomicBool::new(false));
+    let mut another = None;
+    assert!(
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let pending = WaitingWriter {
+                waker: Waker::from(Arc::new(Probe {
+                    waits: Arc::downgrade(&waits),
+                    outside: outside.clone(),
+                })),
+                shared: None,
+            };
+            let mut locked = waits.lock().unwrap();
+            let id = locked.reserve(&mut another);
+            locked.keep(id, pending)
+        }))
+        .is_err()
+    );
+    assert!(outside.load(Ordering::SeqCst));
+    assert_eq!(another, None);
+    assert!(
+        waits
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .withdraw(&mut first)
+            .is_some()
+    );
 }

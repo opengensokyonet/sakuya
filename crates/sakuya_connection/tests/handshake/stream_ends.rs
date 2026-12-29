@@ -3,6 +3,7 @@
 //! a stream that was finished, reset or never read before, and every wait is
 //! woken and ends with it.
 
+use sakuya_connection::v1::application_handles::stream::{PeerReceive as _, ResetWhen};
 use std::{
     future::poll_fn,
     num::NonZeroUsize,
@@ -18,9 +19,7 @@ use nitori_sync::{IntoShared, LocalShare};
 use sakuya_connection::{
     kind::{ConnectionRequest, StartInitialPath},
     prelude::*,
-    v1::application_handles::{
-        established_layer::TryOpenStreamError, stream::AllAcknowledgedError,
-    },
+    v1::application_handles::established_layer::TryOpenStreamError,
 };
 use sakuya_stream_v1::{
     connection::{CloseReason, ImmediateClose, LayerEnd},
@@ -116,12 +115,18 @@ macro_rules! check_stream {
         assert_ended!(ending, what, reader.stop(code(9)), StopError);
         // changes nothing
         reader.abort_reading(code(9));
-        assert!(reader.is_reading_ended(), "{what}, {ending:?}");
-        let waited = reader.poll_reset_received(&mut Context::from_waker(Waker::noop()));
+        assert!(reader.reading_ended().is_err(), "{what}, {ending:?}");
+        assert!(reader.delivered_end().is_err());
+        assert!(reader.accounted_end().is_err());
+        let cx = &mut Context::from_waker(Waker::noop());
+        assert!(matches!(writer.poll_stopped(cx), Poll::Ready(Err(error)) if ending.is(error.end())));
+        assert!(matches!(writer.poll_confirmed(cx), Poll::Ready(Err(error)) if ending.is(error.end())));
+        assert!(matches!(writer.poll_final_size(cx), Poll::Ready(Err(error)) if ending.is(error.end())));
+        let waited = reader.poll_peer_reset(&mut Context::from_waker(Waker::noop()), ResetWhen::Any);
         let Poll::Ready(error) = waited else {
             panic!("a wait for a reset ends, {what}, {ending:?}");
         };
-        assert_ended!(ending, what, Err::<(), _>(error), ReadError);
+        assert!(matches!(error, Err(source) if ending.is(source.end())));
     }};
 }
 
@@ -161,7 +166,10 @@ fn end_as(ending: Ending) {
             writer.reset(code(3)).expect("the stream is open");
             reset = Some((writer, reader));
             let (writer, reader) = layer.try_open_bi().expect("a stream");
-            open = Some((IntoShared::<LocalShare>::into_shared(writer), reader));
+            open = Some((
+                IntoShared::<LocalShare>::into_shared(writer),
+                IntoShared::<LocalShare>::into_shared(reader),
+            ));
             client = Some(layer);
         }
         if server.is_none()
@@ -224,12 +232,16 @@ fn end_as(ending: Ending) {
                 return false;
             }
 
-            let (writer, reader) = finished.as_mut().expect("opened above");
-            ready(writer.all_acknowledged()).expect("the server acknowledged it");
-            let mut ended_reader = reader.clone();
-            let reset_wait = Waiting::new(poll_fn(move |cx| ended_reader.poll_reset_received(cx)));
+            let (writer, _) = finished.as_mut().expect("opened above");
+            ready(writer.confirmation()).expect("the server acknowledged it");
+            let mut ended_reader = open.as_ref().expect("open").1.clone();
+            let reset_wait = Waiting::new(poll_fn(move |cx| {
+                ended_reader.poll_peer_reset(cx, ResetWhen::Any)
+            }));
+            let mut sending = open.as_ref().expect("open").0.clone();
+            let stopped = Waiting::new(poll_fn(move |cx| sending.poll_stopped(cx)));
             let mut unacknowledged = open.as_ref().expect("opened above").0.clone();
-            let acknowledged = Waiting::new(async move { unacknowledged.all_acknowledged().await });
+            let acknowledged = Waiting::new(async move { unacknowledged.confirmation().await });
             let (mut writer, mut reader) = client.try_open_bi().expect("a stream");
             // past the 16 KiB the server grants the stream
             let write = Waiting::new(async move {
@@ -248,16 +260,19 @@ fn end_as(ending: Ending) {
             assert!(wait.poll().is_pending());
             let opening = Waiting::new(client.open_bi());
             let accepting = Waiting::new(client.accept_bi());
-            let (reset_wait, acknowledged, write, read, opening, accepting, _) = waits.insert((
-                reset_wait,
-                acknowledged,
-                write,
-                read,
-                opening,
-                accepting,
-                others,
-            ));
-            assert!(reset_wait.poll().is_pending(), "a normal end is no reset");
+            let (reset_wait, stopped, acknowledged, write, read, opening, accepting, _) = waits
+                .insert((
+                    reset_wait,
+                    stopped,
+                    acknowledged,
+                    write,
+                    read,
+                    opening,
+                    accepting,
+                    others,
+                ));
+            assert!(reset_wait.poll().is_pending());
+            assert!(stopped.poll().is_pending());
             assert!(acknowledged.poll().is_pending(), "the stream is open");
             assert!(write.poll().is_pending(), "the stream's limit holds it");
             assert!(read.poll().is_pending(), "the server sent nothing");
@@ -324,11 +339,7 @@ fn end_as(ending: Ending) {
     // the drivers were dropped with the run
     let (mut writer, mut reader) = finished.expect("opened");
     check_stream!(ending, "finished, with the tree gone", writer, reader);
-    // it was acknowledged in time, which the set may still know
-    match ready(writer.all_acknowledged()) {
-        Ok(()) => {}
-        waited => assert_ended!(ending, "acknowledged", waited, AllAcknowledgedError),
-    }
+    assert!(matches!(ready(writer.confirmation()),Err(error) if ending.is(error.end())));
     let (mut writer, mut reader) = reset.expect("opened");
     check_stream!(ending, "reset, with the tree gone", writer, reader);
     let (mut writer, mut reader) = open.expect("opened");
@@ -338,6 +349,7 @@ fn end_as(ending: Ending) {
 
     let (
         mut reset_wait,
+        mut stopped,
         mut acknowledged,
         mut write,
         mut read,
@@ -347,6 +359,7 @@ fn end_as(ending: Ending) {
     ) = waits.expect("they wait");
     for (wait, wakes) in [
         ("a reset", reset_wait.wakes()),
+        ("STOP_SENDING", stopped.wakes()),
         ("the acknowledgment", acknowledged.wakes()),
         ("a write", write.wakes()),
         ("a read", read.wakes()),
@@ -358,11 +371,12 @@ fn end_as(ending: Ending) {
     let Poll::Ready(error) = reset_wait.poll() else {
         panic!("the wait for a reset ends, {ending:?}");
     };
-    assert_ended!(ending, "a reset", Err::<(), _>(error), ReadError);
+    assert!(matches!(error, Err(source) if ending.is(source.end())));
+    assert!(matches!(stopped.poll(), Poll::Ready(Err(error)) if ending.is(error.end())));
     let Poll::Ready(waited) = acknowledged.poll() else {
         panic!("the wait for the acknowledgment ends, {ending:?}");
     };
-    assert_ended!(ending, "acknowledged", waited, AllAcknowledgedError);
+    assert!(matches!(waited,Err(source) if ending.is(source.end())));
     let Poll::Ready((Err(error), _writer)) = write.poll() else {
         panic!("the write ends, {ending:?}");
     };

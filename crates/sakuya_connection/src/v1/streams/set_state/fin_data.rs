@@ -1,6 +1,12 @@
 //! What remained unacknowledged when a reset replaced an exposed FIN.
 //! The buffer drops abandoned data immediately. Keep only its delivery
 //! information, including across changes of the reliable prefix.
+//!
+//! The 8 MiB bitmap and fallback of 256 sparse ranges bound the cost of
+//! proving early FIN delivery. If both are unavailable, Untracked keeps
+//! a nonzero remainder. Even a subsequent ACK covering all STREAM bytes
+//! cannot settle the reset by FIN. Loss still reschedules RESET_STREAM and
+//! a packet ACK for that frame establishes ResetRecvd independently.
 
 use alloc::vec::Vec;
 use core::ops::Range;

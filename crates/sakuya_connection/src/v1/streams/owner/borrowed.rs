@@ -1,24 +1,27 @@
 //! The halves of a selected set's streams, borrowed for their operations.
 
+use crate::v1::application_handles::stream::{
+    PeerReceiveResult, PeerReceiveTarget, SendProgress, SendTarget,
+};
 use core::{
     fmt,
     future::{Future, poll_fn},
     num::NonZeroUsize,
     task::{Context, Poll},
 };
+use sakuya_stream_v1::send::local_reset::LocalResetTarget;
 
 use bytes::{Buf, BufMut, BytesMut};
 
 use sakuya_stream_sets::resets::StreamResets;
 use sakuya_stream_v1::{
     connection::LayerEndedError,
-    receive::{read::ReadError, stop::StopError},
+    receive::{read::LiveReadError as ReadError, stop::StopError},
     send::{
         finish::{CloseError, ResetError},
         write::{FlushError, WriteError, WriteReport},
     },
     send_options::{SendOptions, destination::AnyActiveLinkPath},
-    waker_registration::WakerRegistration,
 };
 use sakuya_var_int::VarInt;
 use sakuya_wire_v1::{application_error::ApplicationErrorCode, stream_id::StreamId};
@@ -32,9 +35,8 @@ use crate::{
         application_handles::{
             capabilities::ConnectionCloseCause,
             stream::{
-                AbortReading, AccountedEnd, AllAcknowledgedError, CloseStream, LocalFinalSize,
-                RemoteFinalSize, RemoteTermination, ResetStream, StopStream, StreamIdAccess,
-                StreamSendOptions,
+                AbortReading, CloseStream, LocalSend, PeerReceive, ReadProgress, ResetStream,
+                StopStream, StreamIdAccess, StreamSendOptions,
             },
         },
         send::SendTypes,
@@ -75,7 +77,7 @@ type ChunkOf<T, P, F> = <SelectedSetOf<T, P, F> as HeldEnds<
 >>::Chunk;
 
 macro_rules! borrowed_half {
-    ($name:ident, $doc:literal) => {
+    ($name:ident, $tasks:ident, $doc:literal) => {
         #[doc = $doc]
         ///
         /// It borrows the holder, the set and the layer's publisher, and does
@@ -93,6 +95,8 @@ macro_rules! borrowed_half {
             streams: &'a mut SelectedSetOf<T, P, F>,
             publisher: &'a mut PublisherOf<T, P>,
             id: StreamId,
+            tasks: &'a super::tasks::$tasks,
+            queue: &'a crate::shared::writer_wakes::Queue,
         }
 
         impl<'a, T, P, F> $name<'a, T, P, F>
@@ -108,11 +112,15 @@ macro_rules! borrowed_half {
                 streams: &'a mut SelectedSetOf<T, P, F>,
                 publisher: &'a mut PublisherOf<T, P>,
                 id: StreamId,
+                tasks: &'a super::tasks::$tasks,
+                queue: &'a crate::shared::writer_wakes::Queue,
             ) -> Self {
                 Self {
                     streams,
                     publisher,
                     id,
+                    tasks,
+                    queue,
                 }
             }
         }
@@ -160,52 +168,16 @@ macro_rules! borrowed_half {
 
 borrowed_half!(
     SelectedWriter,
+    WriterTasks,
     "The sending half of a [`HeldWriter`](super::HeldWriter), borrowed for its operations."
 );
 borrowed_half!(
     SelectedReader,
+    ReaderTasks,
     "The receiving half of a [`HeldReader`](super::HeldReader), borrowed for its operations."
 );
 
-impl<T, P, F> SelectedWriter<'_, T, P, F>
-where
-    T: Choices,
-    P: ConnectionErrorsOf + StreamSetPositions,
-    SendTypes<T, P>: HostSendStrategyTypes,
-    F: StreamSetFamily<SendParameters = SendParametersOf<T>>
-        + ComponentPublishing<SendTypes<T, P>, StreamIntent<SendParametersOf<T>>>,
-    PublisherOf<T, P>: StrategyPublisherFor<StreamIntent<SendParametersOf<T>>, P::Intent> + 'static,
-    SelectedSetOf<T, P, F>: HeldEnds<
-            CloseCauseOf<T, P>,
-            SendTypes<T, P>,
-            StreamResetsOfParts<P>,
-            SendParameters = SendParametersOf<T>,
-        >,
-{
-    /// One poll of [`all_acknowledged`](CloseStream::all_acknowledged), for a
-    /// wait that outlasts this borrow: while it is `Pending`, `registration`
-    /// holds the wait, until it is dropped; once it is `Ready`, it is empty.
-    ///
-    /// Each poll withdraws its previous registration. The connection
-    /// releases the executor's waker after the borrow ends.
-    ///
-    /// # Errors
-    ///
-    /// As [`all_acknowledged`](CloseStream::all_acknowledged).
-    pub fn poll_all_acknowledged(
-        &mut self,
-        registration: &mut Option<WakerRegistration>,
-        cx: &mut Context<'_>,
-    ) -> Poll<Result<(), AllAcknowledgedError<CloseCauseOf<T, P>>>> {
-        self.streams
-            .poll_all_acknowledged(self.id, registration, cx)
-    }
-}
-
-/// The future of [`all_acknowledged`](CloseStream::all_acknowledged) waits no
-/// longer than the borrow: once it is dropped, nothing wakes its task. A wait
-/// over several borrows is
-/// [`poll_all_acknowledged`](SelectedWriter::poll_all_acknowledged).
+/// Use [`LocalSend::poll_confirmed`] across borrows. The holder keeps the wait.
 impl<T, P, F> CloseStream for SelectedWriter<'_, T, P, F>
 where
     T: Choices,
@@ -225,10 +197,6 @@ where
         = impl Future<Output = Result<(), FlushError<CloseCauseOf<T, P>>>> + 'a
     where
         Self: 'a;
-    type AllAcknowledged<'a>
-        = impl Future<Output = Result<(), AllAcknowledgedError<CloseCauseOf<T, P>>>> + 'a
-    where
-        Self: 'a;
 
     fn close(&mut self) -> Result<(), CloseError<CloseCauseOf<T, P>>> {
         self.streams.close::<P::Intent, _>(self.publisher, self.id)
@@ -236,11 +204,6 @@ where
 
     fn flush(&mut self) -> Self::Flush<'_> {
         poll_fn(move |_| Poll::Ready(self.streams.flush(self.id)))
-    }
-
-    fn all_acknowledged(&mut self) -> Self::AllAcknowledged<'_> {
-        let mut registration = None;
-        poll_fn(move |cx| self.poll_all_acknowledged(&mut registration, cx))
     }
 }
 
@@ -376,6 +339,8 @@ where
         wanted: NonZeroUsize,
         _retry: &mut Option<Self::Retry>,
     ) -> Poll<Result<(), WriteError<WriteLimitReasonOf<T, P, F>, CloseCauseOf<T, P>>>> {
+        let task = self.tasks.io.prepare(cx.waker(), self.queue);
+        let cx = &mut Context::from_waker(&task);
         self.streams
             .poll_lend::<P::Intent, _>(self.publisher, self.id, cx, loan, options, wanted)
     }
@@ -389,9 +354,18 @@ where
         cx: &mut Context<'_>,
         back: &mut Option<LoanOf<SendOptions<SendParametersOf<T>, AnyActiveLinkPath>>>,
         options: &SendOptions<SendParametersOf<T>, AnyActiveLinkPath>,
+        len: usize,
         input: &mut B,
     ) -> Poll<Result<WriteReport, WriteError<WriteLimitReasonOf<T, P, F>, CloseCauseOf<T, P>>>>
     {
+        // A successful empty write leaves the old registration intact.
+        // Its proxy must still own the original task when credit returns.
+        let task = if len != 0 {
+            self.tasks.io.prepare(cx.waker(), self.queue)
+        } else {
+            core::task::Waker::noop().clone()
+        };
+        let cx = &mut Context::from_waker(&task);
         self.streams.poll_write::<P::Intent, _, _>(
             self.publisher,
             self.id,
@@ -558,6 +532,12 @@ where
         Self: 'v,
     {
         let this = host.get_pin_mut().get_mut();
+        let task = if destination.remaining_mut() == 0 {
+            core::task::Waker::noop().clone()
+        } else {
+            this.tasks.io.prepare(cx.waker(), this.queue)
+        };
+        let cx = &mut Context::from_waker(&task);
         this.streams
             .poll_read_into::<P::Intent, _, _>(this.publisher, this.id, cx, destination)
             .map_ok(|n| {
@@ -593,6 +573,8 @@ where
         Self: 'v,
     {
         let this = host.get_pin_mut().get_mut();
+        let task = this.tasks.io.prepare(cx.waker(), this.queue);
+        let cx = &mut Context::from_waker(&task);
         this.streams
             .poll_read_chunk::<P::Intent, _>(this.publisher, this.id, cx, maximum)
             .map_ok(|chunk| {
@@ -662,64 +644,6 @@ where
     }
 }
 
-/// The waker stays with the stream once the borrow ends, as that of a read
-/// does, until the holder polls again or its
-/// [`HeldReader`](super::HeldReader) is dropped.
-impl<T, P, F> RemoteFinalSize for SelectedReader<'_, T, P, F>
-where
-    T: Choices,
-    P: ConnectionErrorsOf + StreamSetPositions,
-    SendTypes<T, P>: HostSendStrategyTypes,
-    F: StreamSetFamily<SendParameters = SendParametersOf<T>>
-        + ComponentPublishing<SendTypes<T, P>, StreamIntent<SendParametersOf<T>>>,
-    PublisherOf<T, P>: StrategyPublisherFor<StreamIntent<SendParametersOf<T>>, P::Intent> + 'static,
-    SelectedSetOf<T, P, F>: HeldEnds<
-            CloseCauseOf<T, P>,
-            SendTypes<T, P>,
-            StreamResetsOfParts<P>,
-            SendParameters = SendParametersOf<T>,
-        >,
-{
-    fn poll_final_size(
-        &mut self,
-        cx: &mut Context<'_>,
-        known: Option<RemoteTermination>,
-    ) -> Poll<Result<RemoteTermination, LayerEndedError<CloseCauseOf<T, P>>>> {
-        self.streams.poll_remote_final_size(self.id, cx, known)
-    }
-}
-
-/// The waker stays with the stream once the borrow ends, as that of a read
-/// does, until the holder polls again or its
-/// [`HeldReader`](super::HeldReader) is dropped.
-impl<T, P, F> AccountedEnd for SelectedReader<'_, T, P, F>
-where
-    T: Choices,
-    P: ConnectionErrorsOf + StreamSetPositions,
-    SendTypes<T, P>: HostSendStrategyTypes,
-    F: StreamSetFamily<SendParameters = SendParametersOf<T>>
-        + ComponentPublishing<SendTypes<T, P>, StreamIntent<SendParametersOf<T>>>,
-    PublisherOf<T, P>: StrategyPublisherFor<StreamIntent<SendParametersOf<T>>, P::Intent> + 'static,
-    SelectedSetOf<T, P, F>: HeldEnds<
-            CloseCauseOf<T, P>,
-            SendTypes<T, P>,
-            StreamResetsOfParts<P>,
-            SendParameters = SendParametersOf<T>,
-        >,
-{
-    fn accounted_end(&self) -> Result<VarInt, LayerEndedError<CloseCauseOf<T, P>>> {
-        HeldEnds::accounted_end(&*self.streams, self.id)
-    }
-
-    fn poll_accounted_beyond(
-        &mut self,
-        cx: &mut Context<'_>,
-        offset: VarInt,
-    ) -> Poll<Result<VarInt, LayerEndedError<CloseCauseOf<T, P>>>> {
-        self.streams.poll_accounted_beyond(self.id, cx, offset)
-    }
-}
-
 impl<T, P, F> StopStream for SelectedReader<'_, T, P, F>
 where
     T: Choices,
@@ -762,28 +686,4 @@ where
     }
 }
 
-/// The waker stays with the stream once the borrow ends, as that of a write
-/// does, until the holder polls again or its
-/// [`HeldWriter`](super::HeldWriter) is dropped.
-impl<T, P, F> LocalFinalSize for SelectedWriter<'_, T, P, F>
-where
-    T: Choices,
-    P: ConnectionErrorsOf + StreamSetPositions,
-    SendTypes<T, P>: HostSendStrategyTypes,
-    F: StreamSetFamily<SendParameters = SendParametersOf<T>>
-        + ComponentPublishing<SendTypes<T, P>, StreamIntent<SendParametersOf<T>>>,
-    PublisherOf<T, P>: StrategyPublisherFor<StreamIntent<SendParametersOf<T>>, P::Intent> + 'static,
-    SelectedSetOf<T, P, F>: HeldEnds<
-            CloseCauseOf<T, P>,
-            SendTypes<T, P>,
-            StreamResetsOfParts<P>,
-            SendParameters = SendParametersOf<T>,
-        >,
-{
-    fn poll_final_size(
-        &mut self,
-        cx: &mut Context<'_>,
-    ) -> Poll<Result<VarInt, LayerEndedError<CloseCauseOf<T, P>>>> {
-        self.streams.poll_local_final_size(self.id, cx)
-    }
-}
+mod observations;

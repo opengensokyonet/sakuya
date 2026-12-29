@@ -6,7 +6,7 @@
 //! [`StreamReceiver::read_chunk`], at most a given number of bytes each — share one read position and one terminal
 //! result. A read returns, in this order of priority:
 //!
-//! 1. [`ReadError::ReaderDropped`] once the reader was dropped;
+//! 1. [`ReadError::Unavailable`] once the reader was dropped;
 //! 2. [`ReadError::LayerEnded`], once the connection closed;
 //! 3. the committed terminal result (end of stream or a terminal error,
 //!    [`ReadError::Abandoned`] among them);
@@ -38,7 +38,7 @@ use bytes::BufMut;
 use core::num::NonZeroUsize;
 use sakuya_stream_v1::receive::flow_control::ReceiveFlowControlPolicy;
 use sakuya_stream_v1::receive::flow_control::ReceiveFlowEvent;
-use sakuya_stream_v1::receive::read::{ReadError, ReadOutcome};
+use sakuya_stream_v1::receive::read::{ReadError, ReadOutcome, ReaderDroppedError};
 use sakuya_stream_v1::receive::remote_reset::RemoteResetFacts;
 use sakuya_stream_v1::receive::termination::ReceiveTerminationPolicy;
 use sakuya_stream_v1::receive::termination::ResetPresentation;
@@ -85,7 +85,7 @@ where
     /// # Errors
     ///
     /// Returns the terminal error of the stream, or
-    /// [`ReadError::ReaderDropped`] after
+    /// [`ReadError::Unavailable`] after
     /// [`reader_dropped`](Self::reader_dropped); see the [module
     /// documentation](self) for priorities.
     pub fn read_chunk(
@@ -137,6 +137,9 @@ where
         }
     }
 
+    /// A delivery-based preview. For protocol waits independent of read
+    /// position and local errors, use [`observe_peer`](Self::observe_peer).
+    ///
     /// The peer's reset, or the failure that ended reading, without reading:
     /// it takes no data, and commits no result, so that the reads after it
     /// return what they would have returned. `None` while neither came.
@@ -149,8 +152,7 @@ where
     ///   suppressed ([`ResetPresentation::Suppress`]) and every byte arrived:
     ///   the reads end with the normal end of the stream.
     /// - A normal end of the stream is neither, before and after a read
-    ///   returned it. Abandoning reading after EOF yields `Abandoned` here
-    ///   while ordinary reads continue to return EOF.
+    ///   returned it. Abandoning reading after EOF leaves that result intact.
     /// - Otherwise it is the error a read made now would return: the reader
     ///   was dropped, the layer ended, reading was abandoned, or a local limit
     ///   ended the delivery.
@@ -160,12 +162,7 @@ where
     /// limit below the data that arrived, can have the reads end otherwise.
     pub fn reset_received(&self) -> Option<ReadError<C::Reason, Lc, F>> {
         if let Some(settled) = self.settled() {
-            return settled.err().or_else(|| match &self.reading {
-                Reading::Committed(Committed::End { abandoned }) => {
-                    abandoned.map(|code| ReadError::Abandoned { code })
-                }
-                _ => None,
-            });
+            return settled.err();
         }
         if let Some(error) = self.policy_destruction() {
             return Some(error);
@@ -196,7 +193,9 @@ where
     /// The result of the first four priorities.
     fn settled(&self) -> SettledRead<C::Reason, Lc, F> {
         if self.is_reader_dropped() {
-            return Some(Err(ReadError::ReaderDropped));
+            return Some(Err(ReadError::Unavailable {
+                source: ReaderDroppedError,
+            }));
         }
         if let Some(closed) = self.closed() {
             return Some(Err(ReadError::LayerEnded {
@@ -204,7 +203,7 @@ where
             }));
         }
         match &self.reading {
-            Reading::Committed(Committed::End { .. }) => return Some(Ok(Settled::End)),
+            Reading::Committed(Committed::End) => return Some(Ok(Settled::End)),
             Reading::Committed(Committed::Error(error)) => return Some(Err(error.clone())),
             Reading::Open | Reading::ReaderDropped { .. } => {}
         }
@@ -236,7 +235,7 @@ where
     fn end_or_wait<T>(&mut self) -> Result<ReadOutcome<T>, ReadError<C::Reason, Lc, F>> {
         match self.judge_end() {
             Some(Ok(())) => {
-                self.reading = Reading::Committed(Committed::End { abandoned: None });
+                self.reading = Reading::Committed(Committed::End);
                 self.destroy_buffer(Destruction::Forced);
                 self.notify_termination(TerminationEvent::ReadResultCommitted);
                 Ok(ReadOutcome::End)

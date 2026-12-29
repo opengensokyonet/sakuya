@@ -1,6 +1,6 @@
 //! Waiting for the acknowledgment of what a stream sent.
 
-use sakuya_stream_v1::waker_registration::WakerRegistration;
+use crate::v1::application_handles::stream::{SendProgress, SendTarget};
 
 use super::*;
 
@@ -8,11 +8,19 @@ use super::*;
 fn poll_reliable(
     set: &mut TestSet,
     held: StreamId,
-    registration: &mut Option<WakerRegistration>,
+
     waker: &Waker,
 ) -> Poll<Result<VarInt, LayerEndedError<()>>> {
-    *registration = None;
-    set.poll_held_reliable_acknowledged(held, registration, waker)
+    lent(set)
+        .poll_send(
+            held,
+            &mut Context::from_waker(waker),
+            SendTarget::Confirmation,
+        )
+        .map_ok(|p| match p {
+            SendProgress::Confirmed { final_size, .. } => final_size,
+            _ => panic!(),
+        })
 }
 
 /// The set reclaimed what it keeps of the stream; its writer still gets the
@@ -23,7 +31,7 @@ fn a_reclaimed_stream_keeps_its_reliable_size() {
     let mut watched = Watched::new();
     reclaimed_peer_stream(&mut set, &mut watched);
     assert_eq!(
-        poll_reliable(&mut set, id(1), &mut None, Waker::noop()),
+        poll_reliable(&mut set, id(1), Waker::noop()),
         Poll::Ready(Ok(v(3)))
     );
 }
@@ -42,15 +50,15 @@ fn the_end_of_the_layer_ends_the_waits_of_every_stream() {
         let mut waits = [(); 2].map(|()| {
             let held = open(&mut set, &mut watched);
             let (wakes, waker) = counting();
-            let mut registration = None;
-            assert!(poll_reliable(&mut set, held, &mut registration, &waker).is_pending());
-            (held, wakes, waker, registration)
+
+            assert!(poll_reliable(&mut set, held, &waker).is_pending());
+            (held, wakes, waker)
         });
         end(&mut set, &mut watched);
-        for (held, wakes, waker, registration) in &mut waits {
+        for (held, wakes, waker) in &mut waits {
             assert_eq!(wakes.0.load(Ordering::Relaxed), 1);
             assert_eq!(
-                poll_reliable(&mut set, *held, registration, waker),
+                poll_reliable(&mut set, *held, waker),
                 Poll::Ready(Err(LayerEndedError::new(LayerEnd::ZeroRttRejected)))
             );
         }

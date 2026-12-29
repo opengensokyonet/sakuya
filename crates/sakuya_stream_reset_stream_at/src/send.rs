@@ -272,7 +272,22 @@ pub enum LocalResetAtUnfitError {
     },
 }
 
+mod confirmation;
+pub use confirmation::ConfirmedResetAt;
+
 impl LocalResetTarget for LocalResetAt {
+    type Confirmed = ConfirmedResetAt;
+
+    fn confirmed(&self) -> Self::Confirmed {
+        match self {
+            Self::Reset(reset) => ConfirmedResetAt::Plain(reset.error_code),
+            Self::ResetAt(target) => ConfirmedResetAt::Reliable {
+                code: target.error_code,
+                reliable_size: target.reliable_size,
+            },
+        }
+    }
+
     type Request = LocalResetAtRequest;
     type Frame = LocalResetAtFrame;
     type Conflict = LocalResetAtConflictError;

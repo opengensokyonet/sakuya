@@ -289,6 +289,13 @@ pub struct AtomicConnectionSendFlowController {
 }
 
 impl AtomicConnectionSendFlowController {
+    #[cfg(feature = "test-util")]
+    /// Exhaust credit wait IDs for this instance and its clones in tests.
+    /// Existing waits are unchanged. Every new registration will panic.
+    pub fn exhaust_registrations(&self) {
+        self.ledger.credit_wakers.exhaust_registrations();
+    }
+
     /// Creates a controller whose limit is the peer's `initial_max_data`
     /// transport parameter, with nothing reserved or committed. A reservation
     /// that gives credit back wakes the writes waiting for credit at once.

@@ -1,8 +1,7 @@
-//! The host's receiver of the stream events panics as it hears of a read that
-//! took the last byte of the reliable part, or of a loan given back that ended
-//! the stream: who waits for the reset, or for the acknowledgments, is woken
-//! all the same, with no driver's panic to do it.
+//! A stricter reset threshold survives a panic during reliable delivery.
+//! A later frame shortens the prefix and wakes the original registration.
 
+use sakuya_connection::v1::application_handles::stream::LocalSend as _;
 use std::{
     panic::{AssertUnwindSafe, catch_unwind},
     sync::{Arc, Mutex, atomic::Ordering},
@@ -17,7 +16,9 @@ use sakuya_connection::{
     send_strategy::ranked::KeyIntentTicket,
     v1::{
         application_handles::{
-            layer_call::LayerCall, stream::ResetReceived, stream_layer::ApplicationStreams,
+            layer_call::LayerCall,
+            stream::{PeerReceive as _, ResetWhen},
+            stream_layer::ApplicationStreams,
         },
         events::DataLocation,
         streams::owned::{OwnedStreamSet, OwnedStreamSetConfig},
@@ -28,7 +29,7 @@ use sakuya_wire_v1::frame::stop_sending::StopSendingFrame;
 
 use super::{
     await_reset::{Layer, Wakes},
-    publisher_panics::{Reentrant, resets, small_window, the_wait_for_the_reset_is_woken},
+    publisher_panics::{Reentrant, reset_precedes_read_panic, resets, small_window},
     *,
 };
 
@@ -80,7 +81,7 @@ fn a_read_panics(read: impl FnOnce()) {
 }
 
 #[test]
-fn a_panic_of_the_events_in_the_locked_sets_read_wakes_the_wait_for_the_reset() {
+fn a_panic_of_the_events_in_the_locked_sets_read_preserves_the_reset() {
     type Set = LockedStreamSet<
         (),
         TestTicket,
@@ -100,14 +101,14 @@ fn a_panic_of_the_events_in_the_locked_sets_read_wakes_the_wait_for_the_reset() 
             reader: Mutex::new(Clone::clone(waiting)),
         }))
     };
-    the_wait_for_the_reset_is_woken!(layer, Set, (), SyncShare, waker, a_read_panics);
+    reset_precedes_read_panic!(layer, Set, (), SyncShare, waker, a_read_panics);
 }
 
 #[test]
-fn a_panic_of_the_events_in_the_owned_sets_read_wakes_the_wait_for_the_reset() {
+fn a_panic_of_the_events_in_the_owned_sets_read_preserves_the_reset() {
     type Set = OwnedStreamSet<(), KeyIntentTicket, ReliableStreamResets, Urgency, PanickingEvents>;
     let layer = small_window::<Set>(OwnedStreamSetConfig::default(), PanickingEvents, ());
-    the_wait_for_the_reset_is_woken!(
+    reset_precedes_read_panic!(
         layer,
         Set,
         _,
@@ -132,9 +133,9 @@ where
 
 /// The peer asked to stop, and the stream stays open for the prefix it
 /// requires. A share closes it while another fills storage, and waits for the
-/// acknowledgments; nobody waits to write. Given back, what completes the
+/// final size. Nobody waits to write. Given back, what completes the
 /// prefix is appended, and the stream is reset.
-macro_rules! the_wait_for_the_acknowledgments_is_woken {
+macro_rules! the_final_size_wait_is_woken {
     ($layer:expr, $Set:ty, $Ij:ty, $Share:ty) => {{
         let layer: Layer<$Set> = $layer;
         layer.data();
@@ -161,7 +162,7 @@ macro_rules! the_wait_for_the_acknowledgments_is_woken {
                 NonZeroUsize::new(3).expect("not zero"),
                 |lent| {
                     closes.close().expect("open");
-                    let mut wait = Box::pin(closes.all_acknowledged());
+                    let mut wait = Box::pin(std::future::poll_fn(|cx| closes.poll_final_size(cx)));
                     assert!(wait.as_mut().poll(&mut cx).is_pending());
                     *waits = Some(wait);
                     lent.buffer().put_slice(b"abc");
@@ -175,10 +176,7 @@ macro_rules! the_wait_for_the_acknowledgments_is_woken {
 
         assert_eq!(wakes.0.load(Ordering::SeqCst), 1, "nobody was woken");
         let mut waiting = waiting.expect("the storage was filled");
-        assert!(matches!(
-            waiting.as_mut().poll(&mut cx),
-            Poll::Ready(Err(AllAcknowledgedError::Reset { .. }))
-        ));
+        assert!(matches!(waiting.as_mut().poll(&mut cx), Poll::Ready(Ok(_))));
     }};
 }
 
@@ -197,14 +195,14 @@ fn a_panic_of_the_events_as_a_loan_ends_a_stream_of_the_locked_set_wakes_the_wai
         PanickingEvents,
         TestPublish,
     );
-    the_wait_for_the_acknowledgments_is_woken!(layer, Set, (), SyncShare);
+    the_final_size_wait_is_woken!(layer, Set, (), SyncShare);
 }
 
 #[test]
 fn a_panic_of_the_events_as_a_loan_ends_a_stream_of_the_owned_set_wakes_the_wait() {
     type Set = OwnedStreamSet<(), KeyIntentTicket, ReliableStreamResets, Urgency, PanickingEvents>;
     let layer = Layer::new(OwnedStreamSetConfig::default(), PanickingEvents, ());
-    the_wait_for_the_acknowledgments_is_woken!(layer, Set, _, LocalShare);
+    the_final_size_wait_is_woken!(layer, Set, _, LocalShare);
 }
 
 pub(super) mod comparison {

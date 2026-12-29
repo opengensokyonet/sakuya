@@ -90,10 +90,7 @@ where
         }
         // A packet of an abandoned path may come on a link that has no link
         // path of it left. What it reports is of no more use.
-        let link = state
-            .link_paths
-            .link_where(|path, link| P::link_path_identifier(path, link) == *packet.link_path())
-            .cloned();
+        let link = state.link_paths.link_for(packet.link_path());
         if let Some(link) = link {
             state
                 .observations

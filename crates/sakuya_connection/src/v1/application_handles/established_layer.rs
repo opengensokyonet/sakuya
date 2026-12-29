@@ -272,9 +272,12 @@ where
 /// another open, may take its stream. It then waits again, behind the others.
 pub trait OpenStreams: ConnectionCloseCause {
     /// The share of a stream's sending part, which its writer holds.
-    type SendStream: StreamSendOptions + super::stream::CloseStream<CloseCause = Self::CloseCause>;
+    type SendStream: StreamSendOptions
+        + super::stream::LocalSend
+        + super::stream::CloseStream<CloseCause = Self::CloseCause>;
     /// The reader of a stream, which holds its receiving part.
-    type ReceiveStream;
+    type ReceiveStream: super::stream::ReadProgress
+        + super::stream::PeerReceive<CloseCause = Self::CloseCause>;
     /// The future of [`open_bi`](Self::open_bi).
     #[allow(clippy::type_complexity)] // a writer and a reader
     type OpenBi: Future<
@@ -341,9 +344,12 @@ pub trait OpenStreams: ConnectionCloseCause {
 /// again, behind the others, and a wait dropped leaves nothing behind.
 pub trait AcceptStreams: ConnectionCloseCause {
     /// The share of a stream's sending part, which its writer holds.
-    type SendStream: StreamSendOptions + super::stream::CloseStream<CloseCause = Self::CloseCause>;
+    type SendStream: StreamSendOptions
+        + super::stream::LocalSend
+        + super::stream::CloseStream<CloseCause = Self::CloseCause>;
     /// The reader of a stream, which holds its receiving part.
-    type ReceiveStream;
+    type ReceiveStream: super::stream::ReadProgress
+        + super::stream::PeerReceive<CloseCause = Self::CloseCause>;
     /// The future of [`accept_bi`](Self::accept_bi).
     #[allow(clippy::type_complexity)] // a writer and a reader
     type AcceptBi: Future<

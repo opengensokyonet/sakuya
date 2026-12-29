@@ -4,7 +4,7 @@
 //! [`StreamReceiver::stop`] only asks the peer to stop, and leaves reading as
 //! it is. [`StreamReceiver::abort_reading`] also ends reading, for an upper
 //! protocol that gives up a stream whose reader the application still holds.
-use super::{Committed, Reading, StreamReceiver};
+use super::{Reading, StreamReceiver};
 use sakuya_stream_v1::receive::flow_control::ReceiveFlowControlPolicy;
 use sakuya_stream_v1::receive::read::ReadError;
 use sakuya_stream_v1::receive::remote_reset::RemoteResetFacts;
@@ -43,9 +43,7 @@ where
             self.install_stop(code);
             self.notify_termination(TerminationEvent::StopRequested);
         }
-        if let Reading::Committed(Committed::End { abandoned }) = &mut self.reading {
-            abandoned.get_or_insert(code);
-        } else if matches!(self.reading, Reading::Open) {
+        if matches!(self.reading, Reading::Open) {
             self.commit_error(ReadError::Abandoned { code });
         }
     }

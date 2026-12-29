@@ -32,10 +32,20 @@ impl nitori_sync::SharedState for RefusedPoisoned {
             .lock
             .as_ref()
             .map(|lock| lock.try_lock().expect("connection reentered or poisoned"));
-        op(&mut self.driver.borrow_mut())
+        let out = op(&mut self.driver.borrow_mut());
+        drop(_held);
+        #[cfg(feature = "test-util")]
+        if let Some(after) = AFTER_UNLOCK.take() {
+            after();
+        }
+        out
     }
 }
 thread_local! {static REFUSE:std::cell::Cell<bool>=const{std::cell::Cell::new(false)};}
+#[cfg(feature = "test-util")]
+thread_local! {
+    static AFTER_UNLOCK: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
+}
 type Shared = RefusedPoisoned;
 type Handle = ConnectionHandle<Shared>;
 type Owner = SharedConnectionDriver<Shared>;
@@ -342,7 +352,7 @@ fn the_selected_locked_set_accepts_a_stream_and_wakes_on_application_close() {
     ));
     assert!(input.is_empty());
     writer.close().unwrap();
-    let mut acknowledged = Waiting::new(writer.all_acknowledged());
+    let mut acknowledged = Waiting::new(writer.confirmation());
     assert!(acknowledged.poll().is_pending());
     for tick in 0..=100 {
         network.tick(&mut client, &mut server.driver);
@@ -411,7 +421,7 @@ fn the_selected_locked_set_accepts_a_stream_and_wakes_on_application_close() {
         let mut finished = false;
         // asked once, and again only once it was woken
         let acknowledging = Outer::new();
-        let mut registration = None;
+
         let mut asked = None;
         let mut acknowledged = false;
         for tick in 0..=100 {
@@ -426,16 +436,16 @@ fn the_selected_locked_set_accepts_a_stream_and_wakes_on_application_close() {
             }
             if asked != Some(acknowledging.wakes()) {
                 asked = Some(acknowledging.wakes());
-                drop(registration.take());
+
                 let ack = client
                     .with_stream_access(|access| {
-                        access.writer(&local_writer).unwrap().poll_all_acknowledged(
-                            &mut registration,
-                            &mut Context::from_waker(acknowledging.waker()),
-                        )
+                        access
+                            .writer(&local_writer)
+                            .unwrap()
+                            .poll_confirmed(&mut Context::from_waker(acknowledging.waker()))
                     })
                     .unwrap();
-                acknowledged = matches!(ack, Poll::Ready(Ok(())));
+                acknowledged = matches!(ack, Poll::Ready(Ok(_)));
             }
             if finished && acknowledged {
                 break;
@@ -541,204 +551,6 @@ fn the_same_stream_id_on_a_new_connection_does_not_authorize_old_halves() {
         .unwrap();
 }
 
-#[test]
-fn the_borrowed_halves_reset_stop_and_abandon_a_stream() {
-    use sakuya_connection::v1::application_handles::stream::AllAcknowledgedError;
-    use sakuya_stream_v1::{receive::read::ReadError, send::write::WriteError};
-    use sakuya_var_int::VarInt;
-    use sakuya_wire_v1::application_error::ApplicationErrorCode;
-    use std::pin::pin;
-
-    let code = |value| ApplicationErrorCode::new(VarInt::from_u32(value));
-    let (mut client, _handle, network, _server) = connected();
-    let mut cx = Context::from_waker(network.client_outer.waker());
-    client
-        .with_stream_access(|access| {
-            let HeldStream::Bidirectional { writer, reader } = access
-                .open_held(Directionality::Bidirectional, None)
-                .unwrap()
-            else {
-                panic!("a local bidirectional stream gives both halves");
-            };
-            let mut write = StreamWriter::new(access.writer(&writer).unwrap());
-            let mut data = &b"given up"[..];
-            assert!(matches!(
-                Pin::new(&mut write).poll_write(&mut cx, &mut data, &()),
-                Poll::Ready(Ok(_))
-            ));
-            assert!(matches!(
-                pin!(write.flush()).poll(&mut cx),
-                Poll::Ready(Ok(()))
-            ));
-            assert!(pin!(write.all_acknowledged()).poll(&mut cx).is_pending());
-            write.reset(code(5)).unwrap();
-            assert!(matches!(
-                pin!(write.all_acknowledged()).poll(&mut cx),
-                Poll::Ready(Err(AllAcknowledgedError::Reset { .. }))
-            ));
-            assert!(matches!(
-                Pin::new(&mut write).poll_write(&mut cx, &mut &b"late"[..], &()),
-                Poll::Ready(Err(WriteError::Reset { .. }))
-            ));
-
-            let mut read = access.reader(&reader).unwrap();
-            assert!(
-                nitori_io::PollReadExt::poll_read(Pin::new(&mut read), &mut cx, &mut Vec::new())
-                    .is_pending()
-            );
-            read.stop(code(6)).unwrap();
-            read.abort_reading(code(7));
-            assert!(matches!(
-                nitori_io::PollReadExt::poll_read(Pin::new(&mut read),&mut cx, &mut Vec::new()),
-                Poll::Ready(Err(ReadError::Abandoned { code: given })) if given == code(7)
-            ));
-        })
-        .unwrap();
-}
-
-/// A wait for where a stream ends stays with the stream once the borrow of
-/// the connection ends, as a read's does.
-#[test]
-fn a_borrowed_halfs_wait_for_an_end_outlasts_the_borrow() {
-    use sakuya_connection::prelude::{
-        AccountedEnd as _, LocalFinalSize as _, RemoteFinalSize as _,
-    };
-    use sakuya_var_int::VarInt;
-    use sakuya_wire_v1::application_error::ApplicationErrorCode;
-
-    let (mut client, handle, network, _server) = connected();
-    let (size, end, further) = (Outer::new(), Outer::new(), Outer::new());
-    let zero = VarInt::from_u32(0);
-    let (writer, reader) = client
-        .with_stream_access(|access| {
-            let HeldStream::Bidirectional { writer, reader } = access
-                .open_held(Directionality::Bidirectional, None)
-                .unwrap()
-            else {
-                panic!("a local bidirectional stream gives both halves");
-            };
-            let mut read = access.reader(&reader).unwrap();
-            assert!(matches!(read.accounted_end(), Ok(accounted) if accounted == zero));
-            assert!(
-                read.poll_final_size(&mut Context::from_waker(end.waker()), None)
-                    .is_pending()
-            );
-            assert!(
-                read.poll_accounted_beyond(&mut Context::from_waker(further.waker()), zero)
-                    .is_pending()
-            );
-            assert!(
-                access
-                    .writer(&writer)
-                    .unwrap()
-                    .poll_final_size(&mut Context::from_waker(size.waker()))
-                    .is_pending()
-            );
-            (writer, reader)
-        })
-        .unwrap();
-    assert_eq!((size.wakes(), end.wakes(), further.wakes()), (0, 0, 0));
-
-    client
-        .with_stream_access(|access| {
-            let mut write = access.writer(&writer).unwrap();
-            write
-                .reset(ApplicationErrorCode::new(VarInt::from_u32(5)))
-                .unwrap();
-        })
-        .unwrap();
-    assert_eq!((size.wakes(), end.wakes(), further.wakes()), (1, 0, 0));
-    client
-        .with_stream_access(|access| {
-            let mut write = access.writer(&writer).unwrap();
-            let fixed = write.poll_final_size(&mut Context::from_waker(size.waker()));
-            assert!(matches!(fixed, Poll::Ready(Ok(fixed)) if fixed == zero));
-        })
-        .unwrap();
-
-    handle.close(common::AppClose(73));
-    let mut cx = Context::from_waker(network.client_outer.waker());
-    for _ in 0..100 {
-        advance_to(common::now() + ms(10));
-        let result = client.poll_step(&mut cx);
-        if end.wakes() > 0 || result.is_ready() {
-            break;
-        }
-    }
-    assert_eq!((end.wakes(), further.wakes()), (1, 1));
-    drop((writer, reader));
-}
-
-/// A wait for the acknowledgments is polled again with what its last poll
-/// left, and leaves nothing once it is over.
-#[test]
-fn a_wait_over_several_borrows_is_polled_again_with_its_registration() {
-    use sakuya_connection::v1::application_handles::stream::{
-        AllAcknowledgedError, StreamIdAccess,
-    };
-    use sakuya_var_int::VarInt;
-    use sakuya_wire_v1::application_error::ApplicationErrorCode;
-
-    let (mut client, _handle, _network, _server) = connected();
-    let waiting = Outer::new();
-    let mut cx = Context::from_waker(waiting.waker());
-    let (writer, _reader) = client
-        .with_stream_access(|access| {
-            let HeldStream::Bidirectional { writer, reader } = access
-                .open_held(Directionality::Bidirectional, None)
-                .unwrap()
-            else {
-                panic!("a local bidirectional stream gives both halves");
-            };
-            let mut data = &b"waited for"[..];
-            assert!(matches!(
-                Pin::new(&mut StreamWriter::new(access.writer(&writer).unwrap())).poll_write(
-                    &mut cx,
-                    &mut data,
-                    &()
-                ),
-                Poll::Ready(Ok(_))
-            ));
-            (writer, reader)
-        })
-        .unwrap();
-
-    assert_eq!(
-        format!("{writer:?}"),
-        format!("HeldWriter {{ stream_id: {:?}, .. }}", writer.stream_id())
-    );
-
-    let mut registration = None;
-    for _ in 0..2 {
-        client
-            .with_stream_access(|access| {
-                let id = writer.stream_id();
-                let mut writer = access.writer(&writer).unwrap();
-                assert_eq!(StreamIdAccess::stream_id(&writer), id);
-                assert!(
-                    writer
-                        .poll_all_acknowledged(&mut registration, &mut cx)
-                        .is_pending()
-                );
-            })
-            .unwrap();
-        assert!(registration.is_some());
-    }
-    client
-        .with_stream_access(|access| {
-            let mut writer = access.writer(&writer).unwrap();
-            writer
-                .reset(ApplicationErrorCode::new(VarInt::from_u32(5)))
-                .unwrap();
-            assert!(matches!(
-                writer.poll_all_acknowledged(&mut registration, &mut cx),
-                Poll::Ready(Err(AllAcknowledgedError::Reset { .. }))
-            ));
-        })
-        .unwrap();
-    assert!(registration.is_none());
-}
-
 #[path = "shared/application.rs"]
 mod application;
 
@@ -839,7 +651,6 @@ fn selected_reader_zero_skip_withdraws_borrowed_wait() {
 
 #[test]
 fn selected_writer_ack_repoll_and_cancellation_release_after_access() {
-    use sakuya_connection::v1::application_handles::stream::CloseStream as _;
     let (mut client, handle, _network, _server) = connected();
     let free = Rc::new(RefCell::new(Vec::new()));
     common::on_waker_drop(Some(Rc::new({
@@ -862,17 +673,14 @@ fn selected_writer_ack_repoll_and_cancellation_release_after_access() {
             (writer, reader)
         })
         .unwrap();
-    let mut registration = None;
+
     for expected in 0..2 {
         client
             .with_stream_access(|access| {
                 let mut selected = access.writer(&writer).unwrap();
                 assert!(
                     selected
-                        .poll_all_acknowledged(
-                            &mut registration,
-                            &mut Context::from_waker(&RunsOnDrop::waker())
-                        )
+                        .poll_confirmed(&mut Context::from_waker(&RunsOnDrop::waker()))
                         .is_pending()
                 );
                 assert!(free.borrow().is_empty());
@@ -883,9 +691,9 @@ fn selected_writer_ack_repoll_and_cancellation_release_after_access() {
     client
         .with_stream_access(|access| {
             let mut selected = access.writer(&writer).unwrap();
-            drop(registration.take());
+
             {
-                let mut wait = std::pin::pin!(selected.all_acknowledged());
+                let mut wait = std::pin::pin!(selected.confirmation());
                 for _ in 0..2 {
                     assert!(
                         wait.as_mut()
@@ -900,3 +708,5 @@ fn selected_writer_ack_repoll_and_cancellation_release_after_access() {
     common::on_waker_drop(None);
     assert_eq!(*free.borrow(), [true; 4]);
 }
+
+mod selected_ends;

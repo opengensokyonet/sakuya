@@ -4,11 +4,11 @@ use core::marker::PhantomData;
 
 use nitori_driver::{
     capability::{BranchOwner, Contribute, DispatchBranch, EachRun},
-    need::{Mut, OwnKey, Pos, Ref, View},
+    need::{At, Mut, Pos, Ref, View},
     nitori_hetero::{List, list_pat},
 };
 use sakuya_connection::{
-    clock::LinkIdOf,
+    clock::ConnectionChoices,
     feedback::InjectSummary,
     frame_source::{
         FrameSource, FrameSourceItemsOf, FrameSourceKind, FrameSourcePart, PacketKind,
@@ -24,9 +24,10 @@ use sakuya_connection::{
     share::{LogicalPathKeys, PathKey},
     v1::{
         Choices,
+        link::LinkClone,
         packet_service::{Application, frame::WriteWith},
         send::{
-            ExtensionWriterLoan, GatherPaths, SendingPath,
+            ExtensionWriterLoan, GatherPaths, SendPaths, SendingPath,
             pending_driver::{DriverContents, GatherWriterContent},
         },
     },
@@ -125,15 +126,18 @@ where
 {
     type Needs = List![
         Ref<AddressDiscoveryStateOf<T, P>>,
-        OwnKey<LinkIdOf<T>>,
+        At<
+            LinkClone<<T as ConnectionChoices>::Link>,
+            Ref<LinkClone<<T as ConnectionChoices>::Link>>,
+        >,
         Ref<PathEntryKey<P>>,
     ];
 }
 
 type PartIndex<P> = <P as PartPosition<Part>>::Index;
 
-fn gather<K, L, J, Index>(
-    state: &AddressDiscoveryState<K, L>,
+fn gather<K, L, Id, J, Index>(
+    state: &AddressDiscoveryState<K, L, Id>,
     path: &K,
     link: &L,
     out: &mut DriverContent<J>,
@@ -158,13 +162,12 @@ where
         list_pat![state, link, path]: View<'_, Self::Needs, I>,
         out: &mut DriverContent<J>,
     ) {
-        gather::<_, _, J, PartIndex<P>>(state, &path.0, &link, out);
+        gather::<_, _, _, J, PartIndex<P>>(state, &path.0, link.id(), out);
     }
 }
 
-// Beside the paths that a sender borrows, a slot cannot read a component of
-// the sender's own link path, but it can read its key.
-type Slot<'a, T, P> = List![&'a mut AddressDiscoveryStateOf<T, P>, LinkIdOf<T>];
+// Both planning and writing borrow the carrier from the sender's path loan.
+type Slot<'a, T, P> = List![&'a mut AddressDiscoveryStateOf<T, P>];
 
 impl<T, P, J> GatherWriterContent<Slot<'_, T, P>, GatherPaths<'_, T, P>, J> for GatherReports<T, P>
 where
@@ -173,11 +176,13 @@ where
     J: Alternative<Sum1<ObservedAddressIntent>, PartIndex<P>>,
 {
     fn gather_writer_content(
-        list_pat![state, link]: &Slot<'_, T, P>,
+        list_pat![state]: &Slot<'_, T, P>,
         paths: &GatherPaths<'_, T, P>,
         out: &mut DriverContent<J>,
     ) {
-        gather::<_, _, J, PartIndex<P>>(state, paths.own_key, link, out);
+        if let Some(link) = paths.others.carrier() {
+            gather::<_, _, _, J, PartIndex<P>>(state, paths.own_key, link, out);
+        }
     }
 }
 
@@ -194,16 +199,16 @@ where
     T: Choices,
     P: LogicalPathKeys + 'static,
 {
-    type Needs = List![Mut<AddressDiscoveryStateOf<T, P>>, OwnKey<LinkIdOf<T>>,];
+    type Needs = List![Mut<AddressDiscoveryStateOf<T, P>>];
 }
 
-struct Reports<'a, K, L> {
-    state: &'a mut AddressDiscoveryState<K, L>,
+struct Reports<'a, K: 'static, L: 'static, Id: 'static> {
+    state: &'a mut AddressDiscoveryState<K, L, Id>,
     path: SendingPath<'a, K>,
     link: &'a L,
 }
 
-impl<K: PartialEq, L: PartialEq> FrameSource for Reports<'_, K, L> {
+impl<K: PartialEq, L: PartialEq, Id> FrameSource for Reports<'_, K, L, Id> {
     type Summary = ObservedAddressSummary;
     type Class = InFlightClass;
     type Item<'a> = &'a ObservedAddressIntent;
@@ -238,10 +243,10 @@ impl<K: PartialEq, L: PartialEq> FrameSource for Reports<'_, K, L> {
     fn lost(&mut self, _: PacketNumberSpaceKind, _: &Self::Summary) {}
 }
 
-impl<'loan, 'slot, T, P, W, Position, Pub, Paths, A, D>
+impl<'loan, 'slot, T, P, W, Position, Pub, A, D>
     WriteWith<
         Application<A, D>,
-        ExtensionWriterLoan<'loan, Pub, Slot<'slot, T, P>, Paths, PathKey<P>>,
+        ExtensionWriterLoan<'loan, Pub, Slot<'slot, T, P>, SendPaths<'loan, T, P>, PathKey<P>>,
         FrameSourceItemsOf<'_, Part>,
         PacketForFrameSource<'_, W, Position>,
         Supplied<W, ClassOfSource, Position>,
@@ -254,7 +259,13 @@ where
     Position: PacketPosition,
 {
     fn write_with(
-        loan: &mut ExtensionWriterLoan<'loan, Pub, Slot<'slot, T, P>, Paths, PathKey<P>>,
+        loan: &mut ExtensionWriterLoan<
+            'loan,
+            Pub,
+            Slot<'slot, T, P>,
+            SendPaths<'loan, T, P>,
+            PathKey<P>,
+        >,
         _: &mut Application<A, D>,
         item: FrameSourceItemsOf<'_, Part>,
         packet: PacketForFrameSource<'_, W, Position>,
@@ -263,9 +274,9 @@ where
     }
 }
 
-impl<'loan, 'slot, T, P, W, Position, Pub, Paths>
+impl<'loan, 'slot, T, P, W, Position, Pub>
     DispatchBranch<
-        ExtensionWriterLoan<'loan, Pub, Slot<'slot, T, P>, Paths, PathKey<P>>,
+        ExtensionWriterLoan<'loan, Pub, Slot<'slot, T, P>, SendPaths<'loan, T, P>, PathKey<P>>,
         FrameSourceItemsOf<'_, Part>,
         PacketForFrameSource<'_, W, Position>,
         Supplied<W, ClassOfSource, Position>,
@@ -278,11 +289,20 @@ where
     Position: PacketPosition,
 {
     fn run(
-        loan: &mut ExtensionWriterLoan<'loan, Pub, Slot<'slot, T, P>, Paths, PathKey<P>>,
+        loan: &mut ExtensionWriterLoan<
+            'loan,
+            Pub,
+            Slot<'slot, T, P>,
+            SendPaths<'loan, T, P>,
+            PathKey<P>,
+        >,
         item: FrameSourceItemsOf<'_, Part>,
         packet: PacketForFrameSource<'_, W, Position>,
     ) -> Supplied<W, ClassOfSource, Position> {
-        let list_pat![state, link] = &mut *loan.slot;
+        let list_pat![state] = &mut *loan.slot;
+        let Some(link) = loan.paths.others.carrier() else {
+            return packet.unchanged();
+        };
         let path = loan.sending;
         match item {
             Sum1::V0(intent) => packet

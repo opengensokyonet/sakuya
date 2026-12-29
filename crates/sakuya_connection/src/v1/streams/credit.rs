@@ -1,5 +1,8 @@
 //! Independent subscriptions to the availability of local stream numbers.
-use crate::{shared::writer_wakes::Queue, v1::application_handles::layer_call::LayerLender};
+use crate::{
+    shared::writer_wakes::{Proxy, Queue},
+    v1::application_handles::layer_call::LayerLender,
+};
 use sakuya_stream_v1::{
     connection::LayerEndedError,
     waker_registration::{WakerRegistration, WakerRegistry},
@@ -25,7 +28,10 @@ impl Observers {
         self.queue.broadcast(self.waiting);
     }
     pub(super) fn register(&self, waker: &Waker) -> WakerRegistration {
-        self.waiting.register(waker)
+        // `independent` already cloned the executor outside the loan.
+        // Withdrawal removes the entry immediately, but the connection
+        // owns the final release even after the registry was detached.
+        self.waiting.register(&self.queue.terminal_task(waker))
     }
 }
 
@@ -58,12 +64,27 @@ pub(crate) trait StreamLimits {
 // Clone the executor's waker before borrowing the connection. The registry
 // under the set lock only clones this Arc. Withdrawal needs no layer access.
 pub(crate) fn independent(task: &Waker) -> Waker {
-    Waker::from(Arc::new(Observer(task.clone())))
+    let observer = Arc::new(Observer {
+        proxy: Proxy::default(),
+        task: Some(task.clone()),
+    });
+    observer.proxy.waker(&observer)
 }
-struct Observer(Waker);
+struct Observer {
+    proxy: Proxy,
+    task: Option<Waker>,
+}
 impl Wake for Observer {
     fn wake(self: Arc<Self>) {
-        self.0.wake_by_ref();
+        self.proxy
+            .wake_by_ref(self.task.as_ref().expect("live observer"));
+    }
+}
+impl Drop for Observer {
+    fn drop(&mut self) {
+        if let Some(task) = self.task.take() {
+            self.proxy.release(task);
+        }
     }
 }
 
@@ -92,5 +113,53 @@ pub(crate) trait LayerNotifications {
 impl<S> LayerNotifications for S {
     default fn hold_notifications(&self) -> Option<crate::shared::writer_wakes::Hold> {
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[derive(Default)]
+    struct Task(AtomicUsize);
+    impl Wake for Task {
+        fn wake(self: Arc<Self>) {
+            self.0.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    #[test]
+    fn withdrawal_removes_the_entry_before_releasing_the_executor() {
+        let queue = Queue::default();
+        let observers = Observers::new(queue.clone());
+        let task = Arc::new(Task::default());
+        let wait = observers.register(&independent(&Waker::from(task.clone())));
+        let loan = queue.hold();
+        drop(wait);
+        observers
+            .waiting
+            .wake_all_with(|_| panic!("cancelled entry still selectable"));
+        assert_eq!(Arc::strong_count(&task), 2);
+        drop(loan);
+        assert_eq!(Arc::strong_count(&task), 1);
+        assert_eq!(task.0.load(Ordering::Relaxed), 0);
+    }
+
+    #[test]
+    fn a_later_loan_cannot_delay_a_credit_broadcast() {
+        let queue = Queue::default();
+        let observers = Observers::new(queue.clone());
+        let task = Arc::new(Task::default());
+        let _wait = observers.register(&independent(&Waker::from(task.clone())));
+        let first = queue.hold();
+        observers.notify();
+        let later = queue.hold();
+        assert_eq!(task.0.load(Ordering::Relaxed), 0);
+        drop(first);
+        assert_eq!(task.0.load(Ordering::Relaxed), 1);
+        assert_eq!(Arc::strong_count(&task), 1);
+        drop(later);
+        assert_eq!(task.0.load(Ordering::Relaxed), 1);
     }
 }

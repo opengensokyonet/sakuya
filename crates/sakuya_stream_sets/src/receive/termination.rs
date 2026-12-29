@@ -4,7 +4,7 @@
 use super::{Applied, Boundary, Destruction, StreamReceiver};
 use core::fmt;
 use sakuya_stream_v1::receive::flow_control::{ReceiveFlowControlPolicy, ReceiveFlowEvent};
-use sakuya_stream_v1::receive::read::SharedTerminationReason;
+
 use sakuya_stream_v1::receive::remote_reset::RemoteResetFacts;
 use sakuya_stream_v1::receive::stop::StopError;
 use sakuya_stream_v1::receive::termination::{
@@ -222,10 +222,7 @@ where
                         policy_violation::DestroysOwedPrefixSnafu { trigger }
                     );
                 }
-                Ok(Plan::Destroy(Applied {
-                    reason: SharedTerminationReason::new(reason),
-                    trigger,
-                }))
+                Ok(Plan::Destroy(Applied { reason, trigger }))
             }
             BoundaryAction::Restrict {
                 acceptance,
@@ -243,7 +240,7 @@ where
                     policy_violation::RestrictsWithoutBasisSnafu { trigger }
                 );
                 self.check_owed_prefix(acceptance, delivery, trigger)?;
-                let reason = SharedTerminationReason::new(reason);
+
                 let fixed = |limit| Boundary::Fixed {
                     limit,
                     applied: Applied {

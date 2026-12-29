@@ -27,7 +27,8 @@ use sakuya_wire_v1::frame::reset_stream::ResetStreamFrame;
 /// # Contract
 ///
 /// [`owed_end`](Self::owed_end) is at most [`final_size`](Self::final_size),
-/// and a value [`merge`](Self::merge) returns keeps the final size.
+/// and successive merges preserve the final size and first error code.
+/// The owed end never increases, including updates without a policy event.
 pub trait RemoteResetFacts: Copy + fmt::Debug + Eq {
     /// What a later reset can change in the facts, as the receive termination
     /// policy observes it in
@@ -60,7 +61,8 @@ pub trait RemoteResetFacts: Copy + fmt::Debug + Eq {
     /// final size. `Ok(None)` leaves the facts as they are (except for any
     /// non-policy state updated via [`without_change`](Self::without_change));
     /// `Ok(Some(..))` gives the new facts and the change the receive
-    /// termination policy observes.
+    /// termination policy observes. Neither path may increase the previous
+    /// [`owed_end`](Self::owed_end), even for reordered frames.
     ///
     /// # Errors
     ///
@@ -79,6 +81,8 @@ pub trait RemoteResetFacts: Copy + fmt::Debug + Eq {
     /// [`Change`](Self::Change) for the termination policy (for example, a
     /// `RESET_STREAM` arriving after a `RESET_STREAM_AT` whose reliable size
     /// was already zero).
+    /// The returned facts must preserve the final size and first error code
+    /// and must never increase [`owed_end`](Self::owed_end).
     fn without_change(self, _later: Self) -> Self {
         self
     }

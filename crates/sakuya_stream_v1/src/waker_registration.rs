@@ -45,14 +45,19 @@ pub struct WaitPlace(u64);
 /// until it is woken or its registration is withdrawn.
 ///
 /// They are under a lock of their own, which takes no other lock; wakers are
-/// woken and dropped after it is let go. So a registration can be dropped
-/// anywhere, also while what the registry belongs to is borrowed.
+/// woken and dropped after it is let go. Withdrawing the registration may destroy its task synchronously.
+/// Use a deferred proxy if the executor may reenter an enclosing loan.
 #[derive(Default)]
 pub struct WakerRegistry {
     waiting: Arc<Mutex<Waiting>>,
 }
 
 impl WakerRegistry {
+    #[cfg(feature = "test-util")]
+    pub(crate) fn exhaust_registrations(&self) {
+        lock(&self.waiting).next = u64::MAX;
+    }
+
     /// Keeps `waker` until it is woken or the returned registration is
     /// dropped, at a place after all given before.
     pub fn register(&self, waker: &Waker) -> WakerRegistration {
@@ -93,6 +98,12 @@ impl WakerRegistry {
     /// Wakes every registered waker once, in the order of their places, and
     /// at one place in the order they were registered; none stays registered.
     pub fn wake_all(&self) {
+        self.wake_all_with(Waker::wake);
+    }
+
+    /// Like [`Self::wake_all`], handing each selected task to the lender
+    /// for final delivery after releasing the registry lock.
+    pub fn wake_all_with(&self, notify: impl Fn(Waker)) {
         let (first, rest) = {
             let mut waiting = lock(&self.waiting);
             if waiting.wakers.is_empty() {
@@ -116,9 +127,15 @@ impl WakerRegistry {
         let mut failure = None;
         for task in core::iter::once(first).chain(rest) {
             if let Err(payload) =
-                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| task.wake()))
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| notify(task)))
             {
-                failure.get_or_insert(payload);
+                if failure.is_none() && !std::thread::panicking() {
+                    failure = Some(payload);
+                } else if let Err(nested) =
+                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(payload)))
+                {
+                    core::mem::forget(nested);
+                }
             }
         }
         if !std::thread::panicking()

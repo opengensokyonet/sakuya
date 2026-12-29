@@ -256,11 +256,10 @@ impl<R> TerminationDecision<R> {
 pub trait ReceiveTerminationPolicy<F: RemoteResetFacts = RemoteReset> {
     /// The local reason a policy records with its actions.
     ///
-    /// Read errors report it repeatedly: the stream receiver wraps it once in
-    /// a [`SharedTerminationReason`](super::read::SharedTerminationReason) and gives each read error a clone of that
-    /// handle, so the reason needs no `Clone`. It needs `Debug` only where the
-    /// read error is to be `Debug`.
-    type Reason;
+    /// Read errors carry this payload directly. Use `!` for a policy with
+    /// no local failure, or [`SharedTerminationReason`](super::read::SharedTerminationReason)
+    /// to share a reason that cannot itself be cloned.
+    type Reason: Clone;
 
     /// Decides on `event`, given the state after it.
     fn on_termination_event(

@@ -25,11 +25,10 @@ use super::{
     final_size::{Harness, Writer, on_both_sets, v, write},
     publisher_panics::Task,
 };
-use crate::v1::application_handles::stream::{
-    AllAcknowledgedError, CloseStream as _, ResetStream as _,
-};
+use crate::v1::application_handles::stream::{CloseStream as _, LocalSend as _, ResetStream as _};
 
 on_both_sets!(
+    bounded_fin_delivery,
     a_fin_with_data_settles_an_unsent_reset,
     a_fin_alone_leaves_the_data_outstanding,
     data_without_an_exposed_fin_cannot_settle_a_reset,
@@ -83,8 +82,13 @@ fn a_fin_with_data_settles_an_unsent_reset<S: ComparedSet>() {
     ack(&h, data);
     assert!(reset(&h).is_empty());
     assert!(matches!(
-        pin!(writer.all_acknowledged()).poll(&mut Context::from_waker(Waker::noop())),
-        Poll::Ready(Err(AllAcknowledgedError::Reset { .. }))
+        pin!(writer.confirmation()).poll(&mut Context::from_waker(Waker::noop())),
+        Poll::Ready(Ok(
+            crate::v1::application_handles::stream::SendConfirmation {
+                end: sakuya_stream_v1::send::ConfirmedEnd::Fin,
+                ..
+            }
+        ))
     ));
 }
 
@@ -244,4 +248,86 @@ fn what_is_kept_of_the_data_counts_as_buffered<S: ComparedSet>() {
     ack(&h, data);
     waiting.assert_woken("for the send buffer");
     assert!(matches!(write_other(), Poll::Ready(Ok(_))));
+}
+
+fn bounded_fin_delivery<S: ComparedSet>() {
+    use super::final_size::Task as Counter;
+    use crate::v1::application_handles::stream::SendConfirmation;
+    use sakuya_stream_v1::send::ConfirmedEnd;
+
+    // At the bitmap ceiling even 256 interior cuts are exact. Beyond
+    // it, 255 cuts leave 256 sparse ranges and the next cut loses proof.
+    const MIB: u32 = 1024 * 1024;
+    for (size, cuts, expected) in [
+        (32 * MIB, 256, ConfirmedEnd::Fin),
+        (33 * MIB, 255, ConfirmedEnd::Fin),
+        (33 * MIB, 256, ConfirmedEnd::Reset(code())),
+    ] {
+        let h = Harness::<S>::made(
+            size,
+            size,
+            SendBufferLimit::Fixed(NonZeroUsize::new(40 * 1024 * 1024).unwrap()),
+        );
+        let (mut writer, _) = h.writer();
+        write(&mut writer, size as usize);
+        writer.close().unwrap();
+        let mut frames = Vec::new();
+        for _ in 0..1024 {
+            let frame = h.drive(|set, publish| sent_stream(set, publish, id(), 60 * 1024, true));
+            frames.push(frame);
+            if frame.fin {
+                break;
+            }
+        }
+        assert!(frames.last().unwrap().fin);
+        assert_eq!(
+            frames.iter().map(|frame| frame.len).sum::<usize>(),
+            size as usize
+        );
+        writer.reset(code()).unwrap();
+        let (confirmed, stop) = (Counter::new(), Counter::new());
+        assert!(writer.poll_confirmed(&mut confirmed.cx()).is_pending());
+        assert!(writer.poll_stopped(&mut stop.cx()).is_pending());
+        for frame in frames.iter().skip(1).step_by(2).take(cuts) {
+            ack(&h, *frame);
+        }
+        assert_eq!((confirmed.woken(), stop.woken()), (0, 0));
+        for frame in frames {
+            ack(&h, frame);
+        }
+        if matches!(expected, ConfirmedEnd::Reset(_)) {
+            assert_eq!((confirmed.woken(), stop.woken()), (0, 0));
+            assert!(confirmed.kept() && stop.kept());
+            let sent = [Read::ResetStream {
+                stream: id(),
+                final_size: v(size),
+            }];
+            assert_eq!(reset(&h), sent);
+            lose_reset(&h, size);
+            assert_eq!(reset(&h), sent);
+            assert_eq!((confirmed.woken(), stop.woken()), (0, 0));
+            h.drive(|set, publish| {
+                set.on_frame_delivered(
+                    publish,
+                    StreamSetFrameSummary::ResetStream(ResetStreamSummary {
+                        stream_id: id(),
+                        final_size: v(size),
+                        reliable_size: v(0),
+                        acknowledged_state: SendTerminalState::ResetRecvd,
+                    }),
+                )
+            });
+        }
+        assert_eq!((confirmed.woken(), stop.woken()), (1, 1));
+        assert!(!confirmed.kept() && !stop.kept());
+        assert_eq!(
+            writer.poll_confirmed(&mut confirmed.cx()),
+            Poll::Ready(Ok(SendConfirmation {
+                final_size: v(size),
+                end: expected
+            }))
+        );
+        assert_eq!(writer.poll_stopped(&mut stop.cx()), Poll::Ready(Ok(None)));
+        assert!(reset(&h).is_empty());
+    }
 }

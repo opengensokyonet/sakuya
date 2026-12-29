@@ -1,7 +1,7 @@
-//! Waiting for a RESET_STREAM_AT without reading: it counts once the reliable
-//! part was read.
+//! A reliable reset is observable before its prefix is read.
 
 use core::{future::Future as _, num::NonZeroUsize, pin::pin};
+use sakuya_connection::v1::application_handles::stream::ResetWhen;
 use std::{
     sync::atomic::{AtomicUsize, Ordering},
     task::Wake,
@@ -15,14 +15,14 @@ use sakuya_connection::{
     v1::{
         application_handles::{
             layer_call::{LayerCall, LayerLender},
-            stream::{IsReadingEnded as _, ResetReceived as _},
+            stream::{PeerReceive as _, ReadProgress as _},
             stream_layer::ApplicationStreams,
         },
         events::NoEvents,
         streams::owned::{OwnedStreamSet, OwnedStreamSetConfig},
     },
 };
-use sakuya_stream_v1::{receive::read::ReadError, send_options::urgency::Urgency};
+use sakuya_stream_v1::send_options::urgency::Urgency;
 
 use super::*;
 
@@ -98,9 +98,9 @@ impl<S: StreamSet<(), TestTypes, ReliableStreamResets, SendParameters = Urgency>
     }
 }
 
-/// A share that waits and one that reads: the last byte of the reliable part,
-/// read through the second, ends the wait of the first.
-macro_rules! a_partial_reset_counts_once_the_reliable_part_was_read {
+/// The reset arrives first. Committing the read error freezes its boundary
+/// while the other direction remains open.
+macro_rules! a_partial_reset_precedes_the_reliable_read {
     ($layer:expr, $Set:ty, $Ij:ty) => {{
         let layer: Layer<$Set> = $layer;
         layer.data();
@@ -116,55 +116,69 @@ macro_rules! a_partial_reset_counts_once_the_reliable_part_was_read {
         let wakes = Arc::new(Wakes::default());
         let waker = Waker::from(Arc::clone(&wakes));
         let mut cx = Context::from_waker(&waker);
+        assert!(waiting.poll_peer_reset(&mut cx, ResetWhen::Any).is_pending());
         layer.partial_reset();
-        assert!(
-            waiting.poll_reset_received(&mut cx).is_pending(),
-            "the peer still owes the application eight bytes"
-        );
-        let probe=layer.clone();
-        REENTER.set(Some(Box::new(move||probe.with(|_,_|()).unwrap())));
-        for (bytes, woken) in [(5, 0), (3, 1)] {
+        assert_eq!(wakes.0.load(Ordering::SeqCst), 1);
+        assert!(matches!(
+            waiting.poll_peer_reset(&mut cx, ResetWhen::Any),
+            Poll::Ready(Ok(Some(facts))) if facts.reliable_size() == v(8)
+        ));
+        let lower = ResetWhen::OwedBelow(v(8));
+        assert!(waiting.poll_peer_reset(&mut cx, lower).is_pending());
+        let probe = layer.clone();
+        REENTER.set(Some(Box::new(move || probe.with(|_, _| ()).unwrap())));
+        for (bytes, delivered) in [(5, 5), (3, 8), (2, 10)] {
             let maximum = NonZeroUsize::new(bytes).expect("not zero");
             let read = pin!(reading.read_chunk_unpin(maximum)).poll(&mut context());
             assert!(matches!(read, Poll::Ready(Ok(Some(segment))) if segment.chunk.len() == bytes));
-            assert_eq!(wakes.0.load(Ordering::SeqCst), woken);
+            assert_eq!(waiting.delivered_end().unwrap(), v(delivered));
+            assert_eq!(wakes.0.load(Ordering::SeqCst), 1);
+            assert!(!waiting.reading_ended().unwrap());
         }
-        assert!(matches!(
-            waiting.poll_reset_received(&mut cx),
-            Poll::Ready(ReadError::Reset {
-                complete: false,
-                ..
-            })
-        ));
+        let reset = pin!(reading.read_chunk_unpin(NonZeroUsize::MAX)).poll(&mut context());
+        assert!(matches!(reset, Poll::Ready(Err(_))));
         REENTER.take();
-        assert!(!waiting.is_reading_ended(), "two bytes can still be read");
+        assert_eq!(wakes.0.load(Ordering::SeqCst), 2);
+        assert!(matches!(waiting.poll_peer_reset(&mut cx, lower), Poll::Ready(Ok(None))));
+        assert_eq!(waiting.delivered_end().unwrap(), v(10));
+        assert!(waiting.reading_ended().unwrap());
+        <$Set as StreamSet<(), TestTypes, ReliableStreamResets>>::on_reset_stream(
+            &mut layer.0.borrow_mut(),
+            &mut publisher(),
+            reset_stream_with_code(1, 3, 20),
+        )
+            .expect("a late valid reset while the writer remains open");
+        assert!(matches!(
+            waiting.poll_peer_reset(&mut cx, ResetWhen::Any),
+            Poll::Ready(Ok(Some(facts))) if facts.reliable_size() == v(8)
+        ));
     }};
 }
 
 #[test]
-fn a_reader_of_the_locked_set_waits_until_another_read_the_reliable_part() {
+fn a_reader_of_the_locked_set_observes_reset_before_delivery() {
     let layer = Layer::new(
         LockedStreamSetConfig::default(),
         SendingState::default(),
         TestPublish,
     );
-    a_partial_reset_counts_once_the_reliable_part_was_read!(layer, ReliableSet, ());
+    a_partial_reset_precedes_the_reliable_read!(layer, ReliableSet, ());
 }
 
 /// Without events the set has small reads, which end no wait: after the reset
 /// no read is one.
 #[test]
-fn a_small_read_of_the_reliable_part_ends_the_wait() {
+fn a_small_read_is_independent_of_reset_observation() {
     type Set = LockedStreamSet<(), TestTicket, TestPublish, ReliableStreamResets>;
     let layer = Layer::new(LockedStreamSetConfig::default(), NoEvents, TestPublish);
-    a_partial_reset_counts_once_the_reliable_part_was_read!(layer, Set, ());
+    a_partial_reset_precedes_the_reliable_read!(layer, Set, ());
 }
 
 #[test]
-fn a_reader_of_the_owned_set_waits_until_another_read_the_reliable_part() {
+fn a_reader_of_the_owned_set_observes_reset_before_delivery() {
     type Set = OwnedStreamSet<(), KeyIntentTicket, ReliableStreamResets>;
     let layer = Layer::new(OwnedStreamSetConfig::default(), NoEvents, ());
-    a_partial_reset_counts_once_the_reliable_part_was_read!(layer, Set, _);
+    a_partial_reset_precedes_the_reliable_read!(layer, Set, _);
 }
 
 fn check_automatic_reset<S, Ij>(

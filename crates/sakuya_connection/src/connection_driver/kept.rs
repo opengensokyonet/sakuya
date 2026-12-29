@@ -54,6 +54,10 @@ impl<X> RetainedCell<X> {
 }
 
 impl<X> Retained<X> {
+    pub(crate) fn identity(&self) -> *const () {
+        Arc::as_ptr(&self.0).cast()
+    }
+
     /// An empty cell.
     pub fn new() -> Self {
         Self(Arc::default())

@@ -37,9 +37,12 @@ type ProtocolOf<S> = <<S as SharedConnection>::Composition as ConnectionComposit
 /// step of an operation, and gives it out at once.
 pub trait ApplicationStreams<A: LayerLender<Set = Self>, Ij, Ro>: Sized {
     /// The share of a stream's sending part, which its writer holds.
-    type SendStream: StreamSendOptions + super::stream::CloseStream<CloseCause = A::CloseCause>;
+    type SendStream: StreamSendOptions
+        + super::stream::LocalSend
+        + super::stream::CloseStream<CloseCause = A::CloseCause>;
     /// The reader of a stream, which holds its receiving part.
-    type ReceiveStream;
+    type ReceiveStream: super::stream::ReadProgress
+        + super::stream::PeerReceive<CloseCause = A::CloseCause>;
     /// Opening a bidirectional stream.
     type OpenBi: LayerOperation<A, Output = (StreamWriter<Self::SendStream>, Self::ReceiveStream)>
         + 'static;

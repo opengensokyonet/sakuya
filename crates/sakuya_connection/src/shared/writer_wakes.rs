@@ -5,7 +5,7 @@
 
 use alloc::{sync::Arc, task::Wake};
 use core::task::Waker;
-use sakuya_stream_v1::waker_registration::WakerRegistry;
+use sakuya_stream_v1::waker_registration::{WakerRegistration, WakerRegistry};
 use smallvec::SmallVec;
 
 use crate::connection_driver::{Retained, RetainedCell};
@@ -32,43 +32,132 @@ struct Borrow {
 
 enum Notification {
     Wake(Waker),
+    WakeRef(Arc<DeferredTask>),
     Release(Waker),
     Broadcast(WakerRegistry),
-    Discard(WakerRegistry),
 }
 
 impl Notification {
-    fn deliver(self) {
+    fn deliver(self, queue: *const ()) {
         match self {
-            Self::Wake(task) => task.wake(),
-            Self::Release(task) => drop(task),
-            Self::Broadcast(registry) => registry.wake_all(),
-            Self::Discard(registry) => drop(registry),
+            Self::Wake(task) => selected(queue, Target::of(&task), || task.wake()),
+            Self::WakeRef(task) => task.finish(),
+            Self::Release(task) => selected(queue, Target::of(&task), || drop(task)),
+            Self::Broadcast(registry) => {
+                registry.wake_all_with(|task| Self::Wake(task).deliver(queue))
+            }
         }
     }
+}
+
+// Compare both components of the actual Waker created for a proxy. The
+// addresses are identity tokens only. A typed WakeRef never passes through
+// a Waker, so its final release can name the proxy directly.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Target {
+    Waker { data: usize, vtable: usize },
+    Direct(usize),
+}
+
+impl Target {
+    fn of(task: &Waker) -> Self {
+        Self::Waker {
+            data: task.data().addr(),
+            vtable: core::ptr::from_ref(task.vtable()).addr(),
+        }
+    }
+}
+
+type Selection = Option<(*const (), Target)>;
+std::thread_local! {
+    static SELECTED: core::cell::Cell<Selection> = const {core::cell::Cell::new(None)};
+}
+
+/// Records the identity before the first handle escapes. Drop needs the
+/// same check as wake, even when there is no longer an Arc to clone.
+#[derive(Default)]
+pub(crate) struct Proxy(std::sync::OnceLock<Target>);
+
+impl Proxy {
+    pub(crate) fn waker<T: Wake + Send + Sync + 'static>(&self, owner: &Arc<T>) -> Waker {
+        let task = Waker::from(owner.clone());
+        self.0.get_or_init(|| Target::of(&task));
+        task
+    }
+
+    fn direct(&self) -> Target {
+        Target::Direct(core::ptr::from_ref(self).addr())
+    }
+
+    fn selected_queue(&self) -> Option<*const ()> {
+        let (queue, target) = SELECTED.get()?;
+        (target == self.direct() || self.0.get() == Some(&target)).then_some(queue)
+    }
+
+    // A queue-independent observer forwards only the current selection.
+    pub(crate) fn wake_by_ref(&self, task: &Waker) {
+        if let Some(queue) = self.selected_queue() {
+            selected(queue, Target::of(task), || task.wake_by_ref());
+        } else {
+            task.wake_by_ref();
+        }
+    }
+
+    pub(crate) fn release(&self, task: Waker) {
+        if let Some(queue) = self.selected_queue() {
+            Notification::Release(task).deliver(queue);
+        }
+    }
+}
+
+fn selected(queue: *const (), id: Target, call: impl FnOnce()) {
+    struct Restore(Selection);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            SELECTED.set(self.0);
+        }
+    }
+    let _restore = Restore(SELECTED.replace(Some((queue, id))));
+    call();
 }
 
 /// A cleanup callback may fail normally. During unwind preserve the
 /// original failure and allow the remaining cleanup to run.
 pub(crate) fn isolate<R>(call: impl FnOnce() -> R) -> Option<R> {
     if std::thread::panicking() {
-        std::panic::catch_unwind(std::panic::AssertUnwindSafe(call)).ok()
+        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(call)) {
+            Ok(result) => Some(result),
+            Err(payload) => {
+                discard(payload);
+                None
+            }
+        }
     } else {
         Some(call())
     }
 }
 
-pub(crate) fn wake_each(tasks: impl IntoIterator<Item = Waker>) {
-    deliver(tasks.into_iter().map(Notification::Wake));
+fn discard(payload: Box<dyn core::any::Any + Send>) {
+    if let Err(nested) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(payload))) {
+        core::mem::forget(nested);
+    }
 }
 
-fn deliver(batch: impl IntoIterator<Item = Notification>) {
+pub(crate) fn wake_each(tasks: impl IntoIterator<Item = Waker>) {
+    deliver(core::ptr::null(), tasks.into_iter().map(Notification::Wake));
+}
+
+fn deliver(queue: *const (), batch: impl IntoIterator<Item = Notification>) {
     let mut first = None;
     for item in batch {
         if let Err(payload) =
-            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| item.deliver()))
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| item.deliver(queue)))
         {
-            first.get_or_insert(payload);
+            if first.is_none() && !std::thread::panicking() {
+                first = Some(payload);
+            } else {
+                discard(payload);
+            }
         }
     }
     if !std::thread::panicking()
@@ -101,7 +190,7 @@ impl Drop for Hold {
             }
             leaving.batch
         });
-        deliver(ready);
+        deliver(self.queue.0.identity(), ready);
     }
 }
 
@@ -109,6 +198,10 @@ impl Queue {
     /// Acquire inside the lender's callback. The caller keeps the guard
     /// outside it, so the wrapper unlocks before any notifications run.
     pub(crate) fn hold(&self) -> Hold {
+        // An executor callback may reenter the driver or an application
+        // slot. Revoke its selection before the new loan does any work.
+        // Only the enclosing delivery frame can restore its caller's token.
+        SELECTED.set(None);
         let id = self.0.lend_filled(|pending| {
             let id = pending
                 .active
@@ -136,7 +229,29 @@ impl Queue {
                 Some(action)
             }
         });
-        deliver(ready);
+        deliver(self.0.identity(), ready);
+    }
+
+    fn selected(&self, proxy: &Proxy) -> bool {
+        proxy.selected_queue() == Some(self.0.identity())
+    }
+
+    // Preserve ownership through a chain of proxies, including the final
+    // release of a Held task after a by-reference wake.
+    fn forward(&self, proxy: &Proxy, action: Notification) {
+        if self.selected(proxy) {
+            action.deliver(self.0.identity());
+        } else {
+            self.submit(action);
+        }
+    }
+
+    pub(crate) fn forward_wake(&self, proxy: &Proxy, task: Waker) {
+        self.forward(proxy, Notification::Wake(task));
+    }
+
+    pub(crate) fn forward_release(&self, proxy: &Proxy, task: Waker) {
+        self.forward(proxy, Notification::Release(task));
     }
 
     pub(crate) fn wake(&self, task: Waker) {
@@ -147,22 +262,23 @@ impl Queue {
         self.submit(Notification::Release(task));
     }
 
-    pub(crate) fn discard(&self, registry: WakerRegistry) {
-        self.submit(Notification::Discard(registry));
-    }
-
     pub(crate) fn broadcast(&self, registry: WakerRegistry) {
         self.submit(Notification::Broadcast(registry));
+    }
+
+    pub(crate) fn deferred_task(&self, task: Waker) -> Arc<DeferredTask> {
+        Arc::new(DeferredTask {
+            proxy: Proxy::default(),
+            task: Some(task),
+            queue: self.clone(),
+        })
     }
 
     /// Clone before locking a direction. The registry only sees the Arc.
     /// Cancellation still removes its entry immediately, including when
     /// a borrowed future is dropped inside a connection operation.
     pub(crate) fn terminal_task(&self, task: &Waker) -> Waker {
-        Waker::from(Arc::new(TerminalTask {
-            task: Some(task.clone()),
-            queue: self.clone(),
-        }))
+        self.deferred_task(task.clone()).waker()
     }
 
     /// The budget and credit registries take a Waker and may select it
@@ -189,27 +305,115 @@ impl Queue {
     }
 }
 
-struct TerminalTask {
+/// Delivery for one connection. Extensions obtain this from
+/// [`ConnectionHandleState::deferred_wakes`](crate::v1::application_handles::connection::ConnectionHandleState::deferred_wakes)
+/// during a loan. Clones share the same pending notifications.
+/// The shared driver, library handle entries, shared application slots,
+/// direct `ConnectionDriver` loan entries, and blanket
+/// [`SharedConnection::with`](super::SharedConnection::with)
+/// hold notifications until their enclosing borrows return or unwind.
+/// Calling a custom wrapper directly without an enclosing protected entry
+/// does not install a hold. Delivery may then be synchronous. Release
+/// private locks before submitting.
+/// A later loan does not inherit an earlier selection.
+#[derive(Clone)]
+pub struct DeferredWakes(pub(crate) Queue);
+
+impl core::fmt::Debug for DeferredWakes {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("DeferredWakes").finish_non_exhaustive()
+    }
+}
+
+impl DeferredWakes {
+    /// Exercise a synchronous loan on this connection's notification queue
+    /// in tests. Holds new notifications until return or unwind, without
+    /// locking the driver or delaying an earlier loan's selections.
+    #[cfg(feature = "test-util")]
+    pub fn with_loan<R>(&self, op: impl FnOnce() -> R) -> R {
+        let _hold = self.0.hold();
+        op()
+    }
+
+    /// Wake a selected task.
+    pub fn wake(&self, task: Waker) {
+        self.0.wake(task);
+    }
+
+    /// Release a replaced or cancelled task without waking it.
+    pub fn release(&self, task: Waker) {
+        self.0.release(task);
+    }
+
+    /// Register an executor task for a subsequent [`Self::broadcast`].
+    /// Withdrawal releases it through this connection even if the batch
+    /// has already been transferred. Clone the task before the loan.
+    pub fn register(&self, registry: &WakerRegistry, task: Waker) -> WakerRegistration {
+        registry.register(&self.wrap(task))
+    }
+
+    /// Transfer a detached batch. Withdrawal before selection by the
+    /// registry cancels a wait. Use [`Self::register`] or [`Self::wrap`]
+    /// for every registration that can be cancelled under a loan. A raw
+    /// registration's destructor is outside the control of this method.
+    pub fn broadcast(&self, batch: WakerRegistry) {
+        self.0.broadcast(batch);
+    }
+
+    /// A proxy whose clones, notifications and final release are safe inside
+    /// a loan. Clone the executor waker before borrowing the connection.
+    pub fn wrap(&self, task: Waker) -> Waker {
+        self.0.deferred_task(task).waker()
+    }
+}
+
+pub(crate) struct DeferredTask {
+    proxy: Proxy,
     task: Option<Waker>,
     queue: Queue,
 }
 
-impl Wake for TerminalTask {
-    fn wake(self: Arc<Self>) {
-        self.task.as_ref().expect("live task").wake_by_ref();
+impl DeferredTask {
+    fn waker(self: Arc<Self>) -> Waker {
+        self.proxy.waker(&self)
+    }
+
+    fn finish(self: Arc<Self>) {
+        // A by-reference wake may still have a retained registration.
+        // If this is the final reference, release it in the same delivery.
+        let queue = self.queue.0.identity();
+        selected(queue, self.proxy.direct(), move || {
+            let target = self.task.as_ref().expect("registered task");
+            selected(queue, Target::of(target), || target.wake_by_ref());
+        });
+    }
+
+    pub(crate) fn will_wake(&self, other: &Waker) -> bool {
+        self.task.as_ref().is_some_and(|task| task.will_wake(other))
     }
 }
 
-impl Drop for TerminalTask {
+impl Wake for DeferredTask {
+    fn wake(self: Arc<Self>) {
+        if self.queue.selected(&self.proxy) {
+            self.finish();
+        } else {
+            self.queue.clone().submit(Notification::WakeRef(self));
+        }
+    }
+}
+
+impl Drop for DeferredTask {
     fn drop(&mut self) {
         if let Some(task) = self.task.take() {
-            self.queue.release(task);
+            self.queue.forward_release(&self.proxy, task);
         }
     }
 }
 
 #[derive(Default)]
 struct Slot {
+    proxy: Proxy,
     queue: Option<Queue>,
     task: RetainedCell<Waker>,
 }
@@ -218,7 +422,10 @@ impl Wake for Slot {
     fn wake(self: Arc<Self>) {
         let task = self.task.take();
         if let Some(task) = task {
-            self.queue.as_ref().expect("registered").wake(task);
+            self.queue
+                .as_ref()
+                .expect("registered")
+                .forward_wake(&self.proxy, task);
         }
     }
 }
@@ -228,7 +435,8 @@ pub(crate) struct Registration(Option<Arc<Slot>>);
 
 impl Registration {
     pub(crate) fn waker(&self) -> Waker {
-        Waker::from(Arc::clone(self.0.as_ref().expect("live registration")))
+        let slot = self.0.as_ref().expect("live registration");
+        slot.proxy.waker(slot)
     }
 }
 
@@ -260,6 +468,60 @@ mod tests {
         sync::atomic::{AtomicUsize, Ordering},
         thread,
     };
+
+    #[test]
+    fn an_adapter_sharing_the_proxy_address_cannot_wake_or_release_inside_a_new_loan() {
+        use core::task::{RawWaker, RawWakerVTable};
+        struct Probe(Arc<AtomicUsize>);
+        impl Wake for Probe {
+            fn wake(self: Arc<Self>) {
+                self.0.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+        impl Drop for Probe {
+            fn drop(&mut self) {
+                self.0.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+
+        thread_local! {
+            static CALLBACK: core::cell::Cell<Option<Box<dyn FnOnce()>>> = const {core::cell::Cell::new(None)};
+        }
+        fn run(_: *const ()) {
+            if let Some(callback) = CALLBACK.take() {
+                callback();
+            }
+        }
+        static TABLE: RawWakerVTable =
+            RawWakerVTable::new(|data| RawWaker::new(data, &TABLE), run, run, |_| {});
+        for wake in [false, true] {
+            let wakes = DeferredWakes(Queue::default());
+            let calls = Arc::new(AtomicUsize::new(0));
+            let proxy = wakes.wrap(Waker::from(Arc::new(Probe(calls.clone()))));
+            // SAFETY: the adapter never dereferences data. Each thread has
+            // its own callback, which owns the proxy until invocation.
+            let adapter = unsafe { Waker::from_raw(RawWaker::new(proxy.data(), &TABLE)) };
+            assert!(!proxy.will_wake(&adapter));
+            let queue = wakes.0.clone();
+            let seen = calls.clone();
+            CALLBACK.set(Some(Box::new(move || {
+                let loan = queue.hold();
+                if wake {
+                    proxy.wake_by_ref();
+                    assert_eq!(seen.load(Ordering::Relaxed), 0);
+                }
+                drop(proxy);
+                assert_eq!(seen.load(Ordering::Relaxed), 0);
+                drop(loan);
+                assert_eq!(seen.load(Ordering::Relaxed), 1 + usize::from(wake));
+            })));
+            let loan = wakes.0.hold();
+            wakes.wake(adapter);
+            assert_eq!(calls.load(Ordering::Relaxed), 0);
+            drop(loan);
+            assert_eq!(calls.load(Ordering::Relaxed), 1 + usize::from(wake));
+        }
+    }
 
     #[test]
     fn repeated_registration_reuses_the_withdrawn_slot() {
@@ -418,5 +680,98 @@ mod tests {
         drop(seeded);
         assert_eq!(task.0.load(Ordering::Relaxed), 1);
         assert!(queue.0.lend_filled(|pending| pending.active.is_empty()));
+    }
+
+    #[derive(Default)]
+    struct Counter(AtomicUsize);
+    impl Wake for Counter {
+        fn wake(self: Arc<Self>) {
+            self.0.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    #[test]
+    fn cancellation_before_selection_and_last_proxy_release_respect_the_loan() {
+        let wakes = DeferredWakes(Queue::default());
+        let task = Arc::new(Counter::default());
+        for inside in [false, true] {
+            let registry = WakerRegistry::default();
+            let wait = wakes.register(&registry, Waker::from(task.clone()));
+            let loan = inside.then(|| wakes.0.hold());
+            if inside {
+                wakes.broadcast(registry);
+                drop(wait);
+                assert_eq!(Arc::strong_count(&task), 2);
+            } else {
+                drop(wait);
+                assert_eq!(Arc::strong_count(&task), 1);
+                wakes.broadcast(registry);
+            }
+            drop(loan);
+            assert_eq!(Arc::strong_count(&task), 1);
+            assert_eq!(task.0.load(Ordering::Relaxed), 0);
+        }
+        let proxy = wakes.wrap(Waker::from(task.clone()));
+        let copies = [proxy.clone(), proxy.clone()];
+        let hold = wakes.0.hold();
+        drop(proxy);
+        copies[0].wake_by_ref();
+        drop(copies);
+        assert_eq!(task.0.load(Ordering::Relaxed), 0);
+        assert_eq!(Arc::strong_count(&task), 2);
+        drop(hold);
+        assert_eq!(task.0.load(Ordering::Relaxed), 1);
+        assert_eq!(Arc::strong_count(&task), 1);
+    }
+
+    #[test]
+    fn a_different_connection_still_protects_its_proxy() {
+        let first = DeferredWakes(Queue::default());
+        let second = DeferredWakes(Queue::default());
+        let task = Arc::new(Counter::default());
+        let hold = second.0.hold();
+        first.wake(second.wrap(Waker::from(task.clone())));
+        assert_eq!(task.0.load(Ordering::Relaxed), 0);
+        drop(hold);
+        assert_eq!(task.0.load(Ordering::Relaxed), 1);
+        assert_eq!(Arc::strong_count(&task), 1);
+    }
+
+    #[test]
+    fn discarding_a_later_panic_payload_cannot_replace_the_first_failure() {
+        struct Fails(bool);
+        struct Payload;
+        impl Drop for Payload {
+            fn drop(&mut self) {
+                std::panic::panic_any(Payload);
+            }
+        }
+        impl Wake for Fails {
+            fn wake(self: Arc<Self>) {
+                if self.0 {
+                    panic!("first wake")
+                }
+                std::panic::panic_any(Payload);
+            }
+        }
+        for unwind in [false, true] {
+            let queue = Queue::default();
+            let last = Arc::new(Counter::default());
+            let error = catch_unwind(AssertUnwindSafe(|| {
+                let _loan = queue.hold();
+                queue.wake(Waker::from(Arc::new(Fails(true))));
+                queue.wake(Waker::from(Arc::new(Fails(false))));
+                queue.wake(Waker::from(last.clone()));
+                if unwind {
+                    panic!("borrow")
+                }
+            }))
+            .unwrap_err();
+            assert_eq!(
+                error.downcast_ref::<&str>().copied(),
+                Some(if unwind { "borrow" } else { "first wake" })
+            );
+            assert_eq!(last.0.load(Ordering::Relaxed), 1);
+        }
     }
 }

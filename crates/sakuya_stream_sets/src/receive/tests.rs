@@ -9,7 +9,9 @@ use sakuya_stream_v1::receive::BoundaryMode;
 use sakuya_stream_v1::receive::flow_control::{
     AdvertisementIntent, ReceiveFlowControlPolicy, ReceiveFlowEvent, ReceiveFlowView,
 };
-use sakuya_stream_v1::receive::read::{ReadError, ReadOutcome, SharedTerminationReason};
+use sakuya_stream_v1::receive::read::{
+    ReadError, ReadOutcome, ReaderDroppedError, SharedTerminationReason,
+};
 use sakuya_stream_v1::receive::remote_reset::RemoteReset;
 use sakuya_stream_v1::receive::termination::{
     BoundaryAction, BoundaryUpdate, FollowingTermination, ReceiveTerminationPolicy,
@@ -34,6 +36,7 @@ mod boundary;
 mod completion;
 mod composition;
 mod order;
+mod peer;
 mod read;
 mod reset_received;
 mod state;

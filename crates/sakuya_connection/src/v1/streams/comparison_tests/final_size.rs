@@ -49,9 +49,9 @@ use super::{
 use crate::v1::application_handles::{
     layer_call::{LayerCall, LayerLender as _},
     stream::{
-        AbortReading as _, AccountedEnd, CloseStream as _, IsReadingEnded as _,
-        LocalFinalSize as _, RemoteFinalSize, RemoteTermination, ResetReceived as _,
-        ResetStream as _, StopStream as _,
+        AbortReading as _, CloseStream as _, LocalSend, OffsetProgress, PeerEnd, PeerReceive,
+        PeerReceiveResult as Outcome, PeerReceiveTarget as Target, ReadProgress as _,
+        ResetStream as _, ResetWhen, SendProgress, SendTarget, StopStream as _,
     },
     stream_layer::ApplicationStreams,
 };
@@ -85,13 +85,17 @@ pub(super) use on_both_sets;
 
 mod observations;
 on_both_sets!(
+    empty_write_keeps_the_credit_wait,
+    confirmation_and_stop_have_independent_waits,
+    a_stop_after_close_precedes_confirmation,
     a_fin_behind_a_gap_is_told_and_leaves_the_reading_as_it_is,
     a_reset_after_the_fin_changes_the_answer,
     a_reset_owes_nothing,
     the_waits_go_on_once_reading_is_given_up,
     the_accounted_end_is_the_farthest_data,
-    a_known_final_size_leaves_the_wait_beyond_it_to_the_layers_end,
-    each_share_keeps_one_waker_for_each_wait,
+    known_size_terminates_beyond,
+    empty_fin_can_still_be_reset,
+    one_target_per_share,
     a_dropped_share_withdraws_its_waits,
     a_share_takes_along_the_waits_of_the_handle_it_was,
     a_close_and_a_reset_fix_the_final_size_of_the_sending,
@@ -356,45 +360,47 @@ impl Task {
     }
 }
 
-fn fin(final_size: u32) -> RemoteTermination {
-    RemoteTermination::Fin {
-        final_size: v(final_size),
-    }
+type Reset = sakuya_stream_v1::receive::remote_reset::RemoteReset;
+fn fin(n: u32) -> PeerEnd<Reset> {
+    PeerEnd::Fin { final_size: v(n) }
 }
-
-fn reset(final_size: u32) -> RemoteTermination {
-    RemoteTermination::Reset {
-        final_size: v(final_size),
-        owed_end: v(0),
-    }
+fn reset(n: u32) -> PeerEnd<Reset> {
+    PeerEnd::Reset(Reset {
+        code: ApplicationErrorCode::new(v(2)),
+        final_size: v(n),
+    })
 }
-
-/// The answer of a wait for the peer's end that is there at once, or `None`
-/// while it waits.
-fn answer<R: RemoteFinalSize<CloseCause = ()>>(
-    reader: &mut R,
-    task: &Task,
-    known: Option<RemoteTermination>,
-) -> Option<RemoteTermination> {
-    match reader.poll_final_size(&mut task.cx(), known) {
-        Poll::Ready(answer) => Some(answer.expect("the layer goes on")),
+fn answer<R: PeerReceive<CloseCause = (), Reset = Reset>>(
+    r: &mut R,
+    t: &Task,
+    known: Option<PeerEnd<Reset>>,
+) -> Option<PeerEnd<Reset>> {
+    let result = match known {
+        None => r.poll_peer_end(&mut t.cx()).map_ok(Some),
+        Some(end) => r
+            .poll_peer_reset(
+                &mut t.cx(),
+                ResetWhen::OwedBelow(match end {
+                    PeerEnd::Fin { final_size } => final_size,
+                    PeerEnd::Reset(_) => v(0),
+                }),
+            )
+            .map_ok(|r| r.map(PeerEnd::Reset)),
+    };
+    match result {
         Poll::Pending => None,
+        Poll::Ready(answer) => answer.unwrap(),
     }
 }
-
-fn beyond<R: AccountedEnd<CloseCause = ()>>(
-    reader: &mut R,
-    task: &Task,
-    offset: u32,
-) -> Option<VarInt> {
-    match reader.poll_accounted_beyond(&mut task.cx(), v(offset)) {
-        Poll::Ready(end) => Some(end.expect("the layer goes on")),
+fn beyond<R: PeerReceive<CloseCause = ()>>(r: &mut R, t: &Task, offset: u32) -> Option<VarInt> {
+    match r.poll_beyond(&mut t.cx(), v(offset)) {
         Poll::Pending => None,
+        Poll::Ready(Ok(OffsetProgress::Reached(n))) => Some(n),
+        answer => panic!("{answer:?}"),
     }
 }
-
-fn accounted<R: AccountedEnd<CloseCause = ()>>(reader: &R) -> VarInt {
-    reader.accounted_end().expect("the layer goes on")
+fn accounted<R: PeerReceive<CloseCause = ()>>(r: &R) -> VarInt {
+    r.accounted_end().unwrap()
 }
 
 /// One read of at most 64 bytes: the bytes it gave, zero at the end of the
@@ -435,214 +441,8 @@ macro_rules! sent {
     };
 }
 
-// ---- receiving ----
-
-fn a_fin_behind_a_gap_is_told_and_leaves_the_reading_as_it_is<S: ComparedSet>() {
-    let harness = Harness::<S>::new();
-    let mut reader = harness.reader(10);
-    let task = Task::new();
-    assert_eq!(answer(&mut reader, &task, None), None);
-    harness.data(PEER_UNI, 20, 5, false);
-    assert_eq!(task.woken(), 0, "more data says nothing of the end");
-    harness.data(PEER_UNI, 25, 5, true);
-    assert_eq!(task.woken(), 1);
-    assert_eq!(answer(&mut reader, &task, None), Some(fin(30)));
-    assert_eq!(answer(&mut reader, &task, Some(fin(30))), None);
-    assert!(!reader.is_reading_ended());
-    assert_eq!(
-        read(&mut reader, &Task::new()),
-        None,
-        "the gap is still there"
-    );
-
-    harness.data(PEER_UNI, 0, 10, false);
-    let mut read_all = 0;
-    while let Some(len) = read(&mut reader, &Task::new()) {
-        if len == 0 {
-            break;
-        }
-        read_all += len;
-    }
-    assert_eq!(read_all, 20 + 10, "the data, then the normal end");
-    assert!(reader.is_reading_ended());
-}
-
-fn a_reset_after_the_fin_changes_the_answer<S: ComparedSet>() {
-    let harness = Harness::<S>::new();
-    let mut reader = harness.reader(10);
-    harness.data(PEER_UNI, 20, 10, true);
-    let task = Task::new();
-    assert_eq!(answer(&mut reader, &task, None), Some(fin(30)));
-    assert_eq!(answer(&mut reader, &task, Some(fin(30))), None);
-    harness.data(PEER_UNI, 20, 10, true);
-    assert_eq!(task.woken(), 0, "the FIN again says nothing new");
-    harness.reset(PEER_UNI, 30);
-    assert_eq!(task.woken(), 1);
-    assert_eq!(answer(&mut reader, &task, Some(fin(30))), Some(reset(30)));
-    assert_eq!(answer(&mut reader, &task, Some(reset(30))), None);
-    harness.reset(PEER_UNI, 30);
-    assert_eq!(task.woken(), 1, "the reset again says nothing new");
-    assert_eq!(answer(&mut reader, &task, Some(reset(30))), None);
-}
-
-fn a_reset_owes_nothing<S: ComparedSet>() {
-    let harness = Harness::<S>::new();
-    let mut reader = harness.reader(0);
-    let task = Task::new();
-    assert_eq!(answer(&mut reader, &task, None), None);
-    harness.reset(PEER_UNI, 40);
-    assert_eq!(task.woken(), 1);
-    assert_eq!(answer(&mut reader, &task, None), Some(reset(40)));
-    assert_eq!(accounted(&reader), v(40));
-}
-
-fn the_waits_go_on_once_reading_is_given_up<S: ComparedSet>() {
-    for abandon in [false, true] {
-        let harness = Harness::<S>::new();
-        let mut reader = harness.reader(0);
-        let (end, further) = (Task::new(), Task::new());
-        assert_eq!(answer(&mut reader, &end, None), None);
-        assert_eq!(beyond(&mut reader, &further, 10), None);
-        if abandon {
-            reader.abort_reading(ApplicationErrorCode::new(v(7)));
-        } else {
-            reader.stop(ApplicationErrorCode::new(v(7))).expect("open");
-        }
-        assert_eq!((end.woken(), further.woken()), (0, 0));
-        assert!(end.kept() && further.kept());
-        harness.data(PEER_UNI, 10, 10, false);
-        assert_eq!(further.woken(), 1);
-        assert_eq!(beyond(&mut reader, &further, 10), Some(v(20)));
-        harness.reset(PEER_UNI, 30);
-        assert_eq!(end.woken(), 1);
-        assert_eq!(answer(&mut reader, &end, None), Some(reset(30)));
-        assert_eq!(accounted(&reader), v(30));
-    }
-}
-
-fn the_accounted_end_is_the_farthest_data<S: ComparedSet>() {
-    let harness = Harness::<S>::new();
-    let mut reader = harness.reader(10);
-    assert_eq!(accounted(&reader), v(20), "gaps before the data count");
-    let task = Task::new();
-    assert_eq!(beyond(&mut reader, &task, 19), Some(v(20)));
-    assert_eq!(beyond(&mut reader, &task, 20), None, "equal is not beyond");
-    harness.data(PEER_UNI, 0, 10, false);
-    harness.data(PEER_UNI, 10, 10, false);
-    assert_eq!(task.woken(), 0);
-    assert_eq!(read(&mut reader, &Task::new()), Some(20));
-    assert_eq!(accounted(&reader), v(20), "reading does not change it");
-    assert_eq!(task.woken(), 0);
-    harness.data(PEER_UNI, 30, 1, false);
-    assert_eq!(task.woken(), 1);
-    assert_eq!(beyond(&mut reader, &task, 20), Some(v(31)));
-
-    // two shares wait for different offsets
-    let mut other = reader.clone();
-    let (near, far) = (Task::new(), Task::new());
-    assert_eq!(beyond(&mut other, &near, 40), None);
-    assert_eq!(beyond(&mut reader, &far, 60), None);
-    harness.data(PEER_UNI, 40, 1, false);
-    assert_eq!(near.woken(), 1);
-    assert_eq!(beyond(&mut other, &near, 40), Some(v(41)));
-    assert_eq!(beyond(&mut reader, &far, 60), None, "it registers again");
-    harness.data(PEER_UNI, 60, 1, false);
-    assert_eq!(beyond(&mut reader, &far, 60), Some(v(61)));
-}
-
-fn a_known_final_size_leaves_the_wait_beyond_it_to_the_layers_end<S: ComparedSet>() {
-    let harness = Harness::<S>::new();
-    let mut reader = harness.reader(0);
-    harness.data(PEER_UNI, 10, 10, true);
-    let task = Task::new();
-    assert_eq!(beyond(&mut reader, &task, 20), None);
-    harness.reset(PEER_UNI, 20);
-    assert_eq!(task.woken(), 0);
-    assert!(task.kept());
-    harness.end(false);
-    assert_eq!(task.woken(), 1);
-    assert!(matches!(
-        reader.poll_accounted_beyond(&mut task.cx(), v(20)),
-        Poll::Ready(Err(_))
-    ));
-}
-
-fn each_share_keeps_one_waker_for_each_wait<S: ComparedSet>() {
-    let harness = Harness::<S>::new();
-    let mut reader = harness.reader(0);
-    assert_eq!(read(&mut reader, &Task::new()), Some(10));
-    let [data, reset_wait, replaced, end, further] = core::array::from_fn(|_| Task::new());
-    assert_eq!(read(&mut reader, &data), None);
-    assert!(
-        reader
-            .poll_reset_received(&mut reset_wait.cx())
-            .is_pending()
-    );
-    assert_eq!(answer(&mut reader, &replaced, None), None);
-    assert_eq!(beyond(&mut reader, &further, 10), None);
-    assert_eq!(answer(&mut reader, &end, None), None);
-    assert!(!replaced.kept(), "a later poll takes its place");
-    assert!(data.kept() && reset_wait.kept() && end.kept() && further.kept());
-
-    harness.data(PEER_UNI, 10, 10, false);
-    assert_eq!((data.woken(), further.woken()), (1, 1));
-    assert_eq!((reset_wait.woken(), end.woken()), (0, 0));
-    harness.reset(PEER_UNI, 20);
-    assert_eq!((reset_wait.woken(), end.woken()), (1, 1));
-    assert_eq!(replaced.woken(), 0);
-}
-
-fn a_dropped_share_withdraws_its_waits<S: ComparedSet>() {
-    let harness = Harness::<S>::new();
-    let mut reader = harness.reader(0);
-    let mut other = reader.clone();
-    let [end, further, other_end, other_further] = core::array::from_fn(|_| Task::new());
-    assert_eq!(answer(&mut reader, &end, None), None);
-    assert_eq!(beyond(&mut reader, &further, 10), None);
-    // a clone starts with no registration: dropping it takes none
-    drop(reader.clone());
-    assert!(end.kept() && further.kept());
-    assert_eq!(answer(&mut other, &other_end, None), None);
-    assert_eq!(beyond(&mut other, &other_further, 10), None);
-    drop(reader);
-    assert!(!end.kept() && !further.kept());
-    harness.data(PEER_UNI, 10, 10, true);
-    assert_eq!((end.woken(), further.woken()), (0, 0));
-    assert_eq!((other_end.woken(), other_further.woken()), (1, 1));
-
-    let (mut writer, _) = harness.writer();
-    let mut other = writer.clone();
-    let (mine, theirs) = (Task::new(), Task::new());
-    assert_eq!(sent!(writer, mine), None);
-    drop(writer.clone());
-    assert!(mine.kept());
-    assert_eq!(sent!(other, theirs), None);
-    drop(writer);
-    assert!(!mine.kept());
-    other.close().expect("open");
-    assert_eq!((mine.woken(), theirs.woken()), (0, 1));
-}
-
-fn a_share_takes_along_the_waits_of_the_handle_it_was<S: ComparedSet>() {
-    let harness = Harness::<S>::new();
-    harness.data(PEER_UNI, 0, 10, false);
-    let mut reader = harness.accept_uni();
-    let (end, further) = (Task::new(), Task::new());
-    assert_eq!(answer(&mut reader, &end, None), None);
-    assert_eq!(beyond(&mut reader, &further, 10), None);
-    let _shared: Reader<S> = reader.into_shared();
-    assert!(end.kept() && further.kept());
-    harness.data(PEER_UNI, 10, 10, true);
-    assert_eq!((end.woken(), further.woken()), (1, 1));
-
-    let mut writer = harness.open_uni();
-    let task = Task::new();
-    assert_eq!(sent!(writer, task), None);
-    let mut shared: Writer<S> = writer.into_shared();
-    assert!(task.kept());
-    shared.close().expect("open");
-    assert_eq!(task.woken(), 1);
-}
+mod receiving;
+use receiving::*;
 
 // ---- sending ----
 
@@ -692,7 +492,7 @@ fn only_the_end_wakes_the_wait_for_the_final_size_of_the_sending<S: ComparedSet>
     let (task, acknowledged) = (Task::new(), Task::new());
     assert_eq!(sent!(writer, task), None);
     let mut other = writer.clone();
-    let mut all = pin!(other.all_acknowledged());
+    let mut all = pin!(other.confirmation());
     assert!(all.as_mut().poll(&mut acknowledged.cx()).is_pending());
     assert!(
         task.kept() && acknowledged.kept(),
@@ -766,273 +566,8 @@ fn a_reset_with_storage_lent_out_fixes_the_final_size_of_a_close_at_once<S: Comp
     assert_eq!(sent!(other, task), Some(v(5)));
 }
 
-// ---- the borrowed halves of a selected set ----
-
-/// The halves keep no registration: the stream keeps their waker once the
-/// borrow of the set ends, one for each wait, until the next poll or until
-/// the holder gives the half back.
-fn the_borrowed_halves_keep_their_waits_in_the_stream<S>()
-where
-    S: ComparedSet + HeldEnds<(), TestTypes, ExtensionTestResets, SendParameters = Urgency>,
-{
-    let harness = Harness::<S>::new();
-    harness.data(PEER_UNI, 0, 10, false);
-    let accepted = harness.drive(|set, _| {
-        set.poll_accept_held(
-            Directionality::Unidirectional,
-            StreamWaiter::new(&mut None, Waker::noop()),
-        )
-    });
-    let Poll::Ready(Ok(receiving)) = accepted else {
-        panic!("the peer opened a stream");
-    };
-    let sending = harness.drive(|set, publish| {
-        set.open_held::<_, _>(publish, Directionality::Unidirectional, None)
-            .expect("a stream")
-    });
-    let remote = |task: &Task| {
-        harness.drive(|set, _| set.poll_remote_final_size(receiving, &mut task.cx(), None))
-    };
-    let further = |task: &Task, offset| {
-        harness.drive(|set, _| set.poll_accounted_beyond(receiving, &mut task.cx(), v(offset)))
-    };
-    let local =
-        |task: &Task| harness.drive(|set, _| set.poll_local_final_size(sending, &mut task.cx()));
-
-    let [replaced, end, beyond, size] = core::array::from_fn(|_| Task::new());
-    assert!(remote(&replaced).is_pending());
-    assert!(remote(&end).is_pending());
-    assert!(further(&beyond, 10).is_pending());
-    assert!(local(&size).is_pending());
-    assert!(!replaced.kept(), "a later poll takes its place");
-    assert!(end.kept() && beyond.kept() && size.kept());
-
-    harness.data(PEER_UNI, 10, 10, false);
-    assert_eq!((end.woken(), beyond.woken()), (0, 1));
-    harness.data(PEER_UNI, 20, 10, true);
-    assert_eq!(end.woken(), 1);
-    assert!(matches!(remote(&end), Poll::Ready(Ok(answer)) if answer == fin(30)));
-    harness.drive(|set, publish| {
-        set.reset::<_, _>(publish, sending, ApplicationErrorCode::new(v(7)))
-            .expect("open");
-    });
-    assert_eq!(size.woken(), 1);
-    assert!(matches!(local(&size), Poll::Ready(Ok(given)) if given == v(0)));
-
-    // given back with a wait under way: nobody is woken, nothing is kept
-    let abandoned = Task::new();
-    assert!(further(&abandoned, 30).is_pending());
-    harness.drive(|set, publish| set.reclaim_reader::<_, _>(publish, receiving));
-    assert_eq!(abandoned.woken(), 0);
-    assert!(!abandoned.kept());
-    let sending = harness.drive(|set, publish| {
-        set.open_held::<_, _>(publish, Directionality::Unidirectional, None)
-            .expect("a stream")
-    });
-    let abandoned = Task::new();
-    assert!(
-        harness
-            .drive(|set, _| set.poll_local_final_size(sending, &mut abandoned.cx()))
-            .is_pending()
-    );
-    harness.drive(|set, publish| set.reclaim_writer::<_, _>(publish, sending));
-    assert_eq!(abandoned.woken(), 0);
-    assert!(!abandoned.kept());
-}
-
-/// Asked again for something that is there already, a borrowed half has its
-/// answer and waits no more.
-fn an_answer_to_a_borrowed_half_ends_its_wait<S>()
-where
-    S: ComparedSet + HeldEnds<(), TestTypes, ExtensionTestResets, SendParameters = Urgency>,
-{
-    let harness = Harness::<S>::new();
-    harness.data(PEER_UNI, 0, 10, false);
-    let accepted = harness.drive(|set, _| {
-        set.poll_accept_held(
-            Directionality::Unidirectional,
-            StreamWaiter::new(&mut None, Waker::noop()),
-        )
-    });
-    let Poll::Ready(Ok(receiving)) = accepted else {
-        panic!("the peer opened a stream");
-    };
-    let further = |task: &Task, offset| {
-        harness.drive(|set, _| set.poll_accounted_beyond(receiving, &mut task.cx(), v(offset)))
-    };
-    let remote = |task: &Task, known| {
-        harness.drive(|set, _| set.poll_remote_final_size(receiving, &mut task.cx(), known))
-    };
-
-    let [beyond, changed, asks] = core::array::from_fn(|_| Task::new());
-    assert!(further(&beyond, 10).is_pending());
-    assert!(matches!(further(&asks, 9), Poll::Ready(Ok(end)) if end == v(10)));
-    assert!(!beyond.kept());
-    // the FIN is behind a gap: the data in it may still come
-    harness.data(PEER_UNI, 20, 10, true);
-    assert_eq!(beyond.woken(), 0);
-
-    assert!(remote(&changed, Some(fin(30))).is_pending());
-    assert!(matches!(remote(&asks, None), Poll::Ready(Ok(answer)) if answer == fin(30)));
-    assert!(!changed.kept());
-    harness.end(false);
-    assert_eq!(changed.woken(), 0);
-    assert!(!asks.kept());
-}
-
-/// The end of the layer wakes the waits the streams keep for borrowed halves.
-fn the_layers_end_ends_the_waits_of_borrowed_halves<S>()
-where
-    S: ComparedSet + HeldEnds<(), TestTypes, ExtensionTestResets, SendParameters = Urgency>,
-{
-    for panicked in [false, true] {
-        let harness = Harness::<S>::new();
-        harness.data(PEER_UNI, 0, 10, false);
-        let accepted = harness.drive(|set, _| {
-            set.poll_accept_held(
-                Directionality::Unidirectional,
-                StreamWaiter::new(&mut None, Waker::noop()),
-            )
-        });
-        let Poll::Ready(Ok(receiving)) = accepted else {
-            panic!("the peer opened a stream");
-        };
-        let sending = harness.drive(|set, publish| {
-            set.open_held::<_, _>(publish, Directionality::Unidirectional, None)
-                .expect("a stream")
-        });
-        let [end, beyond, size] = core::array::from_fn(|_| Task::new());
-        harness.drive(|set, _| {
-            assert!(
-                set.poll_remote_final_size(receiving, &mut end.cx(), None)
-                    .is_pending()
-            );
-            assert!(
-                set.poll_accounted_beyond(receiving, &mut beyond.cx(), v(10))
-                    .is_pending()
-            );
-            assert!(
-                set.poll_local_final_size(sending, &mut size.cx())
-                    .is_pending()
-            );
-        });
-        harness.end(panicked);
-        assert_eq!((end.woken(), beyond.woken(), size.woken()), (1, 1, 1));
-        // the lent halves come from a layer that goes on: the set answers
-        // with its end all the same
-        harness.drive(|set, _| {
-            assert!(matches!(
-                set.poll_remote_final_size(receiving, &mut end.cx(), None),
-                Poll::Ready(Err(_))
-            ));
-            assert!(set.accounted_end(receiving).is_err());
-            assert!(matches!(
-                set.poll_local_final_size(sending, &mut size.cx()),
-                Poll::Ready(Err(_))
-            ));
-        });
-    }
-}
-
-/// A borrowed half finds its part by the stream's ID also once the stream was
-/// reclaimed: what was settled is answered, and what can still be waited for
-/// is ended by the layer's end.
-fn the_borrowed_halves_of_a_reclaimed_stream_still_answer_and_wait<S>()
-where
-    S: ComparedSet + HeldEnds<(), TestTypes, ExtensionTestResets, SendParameters = Urgency>,
-{
-    for panicked in [false, true] {
-        let harness = Harness::<S>::new();
-        harness.data(PEER_UNI, 0, 10, true);
-        let accepted = harness.drive(|set, _| {
-            set.poll_accept_held(
-                Directionality::Unidirectional,
-                StreamWaiter::new(&mut None, Waker::noop()),
-            )
-        });
-        let Poll::Ready(Ok(receiving)) = accepted else {
-            panic!("the peer opened a stream");
-        };
-        for expected in [10, 0] {
-            harness.drive(|set, publish| {
-                let mut into = Vec::new();
-                let read = set.poll_read_into(
-                    publish,
-                    receiving,
-                    &mut Context::from_waker(Waker::noop()),
-                    &mut into,
-                );
-                assert!(matches!(read, Poll::Ready(Ok(len)) if len == expected));
-            });
-        }
-        assert!(harness.reclaimed_a_peer_stream());
-
-        let [end, further] = core::array::from_fn(|_| Task::new());
-        harness.drive(|set, _| {
-            assert!(matches!(
-                set.poll_remote_final_size(receiving, &mut end.cx(), None),
-                Poll::Ready(Ok(answer)) if answer == fin(10)
-            ));
-            assert!(matches!(set.accounted_end(receiving), Ok(at) if at == v(10)));
-            assert!(matches!(
-                set.poll_accounted_beyond(receiving, &mut further.cx(), v(9)),
-                Poll::Ready(Ok(at)) if at == v(10)
-            ));
-            assert!(
-                set.poll_remote_final_size(receiving, &mut end.cx(), Some(fin(10)))
-                    .is_pending()
-            );
-            assert!(
-                set.poll_accounted_beyond(receiving, &mut further.cx(), v(10))
-                    .is_pending()
-            );
-        });
-        assert!(end.kept() && further.kept());
-        assert_eq!((end.woken(), further.woken()), (0, 0));
-
-        harness.end(panicked);
-        assert_eq!((end.woken(), further.woken()), (1, 1));
-        harness.drive(|set, _| {
-            assert!(matches!(
-                set.poll_remote_final_size(receiving, &mut end.cx(), Some(fin(10))),
-                Poll::Ready(Err(_))
-            ));
-            assert!(matches!(
-                set.poll_accounted_beyond(receiving, &mut further.cx(), v(10)),
-                Poll::Ready(Err(_))
-            ));
-        });
-    }
-
-    // the sending half: all of it is settled once the stream is reclaimed
-    let harness = Harness::<S>::new();
-    let sending = harness.drive(|set, publish| {
-        set.open_held::<_, _>(publish, Directionality::Unidirectional, None)
-            .expect("a stream")
-    });
-    let task = Task::new();
-    harness.drive(|set, publish| {
-        let written = set.poll_write(
-            publish,
-            sending,
-            &mut task.cx(),
-            &mut None,
-            &mut Bytes::from_static(b"sealed"),
-            &SendOptions::default(),
-        );
-        assert!(matches!(written, Poll::Ready(Ok(_))));
-        set.close::<_, _>(publish, sending).expect("open");
-    });
-    harness.send_and_acknowledge(2);
-    harness.drive(|set, _| {
-        assert!(matches!(
-            set.poll_local_final_size(sending, &mut task.cx()),
-            Poll::Ready(Ok(size)) if size == v(6)
-        ));
-    });
-    assert!(!task.kept());
-}
-
+mod borrowed;
+use borrowed::*;
 // ---- the end of the layer ----
 
 fn ends_every_wait<S: ComparedSet>(panicked: bool) {
@@ -1044,13 +579,13 @@ fn ends_every_wait<S: ComparedSet>(panicked: bool) {
     assert_eq!(beyond(&mut reader, &further, 10), None);
     assert_eq!(sent!(writer, size), None);
     harness.end(panicked);
-    assert_eq!((end.woken(), further.woken(), size.woken()), (1, 1, 1));
+    assert_eq!((end.woken(), further.woken(), size.woken()), (0, 1, 1));
     assert!(matches!(
-        reader.poll_final_size(&mut end.cx(), None),
+        reader.poll_peer_end(&mut end.cx()),
         Poll::Ready(Err(_))
     ));
     assert!(matches!(
-        reader.poll_accounted_beyond(&mut further.cx(), v(10)),
+        reader.poll_beyond(&mut further.cx(), v(10)),
         Poll::Ready(Err(_))
     ));
     assert!(reader.accounted_end().is_err());
@@ -1082,11 +617,14 @@ fn a_reclaimed_stream_still_answers<S: ComparedSet>() {
         assert_eq!(answer(&mut kept, &task, None), Some(fin(10)));
         assert_eq!(accounted(&kept), v(10));
         assert_eq!(beyond(&mut kept, &task, 9), Some(v(10)));
-        assert_eq!(answer(&mut kept, &task, Some(fin(10))), None);
         let further = Task::new();
-        assert_eq!(beyond(&mut kept, &further, 10), None);
+        assert_eq!(
+            kept.poll_beyond(&mut further.cx(), v(10)),
+            Poll::Ready(Ok(OffsetProgress::FinalSize(v(10))))
+        );
         harness.end(panicked);
-        assert_eq!((task.woken(), further.woken()), (1, 1));
+        assert_eq!((task.woken(), further.woken()), (0, 0));
+        assert!(kept.reading_ended().is_err());
     }
 
     let harness = Harness::<S>::new();
@@ -1095,4 +633,103 @@ fn a_reclaimed_stream_still_answers<S: ComparedSet>() {
     writer.close().expect("open");
     harness.send_and_acknowledge(stream);
     assert_eq!(sent!(writer, Task::new()), Some(v(6)));
+}
+
+fn confirmation_and_stop_have_independent_waits<S: ComparedSet>() {
+    use sakuya_stream_v1::send::ConfirmedEnd;
+    for panicked in [false, true] {
+        let h = Harness::<S>::new();
+        let (mut writer, id) = h.writer();
+        let mut other = writer.clone();
+        let [old, stop, ack, size] = core::array::from_fn(|_| Task::new());
+        assert!(writer.poll_final_size(&mut old.cx()).is_pending());
+        assert!(writer.poll_stopped(&mut stop.cx()).is_pending());
+        assert!(writer.poll_confirmed(&mut ack.cx()).is_pending());
+        assert!(!old.kept() && stop.kept() && ack.kept());
+        assert!(other.poll_final_size(&mut size.cx()).is_pending());
+        write(&mut writer, 6);
+        writer.close().unwrap();
+        assert_eq!(
+            (old.woken(), size.woken(), ack.woken(), stop.woken()),
+            (0, 1, 0, 0)
+        );
+        assert_eq!(
+            writer.poll_final_size(&mut size.cx()),
+            Poll::Ready(Ok(v(6)))
+        );
+        assert!(!ack.kept() && stop.kept());
+        {
+            let mut future = pin!(writer.confirmation());
+            assert!(future.as_mut().poll(&mut old.cx()).is_pending());
+            assert!(old.kept());
+        }
+        assert!(!old.kept() && stop.kept());
+        assert!(writer.poll_confirmed(&mut ack.cx()).is_pending());
+        h.send_and_acknowledge(id);
+        assert_eq!((ack.woken(), stop.woken()), (1, 1));
+        assert!(!ack.kept() && !stop.kept());
+        assert_eq!(writer.poll_stopped(&mut stop.cx()), Poll::Ready(Ok(None)));
+        h.stop_sending(id);
+        assert_eq!(writer.poll_stopped(&mut stop.cx()), Poll::Ready(Ok(None)));
+        assert!(
+            matches!(writer.poll_confirmed(&mut ack.cx()), Poll::Ready(Ok(done))
+            if done.final_size == v(6) && done.end == ConfirmedEnd::Fin)
+        );
+        h.end(panicked);
+        assert!(matches!(
+            writer.poll_confirmed(&mut ack.cx()),
+            Poll::Ready(Err(_))
+        ));
+        assert!(matches!(
+            writer.poll_stopped(&mut stop.cx()),
+            Poll::Ready(Err(_))
+        ));
+        assert!(matches!(
+            other.poll_final_size(&mut size.cx()),
+            Poll::Ready(Err(_))
+        ));
+    }
+}
+
+fn a_stop_after_close_precedes_confirmation<S: ComparedSet>() {
+    let h = Harness::<S>::new();
+    let (mut writer, id) = h.writer();
+    write(&mut writer, 6);
+    writer.close().unwrap();
+    let [stop, ack] = core::array::from_fn(|_| Task::new());
+    assert!(writer.poll_stopped(&mut stop.cx()).is_pending());
+    assert!(writer.poll_confirmed(&mut ack.cx()).is_pending());
+    h.stop_sending(id);
+    assert_eq!((stop.woken(), ack.woken()), (1, 0));
+    assert_eq!(
+        writer.poll_stopped(&mut stop.cx()),
+        Poll::Ready(Ok(Some(ApplicationErrorCode::new(v(3)))))
+    );
+    assert!(!stop.kept() && ack.kept());
+    writer.withdraw_send_wait();
+    assert!(!ack.kept());
+}
+
+fn empty_write_keeps_the_credit_wait<S: ComparedSet>() {
+    let h = Harness::<S>::with_credit(1, 100);
+    let (mut writer, _) = h.writer();
+    write(&mut writer, 1);
+    let task = Task::new();
+    let options = SendOptions::new(Urgency::default(), AnyActiveLinkPath);
+    assert!(
+        write_segment::<Writer<S>>(
+            &mut visit(&mut writer, &options),
+            &mut task.cx(),
+            &mut Bytes::from_static(b"x")
+        )
+        .is_pending()
+    );
+    assert!(task.kept());
+    write(&mut writer, 0);
+    assert!(task.kept());
+    assert_eq!(task.woken(), 0);
+    h.more_data(100);
+    assert_eq!(task.woken(), 1);
+    write(&mut writer, 1);
+    assert!(!task.kept());
 }

@@ -472,12 +472,16 @@ mod awaiting_the_close {
         receiver.reader_dropped();
         assert_eq!(
             receiver.read_chunk(NonZeroUsize::MAX),
-            Err(ReadError::ReaderDropped)
+            Err(ReadError::Unavailable {
+                source: ReaderDroppedError
+            })
         );
         receiver.layer_ended(LayerEnd::ConnectionClosed(close_reason()));
         assert_eq!(
             receiver.read_chunk(NonZeroUsize::MAX),
-            Err(ReadError::ReaderDropped)
+            Err(ReadError::Unavailable {
+                source: ReaderDroppedError
+            })
         );
     }
 

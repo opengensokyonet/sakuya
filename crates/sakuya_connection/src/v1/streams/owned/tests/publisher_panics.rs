@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::send_strategy::MinimumLengths;
+use crate::v1::application_handles::stream::{PeerReceiveTarget as Target, SendTarget};
 
 /// Publishes through `inner`, and panics at the withdrawal after `left` of
 /// them.
@@ -93,7 +94,7 @@ fn a_panic_as_the_layer_ends_leaves_nobody_waiting() {
         for (held, waker) in sending.into_iter().zip([size_2, size_6]) {
             assert!(
                 lent(&mut set)
-                    .poll_local_final_size(held, &mut Context::from_waker(waker))
+                    .poll_send(held, &mut Context::from_waker(waker), SendTarget::FinalSize)
                     .is_pending()
             );
         }
@@ -103,12 +104,16 @@ fn a_panic_as_the_layer_ends_leaves_nobody_waiting() {
         {
             assert!(
                 lent(&mut set)
-                    .poll_remote_final_size(held, &mut Context::from_waker(end), None)
+                    .poll_peer(held, &mut Context::from_waker(end), Target::FinalSize)
                     .is_pending()
             );
             assert!(
                 lent(&mut set)
-                    .poll_accounted_beyond(held, &mut Context::from_waker(further), v(10))
+                    .poll_peer(
+                        held,
+                        &mut Context::from_waker(further),
+                        Target::Beyond(v(10))
+                    )
                     .is_pending()
             );
         }
@@ -125,13 +130,17 @@ fn a_panic_as_the_layer_ends_leaves_nobody_waiting() {
 
         for (at, (wakes, _)) in waits.iter().enumerate() {
             assert!(
-                wakes.0.load(Ordering::Relaxed) > 0,
+                (wakes.0.load(Ordering::Relaxed) > 0) == !matches!(at, 3 | 4),
                 "waiter {at} was not woken, panicking at withdrawal {withdrawn}"
             );
         }
         for held in sending {
             assert!(matches!(
-                lent(&mut set).poll_local_final_size(held, &mut Context::from_waker(Waker::noop())),
+                lent(&mut set).poll_send(
+                    held,
+                    &mut Context::from_waker(Waker::noop()),
+                    SendTarget::FinalSize
+                ),
                 Poll::Ready(Err(_))
             ));
         }

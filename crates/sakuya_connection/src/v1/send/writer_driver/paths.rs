@@ -363,6 +363,7 @@ pub trait OtherSendSides<T: Choices, P> {
 /// and so is quadratic in the number of paths.
 #[doc(hidden)]
 pub struct OtherPaths<'a, T: Choices, P> {
+    carrier: Option<&'a LinkIdOf<T>>,
     logical: Option<&'a mut (dyn OtherLogicalPaths<T, P> + 'a)>,
     sides: Option<&'a mut (dyn OtherSendSides<T, P> + 'a)>,
 }
@@ -373,12 +374,28 @@ impl<'a, T: Choices, P> OtherPaths<'a, T, P> {
         logical: Option<&'a mut (dyn OtherLogicalPaths<T, P> + 'a)>,
         sides: Option<&'a mut (dyn OtherSendSides<T, P> + 'a)>,
     ) -> Self {
-        Self { logical, sides }
+        Self {
+            logical,
+            sides,
+            carrier: None,
+        }
+    }
+
+    pub(in crate::v1) fn with_carrier(mut self, link: &'a LinkIdOf<T>) -> Self {
+        self.carrier = Some(link);
+        self
+    }
+
+    /// Link carrying this fill, if supplied by the sender. Borrowing it
+    /// avoids creating a separate owned key in every extension slot.
+    pub fn carrier(&self) -> Option<&LinkIdOf<T>> {
+        self.carrier
     }
 
     /// The same paths, for a shorter loan.
     pub fn reborrow(&mut self) -> OtherPaths<'_, T, P> {
         OtherPaths {
+            carrier: self.carrier,
             logical: match &mut self.logical {
                 Some(logical) => Some(&mut **logical),
                 None => None,

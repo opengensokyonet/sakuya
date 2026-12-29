@@ -1,7 +1,7 @@
 //! Stream number broadcasts, stream data credit and the two read endings.
 use super::*;
+use crate::v1::application_handles::stream::ResetWhen;
 use crate::v1::streams::{credit, set_state::max_streams_frame};
-use sakuya_stream_v1::receive::read::ReadError;
 
 on_both_sets!(
     credit_is_observed_without_opening,
@@ -12,6 +12,8 @@ on_both_sets!(
     reset_wait_drop_cannot_strand_the_last_reader,
     opener_clone_allows_reentry,
     only_growth_wakes_writers,
+    local_stop_freezes_a_fin_with_a_gap,
+    replacing_protocol_targets_releases_outside_borrow,
     abandon_after_eof,
     opener_panic_preserves_observer_broadcast,
     zero_skip_withdraws_previous_read,
@@ -106,7 +108,7 @@ fn only_growth_wakes_writers<S: ComparedSet>() {
     let (mut writer, id) = h.writer();
     write(&mut writer, 10);
     let mut other = writer.clone();
-    let mut ack = pin!(other.all_acknowledged());
+    let mut ack = pin!(other.confirmation());
     let a = Task::new();
     let b = Task::new();
     assert!(ack.as_mut().poll(&mut a.cx()).is_pending());
@@ -122,7 +124,7 @@ fn only_growth_wakes_writers<S: ComparedSet>() {
     for (limit, wakes) in [(10, 0), (9, 0), (11, 1)] {
         let frame = MaxStreamDataFrame::new(field(id), VarIntField::shortest(v(limit)));
         h.drive(|s, p| s.on_max_stream_data(p, frame)).unwrap();
-        assert_eq!((a.woken(), b.woken()), (wakes, wakes));
+        assert_eq!((a.woken(), b.woken()), (0, wakes));
     }
 }
 
@@ -138,15 +140,24 @@ fn abandon_after_eof<S: ComparedSet>() {
             Poll::Ready(Ok(Some(3)))
         ));
     }
+    assert_eq!(reader.delivered_end().unwrap(), v(3));
     assert_eq!(read(&mut reader, &task), Some(7));
-    assert_eq!(read(&mut reader, &task), Some(0));
-    assert!(reader.poll_reset_received(&mut task.cx()).is_pending());
-    let code = ApplicationErrorCode::new(v(37));
-    reader.clone().abort_reading(code);
-    assert_eq!(task.woken(), 1);
+    assert_eq!(reader.delivered_end().unwrap(), v(10));
     assert!(
-        matches!(reader.poll_reset_received(&mut task.cx()),Poll::Ready(ReadError::Abandoned{code:c}) if c==code)
+        reader
+            .poll_peer_reset(&mut task.cx(), ResetWhen::Any)
+            .is_pending()
     );
+    assert_eq!(read(&mut reader, &task), Some(0));
+    assert_eq!(task.woken(), 1);
+    reader
+        .clone()
+        .abort_reading(ApplicationErrorCode::new(v(37)));
+    assert_eq!(
+        reader.poll_peer_reset(&mut task.cx(), ResetWhen::Any),
+        Poll::Ready(Ok(None))
+    );
+    assert_eq!(reader.delivered_end().unwrap(), v(10));
     assert_eq!(read(&mut reader, &task), Some(0));
 }
 
@@ -220,29 +231,26 @@ where
     }
     static VT: RawWakerVTable = RawWakerVTable::new(duplicate, enter, enter, |_| {});
     let h = Harness::<S>::new();
-    h.data(PEER_UNI, 0, 1, true);
-    let mut reader: Reader<S> = h.accept_uni().into_shared();
-    let task = Task::new();
-    assert_eq!(read(&mut reader, &task), Some(1));
-    assert_eq!(read(&mut reader, &task), Some(0));
-    let mut probe = reader.clone();
+    let mut reader = h.reader(0);
+    let probe = reader.clone();
     let calls = std::rc::Rc::new(std::cell::Cell::new(0));
     let count = calls.clone();
     REENTER.set(Some(Box::new(move || {
-        assert_eq!(read(&mut probe, &task), Some(0));
+        assert_eq!(probe.accounted_end().unwrap(), v(10));
         count.set(count.get() + 1);
     })));
     // SAFETY: no pointer is dereferenced. The callback is local to this thread.
     let waker = unsafe { Waker::from_raw(RawWaker::new(core::ptr::null(), &VT)) };
     assert!(
         reader
-            .poll_reset_received(&mut Context::from_waker(&waker))
+            .poll_peer_reset(&mut Context::from_waker(&waker), ResetWhen::Any)
             .is_pending()
     );
     assert_eq!(calls.get(), 1);
-    reader
-        .clone()
-        .abort_reading(ApplicationErrorCode::new(v(7)));
+    let hold = h.drive(|set, _| credit::LayerNotifications::hold_notifications(set).unwrap());
+    h.reset(PEER_UNI, 10);
+    assert_eq!(calls.get(), 1);
+    drop(hold);
     assert_eq!(calls.get(), 2);
     REENTER.take();
 }
@@ -319,7 +327,7 @@ fn layer_end_wakes_readers_after_borrow<S: ComparedSet>() {
     let calls = count_reentry(&h);
     let waker = Waker::from(Arc::new(Reenter));
     let cx = &mut Context::from_waker(&waker);
-    assert!(reader.poll_reset_received(cx).is_pending());
+    assert!(reader.poll_peer_reset(cx, ResetWhen::Any).is_pending());
     let mut other = reader.clone();
     {
         let view = pin!(nitori_call::Receiver::view(Pin::new(&mut other)));
@@ -501,24 +509,14 @@ fn reset_wait_drop_cannot_strand_the_last_reader<S: ComparedSet>() {
         let task = || Waker::from(Arc::new(Fails(dropped.clone())));
         assert!(
             reader
-                .poll_reset_received(&mut Context::from_waker(&task()))
-                .is_pending()
-        );
-        assert!(
-            reader
-                .poll_final_size(&mut Context::from_waker(&task()), None)
-                .is_pending()
-        );
-        assert!(
-            reader
-                .poll_accounted_beyond(&mut Context::from_waker(&task()), v(50))
+                .poll_peer_reset(&mut Context::from_waker(&task()), ResetWhen::Any)
                 .is_pending()
         );
     }
     let failure =
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(reader))).unwrap_err();
     assert_eq!(failure.downcast_ref::<usize>(), Some(&0));
-    assert_eq!(dropped.load(Ordering::SeqCst), 3);
+    assert_eq!(dropped.load(Ordering::SeqCst), 1);
     assert!(!ordinary.kept());
     assert!(
         h.published()
@@ -551,12 +549,12 @@ fn ready_borrowed_queries_release_the_task_after_the_connection() {
     h.drive(|set, _| {
         hold = credit::LayerNotifications::hold_notifications(set);
         assert_eq!(
-            lent(set).poll_remote_final_size(id, cx, None),
-            Poll::Ready(Ok(fin(10)))
+            lent(set).poll_peer(id, cx, Target::FinalSize),
+            Poll::Ready(Ok(Outcome::FinalSize(fin(10))))
         );
         assert_eq!(
-            lent(set).poll_accounted_beyond(id, cx, v(3)),
-            Poll::Ready(Ok(v(10)))
+            lent(set).poll_peer(id, cx, Target::Beyond(v(3))),
+            Poll::Ready(Ok(Outcome::Beyond(OffsetProgress::Reached(v(10)))))
         );
         assert_eq!(calls.get(), 0);
     });
@@ -588,7 +586,7 @@ fn sender_waits_prepare_tasks_before_lock_or_borrow<S: ComparedSet>() {
     let task = unsafe { Waker::from_raw(RawWaker::new(core::ptr::null(), &VT)) };
     let cx = &mut Context::from_waker(&task);
     assert!(writer.poll_final_size(cx).is_pending());
-    assert!(pin!(writer.all_acknowledged()).poll(cx).is_pending());
+    assert!(pin!(writer.confirmation()).poll(cx).is_pending());
     assert_eq!(calls.get(), 2);
     REENTER.take();
 }
@@ -604,28 +602,111 @@ where
     });
     let calls = count_reentry(&h);
     let mut hold = None;
-    let mut registration = None;
     let task = || Waker::from(Arc::new(OnRelease));
     h.drive(|set, _| {
         hold = credit::LayerNotifications::hold_notifications(set);
         for _ in 0..2 {
             assert!(
-                set.poll_all_acknowledged(id, &mut registration, &mut Context::from_waker(&task()))
-                    .is_pending()
+                set.poll_send(
+                    id,
+                    &mut Context::from_waker(&task()),
+                    SendTarget::Confirmation
+                )
+                .is_pending()
             );
             assert!(
-                set.poll_local_final_size(id, &mut Context::from_waker(&task()))
+                set.poll_send(id, &mut Context::from_waker(&task()), SendTarget::FinalSize)
                     .is_pending()
             );
         }
-        drop(registration.take());
+        set.withdraw_send_wait(id);
         assert!(
-            set.poll_local_final_size(id, &mut Context::from_waker(Waker::noop()))
-                .is_pending()
+            set.poll_send(
+                id,
+                &mut Context::from_waker(Waker::noop()),
+                SendTarget::FinalSize
+            )
+            .is_pending()
         );
         assert_eq!(calls.get(), 0);
     });
     drop(hold);
     assert_eq!(calls.get(), 4);
+    REENTER.take();
+}
+
+fn local_stop_freezes_a_fin_with_a_gap<S: ComparedSet>() {
+    let h = Harness::<S>::new();
+    h.data(PEER_UNI, 4, 6, true);
+    let mut reader: Reader<S> = h.accept_uni().into_shared();
+    let task = Task::new();
+    assert!(
+        reader
+            .poll_peer_reset(&mut task.cx(), ResetWhen::Any)
+            .is_pending()
+    );
+    reader.abort_reading(ApplicationErrorCode::new(v(7)));
+    assert_eq!(reader.delivered_end().unwrap(), v(0));
+    assert_eq!(task.woken(), 0);
+    let key = StreamIntentKey::StopSending(StreamId::from(v(PEER_UNI)));
+    let frames = h.drive(|s, p| written_through(s, p, key, 100, true));
+    assert!(matches!(frames.as_slice(), [Read::Other]));
+    assert_eq!(task.woken(), 1);
+    assert_eq!(
+        reader.poll_peer_reset(&mut task.cx(), ResetWhen::Any),
+        Poll::Ready(Ok(None))
+    );
+    assert_eq!(
+        reader.poll_peer_end(&mut task.cx()),
+        Poll::Ready(Ok(fin(10)))
+    );
+    assert_eq!(reader.delivered_end().unwrap(), v(0));
+}
+
+fn replacing_protocol_targets_releases_outside_borrow<S: ComparedSet>() {
+    let h = Harness::<S>::new();
+    let mut reader = h.reader(0);
+    let (mut writer, _) = h.writer();
+    let unlocked = h.drive(|set, _| S::lock_watch(set));
+    let lender = h.lender.clone();
+    let calls = Rc::new(std::cell::Cell::new(0));
+    let count = calls.clone();
+    REENTER.set(Some(Box::new(move || {
+        assert!(unlocked());
+        drop(lender.0.borrow_mut());
+        count.set(count.get() + 1);
+    })));
+    let task = || Waker::from(Arc::new(OnRelease));
+    assert!(
+        reader
+            .poll_peer_end(&mut Context::from_waker(&task()))
+            .is_pending()
+    );
+    assert!(
+        reader
+            .poll_peer_reset(&mut Context::from_waker(&task()), ResetWhen::Any)
+            .is_pending()
+    );
+    assert_eq!(calls.get(), 1);
+    reader.withdraw_peer_wait();
+    assert_eq!(calls.get(), 2);
+    assert!(
+        writer
+            .poll_stopped(&mut Context::from_waker(&task()))
+            .is_pending()
+    );
+    assert!(
+        writer
+            .poll_final_size(&mut Context::from_waker(&task()))
+            .is_pending()
+    );
+    assert!(
+        writer
+            .poll_confirmed(&mut Context::from_waker(&task()))
+            .is_pending()
+    );
+    assert_eq!(calls.get(), 3);
+    drop(writer);
+    assert_eq!(calls.get(), 5);
     REENTER.take();
 }

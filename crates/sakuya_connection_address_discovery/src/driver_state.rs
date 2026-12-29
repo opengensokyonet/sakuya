@@ -10,7 +10,7 @@ use nitori_driver::{
 use sakuya_connection::{
     clock::LinkIdOf,
     kind,
-    share::{LogicalPathKeys, PathKey},
+    share::{LinkPathIdentifierOf, LogicalPathKeys, PathKey},
     start::{ConnectionStartOf, PartStarts},
     v1::Choices,
 };
@@ -25,17 +25,18 @@ use crate::{
 /// link path, and what the peer reported on each link.
 #[doc(hidden)]
 #[derive(Debug)]
-pub struct AddressDiscoveryState<K, L> {
+pub struct AddressDiscoveryState<K: 'static, L: 'static, Id: 'static> {
     participation: Option<AddressDiscovery>,
-    pub(crate) link_paths: LinkPaths<K, L>,
+    pub(crate) link_paths: LinkPaths<K, L, Id>,
     pub(crate) observations: Observations<L>,
 }
 
 /// The [`AddressDiscoveryState`] of the choices `T` and the parts `P`.
 #[doc(hidden)]
-pub type AddressDiscoveryStateOf<T, P> = AddressDiscoveryState<PathKey<P>, LinkIdOf<T>>;
+pub type AddressDiscoveryStateOf<T, P> =
+    AddressDiscoveryState<PathKey<P>, LinkIdOf<T>, LinkPathIdentifierOf<T, P>>;
 
-impl<K, L> AddressDiscoveryState<K, L> {
+impl<K, L, Id> AddressDiscoveryState<K, L, Id> {
     fn new(participation: Option<AddressDiscovery>) -> Self {
         Self {
             participation,
@@ -60,11 +61,11 @@ mod number {
     pub struct AddressDiscoveryState;
 }
 
-impl<K, L> Numbered for AddressDiscoveryState<K, L> {
+impl<K, L, Id> Numbered for AddressDiscoveryState<K, L, Id> {
     type Number = <number::AddressDiscoveryState as Numbered>::Number;
 }
 
-impl<K, L> ExternalAuthority for AddressDiscoveryState<K, L> {
+impl<K, L, Id> ExternalAuthority for AddressDiscoveryState<K, L, Id> {
     type Authority = AddressDiscoveryAuth;
 }
 

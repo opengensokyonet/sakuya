@@ -1,6 +1,7 @@
 //! Waiting for the reliable part of a stream and the frame that ends it to be
 //! acknowledged.
 
+use sakuya_connection::v1::application_handles::stream::LocalSend as _;
 use std::{
     sync::{
         Arc,
@@ -9,7 +10,9 @@ use std::{
     task::{Wake, Waker},
 };
 
-use sakuya_stream_v1::{connection::LayerEnd, waker_registration::WakerRegistration};
+use sakuya_connection::v1::application_handles::stream::SendConfirmation;
+use sakuya_stream_reset_stream_at::send::ConfirmedResetAt;
+use sakuya_stream_v1::{connection::LayerEnd, send::ConfirmedEnd};
 use sakuya_wire_v1::frame::stop_sending::StopSendingFrame;
 
 use super::*;
@@ -31,15 +34,18 @@ impl Wake for Wakes {
 #[derive(Default)]
 struct Waiting {
     wakes: Arc<Wakes>,
-    registration: Option<WakerRegistration>,
 }
 
 impl Waiting {
-    fn poll(&mut self, writer: &mut Writer) -> Poll<Result<VarInt, LayerEndedError<()>>> {
+    fn poll(
+        &mut self,
+        writer: &mut Writer,
+    ) -> Poll<Result<ConfirmedEnd<ConfirmedResetAt>, LayerEndedError<()>>> {
         let waker = Waker::from(Arc::clone(&self.wakes));
         writer
             .share
-            .poll_reliable_acknowledged(&mut self.registration, &mut Context::from_waker(&waker))
+            .poll_confirmed(&mut Context::from_waker(&waker))
+            .map_ok(|c| c.end)
     }
 
     /// Whether it was woken since this was last asked.
@@ -110,12 +116,15 @@ fn a_closed_stream_gives_its_final_size() {
     // the set reclaimed what it keeps of the direction, and the writer is
     // still held
     for _ in 0..2 {
-        assert_eq!(waiting.poll(&mut writer), Poll::Ready(Ok(v(10))));
+        assert_eq!(
+            waiting.poll(&mut writer),
+            Poll::Ready(Ok(ConfirmedEnd::Fin))
+        );
     }
 }
 
 #[test]
-fn a_plain_reset_gives_zero() {
+fn a_plain_reset_confirms_the_plain_code() {
     let (mut set, (mut writer, _reader), mut waiting) = in_flight();
     writer.reset(code()).expect("open");
     let reset = written_reset(&mut set, id(1));
@@ -123,7 +132,10 @@ fn a_plain_reset_gives_zero() {
     waiting.woken();
     reset_delivered(&mut set, reset);
     assert!(waiting.woken());
-    assert_eq!(waiting.poll(&mut writer), Poll::Ready(Ok(v(0))));
+    assert_eq!(
+        waiting.poll(&mut writer),
+        Poll::Ready(Ok(ConfirmedEnd::Reset(ConfirmedResetAt::Plain(code()))))
+    );
 }
 
 #[test]
@@ -136,7 +148,13 @@ fn a_reliable_reset_waits_for_its_frame_and_the_data_below_it() {
     waiting.woken();
     data_delivered(&mut set, 10, false);
     assert!(waiting.woken());
-    assert_eq!(waiting.poll(&mut writer), Poll::Ready(Ok(v(6))));
+    assert_eq!(
+        waiting.poll(&mut writer),
+        Poll::Ready(Ok(ConfirmedEnd::Reset(ConfirmedResetAt::Reliable {
+            code: code(),
+            reliable_size: v(6)
+        })))
+    );
 }
 
 /// The size is the one in effect at the end, whether the application lowered
@@ -169,7 +187,13 @@ fn a_lowered_reliable_size_is_waited_for_instead() {
         waiting.woken();
         reset_delivered(&mut set, replacement);
         assert!(waiting.woken());
-        assert_eq!(waiting.poll(&mut writer), Poll::Ready(Ok(v(lowered))));
+        assert_eq!(
+            waiting.poll(&mut writer),
+            Poll::Ready(Ok(ConfirmedEnd::Reset(ConfirmedResetAt::Reliable {
+                code: code(),
+                reliable_size: v(lowered)
+            })))
+        );
     }
 }
 
@@ -197,13 +221,10 @@ fn the_end_of_the_layer_ends_the_wait() {
 
 #[test]
 fn dropping_the_wait_withdraws_it() {
-    let (_set, _stream, waiting) = in_flight();
-    let Waiting {
-        wakes,
-        registration,
-    } = waiting;
+    let (_set, (mut writer, _reader), waiting) = in_flight();
+    let Waiting { wakes } = waiting;
     assert_eq!(Arc::strong_count(&wakes), 2);
-    drop(registration);
+    writer.withdraw_send_wait();
     assert_eq!(Arc::strong_count(&wakes), 1, "nothing keeps the waker");
 }
 
@@ -267,37 +288,45 @@ mod fin_after_reset {
             if $ack_first {
                 ack();
             }
-            let mut waiting = Waiting::default();
+            let waiting = Waiting::default();
             let waker = Waker::from(Arc::clone(&waiting.wakes));
             assert!(
                 writer
-                    .poll_reliable_acknowledged(
-                        &mut waiting.registration,
-                        &mut Context::from_waker(&waker)
-                    )
+                    .poll_confirmed(&mut Context::from_waker(&waker))
                     .is_pending()
             );
             assert_eq!($sending.get(), Some(SendStreamState::DataSent));
+            let stop = Arc::new(Wakes::default());
+            let stop_waker = Waker::from(stop.clone());
+            assert!(
+                writer
+                    .poll_stopped(&mut Context::from_waker(&stop_waker))
+                    .is_pending()
+            );
             writer.reset(code()).unwrap();
-            assert!(waiting.woken());
+            assert_eq!(
+                waiting.wakes.0.load(Ordering::SeqCst),
+                usize::from($ack_first)
+            );
+            assert_eq!(stop.0.load(Ordering::SeqCst), usize::from($ack_first));
             if !$ack_first {
                 assert!(matches!(send(RESET).as_slice(), [Read::ResetStream { .. }]));
                 assert_eq!($sending.get(), Some(SendStreamState::ResetSent));
-                assert!(
-                    writer
-                        .poll_reliable_acknowledged(
-                            &mut waiting.registration,
-                            &mut Context::from_waker(&waker)
-                        )
-                        .is_pending()
-                );
                 ack();
-                assert!(waiting.woken());
             }
+            assert_eq!(waiting.wakes.0.load(Ordering::SeqCst), 1);
+            assert_eq!(stop.0.load(Ordering::SeqCst), 1);
+            drop((waker, stop_waker));
+            assert_eq!(Arc::strong_count(&waiting.wakes), 1);
+            assert_eq!(Arc::strong_count(&stop), 1);
+            assert_eq!(writer.poll_stopped(&mut context()), Poll::Ready(Ok(None)));
             assert_eq!($sending.get(), Some(SendStreamState::DataRecvd));
             assert_eq!(
-                pin!(writer.reliable_acknowledged()).poll(&mut context()),
-                Poll::Ready(Ok(v(0)))
+                pin!(writer.confirmation()).poll(&mut context()),
+                Poll::Ready(Ok(SendConfirmation {
+                    final_size: v(10),
+                    end: ConfirmedEnd::Fin
+                }))
             );
             assert!(send(RESET).is_empty());
         }};
@@ -413,7 +442,7 @@ mod replaced_reset {
             assert_eq!(sending.get(), Some(SendStreamState::ResetSent));
             assert!(!sending.reclaimed());
             assert!(
-                pin!(writer.reliable_acknowledged())
+                pin!(writer.confirmation())
                     .poll(&mut context())
                     .is_pending()
             );
@@ -427,8 +456,11 @@ mod replaced_reset {
             assert_eq!(sending.get(), Some(SendStreamState::ResetRecvd));
             assert!(sending.reclaimed());
             assert_eq!(
-                pin!(writer.reliable_acknowledged()).poll(&mut context()),
-                Poll::Ready(Ok(v(0)))
+                pin!(writer.confirmation()).poll(&mut context()),
+                Poll::Ready(Ok(SendConfirmation {
+                    final_size: v(1),
+                    end: ConfirmedEnd::Reset(ConfirmedResetAt::Plain(code()))
+                }))
             );
         }};
     }

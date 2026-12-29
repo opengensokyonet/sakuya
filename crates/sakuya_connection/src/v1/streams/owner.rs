@@ -5,6 +5,7 @@
 mod borrowed;
 mod held;
 mod notices;
+mod tasks;
 pub use borrowed::{SelectedReader, SelectedWriter};
 pub use held::{HeldReader, HeldStream, HeldWriter, SelectedStreamAccess};
 pub use notices::StreamNotices;
@@ -304,8 +305,8 @@ where
                 };
                 let mut streams =
                     SelectedSetOf::<T, P, F>::new(facts, start.config, events, start.intake);
-                streams.use_writer_queue(queue);
-                let notices = StreamNotices::new(window);
+                streams.use_writer_queue(queue.clone());
+                let notices = StreamNotices::new(window, queue);
                 if let Some(waker) = registered {
                     notices.register(&waker);
                 }
@@ -391,4 +392,18 @@ where
         };
         supply_stream_frame::<T, P, K, W, Position, S, _>(streams, publisher, item, packet)
     }
+}
+
+#[cfg(test)]
+pub(crate) fn reclaim_for_test(
+    queue: crate::shared::writer_wakes::Queue,
+    driver: &core::task::Waker,
+) {
+    use sakuya_wire_v1::stream_id::{Directionality, Initiator, StreamId};
+    // Deliver a Held I/O task as well as its owner's reclaim notification.
+    queue.wake(tasks::Slot::default().prepare(driver, &queue));
+    let notices = notices::StreamNotices::<(), (), ()>::new(None, queue);
+    notices.register(driver);
+    let id = StreamId::new(Initiator::Client, Directionality::Bidirectional, 0).unwrap();
+    notices.reclaim(notices::Notice::ReclaimWriter(id));
 }

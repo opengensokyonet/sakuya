@@ -39,8 +39,8 @@ enum End<Lc> {
 
 struct Pending<Lc, Support> {
     queue: VecDeque<Notice<Support>>,
-    // Arc cloning does not run the task's raw waker callbacks under lock.
-    driver: Option<Arc<Waker>>,
+    // Clone only the Arc under lock. The connection queue owns delivery.
+    driver: Option<Arc<crate::shared::writer_wakes::DeferredTask>>,
     // An unwind must be able to record the end without allocating.
     end: End<Lc>,
 }
@@ -50,6 +50,7 @@ struct Pending<Lc, Support> {
 pub struct StreamNotices<Lc, Support, Params> {
     pending: Arc<Mutex<Pending<Lc, Support>>>,
     parameters: PhantomData<fn() -> Params>,
+    pub(super) wakes: crate::shared::writer_wakes::Queue,
 }
 
 pub(super) enum Delivery<Lc, Support> {
@@ -61,12 +62,13 @@ pub(super) enum Delivery<Lc, Support> {
 }
 
 impl<Lc, Support, Params> StreamNotices<Lc, Support, Params> {
-    pub(super) fn new(window: Option<usize>) -> Self {
+    pub(super) fn new(window: Option<usize>, wakes: crate::shared::writer_wakes::Queue) -> Self {
         let mut queue = VecDeque::new();
         if let Some(window) = window {
             queue.push_back(Notice::Window(window));
         }
         Self {
+            wakes,
             pending: Arc::new(Mutex::new(Pending {
                 queue,
                 driver: None,
@@ -78,6 +80,7 @@ impl<Lc, Support, Params> StreamNotices<Lc, Support, Params> {
 
     pub(super) fn share(&self) -> Self {
         Self {
+            wakes: self.wakes.clone(),
             pending: Arc::clone(&self.pending),
             parameters: PhantomData,
         }
@@ -110,7 +113,7 @@ impl<Lc, Support, Params> StreamNotices<Lc, Support, Params> {
                 return;
             }
         }
-        let next = Arc::new(waker.clone());
+        let next = self.wakes.deferred_task(waker.clone());
         let previous = {
             let mut pending = self.lock();
             if !matches!(pending.end, End::Live) {
@@ -131,7 +134,7 @@ impl<Lc, Support, Params> StreamNotices<Lc, Support, Params> {
             pending.driver.clone()
         };
         if let Some(driver) = driver {
-            crate::shared::writer_wakes::isolate(|| driver.wake_by_ref());
+            std::task::Wake::wake(driver);
         }
     }
 
@@ -260,7 +263,7 @@ mod tests {
 
     #[test]
     fn unwinding_end_hook_keeps_the_first_reason_for_cleanup() {
-        let owner = Notices::new(None);
+        let owner = Notices::new(None, Default::default());
         owner.finish(End::Normal(LayerEnd::ZeroRttRejected));
         let Delivery::End(end) = owner.take(true) else {
             panic!("expected normal end")
@@ -278,10 +281,10 @@ mod tests {
 
     #[test]
     fn notices_use_the_activation_identity_and_precede_a_normal_end() {
-        let owner = Notices::new(Some(4096));
+        let owner = Notices::new(Some(4096), Default::default());
         let driver = owner.share();
         assert!(owner.same_layer(&driver));
-        assert!(!owner.same_layer(&Notices::new(Some(4096))));
+        assert!(!owner.same_layer(&Notices::new(Some(4096), Default::default())));
         driver.push(Notice::Unfulfilled(
             StreamIntentKey::MaxData,
             Unfulfilled::Ended,
@@ -315,7 +318,7 @@ mod tests {
 
     #[test]
     fn missing_publisher_preserves_live_feedback_and_wakes_only_once_at_end() {
-        let owner = Notices::new(Some(4096));
+        let owner = Notices::new(Some(4096), Default::default());
         let driver = owner.share();
         assert!(matches!(owner.take(false), Delivery::Idle));
         assert!(matches!(
@@ -334,7 +337,7 @@ mod tests {
 
     #[test]
     fn panic_bypasses_outstanding_feedback_even_when_the_publisher_survives() {
-        let owner = Notices::new(Some(4096));
+        let owner = Notices::new(Some(4096), Default::default());
         let driver = owner.share();
         driver.finish(End::Panicked(LayerEnd::ZeroRttRejected));
         assert!(matches!(
@@ -365,7 +368,7 @@ mod tests {
             }
         }
 
-        let owner = Notices::new(None);
+        let owner = Notices::new(None, Default::default());
         let task = || {
             Arc::new(Driver {
                 record: owner.share(),

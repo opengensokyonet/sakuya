@@ -2,6 +2,7 @@
 //! waits through the others.
 
 use super::*;
+
 use sakuya_stream_v1::send::{EndSource, StreamResetError};
 
 /// The limit of the stream, or the credit of the connection, holds the
@@ -76,26 +77,18 @@ fn a_close_wakes_a_write_that_waits_through_another_share() {
 }
 
 #[test]
-fn a_reset_ends_a_wait_for_acknowledgment_through_another_share() {
+fn a_reset_does_not_confirm_delivery() {
     let (_set, layer, _intake, _publish) = client(100, 1000);
     let (writer, _reader) = layer.try_open_bi().expect("a stream");
     let mut first = IntoShared::<SyncShare>::into_shared(writer);
     let mut second = first.clone();
     first.close().expect("the stream was open");
     let (wakes, waker) = counting();
-    let mut acknowledged = pin!(second.all_acknowledged());
+    let mut acknowledged = pin!(second.confirmation());
     assert!(poll_once(acknowledged.as_mut(), &waker).is_pending());
 
     let reset_code = ApplicationErrorCode::new(v(3));
     first.reset(reset_code).expect("not acknowledged yet");
-    assert_eq!(wakes.count(), 1);
-    assert_eq!(
-        poll_once(acknowledged, &waker),
-        Poll::Ready(Err(AllAcknowledgedError::Reset {
-            source: StreamResetError::Local {
-                reset_code,
-                initiated_by: EndSource::Application,
-            }
-        }))
-    );
+    assert_eq!(wakes.count(), 0);
+    assert!(poll_once(acknowledged, &waker).is_pending());
 }

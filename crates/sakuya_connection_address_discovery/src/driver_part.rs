@@ -143,7 +143,6 @@ macro_rules! __address_discovery_part_entry {
         } [AddressDiscoveryDriverPart<Choices, Protocol>]
           [write List![
               Mut<AddressDiscoveryStateOf<Choices, Protocol>>,
-              OwnKey<LinkIdOf<Choices>>,
           ]]
           [[RetainedReports<Choices, Protocol>]]] }
     };

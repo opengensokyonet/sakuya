@@ -101,12 +101,14 @@ pub trait StorageLender:
     ) -> Poll<Result<(), ErrorOf<Self>>>;
 
     /// Writes from `input`, waiting as [`nitori_io::Write::poll_write`] does; what
-    /// is taken goes into the send buffer at once, as it is.
+    /// is taken goes into the send buffer at once, as it is. Use the
+    /// already checked `len` for empty writes until the part guards input.
     fn poll_write_after<B: Buf + ?Sized>(
         &mut self,
         cx: &mut Context<'_>,
         back: &mut Option<LoanOf<OptionsOf<Self>>>,
         options: &OptionsOf<Self>,
+        len: usize,
         input: &mut B,
     ) -> Poll<Result<WriteReport, ErrorOf<Self>>>;
 
@@ -183,23 +185,26 @@ impl<'v, L: StorageLender> LentStorageView<'v, L> {
                     if len <= room_of(loan) {
                         return Poll::Ready(Ok(copy(loan, input, len)));
                     }
-                    view.write_after(cx, options, input)
+                    view.write_after(cx, options, len, input)
                 },
             );
         }
-        self.write_after(cx, options, input)
+        self.write_after(cx, options, len, input)
     }
 
     fn write_after<B: Buf + ?Sized>(
         &mut self,
         cx: &mut Context<'_>,
         options: &OptionsOf<L>,
+        len: usize,
         input: &mut B,
     ) -> Poll<Result<WriteReport, ErrorOf<L>>> {
         if self.pending.is_none() {
-            return self.lender.poll_write_after(cx, &mut None, options, input);
+            return self
+                .lender
+                .poll_write_after(cx, &mut None, options, len, input);
         }
-        self.handover(|lender, loan, old| lender.poll_write_after(cx, loan, old, input))
+        self.handover(|lender, loan, old| lender.poll_write_after(cx, loan, old, len, input))
     }
 
     // Only the sending end takes the loan. If borrowing the publisher or

@@ -32,7 +32,9 @@ use crate::{
 type Accepted<T, P> = Result<HeldStream<T, P>, LayerEndedError<CloseCauseOf<T, P>>>;
 
 /// The halves held for an opened or accepted stream. Each half may be
-/// handed to its own task. Dropping it gives that half back to the set.
+/// handed to its own task. Dropping a half cancels its waits immediately.
+/// Tasks are released outside any enclosing application or connection
+/// loan. The driver processes the returned half in protocol order.
 pub enum HeldStream<T: Choices, P: ConnectionErrorsOf> {
     /// A bidirectional stream opened by either side.
     Bidirectional {
@@ -62,10 +64,11 @@ impl<T: Choices, P: ConnectionErrorsOf> fmt::Debug for HeldStream<T, P> {
 }
 
 macro_rules! held_half {
-    ($name:ident, $notice:ident, $doc:literal) => {
+    ($name:ident, $tasks:ident, $notice:ident, $doc:literal) => {
         #[doc = $doc]
         pub struct $name<T: Choices, P: ConnectionErrorsOf> {
             notices: NoticesOf<T, P>,
+            tasks: super::tasks::$tasks,
             id: StreamId,
         }
 
@@ -73,6 +76,7 @@ macro_rules! held_half {
             fn new(notices: &NoticesOf<T, P>, id: StreamId) -> Self {
                 Self {
                     notices: notices.share(),
+                    tasks: Default::default(),
                     id,
                 }
             }
@@ -99,6 +103,8 @@ macro_rules! held_half {
 
         impl<T: Choices, P: ConnectionErrorsOf> Drop for $name<T, P> {
             fn drop(&mut self) {
+                let _hold = self.notices.wakes.hold();
+                self.tasks.cancel();
                 self.notices.reclaim(Notice::$notice(self.id));
             }
         }
@@ -107,11 +113,13 @@ macro_rules! held_half {
 
 held_half!(
     HeldWriter,
+    WriterTasks,
     ReclaimWriter,
     "A sending half, usable through the originating layer's stream access."
 );
 held_half!(
     HeldReader,
+    ReaderTasks,
     ReclaimReader,
     "A receiving half, usable through the originating layer's stream access."
 );
@@ -290,9 +298,15 @@ where
         &'a mut self,
         writer: &'a HeldWriter<T, P>,
     ) -> Option<SelectedWriter<'a, T, P, F>> {
-        self.notices
-            .same_layer(&writer.notices)
-            .then(|| SelectedWriter::new(self.streams, self.publisher, writer.id))
+        self.notices.same_layer(&writer.notices).then(|| {
+            SelectedWriter::new(
+                self.streams,
+                self.publisher,
+                writer.id,
+                &writer.tasks,
+                &writer.notices.wakes,
+            )
+        })
     }
 
     /// Borrow a receiving half, with its holder, for its operations. Returns
@@ -301,8 +315,14 @@ where
         &'a mut self,
         reader: &'a HeldReader<T, P>,
     ) -> Option<SelectedReader<'a, T, P, F>> {
-        self.notices
-            .same_layer(&reader.notices)
-            .then(|| SelectedReader::new(self.streams, self.publisher, reader.id))
+        self.notices.same_layer(&reader.notices).then(|| {
+            SelectedReader::new(
+                self.streams,
+                self.publisher,
+                reader.id,
+                &reader.tasks,
+                &reader.notices.wakes,
+            )
+        })
     }
 }

@@ -5,6 +5,7 @@
 //! that panic. The waker that a new wait to open replaces is dropped with no
 //! lock held.
 
+use crate::v1::application_handles::stream::{PeerReceive as _, ResetWhen};
 use crate::v1::streams::comparison_tests::{visit, write_segment};
 use alloc::{sync::Arc, vec::Vec};
 use core::{
@@ -38,10 +39,7 @@ use super::{
 };
 use crate::v1::application_handles::{
     layer_call::{LayerCall, LayerLender as _},
-    stream::{
-        AbortReading as _, AccountedEnd as _, CloseStream as _, LocalFinalSize as _,
-        RemoteFinalSize as _, ResetReceived as _, ResetStream as _,
-    },
+    stream::{AbortReading as _, LocalSend as _, ResetStream as _},
 };
 
 on_both_sets!(
@@ -94,6 +92,11 @@ impl Task {
 
     pub(super) fn cx(&self) -> Context<'_> {
         Context::from_waker(&self.waker)
+    }
+
+    #[track_caller]
+    pub(super) fn assert_quiet(&self) {
+        assert_eq!(self.seen.wakes.load(Ordering::SeqCst), 0);
     }
 
     #[track_caller]
@@ -212,7 +215,7 @@ fn the_sendings_waits_are_woken<S: ComparedSet>(
     let mut sizes = writer.clone();
     assert!(sizes.poll_final_size(&mut size.cx()).is_pending());
     let mut acknowledging = writer.clone();
-    let mut all = pin!(acknowledging.all_acknowledged());
+    let mut all = pin!(acknowledging.confirmation());
     assert!(all.as_mut().poll(&mut acknowledged.cx()).is_pending());
 
     let mut other = writer.clone();
@@ -221,7 +224,7 @@ fn the_sendings_waits_are_woken<S: ComparedSet>(
     // the driver follows one of the application on the locked set
     writing.assert_woken("to write");
     size.assert_woken("for the final size");
-    acknowledged.assert_woken("for the acknowledgment");
+    acknowledged.assert_quiet();
 
     assert!(matches!(
         write(&mut writer, &writing, 1),
@@ -233,7 +236,7 @@ fn the_sendings_waits_are_woken<S: ComparedSet>(
     ));
     assert!(matches!(
         all.as_mut().poll(&mut acknowledged.cx()),
-        Poll::Ready(Err(_))
+        Poll::Pending
     ));
 }
 
@@ -270,43 +273,50 @@ fn giving_up_the_reading_wakes_who_waits_to_read<S: ComparedSet>() {
     let [data, reset] = core::array::from_fn(|_| Task::new(&harness));
     assert_eq!(read(&mut waiting, &data), Some(Ok(10)));
     assert_eq!(read(&mut waiting, &data), None);
-    assert!(waiting.poll_reset_received(&mut reset.cx()).is_pending());
+    assert!(
+        waiting
+            .poll_peer_reset(&mut reset.cx(), ResetWhen::Any)
+            .is_pending()
+    );
 
     publisher_panics(|| reader.abort_reading(code()));
     // as for the sending
     data.assert_woken("for data");
-    reset.assert_woken("for a reset");
+    reset.assert_quiet();
 
     assert_eq!(read(&mut waiting, &data), Some(Err(())));
-    assert!(waiting.poll_reset_received(&mut reset.cx()).is_ready());
+    assert!(
+        waiting
+            .poll_peer_reset(&mut reset.cx(), ResetWhen::Any)
+            .is_pending()
+    );
 }
 
 /// The reset of a stream whose reading was given up leaves it done: it is
-/// reclaimed, which has MAX_STREAMS published. The waits for where the stream
-/// ends go on once reading is given up; one for the reset does not.
+/// reclaimed, which has MAX_STREAMS published. Peer observations survive local abandonment.
 fn a_frame_that_ends_a_stream_wakes_who_waits_on_it<S: ComparedSet>() {
     let harness = Harness::<S>::new();
     let mut reader: Reader<S> = harness.reader(0);
     reader.abort_reading(code());
+    let mut copy = reader.clone();
     let [size, accounted] = core::array::from_fn(|_| Task::new(&harness));
-    assert!(reader.poll_final_size(&mut size.cx(), None).is_pending());
-    assert!(
-        reader
-            .poll_accounted_beyond(&mut accounted.cx(), v(10))
-            .is_pending()
-    );
+    assert!(reader.poll_peer_end(&mut size.cx()).is_pending());
+    assert!(copy.poll_beyond(&mut accounted.cx(), v(10)).is_pending());
 
     publisher_panics(|| harness.reset(PEER_UNI, 30));
-    harness.end(true);
-
     size.assert_woken("for the peer's final size");
     accounted.assert_woken("for the accounted end");
+    for task in [&size, &accounted] {
+        assert_eq!(task.seen.wakes.load(Ordering::SeqCst), 1);
+        assert_eq!(Arc::strong_count(&task.seen), 2);
+    }
+    harness.end(true);
     assert!(matches!(
-        reader.poll_final_size(&mut size.cx(), None),
+        reader.poll_peer_end(&mut size.cx()),
         Poll::Ready(Err(_))
     ));
     assert!(matches!(
-        reader.poll_accounted_beyond(&mut accounted.cx(), v(10)),
+        reader.poll_beyond(&mut accounted.cx(), v(10)),
         Poll::Ready(Err(_))
     ));
 }

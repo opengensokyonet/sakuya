@@ -2,6 +2,7 @@
 //! stream set: once the stream was finished, reset, stopped or abandoned, how
 //! its waits end then, and what dropping the handles does.
 
+use sakuya_connection::v1::application_handles::stream::{PeerReceive as _, ResetWhen};
 use std::{
     future::poll_fn,
     num::NonZeroUsize,
@@ -11,7 +12,7 @@ use std::{
 use bytes::Bytes;
 use nitori_io::{ReadChunkHostExt as _, calls::WriteAllHostExt as _};
 use nitori_sync::{IntoShared, LocalShare};
-use sakuya_connection::{prelude::*, v1::application_handles::stream::AllAcknowledgedError};
+use sakuya_connection::prelude::*;
 use sakuya_stream_v1::{
     receive::{
         read::ReadError,
@@ -121,14 +122,6 @@ macro_rules! assert_reset {
             matches!(&close, Err(CloseError::AlreadyReset { source }) if *source == reset),
             "{close:?}"
         );
-        let acknowledged = ready(writer.all_acknowledged());
-        assert!(
-            matches!(
-                &acknowledged,
-                Err(AllAcknowledgedError::Reset { source }) if *source == reset
-            ),
-            "{acknowledged:?}"
-        );
         writer.reset(code($code)).expect("the reset in effect");
         let other = writer.reset(code($code + 1));
         assert!(
@@ -139,7 +132,7 @@ macro_rules! assert_reset {
 }
 
 /// Reading through `$reader` ended with an error that matches `$error`: each
-/// read gives it, and a wait for a reset too.
+/// read gives it. Only a peer reset is also visible to the reset observer.
 macro_rules! assert_reading_failed {
     ($reader:expr, $error:pat $(if $guard:expr)?) => {{
         let reader = &mut $reader;
@@ -147,12 +140,13 @@ macro_rules! assert_reading_failed {
         let read = read_what_comes!(reader, late);
         assert!(matches!(&read, Err($error) $(if $guard)?), "{read:?}");
         assert!(late.is_empty());
-        assert!(reader.is_reading_ended());
-        let waited = reader.poll_reset_received(&mut Context::from_waker(Waker::noop()));
-        assert!(
-            matches!(&waited, Poll::Ready($error) $(if $guard)?),
-            "{waited:?}"
-        );
+        assert!(reader.reading_ended().unwrap());
+        if let Err(ReadError::Reset { reset, .. }) = read {
+            assert!(matches!(
+                reader.poll_peer_reset(&mut Context::from_waker(Waker::noop()), ResetWhen::Any),
+                Poll::Ready(Ok(Some(actual))) if actual == reset
+            ));
+        }
     }};
 }
 
@@ -171,7 +165,7 @@ fn a_finished_stream_keeps_its_results() {
         if !closed {
             writer.close().expect("open");
             closed = true;
-            assert!(poll_now(writer.all_acknowledged()).is_pending());
+            assert!(poll_now(writer.confirmation()).is_pending());
         }
         if !answered && read_now!(requests, request) {
             ready(answers.write_all_unpin(Bytes::from_static(b"pong"), ())).expect("written");
@@ -190,7 +184,7 @@ fn a_finished_stream_keeps_its_results() {
                     matches!(reset, Err(ResetError::ProtocolTerminal { .. })),
                     "{reset:?}"
                 );
-                ready(writer.all_acknowledged()).expect("acknowledged");
+                ready(writer.confirmation()).expect("acknowledged");
             }
             let write = poll_now(writer.write_all_unpin(Bytes::from_static(b"late"), ()));
             assert!(
@@ -208,10 +202,13 @@ fn a_finished_stream_keeps_its_results() {
             return false;
         }
         let mut cx = Context::from_waker(Waker::noop());
-        assert!(reader.poll_reset_received(&mut cx).is_pending());
+        assert!(matches!(
+            reader.poll_peer_reset(&mut cx, ResetWhen::Any),
+            Poll::Ready(Ok(None))
+        ));
         for _ in 0..2 {
             assert!(read_now!(reader, answer), "the end again");
-            assert!(reader.is_reading_ended());
+            assert!(reader.reading_ended().unwrap());
             let stop = reader.stop(code(9));
             assert!(
                 matches!(
@@ -222,11 +219,12 @@ fn a_finished_stream_keeps_its_results() {
                 ),
                 "{stop:?}"
             );
-            // The read keeps EOF, but abandonment ends the reset wait.
+            // Abandonment after EOF preserves the frozen FIN.
             reader.abort_reading(code(9));
-            assert!(
-                matches!(reader.poll_reset_received(&mut cx),Poll::Ready(ReadError::Abandoned{code:given}) if given==code(9))
-            );
+            assert!(matches!(
+                reader.poll_peer_reset(&mut cx, ResetWhen::Any),
+                Poll::Ready(Ok(None))
+            ));
         }
         true
     });
@@ -260,11 +258,13 @@ fn a_reset_ends_both_ends_of_its_direction() {
             let (mut reading, mut other) = (requests.clone(), requests.clone());
             let mut read =
                 Waiting::new(async move { reading.read_chunk_unpin(NonZeroUsize::MAX).await });
-            let mut reset = Waiting::new(poll_fn(move |cx| other.poll_reset_received(cx)));
+            let mut reset =
+                Waiting::new(poll_fn(move |cx| other.poll_peer_reset(cx, ResetWhen::Any)));
             assert!(read.poll().is_pending());
             assert!(reset.poll().is_pending());
             waits = Some((read, reset));
             writer.reset(code(3)).expect("open");
+            assert!(poll_now(writer.confirmation()).is_pending());
             assert_reset!(*writer, local, 3);
         }
         let (read, reset) = waits.as_mut().expect("made above");
@@ -275,10 +275,13 @@ fn a_reset_ends_both_ends_of_its_direction() {
             assert!(reset.wakes() > 0);
             let waited = reset.poll();
             assert!(
-                matches!(&waited, Poll::Ready(ReadError::Reset { reset, .. }) if *reset == received),
+                matches!(&waited, Poll::Ready(Ok(Some(reset))) if *reset == received),
                 "{waited:?}"
             );
-            assert!(!requests.is_reading_ended(), "no read returned the reset");
+            assert!(
+                !requests.reading_ended().unwrap(),
+                "no read returned the reset"
+            );
             let waited = read.poll();
             assert!(
                 matches!(
@@ -296,6 +299,10 @@ fn a_reset_ends_both_ends_of_its_direction() {
         }
         rounds += 1;
         if rounds == SETTLED {
+            assert_eq!(
+                ready(writer.confirmation()).unwrap().end,
+                sakuya_stream_v1::send::ConfirmedEnd::Reset(code(3))
+            );
             assert_reset!(*writer, local, 3);
         }
         rounds == SETTLED
@@ -321,7 +328,7 @@ fn a_stop_ends_the_waits_of_the_writer() {
                     .write_all_unpin(Bytes::from(vec![7; 20_000]), ())
                     .await
             });
-            let mut acknowledged = Waiting::new(async move { other.all_acknowledged().await });
+            let mut acknowledged = Waiting::new(async move { other.confirmation().await });
             assert!(write.poll().is_pending());
             assert!(acknowledged.poll().is_pending());
             (write, acknowledged)
@@ -341,7 +348,7 @@ fn a_stop_ends_the_waits_of_the_writer() {
             return false;
         }
         if !reported {
-            if write.wakes() == 0 {
+            if write.wakes() == 0 || acknowledged.wakes() == 0 {
                 return false;
             }
             let waited = write.poll();
@@ -360,8 +367,7 @@ fn a_stop_ends_the_waits_of_the_writer() {
             assert!(
                 matches!(
                     &waited,
-                    Poll::Ready(Err(AllAcknowledgedError::Reset { source }))
-                        if *source == stopped(5)
+                    Poll::Ready(Ok(confirmed)) if confirmed.end == sakuya_stream_v1::send::ConfirmedEnd::Reset(code(5))
                 ),
                 "{waited:?}"
             );

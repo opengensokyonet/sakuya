@@ -32,6 +32,35 @@ pub mod termination;
 )]
 pub mod write;
 
+/// Monotone progress towards transport confirmation. A local reset may
+/// still be superseded while only the final size is known.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SendProgress<R> {
+    /// No final size has been fixed.
+    Open,
+    /// The final size is fixed, but delivery is outstanding.
+    Fixed {
+        /// The immutable final size.
+        final_size: VarInt,
+    },
+    /// The transport has completed delivery.
+    Confirmed {
+        /// The immutable final size.
+        final_size: VarInt,
+        /// What completed delivery.
+        end: ConfirmedEnd<R>,
+    },
+}
+
+/// The end that actually completed transport delivery.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ConfirmedEnd<R> {
+    /// The FIN and all data, possibly after a plain reset was requested.
+    Fin,
+    /// The effective reset and any prefix it required.
+    Reset(R),
+}
+
 /// The end state of a stream's send direction as the stream sender keeps it.
 ///
 /// A committed end fixes the final size at once; committing does not wait for
@@ -93,7 +122,7 @@ pub enum SendStreamState {
     DataSent,
     /// A `RESET_STREAM` was exposed last among the reset frames.
     ResetSent,
-    /// All data and the final size were acknowledged.
+    /// The FIN and all data, or a reliable reset and its prefix, were acknowledged.
     DataRecvd,
     /// The reset was acknowledged.
     ResetRecvd,
@@ -113,7 +142,8 @@ pub enum EndSource {
 /// [RFC 9000 §3.1]: https://www.rfc-editor.org/rfc/rfc9000.html#section-3.1
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SendTerminalState {
-    /// All data and the final size have been acknowledged.
+    /// A FIN and all data, or a reliable reset and its prefix, were
+    /// acknowledged. [`ConfirmedEnd`] distinguishes these outcomes.
     DataRecvd,
     /// The reset has been acknowledged. Only a send direction that was reset
     /// reaches it.

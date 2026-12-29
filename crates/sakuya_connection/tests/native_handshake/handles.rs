@@ -26,7 +26,7 @@ use sakuya_connection::{
             connection::{ConnectionAccess, ConnectionHandle},
             entry::LayerLoan,
             established_layer::{AcceptStreams, EstablishedLayerHandle, OpenStreams},
-            stream::{AllAcknowledgedError, CloseStream},
+            stream::CloseStream,
         },
         close::LocalCloseCause,
     },
@@ -397,7 +397,7 @@ fn dropped_waits_for_acknowledgment_leave_no_waker() {
         writer.close().expect("open");
         let kept: Vec<_> = (0..1000)
             .map(|_| {
-                let mut wait = Waiting::new(writer.all_acknowledged());
+                let mut wait = Waiting::new(writer.confirmation());
                 assert!(wait.poll().is_pending());
                 wait.wakes
             })
@@ -430,10 +430,10 @@ fn a_panic_ends_the_waits_on_the_handles_and_on_a_stream() {
         ));
         let closed = Outer::new();
         let acknowledged = Outer::new();
-        let mut all_acknowledged = pin!(writer.all_acknowledged());
+        let mut confirmation = pin!(writer.confirmation());
         let mut wait_closed = pin!(handle.closed());
         assert!(closed.poll(&mut wait_closed).is_pending());
-        assert!(acknowledged.poll(&mut all_acknowledged).is_pending());
+        assert!(acknowledged.poll(&mut confirmation).is_pending());
 
         let root = KeyAddress::<ServerRoot, ServerRoot>::here();
         let unwound = catch_unwind(AssertUnwindSafe(|| {
@@ -448,189 +448,12 @@ fn a_panic_ends_the_waits_on_the_handles_and_on_a_stream() {
         assert!(acknowledged.wakes() > 0, "the stream's wait is woken");
         assert!(is_aborted(&closed_now(&handle), AbortCause::Panicked));
         assert!(is_panicked_end(&ended_now(&layer)));
-        match acknowledged.poll(&mut all_acknowledged) {
-            Poll::Ready(Err(AllAcknowledgedError::LayerEnded { source })) => {
+        match acknowledged.poll(&mut confirmation) {
+            Poll::Ready(Err(source)) => {
                 assert!(is_panicked_end(source.end()));
             }
             _ => panic!("the stream's wait ends with the layer's end"),
         }
-    });
-}
-
-#[test]
-fn a_panic_after_a_close_keeps_the_close_as_the_reason_everywhere() {
-    with_shared_server(|shared, _, outer| {
-        let (handle, layer) = handle_and_layer(&shared);
-        handle.close(common::AppClose(5));
-        assert!(shared.with(|driver| outer.poll(driver)).is_pending());
-
-        let root = KeyAddress::<ServerRoot, ServerRoot>::here();
-        let unwound = catch_unwind(AssertUnwindSafe(|| {
-            shared.with(|driver| {
-                let _ = driver.operate(&root, |_| panic!("an operation panics"));
-            });
-        }));
-        assert!(unwound.is_err());
-        assert!(shared.with(|driver| outer.poll(driver)).is_ready());
-
-        assert!(is_application(&closed_now(&handle), 5));
-        assert!(matches!(
-            ended_now(&layer),
-            LayerEnd::ConnectionClosed(reason) if is_application(&reason, 5)
-        ));
-    });
-}
-
-#[test]
-fn a_panic_after_recording_the_reason_before_reacting_keeps_the_first_reason() {
-    with_shared_server(|shared, _, outer| {
-        let (handle, layer) = handle_and_layer(&shared);
-        let Poll::Ready(Ok((mut writer, _reader))) = poll_now(layer.open_bi()) else {
-            panic!("the client allows a bidirectional stream");
-        };
-        let mut input: &[u8] = b"waiting for its acknowledgement";
-        assert!(matches!(
-            Pin::new(&mut writer).poll_write(
-                &mut Context::from_waker(Waker::noop()),
-                &mut input,
-                &()
-            ),
-            Poll::Ready(Ok(_))
-        ));
-        let close_waiter = Outer::new();
-        let end_waiter = Outer::new();
-        let acknowledged = Outer::new();
-        let mut closed = pin!(handle.closed());
-        let mut ended = pin!(layer.ended());
-        let mut all_acknowledged = pin!(writer.all_acknowledged());
-        assert!(close_waiter.poll(&mut closed).is_pending());
-        assert!(end_waiter.poll(&mut ended).is_pending());
-        assert!(acknowledged.poll(&mut all_acknowledged).is_pending());
-        let close_wakes = close_waiter.wakes();
-        let end_wakes = end_waiter.wakes();
-        let ack_wakes = acknowledged.wakes();
-
-        let root = KeyAddress::<ServerRoot, ServerRoot>::here();
-        assert_injected_panic(|| {
-            shared.with(|driver| {
-                let _ = driver.operate(&root, |mut view| {
-                    let record = ViewField::<CloseReasonRecord<ServerCause>>::field_mut(&mut view);
-                    assert!(record.record(CloseReason::IdleTimeout).is_some());
-                    // Unwind before publishing CloseReasonWritten.
-                    panic_any(InjectedPanic);
-                });
-            });
-        });
-        assert!(shared.with(|driver| outer.poll(driver)).is_ready());
-
-        assert!(close_waiter.wakes() > close_wakes, "closed is woken");
-        assert!(end_waiter.wakes() > end_wakes, "ended is woken");
-        assert!(
-            acknowledged.wakes() > ack_wakes,
-            "the stream's wait is woken"
-        );
-        assert!(matches!(
-            close_waiter.poll(&mut closed),
-            Poll::Ready(CloseReason::IdleTimeout)
-        ));
-        assert!(matches!(
-            end_waiter.poll(&mut ended),
-            Poll::Ready(LayerEnd::ConnectionClosed(CloseReason::IdleTimeout))
-        ));
-        assert!(matches!(
-            acknowledged.poll(&mut all_acknowledged),
-            Poll::Ready(Err(AllAcknowledgedError::LayerEnded { source }))
-                if matches!(source.end(), LayerEnd::ConnectionClosed(CloseReason::IdleTimeout))
-        ));
-    });
-}
-
-#[test]
-fn a_panic_wakes_pending_stream_accept_open_and_read() {
-    with_shared_server(|shared, _, outer| {
-        let (_, layer) = handle_and_layer(&shared);
-        let Poll::Ready(Ok((_writer, mut reader))) = poll_now(layer.open_bi()) else {
-            panic!("the client allows a bidirectional stream");
-        };
-        let accept_waiter = Outer::new();
-        let open_waiter = Outer::new();
-        let read_waiter = Outer::new();
-        // The client opened no stream and granted no unidirectional streams.
-        let mut accept = pin!(layer.accept_bi());
-        let mut open = pin!(layer.open_uni());
-        let mut read = pin!(reader.read_chunk_unpin(NonZeroUsize::MIN));
-        assert!(accept_waiter.poll(&mut accept).is_pending());
-        assert!(open_waiter.poll(&mut open).is_pending());
-        assert!(read_waiter.poll(&mut read).is_pending());
-        let accept_wakes = accept_waiter.wakes();
-        let open_wakes = open_waiter.wakes();
-        let read_wakes = read_waiter.wakes();
-
-        let root = KeyAddress::<ServerRoot, ServerRoot>::here();
-        assert_injected_panic(|| {
-            shared.with(|driver| {
-                let _ = driver.operate(&root, |_| panic_any(InjectedPanic));
-            });
-        });
-        assert!(shared.with(|driver| outer.poll(driver)).is_ready());
-
-        assert!(accept_waiter.wakes() > accept_wakes, "accept is woken");
-        assert!(open_waiter.wakes() > open_wakes, "open is woken");
-        assert!(read_waiter.wakes() > read_wakes, "read is woken");
-        assert!(matches!(
-            accept_waiter.poll(&mut accept),
-            Poll::Ready(Err(error)) if is_panicked_end(error.end())
-        ));
-        assert!(matches!(
-            open_waiter.poll(&mut open),
-            Poll::Ready(Err(error)) if is_panicked_end(error.end())
-        ));
-        assert!(matches!(
-            read_waiter.poll(&mut read),
-            Poll::Ready(Err(ReadError::LayerEnded { source })) if is_panicked_end(source.end())
-        ));
-    });
-}
-
-#[test]
-fn dropping_the_shared_driving_future_after_a_panic_wakes_the_handles() {
-    with_shared_server(|shared, _, outer| {
-        let mut driving = SharedConnectionDriver::new(shared.clone());
-        assert!(outer.poll(&mut driving).is_pending());
-        let (handle, layer) = handle_and_layer(&shared);
-        let close_waiter = Outer::new();
-        let end_waiter = Outer::new();
-        let accept_waiter = Outer::new();
-        let mut closed = pin!(handle.closed());
-        let mut ended = pin!(layer.ended());
-        let mut accept = pin!(layer.accept_bi());
-        assert!(close_waiter.poll(&mut closed).is_pending());
-        assert!(end_waiter.poll(&mut ended).is_pending());
-        assert!(accept_waiter.poll(&mut accept).is_pending());
-
-        let root = KeyAddress::<ServerRoot, ServerRoot>::here();
-        assert_injected_panic(|| {
-            shared.with(|driver| {
-                let _ = driver.operate(&root, |_| panic_any(InjectedPanic));
-            });
-        });
-        let close_wakes = close_waiter.wakes();
-        let end_wakes = end_waiter.wakes();
-        let accept_wakes = accept_waiter.wakes();
-        drop(driving);
-
-        assert!(close_waiter.wakes() > close_wakes, "closed is woken");
-        assert!(end_waiter.wakes() > end_wakes, "ended is woken");
-        assert!(accept_waiter.wakes() > accept_wakes, "accept is woken");
-        assert!(matches!(
-            close_waiter.poll(&mut closed),
-            Poll::Ready(reason) if is_aborted(&reason, AbortCause::Panicked)
-        ));
-        assert!(matches!(end_waiter.poll(&mut ended), Poll::Ready(end) if is_panicked_end(&end)));
-        assert!(matches!(
-            accept_waiter.poll(&mut accept),
-            Poll::Ready(Err(error)) if is_panicked_end(error.end())
-        ));
     });
 }
 
@@ -790,6 +613,40 @@ fn writing_a_stream_wakes_the_driver_and_the_data_goes_out() {
     });
 }
 
+#[test]
+fn direct_poll_defers_stream_events_until_owned_input_has_left_the_tree() {
+    let clock = tls_clock();
+    let mut pair = native_drivers(
+        ServerFirstFlight::Read,
+        client_configuration(&clock, 1),
+        server_configuration(&clock),
+        None,
+    );
+    pair.run_handshake();
+    let mut server = pair.server.into_shared();
+    let shared = Shared::of(server.connection);
+    let (_handle, layer) = handle_and_layer(&shared);
+    let (mut writer, _reader) = layer.try_open_bi().unwrap();
+    writer.close().unwrap();
+    poll_and_deliver(
+        &pair.server_outer,
+        &mut server.driver,
+        &pair.client_routing,
+        &pair.client_link,
+    );
+
+    // A panic during the tree poll would leave the driver stopped. A panic
+    // delivering the incoming stream after that poll leaves the root live.
+    struct StreamCallback;
+    events::on_stream(|| panic_any(StreamCallback));
+    let result = catch_unwind(AssertUnwindSafe(|| {
+        pair.client_outer.poll(&mut *pair.client)
+    }));
+    assert!(result.unwrap_err().is::<StreamCallback>());
+    let root = KeyAddress::<ClientRoot, ClientRoot>::here();
+    assert_eq!(pair.client.operate(&root, |_| ()), Ok(Some(())));
+}
+
 fn acknowledge_held_stream(outcome: common::SendOutcome) {
     use sakuya_connection::{kind::Recovery, v1::recovery::LinkPathCongestionState};
     use std::time::Duration;
@@ -838,7 +695,7 @@ fn acknowledge_held_stream(outcome: common::SendOutcome) {
     assert!(input.is_empty());
     writer.close().unwrap();
     let waiter = Outer::new();
-    let mut delivered = pin!(writer.all_acknowledged());
+    let mut delivered = pin!(writer.confirmation());
     assert!(waiter.poll(&mut delivered).is_pending());
 
     common::watch_next_held_batch();
@@ -867,7 +724,7 @@ fn acknowledge_held_stream(outcome: common::SendOutcome) {
     common::release_held_send();
     assert!(pair.server_outer.poll(&mut server.driver).is_pending());
     assert!(waiter.wakes() > wakes);
-    assert!(matches!(waiter.poll(&mut delivered), Poll::Ready(Ok(()))));
+    assert!(matches!(waiter.poll(&mut delivered), Poll::Ready(Ok(_))));
     let flight = shared.with(|driver| {
         driver
             .operate(&recovery, |view| {
@@ -900,3 +757,5 @@ fn an_ack_before_link_acceptance_wakes_the_stream_and_fin_waiter() {
 fn a_refusal_after_the_stream_ack_does_not_retransmit_data_or_fin() {
     acknowledge_held_stream(common::SendOutcome::HoldThenGiveUp);
 }
+
+mod handle_panic;

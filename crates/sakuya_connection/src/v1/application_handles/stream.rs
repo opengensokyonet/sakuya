@@ -1,7 +1,6 @@
 //! What a stream's parts can be asked besides reading and writing bytes, one
 //! trait for each kind of request ([`CloseStream`], [`ResetStream`],
-//! [`StopStream`], [`AbortReading`], [`IsReadingEnded`], [`ResetReceived`],
-//! [`RemoteFinalSize`], [`AccountedEnd`], [`LocalFinalSize`]), and
+//! [`StopStream`], [`AbortReading`], [`PeerReceive`], [`ReadProgress`], [`LocalSend`]), and
 //! the stream writer ([`StreamWriter`]), which holds what its writes send
 //! their data with. A handle of either part knows the stream's ID
 //! ([`StreamIdAccess`]). The share a writer holds takes the bytes
@@ -18,27 +17,28 @@
 //! copy onto their data: as opened or accepted, the default parameters, to any
 //! active link path. A reader is the stream set's own type, with nothing
 //! around it.
+//!
+//! Each writer has independent waits for writing, the send milestone and
+//! the peer's first STOP. Each reader has one byte I/O wait and one peer
+//! observation. Polling another target in a chain replaces its wait even
+//! when it immediately succeeds. Use separate shared handles to wait in
+//! parallel. Temporary handles leave the wait with their holder across
+//! borrows. A layer error takes precedence over every protocol observation,
+//! including after stream reclamation.
 
 mod final_size;
 pub mod holder;
 mod lending;
 
-pub use final_size::{AccountedEnd, LocalFinalSize, RemoteFinalSize, RemoteTermination};
+pub use final_size::*;
 
-use core::{
-    fmt,
-    future::Future,
-    pin::Pin,
-    task::{Context, Poll},
-};
+use core::{fmt, future::Future, pin::Pin};
 
 use nitori_call::{Receiver, ReceiverFamily};
 use nitori_sync::{IntoShared, IsExclusive, SatisfiesShare};
 use sakuya_stream_v1::{
-    connection::LayerEndedError,
     receive::stop::StopError,
     send::{
-        StreamResetError,
         finish::{CloseError, ResetError},
         write::FlushError,
     },
@@ -49,23 +49,13 @@ use sakuya_stream_v1::{
     },
 };
 use sakuya_wire_v1::{application_error::ApplicationErrorCode, stream_id::StreamId};
-use snafu::Snafu;
 
 use super::capabilities::ConnectionCloseCause;
 
-/// What a stream's sending part can be asked besides taking bytes
-/// (`CloseStream`): close, flush and waiting for every byte and the end to be
-/// acknowledged.
-///
-/// The semantics are those of the sending part (`sakuya_stream_v1::send`).
+/// Closing and flushing stream input. See [`LocalSend`] for transport confirmation.
 pub trait CloseStream: ConnectionCloseCause {
     /// The future of [`flush`](Self::flush).
     type Flush<'a>: Future<Output = Result<(), FlushError<Self::CloseCause>>> + 'a
-    where
-        Self: 'a;
-    /// The future of [`all_acknowledged`](Self::all_acknowledged).
-    type AllAcknowledged<'a>: Future<Output = Result<(), AllAcknowledgedError<Self::CloseCause>>>
-        + 'a
     where
         Self: 'a;
 
@@ -89,22 +79,6 @@ pub trait CloseStream: ConnectionCloseCause {
     ///
     /// The sending part's [`FlushError`].
     fn flush(&mut self) -> Self::Flush<'_>;
-
-    /// Done once every byte and the end of the stream were acknowledged by
-    /// the peer: after [`close`](Self::close).
-    ///
-    /// # Errors
-    ///
-    /// [`AllAcknowledgedError`] once the stream was reset or the layer
-    /// ended before. A reset stream gives it for good, also when the reset
-    /// still delivers a part of the data and that part was acknowledged.
-    /// Asked after the layer ended, it may give that end for a stream that
-    /// was acknowledged in time, too: a stream set whose state goes with the
-    /// layer does not know any more, and none tells it after a panic in the
-    /// connection.
-    ///
-    /// Dropping the future withdraws the wait.
-    fn all_acknowledged(&mut self) -> Self::AllAcknowledged<'_>;
 }
 
 /// The types of the options a stream's sending part takes with its bytes.
@@ -113,24 +87,6 @@ pub trait StreamSendOptions {
     type Parameters;
     /// Where the bytes are sent.
     type Destination;
-}
-
-/// [`CloseStream::all_acknowledged`] cannot be done; `C` is this
-/// endpoint's reason for closing.
-#[derive(Debug, Clone, PartialEq, Eq, Snafu)]
-pub enum AllAcknowledgedError<C> {
-    /// The stream was reset.
-    #[snafu(transparent)]
-    Reset {
-        /// The reset in effect.
-        source: StreamResetError,
-    },
-    /// The layer ended.
-    #[snafu(transparent)]
-    LayerEnded {
-        /// How it ended.
-        source: LayerEndedError<C>,
-    },
 }
 
 /// What can reset a stream's sending part (`ResetStream`).
@@ -174,49 +130,6 @@ pub trait AbortReading {
     fn abort_reading(&mut self, code: ApplicationErrorCode);
 }
 
-/// What knows whether the reading of a stream ended (`IsReadingEnded`), for an
-/// upper protocol that keeps a share of a stream whose bytes the application
-/// reads through another.
-pub trait IsReadingEnded {
-    /// Whether reading ended: a read through any share of the stream returned
-    /// its end or a terminal error, such as the peer's reset, reading was
-    /// abandoned ([`AbortReading`]), or the layer ended. No read gives data
-    /// any more.
-    ///
-    /// An end or a reset that arrived and that no read returned yet does not
-    /// count: the application has not seen it. Once `true`, it stays so.
-    fn is_reading_ended(&self) -> bool;
-}
-
-/// Waits for the peer to reset a stream, without reading it
-/// (`ResetReceived`): an end that has this trait can wait for it, not one whose
-/// stream has been reset. It is for an upper protocol that has to stop reading
-/// until something else arrives.
-pub trait ResetReceived {
-    /// The error of a read of the stream.
-    type Error;
-
-    /// Waits for the peer to reset the stream, or for its reading to fail, and
-    /// gives the error. It takes no data and commits no result: the data that
-    /// arrived is still read, and a reset is returned by a read again.
-    ///
-    /// - The reset counts once the bytes the peer still owes after it
-    ///   (RESET_STREAM_AT's reliable size) were read, whether or not more
-    ///   bytes could be read; a RESET_STREAM frame leaves none owed.
-    /// - The normal end of the stream does not count: the wait goes on, also
-    ///   once a read returned the end, until the layer ends or reading is
-    ///   abandoned. Even after EOF, abandoning reading resolves this wait
-    ///   with `Abandoned`.
-    /// - Other read failures, including the layer's end, resolve the wait
-    ///   with the corresponding read error.
-    ///
-    /// Each handle keeps only the waker from its last poll: polling again with
-    /// a new waker replaces and drops the earlier one, and dropping the handle
-    /// withdraws it. If the caller stops waiting while keeping the handle,
-    /// that last waker may still be woken once when the wait ends.
-    fn poll_reset_received(&mut self, cx: &mut Context<'_>) -> Poll<Self::Error>;
-}
-
 /// What knows the ID of its stream (`StreamIdAccess`): the handles of a
 /// stream's parts, which keep it.
 pub trait StreamIdAccess {
@@ -247,10 +160,6 @@ impl<E: CloseStream + ?Sized> CloseStream for &mut E {
         = E::Flush<'a>
     where
         Self: 'a;
-    type AllAcknowledged<'a>
-        = E::AllAcknowledged<'a>
-    where
-        Self: 'a;
 
     fn close(&mut self) -> Result<(), CloseError<E::CloseCause>> {
         (**self).close()
@@ -258,10 +167,6 @@ impl<E: CloseStream + ?Sized> CloseStream for &mut E {
 
     fn flush(&mut self) -> Self::Flush<'_> {
         (**self).flush()
-    }
-
-    fn all_acknowledged(&mut self) -> Self::AllAcknowledged<'_> {
-        (**self).all_acknowledged()
     }
 }
 
@@ -289,22 +194,6 @@ impl<E: StopStream + ?Sized> StopStream for &mut E {
 impl<E: AbortReading + ?Sized> AbortReading for &mut E {
     fn abort_reading(&mut self, code: ApplicationErrorCode) {
         (**self).abort_reading(code);
-    }
-}
-
-/// A borrowed share tells it as the share does.
-impl<E: IsReadingEnded + ?Sized> IsReadingEnded for &mut E {
-    fn is_reading_ended(&self) -> bool {
-        (**self).is_reading_ended()
-    }
-}
-
-/// A borrowed share waits as the share does.
-impl<E: ResetReceived + ?Sized> ResetReceived for &mut E {
-    type Error = E::Error;
-
-    fn poll_reset_received(&mut self, cx: &mut Context<'_>) -> Poll<E::Error> {
-        (**self).poll_reset_received(cx)
     }
 }
 
@@ -454,10 +343,6 @@ impl<E: StreamSendOptions + CloseStream> CloseStream for StreamWriter<E> {
         = E::Flush<'a>
     where
         Self: 'a;
-    type AllAcknowledged<'a>
-        = E::AllAcknowledged<'a>
-    where
-        Self: 'a;
 
     fn close(&mut self) -> Result<(), CloseError<E::CloseCause>> {
         self.share.close()
@@ -465,10 +350,6 @@ impl<E: StreamSendOptions + CloseStream> CloseStream for StreamWriter<E> {
 
     fn flush(&mut self) -> Self::Flush<'_> {
         self.share.flush()
-    }
-
-    fn all_acknowledged(&mut self) -> Self::AllAcknowledged<'_> {
-        self.share.all_acknowledged()
     }
 }
 

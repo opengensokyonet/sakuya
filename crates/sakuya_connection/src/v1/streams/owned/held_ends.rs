@@ -1,10 +1,14 @@
 //! What the set does for holders that reach it through its owner outside
 //! the connection ([`HeldEnds`]).
 
+use crate::v1::application_handles::stream::{
+    PeerReceiveResult, PeerReceiveTarget, SendProgress, SendTarget,
+};
 use core::{
     num::NonZeroUsize,
     task::{Context, Poll, Waker},
 };
+use sakuya_stream_v1::send::local_reset::LocalResetTarget;
 
 use bytes::{Buf, BufMut, Bytes};
 use sakuya_stream_sets::resets::StreamResets;
@@ -18,7 +22,6 @@ use sakuya_stream_v1::{
     },
     send_buffer::{StreamSendBuffer, offset_map::OffsetMapStreamSendBuffer},
     send_options::{destination::AnyActiveLinkPath, urgency::SendUrgency},
-    waker_registration::WakerRegistration,
 };
 use sakuya_var_int::VarInt;
 use sakuya_wire_v1::{
@@ -30,10 +33,7 @@ use super::{OwnedStreamSet, placed};
 use crate::{
     send_strategy::PublishOutcome,
     v1::{
-        application_handles::{
-            established_layer::TryOpenStreamError,
-            stream::{AllAcknowledgedError, RemoteTermination},
-        },
+        application_handles::established_layer::TryOpenStreamError,
         events::SharedEvents,
         send_planning::{
             HostSendStrategyTypes, PublishedTicketOf, StrategyPublisherForTicket,
@@ -196,62 +196,89 @@ where
         self.flush_held(id)
     }
 
-    fn poll_all_acknowledged(
-        &mut self,
-        id: StreamId,
-        registration: &mut Option<WakerRegistration>,
-        cx: &mut Context<'_>,
-    ) -> Poll<Result<(), AllAcknowledgedError<Lc>>> {
-        drop(registration.take());
-        let task = self.writers.terminal_task(cx.waker());
-        self.poll_held_all_acknowledged(id, registration, &task)
-    }
-
-    fn poll_local_final_size(
+    fn poll_send(
         &mut self,
         id: StreamId,
         cx: &mut Context<'_>,
-    ) -> Poll<Result<VarInt, LayerEndedError<Lc>>> {
+        target: SendTarget,
+    ) -> Poll<Result<SendProgress<<Rs::Local as LocalResetTarget>::Confirmed>, LayerEndedError<Lc>>>
+    {
         let task = self.writers.terminal_task(cx.waker());
-        let (polled, earlier) = self.held_sending(id)?.poll_borrowed_local_final_size(&task);
-        for old in earlier {
+        let mut old = None;
+        let answer = self.held_sending(id)?.poll_send(
+            &mut Some(WaitSlot::BORROWED),
+            &task,
+            target,
+            &mut old,
+        );
+        if let Some(old) = old {
             self.writers.release(old);
         }
-        polled
+        answer
     }
-
-    fn poll_remote_final_size(
+    fn poll_stopped(
         &mut self,
         id: StreamId,
         cx: &mut Context<'_>,
-        known: Option<RemoteTermination>,
-    ) -> Poll<Result<RemoteTermination, LayerEndedError<Lc>>> {
-        let (polled, earlier) = self
-            .held_receiving(id)?
-            .poll_borrowed_remote_final_size(cx.waker(), known);
-        for old in earlier {
+    ) -> Poll<Result<Option<ApplicationErrorCode>, LayerEndedError<Lc>>> {
+        let task = self.writers.terminal_task(cx.waker());
+        let mut old = None;
+        let answer =
+            self.held_sending(id)?
+                .poll_stopped(&mut Some(WaitSlot::BORROWED), &task, &mut old);
+        if let Some(old) = old {
             self.writers.release(old);
         }
-        polled
+        answer
     }
-
+    fn withdraw_send_wait(&mut self, id: StreamId) {
+        if let Ok(end) = self.held_sending(id)
+            && let Some(old) = end.withdraw_send(&mut Some(WaitSlot::BORROWED))
+        {
+            self.writers.release(old);
+        }
+    }
+    fn withdraw_stop_wait(&mut self, id: StreamId) {
+        if let Ok(end) = self.held_sending(id)
+            && let Some(old) = end.withdraw_stop(&mut Some(WaitSlot::BORROWED))
+        {
+            self.writers.release(old);
+        }
+    }
+    fn poll_peer(
+        &mut self,
+        id: StreamId,
+        cx: &mut Context<'_>,
+        target: PeerReceiveTarget,
+    ) -> Poll<Result<PeerReceiveResult<Rs::Remote>, LayerEndedError<Lc>>> {
+        let task = self.writers.terminal_task(cx.waker());
+        let mut old = None;
+        let answer = self.held_receiving(id)?.poll_peer(
+            &mut Some(WaitSlot::BORROWED),
+            &task,
+            target,
+            &mut old,
+        );
+        if let Some(old) = old {
+            self.writers.release(old);
+        }
+        answer
+    }
+    fn withdraw_peer_wait(&mut self, id: StreamId) {
+        if let Ok(end) = self.held_receiving(id)
+            && let Some(old) = end.withdraw_peer(&mut Some(WaitSlot::BORROWED))
+        {
+            self.writers.release(old);
+        }
+    }
     fn accounted_end(&self, id: StreamId) -> Result<VarInt, LayerEndedError<Lc>> {
-        self.held_accounted_end(id)
+        self.held_receiver_ref(id)?.accounted_end()
     }
-
-    fn poll_accounted_beyond(
-        &mut self,
-        id: StreamId,
-        cx: &mut Context<'_>,
-        offset: VarInt,
-    ) -> Poll<Result<VarInt, LayerEndedError<Lc>>> {
-        let (polled, earlier) = self
-            .held_receiving(id)?
-            .poll_borrowed_accounted_beyond(cx.waker(), offset);
-        for old in earlier {
-            self.writers.release(old);
-        }
-        polled
+    fn delivered_end(&self, id: StreamId) -> Result<VarInt, LayerEndedError<Lc>> {
+        self.held_receiver_ref(id)?.receiver.delivered_end()
+    }
+    fn reading_ended(&self, id: StreamId) -> Result<bool, LayerEndedError<Lc>> {
+        self.held_receiver_ref(id)?.reading_ended()
     }
 
     fn poll_read_into<Ij, Kp, O: BufMut + ?Sized>(

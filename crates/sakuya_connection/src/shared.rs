@@ -11,6 +11,7 @@
 //! accesses the state it needs through the [`ConnectionDriver`]. The
 //! host spawns the future on the wrapper, not on the connection itself.
 pub(crate) mod writer_wakes;
+pub use writer_wakes::DeferredWakes;
 
 use core::{
     future::Future,
@@ -32,6 +33,10 @@ use crate::{
 ///
 /// A clone is the same connection. An operation of a user borrows it `&mut`
 /// for as long as it runs, and must not borrow it again while it runs.
+/// The blanket implementation holds [`DeferredWakes`] past the wrapper
+/// unlock. Custom implementations get that protection through the library's
+/// driver and handle entries. A direct call to a custom `with` does not
+/// establish it automatically.
 pub trait SharedConnection: Clone {
     /// The composition shared with the driver.
     type Composition: ConnectionComposition;
@@ -49,7 +54,16 @@ where
 
     fn with<R>(&self, op: impl FnOnce(&mut ConnectionDriver<C>) -> R) -> R {
         let _links = crate::protocol::LinkLoan::enter();
-        SharedState::with(self, op)
+        crate::v1::streams::delivery::within(
+            crate::v1::streams::delivery::connection_scope::<C>(),
+            || {
+                let mut hold = None;
+                SharedState::with(self, |driver| {
+                    hold = Some(driver.writers.hold());
+                    op(driver)
+                })
+            },
+        )
     }
 }
 
@@ -83,6 +97,7 @@ pub(crate) fn borrow<S: SharedConnection, R>(
 /// The tree is dropped after the connection is let go.
 pub struct SharedConnectionDriver<S: SharedConnection> {
     connection: S,
+    wakes: Option<DeferredWakes>,
 }
 
 impl<S: SharedConnection> SharedConnectionDriver<S> {
@@ -92,7 +107,10 @@ impl<S: SharedConnection> SharedConnectionDriver<S> {
 
     /// The future that drives `connection`.
     pub const fn new(connection: S) -> Self {
-        Self { connection }
+        Self {
+            connection,
+            wakes: None,
+        }
     }
 }
 
@@ -115,7 +133,17 @@ impl<S: SharedConnection> Future for SharedConnectionDriver<S> {
     /// complete it unwound as the tree was dropped. The connection's handles
     /// still give its close reason.
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-        borrow(&self.connection, |driver| Pin::new(driver).poll(cx))
+        let this = self.get_mut();
+        // Keep the const constructor independent of the wrapper. The first
+        // loan only looks up the queue and never receives an executor task.
+        let wakes = this.wakes.get_or_insert_with(|| {
+            this.connection
+                .with(|driver| DeferredWakes(driver.writers.clone()))
+        });
+        let task = wakes.wrap(cx.waker().clone());
+        borrow(&this.connection, |driver| {
+            Pin::new(driver).poll(&mut Context::from_waker(&task))
+        })
     }
 }
 

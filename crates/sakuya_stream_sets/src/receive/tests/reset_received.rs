@@ -101,7 +101,12 @@ fn abandoning_dropping_and_the_layers_end_are_told_and_end_reading() {
 
     let (mut receiver, _connection) = new_receiver(keep_all());
     receiver.reader_dropped();
-    assert_eq!(receiver.reset_received(), Some(ReadError::ReaderDropped));
+    assert_eq!(
+        receiver.reset_received(),
+        Some(ReadError::Unavailable {
+            source: ReaderDroppedError
+        })
+    );
     assert!(receiver.is_reading_ended());
 
     let (mut receiver, _connection) = new_receiver(keep_all());

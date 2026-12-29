@@ -339,12 +339,15 @@ where
                 let mut finished = None;
                 let mut ended = EndedNodesOf::<R::Composition>::new();
                 let this = self.get_mut();
+                let task =
+                    crate::shared::DeferredWakes(this.writers.clone()).wrap(cx.waker().clone());
                 let result = this.state.with_mut(|slot| {
                     writers = Some(this.writers.hold());
                     let running = slot
                         .running()
                         .expect("a completed application driver cannot be polled");
-                    match running.keeping_ended(&mut ended, |running| running.poll_step(cx)) {
+                    match running.keeping_ended(&mut ended, |running| running.poll_prepared(&task))
+                    {
                         Poll::Ready(Err(reason)) => {
                             slot.end(&mut ended, &mut finished);
                             Poll::Ready(reason)
@@ -497,6 +500,7 @@ fn a_waiting_handle_cannot_keep_the_previous_borrows_notifications() {
                     round.store(r, Ordering::Relaxed);
                     let task = Arc::new(Task(AtomicUsize::new(0)));
                     let mut disconnected = false;
+                    let mut registration = None;
                     let result = handle.with_current(|_| {
                         if handle.state.step.send(Step::Inside).is_err() {
                             disconnected = true;
@@ -515,7 +519,17 @@ fn a_waiting_handle_cannot_keep_the_previous_borrows_notifications() {
                         handle.writers.wake(Waker::from(task.clone()));
                         handle.writers.release(Waker::from(task.clone()));
                         assert_eq!(task.0.load(Ordering::Relaxed), 0);
-                        assert_eq!(Arc::strong_count(&task), 3);
+                        let wakes = crate::shared::DeferredWakes(handle.writers.clone());
+                        let wrap = || wakes.wrap(Waker::from(task.clone()));
+                        wakes.release(wrap());
+                        let batch = sakuya_stream_v1::waker_registration::WakerRegistry::default();
+                        registration = Some(batch.register(&wrap()));
+                        wakes.broadcast(batch);
+                        crate::v1::streams::owner::reclaim_for_test(
+                            handle.writers.clone(),
+                            &wrap(),
+                        );
+                        assert_eq!(Arc::strong_count(&task), 6);
                     });
                     result.unwrap();
                     if disconnected {
@@ -592,7 +606,7 @@ fn a_waiting_handle_cannot_keep_the_previous_borrows_notifications() {
                     &format!("turn {turn} waiting for worker {active} Done")
                 )
                 .unwrap(),
-                Step::Done(1, 1)
+                Step::Done(4, 1)
             );
         }
     });

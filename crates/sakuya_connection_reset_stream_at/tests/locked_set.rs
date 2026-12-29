@@ -38,7 +38,7 @@ use sakuya_connection::{
         ranked::{RankedSendPublisher, RankedSendStrategy},
     },
     v1::{
-        application_handles::stream::{AllAcknowledgedError, StreamWriter},
+        application_handles::stream::StreamWriter,
         events::{EventInitiator, NoPartEvents, SharedEvents, StreamDataMoved, StreamStateChange},
         send_planning::HostSendStrategyTypes,
         streams::{
@@ -711,8 +711,8 @@ fn a_reset_at_a_reliable_size_ends_once_its_frame_and_prefix_are_acknowledged() 
     lent(&mut set).on_frame_delivered(&mut publisher(), summary(6));
     assert_eq!(sending.get(), Some(SendStreamState::DataSent));
     assert!(matches!(
-        pin!(writer.all_acknowledged()).poll(&mut context()),
-        Poll::Ready(Err(AllAcknowledgedError::Reset { .. }))
+        pin!(writer.confirmation()).poll(&mut context()),
+        Poll::Pending
     ));
     assert_eq!(
         written(&mut set, reset, 100),
@@ -727,8 +727,8 @@ fn a_reset_at_a_reliable_size_ends_once_its_frame_and_prefix_are_acknowledged() 
     // all that was written
     assert_eq!(sending.get(), Some(SendStreamState::DataRecvd));
     assert!(matches!(
-        pin!(writer.all_acknowledged()).poll(&mut context()),
-        Poll::Ready(Err(AllAcknowledgedError::Reset { .. }))
+        pin!(writer.confirmation()).poll(&mut context()),
+        Poll::Ready(Ok(confirmed)) if matches!(confirmed.end,sakuya_stream_v1::send::ConfirmedEnd::Reset(sakuya_stream_reset_stream_at::send::ConfirmedResetAt::Reliable{reliable_size,..}) if reliable_size==v(2))
     ));
 }
 

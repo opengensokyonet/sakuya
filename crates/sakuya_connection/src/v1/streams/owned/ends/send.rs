@@ -6,8 +6,9 @@ use core::{
     future::{Future, poll_fn},
     marker::PhantomData,
     num::NonZeroUsize,
-    task::{Context, Poll, Waker},
+    task::{Context, Poll},
 };
+use sakuya_stream_v1::send::local_reset::LocalResetTarget;
 
 use bytes::{Buf, BytesMut};
 
@@ -20,9 +21,8 @@ use sakuya_stream_v1::{
         write::{FlushError, WriteError, WriteReport},
     },
     send_options::{destination::AnyActiveLinkPath, urgency::SendUrgency},
-    waker_registration::WakerRegistration,
 };
-use sakuya_var_int::VarInt;
+
 use sakuya_wire_v1::{application_error::ApplicationErrorCode, stream_id::StreamId};
 
 use super::{
@@ -36,7 +36,7 @@ use crate::v1::application_handles::{
     capabilities::ConnectionCloseCause,
     layer_call::LayerLender,
     stream::{
-        AllAcknowledgedError, CloseStream, LocalFinalSize, ResetStream, StreamIdAccess,
+        CloseStream, LocalSend, ResetStream, SendProgress, SendTarget, StreamIdAccess,
         StreamSendOptions,
         holder::{ArcCounted, Exclusive, RcCounted, StreamHolder},
     },
@@ -118,42 +118,6 @@ where
     ) -> Result<(), FlushError<Lc>> {
         self.held_sending(id)?.sender.flush()
     }
-
-    pub(in crate::v1::streams::owned) fn poll_held_all_acknowledged(
-        &mut self,
-        id: StreamId,
-        registration: &mut Option<WakerRegistration>,
-        waker: &Waker,
-    ) -> Poll<Result<(), AllAcknowledgedError<Lc>>> {
-        match self.held_sending(id) {
-            Ok(end) => end.poll_all_acknowledged(registration, waker),
-            Err(ended) => Poll::Ready(Err(ended.into())),
-        }
-    }
-
-    /// The wait of [`LocalFinalSize`] on the stream `id`, with
-    /// `registration` empty.
-    pub(in crate::v1::streams::owned) fn poll_held_local_final_size(
-        &mut self,
-        id: StreamId,
-        registration: &mut Option<WakerRegistration>,
-        waker: &Waker,
-    ) -> Poll<Result<VarInt, LayerEndedError<Lc>>> {
-        self.held_sending(id)?
-            .poll_local_final_size(registration, waker)
-    }
-
-    pub(in crate::v1::streams::owned) fn poll_held_reliable_acknowledged(
-        &mut self,
-        id: StreamId,
-        registration: &mut Option<WakerRegistration>,
-        waker: &Waker,
-    ) -> Poll<Result<VarInt, LayerEndedError<Lc>>> {
-        match self.held_sending(id) {
-            Ok(end) => end.poll_reliable_acknowledged(registration, waker),
-            Err(ended) => Poll::Ready(Err(ended)),
-        }
-    }
 }
 
 /// The share of a stream's sending part in an [`OwnedStreamSet`]
@@ -197,8 +161,8 @@ pub struct LentStreamSend<A, Ij, H: StreamHolder = Exclusive> {
     holder: Option<H>,
     /// Where the set keeps this handle's last pending write.
     write_slot: Option<WaitSlot>,
-    /// Registration of this handle's last pending [`LocalFinalSize`] poll.
-    final_size_wait: Option<WakerRegistration>,
+    send_slot: Option<WaitSlot>,
+    stop_slot: Option<WaitSlot>,
     let_go: fn(&A, StreamId, LetGo),
     places: PhantomData<fn() -> Ij>,
 }
@@ -219,7 +183,8 @@ impl<A, Ij> LentStreamSend<A, Ij> {
             stream_id,
             holder: Some(Exclusive::default()),
             write_slot: None,
-            final_size_wait: None,
+            send_slot: None,
+            stop_slot: None,
             // once the layer ended there is nothing to give back to, and
             // nobody waits
             let_go: |lender, id, what| {
@@ -228,6 +193,20 @@ impl<A, Ij> LentStreamSend<A, Ij> {
                         set.reclaim_writer_through(&mut placed::<_, P, Ij>(publish), id);
                     }
                     LetGo::Wait(slot) => set.withdraw_writer(id, slot),
+                    LetGo::Observations {
+                        mut progress,
+                        mut stop,
+                    } => {
+                        if let Ok(end) = set.held_sending(id) {
+                            let old = [
+                                end.withdraw_send(&mut progress),
+                                end.withdraw_stop(&mut stop),
+                            ];
+                            for task in old.into_iter().flatten() {
+                                set.writers.release(task);
+                            }
+                        }
+                    }
                 });
             },
             places: PhantomData,
@@ -250,7 +229,8 @@ impl<A, Ij> LentStreamSend<A, Ij> {
             stream_id: self.stream_id,
             holder: self.holder.take().map(H::from),
             write_slot: self.write_slot.take(),
-            final_size_wait: self.final_size_wait.take(),
+            send_slot: self.send_slot.take(),
+            stop_slot: self.stop_slot.take(),
             let_go: self.let_go,
             places: PhantomData,
         }
@@ -291,7 +271,8 @@ impl<A: Clone, Ij, H: StreamHolder + Clone> Clone for LentStreamSend<A, Ij, H> {
             stream_id: self.stream_id,
             holder: self.holder.clone(),
             write_slot: None,
-            final_size_wait: None,
+            send_slot: None,
+            stop_slot: None,
             let_go: self.let_go,
             places: PhantomData,
         }
@@ -308,17 +289,25 @@ impl<A, Ij, H: StreamHolder> IsExclusive for LentStreamSend<A, Ij, H> {
 /// that the application no longer holds the sending part.
 impl<A, Ij, H: StreamHolder> Drop for LentStreamSend<A, Ij, H> {
     fn drop(&mut self) {
-        let final_size = self.final_size_wait.take();
+        let observations = [self.send_slot.take(), self.stop_slot.take()];
         // Withdrawing the other wait can run an executor's destructor.
         // Even on that unwind the holder must return its write turn.
-        let _cleanup = OnPanic::new(self, |writer| {
+        let mut _cleanup = OnPanic::new(self, |writer| {
             if writer.holder.take().is_some_and(H::let_go) {
                 (writer.let_go)(&writer.lender, writer.stream_id, LetGo::Part);
             } else if let Some(slot) = writer.write_slot {
                 (writer.let_go)(&writer.lender, writer.stream_id, LetGo::Wait(slot));
             }
         });
-        drop(final_size);
+        let [progress, stop] = observations;
+        if progress.is_some() || stop.is_some() {
+            let writer = _cleanup.held();
+            (writer.let_go)(
+                &writer.lender,
+                writer.stream_id,
+                LetGo::Observations { progress, stop },
+            );
+        }
     }
 }
 
@@ -389,32 +378,6 @@ where
         })
         .unwrap_or_else(|ended| Err(ended.into()))
     }
-
-    /// One poll of a wait for the reliable part of the stream, and the frame
-    /// that ends it, to be acknowledged: the reliable size then. While they
-    /// are not, the waker of `cx` is registered in `registration`; dropping
-    /// that withdraws the wait.
-    ///
-    /// # Errors
-    ///
-    /// How the layer ended, if it did before. Asked after that, it may give
-    /// this for a stream that was acknowledged in time, too.
-    pub fn poll_reliable_acknowledged(
-        &mut self,
-        registration: &mut Option<WakerRegistration>,
-        cx: &mut Context<'_>,
-    ) -> Poll<Result<VarInt, LayerEndedError<Lc>>> {
-        // dropped while nothing is borrowed
-        let earlier = registration.take();
-        let id = self.stream_id;
-        let task = crate::v1::streams::credit::independent(cx.waker());
-        let polled = self
-            .lender
-            .with(|set, _| set.poll_held_reliable_acknowledged(id, registration, &task))
-            .unwrap_or_else(|ended| Poll::Ready(Err(ended)));
-        drop(earlier);
-        polled
-    }
 }
 
 impl<A: LayerLender, Ij, H: StreamHolder> ConnectionCloseCause for LentStreamSend<A, Ij, H> {
@@ -431,10 +394,6 @@ where
 {
     type Flush<'a>
         = impl Future<Output = Result<(), FlushError<Lc>>> + 'a
-    where
-        Self: 'a;
-    type AllAcknowledged<'a>
-        = impl Future<Output = Result<(), AllAcknowledgedError<Lc>>> + 'a
     where
         Self: 'a;
 
@@ -454,22 +413,6 @@ where
                     .with(|set, _| set.flush_held(id))
                     .unwrap_or_else(|ended| Err(ended.into())),
             )
-        })
-    }
-
-    fn all_acknowledged(&mut self) -> Self::AllAcknowledged<'_> {
-        let mut registration = None;
-        poll_fn(move |cx| {
-            // dropped while nothing is borrowed
-            let earlier = registration.take();
-            let id = self.stream_id;
-            let task = crate::v1::streams::credit::independent(cx.waker());
-            let polled = self
-                .lender
-                .with(|set, _| set.poll_held_all_acknowledged(id, &mut registration, &task))
-                .unwrap_or_else(|ended| Poll::Ready(Err(ended.into())));
-            drop(earlier);
-            polled
         })
     }
 }
@@ -592,6 +535,7 @@ where
         cx: &mut Context<'_>,
         back: &mut Option<LoanOf<MarkerOf<P>>>,
         options: &MarkerOf<P>,
+        _len: usize,
         input: &mut B,
     ) -> Poll<Result<WriteReport, WriteError<WriteLimitReasonOf<Rs, P>, Lc>>> {
         let id = self.stream_id;
@@ -685,7 +629,7 @@ where
     }
 }
 
-impl<A, Lc, K, Rs, P, E, Ij, H: StreamHolder> LocalFinalSize for LentStreamSend<A, Ij, H>
+impl<A, Lc, K, Rs, P, E, Ij, H: StreamHolder> LentStreamSend<A, Ij, H>
 where
     A: LayerLender<Set = OwnedStreamSet<Lc, K, Rs, P, E>, CloseCause = Lc>,
     A::Publisher: StrategyPublisherForTicket<StreamIntent<P>, Ij, K>,
@@ -693,21 +637,71 @@ where
     P: Clone + PartialEq + Default + SendUrgency,
     E: SharedEvents,
 {
-    fn poll_final_size(
+    fn poll_send_target(
         &mut self,
         cx: &mut Context<'_>,
-    ) -> Poll<Result<VarInt, LayerEndedError<Lc>>> {
-        // dropped while nothing is borrowed
-        let earlier = self.final_size_wait.take();
-        let id = self.stream_id;
-        let mut registration = None;
+        target: SendTarget,
+    ) -> Poll<Result<SendProgress<<Self as LocalSend>::Reset>, LayerEndedError<Lc>>> {
         let task = crate::v1::streams::credit::independent(cx.waker());
-        let polled = self
-            .lender
-            .with(|set, _| set.poll_held_local_final_size(id, &mut registration, &task))
-            .unwrap_or_else(|ended| Poll::Ready(Err(ended)));
-        self.final_size_wait = registration;
-        drop(earlier);
-        polled
+        let mut old = None;
+        let answer = self.lender.with(|set, _| {
+            set.held_sending(self.stream_id)?.poll_send(
+                &mut self.send_slot,
+                &task,
+                target,
+                &mut old,
+            )
+        })?;
+        drop(old);
+        answer
+    }
+}
+
+impl<A, Lc, K, Rs, P, E, Ij, H: StreamHolder> LocalSend for LentStreamSend<A, Ij, H>
+where
+    A: LayerLender<Set = OwnedStreamSet<Lc, K, Rs, P, E>, CloseCause = Lc>,
+    A::Publisher: StrategyPublisherForTicket<StreamIntent<P>, Ij, K>,
+    Rs: StreamResets,
+    P: Clone + PartialEq + Default + SendUrgency,
+    E: SharedEvents,
+{
+    type Reset = <Rs::Local as LocalResetTarget>::Confirmed;
+    crate::v1::application_handles::stream::send_polls!();
+    fn poll_stopped(
+        &mut self,
+        cx: &mut Context<'_>,
+    ) -> Poll<Result<Option<ApplicationErrorCode>, LayerEndedError<Lc>>> {
+        let task = crate::v1::streams::credit::independent(cx.waker());
+        let mut old = None;
+        let answer = self.lender.with(|set, _| {
+            set.held_sending(self.stream_id)?
+                .poll_stopped(&mut self.stop_slot, &task, &mut old)
+        })?;
+        drop(old);
+        answer
+    }
+    fn withdraw_send_wait(&mut self) {
+        if let Some(slot) = self.send_slot.take() {
+            (self.let_go)(
+                &self.lender,
+                self.stream_id,
+                LetGo::Observations {
+                    progress: Some(slot),
+                    stop: None,
+                },
+            );
+        }
+    }
+    fn withdraw_stop_wait(&mut self) {
+        if let Some(slot) = self.stop_slot.take() {
+            (self.let_go)(
+                &self.lender,
+                self.stream_id,
+                LetGo::Observations {
+                    progress: None,
+                    stop: Some(slot),
+                },
+            );
+        }
     }
 }

@@ -1,183 +1,343 @@
-//! What a stream's parts tell of where the stream ends: the final size the
-//! peer stated and how ([`RemoteFinalSize`]), how far the peer's data reaches
-//! ([`AccountedEnd`]), and the final size of this side's sending
-//! ([`LocalFinalSize`]). It is for an upper protocol that accounts each stream
-//! as a whole, also one the application neither reads nor writes.
-
-use core::task::{Context, Poll};
-
-use sakuya_stream_v1::connection::LayerEndedError;
+//! Observations are independent of byte I/O. Layer errors override even
+//! completed directions. A poll replaces the previous target of that chain,
+//! including on immediate success. Clone a handle for parallel targets.
+use super::{ConnectionCloseCause, StreamSendOptions, StreamWriter};
+use core::{
+    future::Future,
+    pin::Pin,
+    task::{Context, Poll},
+};
+use sakuya_stream_v1::{connection::LayerEndedError, receive::remote_reset::RemoteResetFacts};
+pub use sakuya_stream_v1::{
+    receive::peer::{OffsetProgress, PeerEnd, ResetWhen},
+    send::ConfirmedEnd,
+};
 use sakuya_var_int::VarInt;
+use sakuya_wire_v1::application_error::ApplicationErrorCode;
 
-use super::{StreamSendOptions, StreamWriter};
-use crate::v1::application_handles::capabilities::ConnectionCloseCause;
+pub(crate) use sakuya_stream_v1::{
+    receive::peer::{PeerReceiveResult, PeerReceiveTarget},
+    send::SendProgress,
+};
 
-/// How the peer ended its sending side, with the final size it stated then.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum RemoteTermination {
-    /// It ended the stream with a FIN and did not reset it.
-    Fin {
-        /// The final size of the stream.
-        final_size: VarInt,
-    },
-    /// It reset the stream.
-    Reset {
-        /// The final size of the stream.
-        final_size: VarInt,
-        /// The peer still guarantees to deliver the data before this offset;
-        /// zero for a RESET_STREAM frame.
-        owed_end: VarInt,
-    },
+/// A protocol observation can always be superseded by the layer ending.
+pub type ObservationPoll<T, C> = Poll<Result<T, LayerEndedError<C>>>;
+
+/// Synchronous local read progress. Neither query reserves a slot, consumes
+/// bytes or commits EOF. Both report a layer error after the layer ends.
+pub trait ReadProgress: ConnectionCloseCause {
+    /// Bytes copied, taken in chunks or skipped. Discards do not count.
+    fn delivered_end(&self) -> Result<VarInt, LayerEndedError<Self::CloseCause>>;
+    /// Whether reading ended locally, including abandonment.
+    fn reading_ended(&self) -> Result<bool, LayerEndedError<Self::CloseCause>>;
 }
 
-/// Waits for how the peer ended its sending side, and for the final size, to
-/// differ from what the caller knows (`RemoteFinalSize`).
+/// Peer protocol observations.
+/// The three polls share one wait. Any poll, even one that is ready, replaces
+/// its predecessor. A temporary borrow leaves a pending wait with the holder.
+/// Use a separate share for each concurrent target. Queries leave the wait intact.
 ///
-/// The answer is there once a FIN or a reset arrived, whether or not the data
-/// before it did and whether or not the application read it. It is what the
-/// peer said: the receiving part's termination policy does not change it, so a
-/// reset is told also when a read gives the normal end of the stream. The
-/// final size does not change once stated (RFC 9000 §4.5). A reset after a
-/// FIN changes [`RemoteTermination::Fin`] to [`RemoteTermination::Reset`], and
-/// a reset that keeps a reliable size may lower `owed_end` later.
-///
-/// It takes no data and commits no result, and it goes on also once the peer
-/// was asked to stop sending or reading was abandoned
-/// ([`AbortReading`](super::AbortReading)). A handle of a stream that was
-/// reclaimed still answers.
-pub trait RemoteFinalSize: ConnectionCloseCause {
-    /// Waits until the answer differs from `known`, the one the caller has
-    /// already, `None` while it has none, and gives it. Of several changes in
-    /// between, only the latest is given.
-    ///
-    /// Each handle keeps one waker for this wait, apart from the wakers of
-    /// its reads and of its other waits: polling again replaces it, and
-    /// dropping the handle withdraws it. If the caller stops waiting while
-    /// keeping the handle, that waker may still be woken once.
-    ///
-    /// The waker must not use the stream while it is woken: the connection may
-    /// still be borrowed then.
-    ///
-    /// # Errors
-    ///
-    /// How the layer ended, once it did.
-    fn poll_final_size(
-        &mut self,
-        cx: &mut Context<'_>,
-        known: Option<RemoteTermination>,
-    ) -> Poll<Result<RemoteTermination, LayerEndedError<Self::CloseCause>>>;
-}
-
-/// Waits for the peer's data to reach beyond an offset (`AccountedEnd`).
-///
-/// The accounted end is the largest received offset of the stream (RFC 9000
-/// §19.10): the highest end of the data that arrived, gaps before it or not,
-/// zero while nothing did, and the final size once that was stated. It never
-/// decreases, and reading does not change it. It also goes on once the peer
-/// was asked to stop sending or reading was abandoned
-/// ([`AbortReading`](super::AbortReading)).
-pub trait AccountedEnd: ConnectionCloseCause {
-    /// The accounted end now. It registers no wait.
-    ///
-    /// # Errors
-    ///
-    /// How the layer ended, once it did.
+/// A peer reset may follow a FIN. Its owed prefix can only shrink. The peer
+/// view freezes once this direction has finished both reading and protocol
+/// work, independently of the other direction. A layer error overrides the
+/// frozen result. See [`ReadProgress`] for local delivery and termination.
+pub trait PeerReceive: ConnectionCloseCause {
+    /// Reset facts selected by the connection.
+    type Reset: RemoteResetFacts;
+    /// Highest accounted offset, including gaps.
     fn accounted_end(&self) -> Result<VarInt, LayerEndedError<Self::CloseCause>>;
-
-    /// Waits until the accounted end is beyond `offset`, and gives it. Once
-    /// the final size is known and not beyond `offset`, it waits until the
-    /// layer ends.
-    ///
-    /// Each handle keeps one waker for this wait, apart from the wakers of
-    /// its reads and of its other waits: polling again, with the same offset
-    /// or another, replaces it, and dropping the handle withdraws it. The
-    /// waker may be woken before the end is beyond `offset`; poll again then.
-    ///
-    /// The waker must not use the stream while it is woken: the connection may
-    /// still be borrowed then.
-    ///
-    /// # Errors
-    ///
-    /// How the layer ended, once it did.
-    fn poll_accounted_beyond(
+    /// Wait for progress strictly beyond the offset or an impassable final size.
+    fn poll_beyond(
         &mut self,
         cx: &mut Context<'_>,
         offset: VarInt,
-    ) -> Poll<Result<VarInt, LayerEndedError<Self::CloseCause>>>;
-}
-
-/// Waits for the final size of this side's sending to be fixed
-/// (`LocalFinalSize`).
-///
-/// It is fixed when the end of the sending is committed, by a close or a reset,
-/// not when the FIN or the reset is sent or acknowledged, and it does not
-/// change afterwards: a reset after a close keeps it. A reset the application
-/// did not ask for counts too, such as the one that answers the peer's
-/// STOP_SENDING; while the termination policy ends nothing, the wait goes on.
-/// A close with writes still under way through a view fixes it once they are
-/// handed over. A handle of a stream that was reclaimed still answers.
-pub trait LocalFinalSize: ConnectionCloseCause {
-    /// Waits for the final size, and gives it.
-    ///
-    /// Each handle keeps one waker for this wait, apart from the wakers of
-    /// its writes and of its other waits: polling again replaces it, and
-    /// dropping the handle withdraws it. If the caller stops waiting while
-    /// keeping the handle, that waker may still be woken once.
-    ///
-    /// The waker must not use the stream while it is woken: the connection may
-    /// still be borrowed then.
-    ///
-    /// # Errors
-    ///
-    /// How the layer ended, once it did.
-    fn poll_final_size(
+    ) -> Poll<Result<OffsetProgress, LayerEndedError<Self::CloseCause>>>;
+    /// Wait for a known final size. A reset can follow a FIN.
+    fn poll_peer_end(
         &mut self,
         cx: &mut Context<'_>,
-    ) -> Poll<Result<VarInt, LayerEndedError<Self::CloseCause>>>;
-}
-
-/// A borrowed share waits as the share does.
-impl<E: RemoteFinalSize + ?Sized> RemoteFinalSize for &mut E {
-    fn poll_final_size(
+    ) -> ObservationPoll<PeerEnd<Self::Reset>, Self::CloseCause>;
+    /// Wait for any reset or one whose owed end is strictly below a threshold.
+    /// Returns `Ok(None)` for a zero threshold or a frozen non-match. Receipt
+    /// of a FIN alone still permits a subsequent reset, even for an empty stream.
+    fn poll_peer_reset(
         &mut self,
         cx: &mut Context<'_>,
-        known: Option<RemoteTermination>,
-    ) -> Poll<Result<RemoteTermination, LayerEndedError<E::CloseCause>>> {
-        (**self).poll_final_size(cx, known)
+        when: ResetWhen,
+    ) -> ObservationPoll<Option<Self::Reset>, Self::CloseCause>;
+    /// Cancel this handle's peer observation without affecting reads.
+    fn withdraw_peer_wait(&mut self);
+}
+
+impl<E: ReadProgress + ?Sized> ReadProgress for &mut E {
+    fn delivered_end(&self) -> Result<VarInt, LayerEndedError<E::CloseCause>> {
+        (**self).delivered_end()
+    }
+    fn reading_ended(&self) -> Result<bool, LayerEndedError<E::CloseCause>> {
+        (**self).reading_ended()
     }
 }
 
-/// A borrowed share tells and waits as the share does.
-impl<E: AccountedEnd + ?Sized> AccountedEnd for &mut E {
+impl<E: PeerReceive + ?Sized> PeerReceive for &mut E {
+    type Reset = E::Reset;
     fn accounted_end(&self) -> Result<VarInt, LayerEndedError<E::CloseCause>> {
         (**self).accounted_end()
     }
-
-    fn poll_accounted_beyond(
+    fn poll_beyond(
         &mut self,
         cx: &mut Context<'_>,
         offset: VarInt,
-    ) -> Poll<Result<VarInt, LayerEndedError<E::CloseCause>>> {
-        (**self).poll_accounted_beyond(cx, offset)
+    ) -> Poll<Result<OffsetProgress, LayerEndedError<Self::CloseCause>>> {
+        (**self).poll_beyond(cx, offset)
+    }
+    fn poll_peer_end(
+        &mut self,
+        cx: &mut Context<'_>,
+    ) -> ObservationPoll<PeerEnd<Self::Reset>, Self::CloseCause> {
+        (**self).poll_peer_end(cx)
+    }
+    fn poll_peer_reset(
+        &mut self,
+        cx: &mut Context<'_>,
+        when: ResetWhen,
+    ) -> ObservationPoll<Option<Self::Reset>, Self::CloseCause> {
+        (**self).poll_peer_reset(cx, when)
+    }
+
+    fn withdraw_peer_wait(&mut self) {
+        (**self).withdraw_peer_wait()
     }
 }
 
-/// A borrowed share waits as the share does.
-impl<E: LocalFinalSize + ?Sized> LocalFinalSize for &mut E {
+mod target {
+    /// The milestone to wait for on the sending direction.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum SendTarget {
+        /// The immutable final size is known.
+        FinalSize,
+        /// Transport delivery is complete.
+        Confirmation,
+    }
+}
+pub(crate) use target::SendTarget;
+
+/// What the peer's acknowledgements settled.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SendConfirmation<R> {
+    /// The fixed stream length.
+    pub final_size: VarInt,
+    /// The actual end acknowledged by the peer.
+    pub end: ConfirmedEnd<R>,
+}
+
+/// The local end and the peer's STOP_SENDING have independent waits.
+///
+/// Polling for a final size replaces any confirmation wait on this share and
+/// vice versa. A fixed size survives changes to the reset target. Confirmation
+/// reports the terminal state actually reached by the transport. Proof of
+/// delivery of the original FIN and all its data can settle a later ordinary
+/// reset early as [`ConfirmedEnd::Fin`].
+///
+/// For large fragmented streams this proof has a bounded memory budget.
+/// If neither the bitmap nor the sparse ranges can track outstanding data,
+/// the transport gives up early settlement by the FIN. It keeps retransmitting
+/// RESET_STREAM as needed until a packet carrying that frame is acknowledged,
+/// entering `ResetRecvd` and reporting [`ConfirmedEnd::Reset`]. A layer error
+/// overrides every result after closure.
+pub trait LocalSend: ConnectionCloseCause {
+    /// A confirmed reset, selected by the connection.
+    type Reset: Copy + core::fmt::Debug + Eq;
+    /// Wait for the fixed final size without exposing a pending reset.
     fn poll_final_size(
         &mut self,
         cx: &mut Context<'_>,
-    ) -> Poll<Result<VarInt, LayerEndedError<E::CloseCause>>> {
+    ) -> Poll<Result<VarInt, LayerEndedError<Self::CloseCause>>>;
+    /// Wait for confirmation of the FIN or effective reset and required data.
+    fn poll_confirmed(
+        &mut self,
+        cx: &mut Context<'_>,
+    ) -> ObservationPoll<SendConfirmation<Self::Reset>, Self::CloseCause>;
+    /// Wait for the first accepted STOP or completion without one.
+    /// The first code is visible even while a required prefix is outstanding.
+    /// After confirmation with no STOP, late frames leave `Ok(None)` intact.
+    fn poll_stopped(
+        &mut self,
+        cx: &mut Context<'_>,
+    ) -> Poll<Result<Option<ApplicationErrorCode>, LayerEndedError<Self::CloseCause>>>;
+    /// Withdraw the final size or confirmation wait.
+    fn withdraw_send_wait(&mut self);
+    /// Withdraw the independent STOP wait.
+    fn withdraw_stop_wait(&mut self);
+    /// Wait until the transport confirms this direction. Dropping a pending
+    /// future withdraws only this handle's send wait.
+    fn confirmation(&mut self) -> Confirmation<'_, Self> {
+        Confirmation {
+            sender: self,
+            pending: false,
+        }
+    }
+}
+
+/// Future returned by [`LocalSend::confirmation`].
+#[must_use = "a confirmation must be polled"]
+pub struct Confirmation<'a, S: LocalSend + ?Sized> {
+    sender: &'a mut S,
+    pending: bool,
+}
+impl<S: LocalSend + ?Sized> Future for Confirmation<'_, S> {
+    type Output = Result<SendConfirmation<S::Reset>, LayerEndedError<S::CloseCause>>;
+    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        self.pending = true;
+        let result = self.sender.poll_confirmed(cx);
+        self.pending = result.is_pending();
+        result
+    }
+}
+impl<S: LocalSend + ?Sized> Drop for Confirmation<'_, S> {
+    fn drop(&mut self) {
+        if self.pending {
+            self.sender.withdraw_send_wait()
+        }
+    }
+}
+impl<E: LocalSend + ?Sized> LocalSend for &mut E {
+    type Reset = E::Reset;
+    fn poll_final_size(
+        &mut self,
+        cx: &mut Context<'_>,
+    ) -> Poll<Result<VarInt, LayerEndedError<Self::CloseCause>>> {
         (**self).poll_final_size(cx)
     }
-}
+    fn poll_confirmed(
+        &mut self,
+        cx: &mut Context<'_>,
+    ) -> ObservationPoll<SendConfirmation<Self::Reset>, Self::CloseCause> {
+        (**self).poll_confirmed(cx)
+    }
 
-/// The writer waits through its share.
-impl<E: StreamSendOptions + LocalFinalSize> LocalFinalSize for StreamWriter<E> {
+    fn poll_stopped(
+        &mut self,
+        cx: &mut Context<'_>,
+    ) -> Poll<Result<Option<ApplicationErrorCode>, LayerEndedError<E::CloseCause>>> {
+        (**self).poll_stopped(cx)
+    }
+    fn withdraw_send_wait(&mut self) {
+        (**self).withdraw_send_wait()
+    }
+    fn withdraw_stop_wait(&mut self) {
+        (**self).withdraw_stop_wait()
+    }
+}
+impl<E: StreamSendOptions + LocalSend> LocalSend for StreamWriter<E> {
+    type Reset = E::Reset;
     fn poll_final_size(
         &mut self,
         cx: &mut Context<'_>,
-    ) -> Poll<Result<VarInt, LayerEndedError<E::CloseCause>>> {
+    ) -> Poll<Result<VarInt, LayerEndedError<Self::CloseCause>>> {
         self.share.poll_final_size(cx)
     }
+    fn poll_confirmed(
+        &mut self,
+        cx: &mut Context<'_>,
+    ) -> ObservationPoll<SendConfirmation<Self::Reset>, Self::CloseCause> {
+        self.share.poll_confirmed(cx)
+    }
+
+    fn poll_stopped(
+        &mut self,
+        cx: &mut Context<'_>,
+    ) -> Poll<Result<Option<ApplicationErrorCode>, LayerEndedError<E::CloseCause>>> {
+        self.share.poll_stopped(cx)
+    }
+    fn withdraw_send_wait(&mut self) {
+        self.share.withdraw_send_wait()
+    }
+    fn withdraw_stop_wait(&mut self) {
+        self.share.withdraw_stop_wait()
+    }
 }
+
+// Only the internal target evaluators can construct these paired answers.
+// Public implementations must provide the typed methods directly.
+macro_rules! peer_polls {
+    () => {
+        fn poll_beyond(
+            &mut self,
+            cx: &mut Context<'_>,
+            offset: sakuya_var_int::VarInt,
+        ) -> Poll<
+            Result<
+                $crate::v1::application_handles::stream::OffsetProgress,
+                LayerEndedError<Self::CloseCause>,
+            >,
+        > {
+            self.poll_peer_target(cx, PeerReceiveTarget::Beyond(offset))
+                .map_ok(|answer| match answer {
+                    PeerReceiveResult::Beyond(value) => value,
+                    _ => unreachable!("offset target"),
+                })
+        }
+        fn poll_peer_end(
+            &mut self,
+            cx: &mut Context<'_>,
+        ) -> $crate::v1::application_handles::stream::ObservationPoll<
+            $crate::v1::application_handles::stream::PeerEnd<Self::Reset>,
+            Self::CloseCause,
+        > {
+            self.poll_peer_target(cx, PeerReceiveTarget::FinalSize)
+                .map_ok(|answer| match answer {
+                    PeerReceiveResult::FinalSize(value) => value,
+                    _ => unreachable!("final size target"),
+                })
+        }
+        fn poll_peer_reset(
+            &mut self,
+            cx: &mut Context<'_>,
+            when: $crate::v1::application_handles::stream::ResetWhen,
+        ) -> $crate::v1::application_handles::stream::ObservationPoll<
+            Option<Self::Reset>,
+            Self::CloseCause,
+        > {
+            self.poll_peer_target(cx, PeerReceiveTarget::Reset(when))
+                .map_ok(|answer| match answer {
+                    PeerReceiveResult::Reset(value) => value,
+                    _ => unreachable!("reset target"),
+                })
+        }
+    };
+}
+pub(crate) use peer_polls;
+macro_rules! send_polls {
+    () => {
+        fn poll_final_size(
+            &mut self,
+            cx: &mut Context<'_>,
+        ) -> Poll<Result<sakuya_var_int::VarInt, LayerEndedError<Self::CloseCause>>> {
+            self.poll_send_target(cx, SendTarget::FinalSize)
+                .map_ok(|progress| match progress {
+                    SendProgress::Fixed { final_size }
+                    | SendProgress::Confirmed { final_size, .. } => final_size,
+                    SendProgress::Open => unreachable!("final size target"),
+                })
+        }
+        fn poll_confirmed(
+            &mut self,
+            cx: &mut Context<'_>,
+        ) -> $crate::v1::application_handles::stream::ObservationPoll<
+            $crate::v1::application_handles::stream::SendConfirmation<Self::Reset>,
+            Self::CloseCause,
+        > {
+            self.poll_send_target(cx, SendTarget::Confirmation)
+                .map_ok(|progress| match progress {
+                    SendProgress::Confirmed { final_size, end } => {
+                        $crate::v1::application_handles::stream::SendConfirmation {
+                            final_size,
+                            end,
+                        }
+                    }
+                    _ => unreachable!("confirmation target"),
+                })
+        }
+    };
+}
+pub(crate) use send_polls;
