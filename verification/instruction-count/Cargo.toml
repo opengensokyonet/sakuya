@@ -12,10 +12,10 @@ description = "One download over the network in memory, on one thread, for count
 
 [dependencies]
 bytes = "1.12.1"
-kasen_handshake = { git = "https://github.com/opengensokyonet/kasen", rev = "da1acd7fc856d590cf3d7a4f107fc429e53b8ba1", default-features = false, features = ["std"] }
-nitori_clock_tokio = { git = "https://github.com/opengensokyonet/nitori", rev = "af8f4df4169d83df1ed39c8a52fc29ca0a35e4f7" }
-nitori_crypto_aws_lc = { git = "https://github.com/opengensokyonet/nitori", rev = "af8f4df4169d83df1ed39c8a52fc29ca0a35e4f7" }
-nitori_io = { git = "https://github.com/opengensokyonet/nitori", rev = "af8f4df4169d83df1ed39c8a52fc29ca0a35e4f7", default-features = false, features = ["std"] }
+kasen_handshake = { git = "https://github.com/opengensokyonet/kasen", rev = "b83382145c50c95101b28c7e35bbc31d57673ea3", default-features = false, features = ["std"] }
+nitori_clock_tokio = { git = "https://github.com/opengensokyonet/nitori", rev = "a17d30a1b16e83c30a168e2d8cb42613a31b0113" }
+nitori_crypto_aws_lc = { git = "https://github.com/opengensokyonet/nitori", rev = "a17d30a1b16e83c30a168e2d8cb42613a31b0113" }
+nitori_io = { git = "https://github.com/opengensokyonet/nitori", rev = "a17d30a1b16e83c30a168e2d8cb42613a31b0113", default-features = false, features = ["std"] }
 sakuya_connection = { path = "../../crates/sakuya_connection" }
 sakuya_datagram_routing_v1 = { path = "../../crates/sakuya_datagram_routing_v1" }
 sakuya_endpoint_v1 = { path = "../../crates/sakuya_endpoint_v1" }
