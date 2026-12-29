@@ -98,13 +98,18 @@ impl Opening {
 // The kinds of path hints in the client's 1-RTT packets from its `from`th
 // sent packet on: PATHS_BLOCKED and PATH_CIDS_BLOCKED, in that order.
 fn hints_from(from: usize) -> (usize, usize) {
+    let hints = hint_packets(from);
+    (hints.0.len(), hints.1.len())
+}
+
+fn hint_packets(from: usize) -> (Vec<u64>, Vec<u64>) {
     use core::marker::PhantomData;
     use nitori_driver::nitori_hetero::sum::Sum2;
     use sakuya_wire_multipath::frame::Frame;
     use sakuya_wire_v1::{encryption_level::EncryptionLevel, frame::set::Frames};
 
-    let mut hints = (0, 0);
-    for (level, _, _, payload) in common::events::sent_details(Role::Client)
+    let mut hints = (Vec::new(), Vec::new());
+    for (level, number, _, payload) in common::events::sent_details(Role::Client)
         .into_iter()
         .skip(from)
     {
@@ -113,8 +118,8 @@ fn hints_from(from: usize) -> (usize, usize) {
         }
         for frame in Frames::new(&payload[..], PhantomData::<Parts>) {
             match frame.unwrap() {
-                Sum2::V1(Frame::PathsBlocked(_)) => hints.0 += 1,
-                Sum2::V1(Frame::PathCidsBlocked(_)) => hints.1 += 1,
+                Sum2::V1(Frame::PathsBlocked(_)) => hints.0.push(number),
+                Sum2::V1(Frame::PathCidsBlocked(_)) => hints.1.push(number),
                 _ => {}
             }
         }
@@ -429,4 +434,46 @@ fn a_limit_crossing_only_an_abandoned_id_wakes_a_live_open_once() {
             assert_eq!(hints_from(from), (0, 0));
         }
     }
+}
+
+#[test]
+fn a_lost_hint_wakes_the_waiting_open_to_request_it_again() {
+    let mut opening = Opening::new(pair());
+    let handle = opening.handle();
+    let mut open = pin!(handle.open_path(TestLink(link())));
+    for (number, expected) in [(1000, (1, 0)), (1010, (0, 1))] {
+        let from = sent_count();
+        assert!(opening.poll_open(open.as_mut()).is_pending());
+        opening.poll();
+        assert_eq!(hints_from(from), expected);
+        let (limits, ids) = hint_packets(from);
+        let lost = limits.into_iter().chain(ids).next().unwrap();
+
+        // Acknowledge a later packet but omit the hint carrier.
+        advance_to(common::now() + ms(5));
+        opening.deliver(number, &[1]);
+        opening.deliver(number + 1, &[1]);
+        let ack = cross_path::ack_path_zero_except(&mut opening.client.borrow_mut(), &[lost]);
+        assert_eq!(opening.woken.take(), 0);
+        let retry = sent_count();
+        opening.deliver(number + 2, &ack);
+        assert_eq!(opening.woken.take(), 1);
+        assert_eq!(hints_from(retry), (0, 0));
+        assert!(opening.poll_open(open.as_mut()).is_pending());
+        opening.poll();
+        assert_eq!(hints_from(retry), expected);
+
+        let mut payload = Vec::new();
+        if expected == (1, 0) {
+            grant_path_one(&mut payload);
+        } else {
+            disclose(&mut payload, 0, 0x51);
+        }
+        opening.deliver(number + 3, &payload);
+        assert!(opening.woken.take() > 0);
+    }
+    let Poll::Ready(Ok(path)) = opening.poll_open(open.as_mut()) else {
+        panic!("path one opens after both hints");
+    };
+    assert_eq!(path.id(), ADDITIONAL_PATH);
 }

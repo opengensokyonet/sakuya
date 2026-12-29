@@ -379,12 +379,14 @@ impl<P: PathLimitPolicy> Paths<P> {
         }
     }
 
-    pub(crate) fn lost_paths_blocked(&mut self, limit: PathId) {
+    pub(crate) fn lost_paths_blocked(&mut self, limit: PathId) -> bool {
         // A hint carries no grant. Allow the next blocked open to report
         // it again without creating a retransmission loop after cancellation.
         if limit == self.peer && self.blocked == Some(Advertisement::InFlight) {
             self.blocked = None;
+            return true;
         }
+        false
     }
 
     // Count all used IDs, then subtract all held entries, including

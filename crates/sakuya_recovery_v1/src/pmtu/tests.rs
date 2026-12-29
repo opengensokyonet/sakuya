@@ -14,6 +14,7 @@ use std::{cell::Cell, rc::Rc};
 struct SharingLink {
     id: LinkId<(), ()>,
     shared: Rc<Cell<usize>>,
+    after_read: Cell<Option<usize>>,
 }
 
 impl SharingLink {
@@ -21,6 +22,7 @@ impl SharingLink {
         Self {
             id: LinkId::new::<()>((), (), &BindingId::new()),
             shared: Rc::new(Cell::new(1200)),
+            after_read: Cell::new(None),
         }
     }
 
@@ -66,7 +68,11 @@ impl Link for SharingLink {
         core::future::pending()
     }
     fn datagram_size_conclusion(&self) -> usize {
-        self.shared.get()
+        let size = self.shared.get();
+        if let Some(next) = self.after_read.take() {
+            self.set_shared(next);
+        }
+        size
     }
     fn record_datagram_size_confirmed(&self, size: usize) {
         self.shared.set(self.shared.get().max(size));
@@ -313,4 +319,22 @@ fn the_methods_report_whether_the_queries_changed() {
         !PmtuPolicy::<SharingLink>::on_deadline(&mut policy, secs(4)),
         "no deadline was due"
     );
+}
+
+#[test]
+fn a_shared_reduction_after_the_read_is_seen_on_the_next_datagram() {
+    for already_started in [false, true] {
+        let link = SharingLink::new();
+        let mut policy = policy();
+        if already_started {
+            start(&mut policy, &link, Some(1452));
+        }
+        link.set_shared(1452);
+        link.after_read.set(Some(1200));
+        start(&mut policy, &link, Some(1452));
+        assert_eq!(conclusion(&policy), 1452);
+        assert_eq!(link.shared.get(), 1200);
+        start(&mut policy, &link, Some(1452));
+        assert_eq!(conclusion(&policy), 1200);
+    }
 }

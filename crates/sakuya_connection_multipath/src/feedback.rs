@@ -30,6 +30,7 @@ use sakuya_wire_multipath::path_id::PathId;
 use crate::{
     MultipathChoices, Part,
     abandonment::{AbandonMembers, LocalAbandonRecord},
+    application::states::PathHandleStates,
     frames::{PathSummary, control::PathControlSummary},
     preparation::PathTableOf,
     sending::PathControlPending,
@@ -70,6 +71,7 @@ fn settle<'t, T: Choices<Host: MultipathChoices>>(
     tables: &mut impl Members<&'t mut PathTableOf<T>>,
     pending: &Deferring<'_, PathControlPending>,
     abandons: &mut impl Members<&'t mut LocalAbandonRecord>,
+    states: &mut PathHandleStates,
     summary: PathControlSummary,
     lost: bool,
 ) -> Option<PathId> {
@@ -81,7 +83,14 @@ fn settle<'t, T: Choices<Host: MultipathChoices>>(
     let mut abandons = AbandonMembers(abandons);
     if lost {
         if summary.lost(paths, &mut abandons) {
-            pending.defer();
+            match summary {
+                // RFC 10069 §4.7: only an open that is still blocked
+                // should request another hint. Cancellation needs no retry.
+                PathControlSummary::PathsBlocked(_) | PathControlSummary::PathCidsBlocked(_) => {
+                    states.wake_openers()
+                }
+                _ => pending.defer(),
+            }
         }
         return None;
     }
@@ -113,6 +122,7 @@ where
         At<DatagramAcceptance, Defer<PathControlPending>>,
         Under<DatagramAcceptance, Mut<LocalAbandonRecord>>,
         Requests<NodeRequest<kind::Connection<T, P>, kind::Connection<T, P>>>,
+        Mut<PathHandleStates>,
         Mut<TargetFeedbackOf<T>>,
         At<DatagramAcceptance, Defer<TargetFeedbackPending>>,
     ];
@@ -130,6 +140,7 @@ where
             pending,
             mut abandons,
             requests,
+            states,
             targets,
             targets_pending
         ]: View<'_, Self::Needs, J>,
@@ -143,7 +154,8 @@ where
         match summary {
             Settled::Control(summary) => {
                 // The acknowledged PATH_ABANDON ends its local abandonment.
-                if let Some(path) = settle::<T>(&mut tables, &pending, &mut abandons, summary, lost)
+                if let Some(path) =
+                    settle::<T>(&mut tables, &pending, &mut abandons, states, summary, lost)
                 {
                     requests.push(NodeRequest::new(
                         KeyAddress::here(),
@@ -168,6 +180,7 @@ impl<T: Choices<Host: MultipathChoices>, P: 'static> Capability for RetainedPath
         Under<DatagramAcceptance, Mut<PathTableOf<T>>>,
         At<DatagramAcceptance, Defer<PathControlPending>>,
         Under<DatagramAcceptance, Mut<LocalAbandonRecord>>,
+        Mut<PathHandleStates>,
         Mut<TargetFeedbackOf<T>>,
         At<DatagramAcceptance, Defer<TargetFeedbackPending>>,
     ];
@@ -190,7 +203,10 @@ where
         > + 'static,
 {
     fn report<I: Pos>(
-        list_pat![tables, pending, abandons, targets, targets_pending]: &mut Self::Object<'_, I>,
+        list_pat![tables, pending, abandons, states, targets, targets_pending]: &mut Self::Object<
+            '_,
+            I,
+        >,
         summary: &FeedbackSummaryOf<T, P>,
     ) {
         let Some(summary) = Alternative::<_, <P as PartPosition<Part>>::Index>::get(summary) else {
@@ -198,7 +214,7 @@ where
         };
         match settled(summary) {
             Settled::Control(summary) => {
-                settle::<T>(tables, pending, abandons, summary, true);
+                settle::<T>(tables, pending, abandons, states, summary, true);
             }
             // The loan holds the carrier's columns, so the named path's
             // state is settled after it.

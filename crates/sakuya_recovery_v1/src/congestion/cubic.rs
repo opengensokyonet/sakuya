@@ -314,6 +314,19 @@ impl<I> Cubic<I> {
 }
 
 impl<I: Ord + Copy + Add<Duration, Output = I> + Sub<Output = Duration>> Cubic<I> {
+    // Both epochs account for exactly the same intervals after the loss.
+    // Undo must not reintroduce application-limited time (RFC 9438 §4.2).
+    fn account_until(&mut self, now: I, leave_out: bool) {
+        let saved = self.undo.as_mut().and_then(|undo| undo.stage.as_mut());
+        for stage in self.stage.iter_mut().chain(saved) {
+            if leave_out {
+                stage.leave_out_until(now);
+            } else {
+                stage.count_until(now);
+            }
+        }
+    }
+
     /// Whether a packet sent at `sent_at` belongs to the recovery period.
     fn in_recovery(&self, sent_at: I) -> bool {
         self.recovery_start.is_some_and(|start| sent_at <= start)
@@ -344,6 +357,9 @@ impl<I: Ord + Copy + Add<Duration, Output = I> + Sub<Output = Duration>> Cubic<I
         }
         self.events += 1;
         let event = CubicCongestionEvent(self.events);
+        if let Some(stage) = &mut self.stage {
+            stage.count_until(now);
+        }
         self.undo = undoable.map(|outstanding| Undo {
             event,
             outstanding,
@@ -445,10 +461,8 @@ impl<I: Ord + Copy + Add<Duration, Output = I> + Sub<Output = Duration>> Congest
     /// out of the stage. A packet that leaves less than one datagram of the
     /// window free notes that the window was used up.
     fn on_packet_sealed(&mut self, packet: &SealedPacket<I>) -> CubicSendSequence {
-        if core::mem::take(&mut self.drained)
-            && let Some(stage) = self.stage.as_mut()
-        {
-            stage.leave_out_until(packet.now);
+        if core::mem::take(&mut self.drained) {
+            self.account_until(packet.now, true);
         }
         let sequence = CubicSendSequence(self.slow_start.on_sealed());
         if packet
@@ -564,13 +578,7 @@ impl<I: Ord + Copy + Add<Duration, Output = I> + Sub<Output = Duration>> Congest
                 self.start_stage(now, self.window_max);
             }
         }
-        if let Some(stage) = self.stage.as_mut() {
-            if application_limited && !grew {
-                stage.leave_out_until(now);
-            } else {
-                stage.count_until(now);
-            }
-        }
+        self.account_until(now, application_limited && !grew);
         self.drained |= context.bytes_in_flight == 0;
     }
 

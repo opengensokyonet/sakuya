@@ -285,6 +285,27 @@ struct TimeoutOutcome<I> {
     pmtu_changed: bool,
 }
 
+fn probe_plan<I: Copy>(
+    policy: &mut impl PtoPolicy<I>,
+    expiry: PtoExpiry<I>,
+) -> Option<ProbePlan<I>> {
+    let (datagrams, spaces) = match policy.on_pto_expired(&expiry) {
+        PtoAction::Probe { datagrams, spaces } => (datagrams, spaces),
+        PtoAction::MarkInFlightLost if expiry.in_flight_spaces.contains(expiry.expired_space) => {
+            return None;
+        }
+        // RFC 9002 §6.2.2.1: declaring losses cannot unblock the server
+        // when the client has only 0-RTT or no packets outstanding.
+        PtoAction::MarkInFlightLost => (ProbeCount::One, PacketNumberSpaceSet::EMPTY),
+    };
+    Some(ProbePlan {
+        at: expiry.at,
+        spaces: spaces.with(expiry.expired_space),
+        datagrams,
+        backoff: expiry.backoff,
+    })
+}
+
 fn apply_timeout_fields<T, P, S, Ls>(
     fields: Apply<'_, T, P>,
     at: InstantOf<T>,
@@ -335,15 +356,10 @@ where
         };
         if let Some(expiry) = probe_expiry
             && facts.limits.supports_minimum()
-            && let PtoAction::Probe { datagrams, spaces } = access.on_pto_expired(&expiry)
+            && let Some(plan) = probe_plan(&mut access, expiry)
         {
-            state.ensure_probe_permits(datagrams);
-            probe = Some(ProbePlan {
-                at,
-                spaces: spaces.with(expiry.expired_space),
-                datagrams,
-                backoff: expiry.backoff,
-            });
+            state.ensure_probe_permits(plan.datagrams);
+            probe = Some(plan);
             return (Vec::new(), window(&access));
         }
         let delay = loss_delay(&facts.rtt, &facts.thresholds);
@@ -605,5 +621,45 @@ fn apply_declared_timeout<T, P, S, Ls, I>(
     if pmtu_changed {
         loan.pmtu_deadline_changed(|mut firing| firing.fire(()));
         loan.pmtu_concluded(|mut firing| firing.fire(()));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use PacketNumberSpaceKind::{ApplicationData, Handshake, Initial};
+    use sakuya_recovery_v1::rtt::RttEstimate;
+
+    struct DeclareLoss;
+    impl PtoPolicy<Duration> for DeclareLoss {
+        fn on_pto_expired(&mut self, _: &PtoExpiry<Duration>) -> PtoAction {
+            PtoAction::MarkInFlightLost
+        }
+        fn on_duplicate_initial_crypto(&mut self) -> bool {
+            false
+        }
+    }
+
+    #[test]
+    fn declaring_loss_cannot_replace_an_anti_deadlock_probe() {
+        for expired_space in [Initial, Handshake] {
+            for in_flight_spaces in [
+                PacketNumberSpaceSet::EMPTY,
+                PacketNumberSpaceSet::EMPTY.with(ApplicationData),
+            ] {
+                let mut expiry = PtoExpiry {
+                    at: Duration::from_secs(1),
+                    expired_space,
+                    in_flight_spaces,
+                    backoff: 1,
+                    rtt: RttEstimate::initial(Duration::from_millis(333)),
+                };
+                let plan = probe_plan(&mut DeclareLoss, expiry).unwrap();
+                assert_eq!(plan.datagrams, ProbeCount::One);
+                assert_eq!(plan.spaces, PacketNumberSpaceSet::EMPTY.with(expired_space));
+                expiry.in_flight_spaces.insert(expired_space);
+                assert!(probe_plan(&mut DeclareLoss, expiry).is_none());
+            }
+        }
     }
 }

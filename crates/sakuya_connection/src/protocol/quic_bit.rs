@@ -104,19 +104,42 @@ impl<L: sakuya_link::Link + 'static> QuicBitLink<L> {
 // Keep rejected handles until the outermost synchronous lender has
 // unlocked, even during unwinding. Release needs type erasure:
 // nested loans may involve unrelated link types, including !Send ones.
+#[derive(Default)]
+struct LoanEnd {
+    releases: Vec<Box<dyn core::any::Any>>,
+    tasks: Vec<core::task::Waker>,
+}
+
 std::thread_local! {
-    static RELEASES: core::cell::RefCell<Option<Vec<Box<dyn core::any::Any>>>> = const {core::cell::RefCell::new(None)};
+    static LOAN_END: core::cell::RefCell<Option<LoanEnd>> = const {core::cell::RefCell::new(None)};
+}
+
+/// Wake an extension waiter once the outermost shared connection loan
+/// on this thread has returned. Without such a loan, wake it immediately.
+#[doc(hidden)]
+pub fn wake_after_loan(task: core::task::Waker) {
+    let mut task = Some(task);
+    let _ = LOAN_END.try_with(|pending| {
+        if let Some(pending) = pending.borrow_mut().as_mut()
+            && let Some(waker) = task.take()
+        {
+            pending.tasks.push(waker);
+        }
+    });
+    if let Some(task) = task {
+        task.wake();
+    }
 }
 
 pub(crate) struct LinkLoan(bool);
 impl LinkLoan {
     pub(crate) fn enter() -> Self {
         Self(
-            RELEASES
+            LOAN_END
                 .try_with(|pending| {
                     let mut pending = pending.borrow_mut();
                     let outer = pending.is_none();
-                    pending.get_or_insert_with(Vec::new);
+                    pending.get_or_insert_with(LoanEnd::default);
                     outer
                 })
                 .unwrap_or(false),
@@ -125,22 +148,24 @@ impl LinkLoan {
 }
 impl Drop for LinkLoan {
     fn drop(&mut self) {
-        if self.0 {
-            let pending = RELEASES
+        if self.0
+            && let Some(end) = LOAN_END
                 .try_with(|pending| pending.borrow_mut().take())
                 .ok()
-                .flatten();
-            drop(pending);
+                .flatten()
+        {
+            crate::shared::writer_wakes::wake_each(end.tasks);
+            drop(end.releases);
         }
     }
 }
 fn release_after_loan<L: 'static>(link: &mut Option<L>) {
     if link.is_some() && core::mem::needs_drop::<L>() {
-        let _ = RELEASES.try_with(|pending| {
+        let _ = LOAN_END.try_with(|pending| {
             if let Some(pending) = pending.borrow_mut().as_mut()
                 && let Some(link) = link.take()
             {
-                pending.push(Box::new(link));
+                pending.releases.push(Box::new(link));
             }
         });
     }
@@ -238,4 +263,36 @@ mod number {
 }
 impl<P: LogicalPathKeys> nitori_driver::id::Numbered for QuicBitState<P> {
     type Number = <number::QuicBitState as nitori_driver::id::Numbered>::Number;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{LinkLoan, wake_after_loan};
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+    use std::task::Wake;
+
+    #[derive(Default)]
+    struct Task(AtomicUsize);
+    impl Wake for Task {
+        fn wake(self: Arc<Self>) {
+            self.0.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    #[test]
+    fn extension_waiters_wake_after_the_outermost_loan() {
+        let task = Arc::new(Task::default());
+        let outer = LinkLoan::enter();
+        let inner = LinkLoan::enter();
+        wake_after_loan(task.clone().into());
+        drop(inner);
+        assert_eq!(task.0.load(Ordering::Relaxed), 0);
+        drop(outer);
+        assert_eq!(task.0.load(Ordering::Relaxed), 1);
+        wake_after_loan(task.clone().into());
+        assert_eq!(task.0.load(Ordering::Relaxed), 2);
+    }
 }

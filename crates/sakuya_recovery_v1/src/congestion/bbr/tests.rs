@@ -579,8 +579,7 @@ fn persistent_congestion_takes_the_window_to_the_minimum() {
     assert_eq!(bbr.window(), 13200);
 }
 
-#[test]
-fn ce_marks_count_as_losses_of_the_round() {
+fn cruising() -> Bbr<Duration> {
     let mut bbr = bbr();
     bbr.state = BbrState::ProbeBwCruise;
     bbr.full_bw_reached = true;
@@ -593,6 +592,30 @@ fn ce_marks_count_as_losses_of_the_round() {
     });
     bbr.cycle_stamp = Some(ms(0));
     bbr.bw_probe_wait = ms(2500);
+    bbr
+}
+
+#[test]
+fn a_late_ack_cannot_undo_ce_reported_alongside_loss() {
+    let mut bbr = cruising();
+    let lost = seal(&mut bbr, 5, 1200, false);
+    let acked = seal(&mut bbr, 10, 2400, false);
+    bbr.on_ce(1, ms(10), &context(50, 1200));
+    let episode = bbr.on_lost([lost].into_iter(), &context(50, 0));
+    bbr.on_acked([acked].into_iter(), &context(50, 0));
+    assert_eq!(bbr.inflight_shortterm, 8400);
+    let late = SpuriouslyLostPacket {
+        sent_at: ms(5),
+        bytes: 1200,
+    };
+    bbr.on_spurious_loss(episode, [late].into_iter(), &context(60, 0));
+    assert_eq!(bbr.inflight_shortterm, 8400);
+    assert!((bbr.bw_shortterm - 84_000.0).abs() < 1e-6);
+}
+
+#[test]
+fn ce_marks_count_as_losses_of_the_round() {
+    let mut bbr = cruising();
     let packet = seal(&mut bbr, 10, 1200, false);
     bbr.on_ce(1, ms(10), &context(30, 1200));
     // One marked datagram counts as 1200 bytes lost (§3.7).

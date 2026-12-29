@@ -113,9 +113,11 @@ impl<F: PathLimitPolicy> Paths<F> {
         }
     }
 
-    pub(crate) fn lost_first_id_hint(&mut self, path: PathId) {
+    pub(crate) fn lost_first_id_hint(&mut self, path: PathId) -> bool {
         if self.first_ids.states.get(&path) == Some(&FirstId::InFlight) {
             self.first_ids.forget(path);
+            return true;
         }
+        false
     }
 }

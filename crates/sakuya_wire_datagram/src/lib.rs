@@ -265,8 +265,9 @@ impl FrameKind for FrameType {
 ///
 /// [`with_length`](DatagramFrame::with_length) checks that the Length field can
 /// state the length of the data, and [`new`](DatagramFrame::new) does so when
-/// there is one; [`without_length`](DatagramFrame::without_length) accepts any
-/// data. So every value writes an encoding that reads back to the same
+/// there is one. [`try_without_length`](DatagramFrame::try_without_length)
+/// checks that the complete frame fits in `usize`, even for segmented data.
+/// Every value writes an encoding that reads back to the same
 /// value; the fields are read through methods of the same names.
 /// `D` holds the data: the type of the source for a frame that was read,
 /// any [`Buf`] for one to write.
@@ -275,6 +276,7 @@ impl FrameKind for FrameType {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct DatagramFrame<D, L = Either<NoLength, VarIntWidth>> {
     length: L,
+    encoded_len: usize,
     data: D,
 }
 
@@ -317,6 +319,7 @@ impl<D, L> DatagramFrame<D, L> {
     fn restate_length<M>(self, length: M) -> DatagramFrame<D, M> {
         DatagramFrame {
             length,
+            encoded_len: self.encoded_len,
             data: self.data,
         }
     }
@@ -325,7 +328,7 @@ impl<D, L> DatagramFrame<D, L> {
 impl<D: Buf, L: LengthKind> DatagramFrame<D, L> {
     /// The number of bytes the write functions of [`codec`] write.
     pub fn encoded_len(&self) -> usize {
-        1 + length_width(self.length).map_or(0, VarIntWidth::encoded_len) + self.data.remaining()
+        self.encoded_len
     }
 
     /// The fields before the data.
@@ -370,30 +373,79 @@ impl<D> DatagramFrame<D, VarIntWidth> {
     }
 }
 
+/// A DATAGRAM frame cannot represent its payload or its full encoded size.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, snafu::Snafu)]
+pub enum DatagramFrameError {
+    /// The Length field is too narrow.
+    #[snafu(transparent)]
+    Length {
+        /// The payload length and field width.
+        source: LengthError,
+    },
+    /// The payload and header together exceed `usize::MAX`.
+    #[snafu(display(
+        "DATAGRAM payload of {data_len} bytes plus {header_len} header bytes exceeds usize"
+    ))]
+    EncodedLength {
+        /// Payload bytes.
+        data_len: usize,
+        /// Frame Type and Length bytes.
+        header_len: usize,
+    },
+}
+
+fn frame_len(data_len: usize, header_len: usize) -> Result<usize, DatagramFrameError> {
+    data_len
+        .checked_add(header_len)
+        .ok_or(DatagramFrameError::EncodedLength {
+            data_len,
+            header_len,
+        })
+}
+
 impl<D: Buf> DatagramFrame<D, VarIntWidth> {
     /// The DATAGRAM frame with a Length field of width `width` and `data`.
     ///
     /// # Errors
     ///
-    /// [`LengthError`] if the Length field is too narrow for the length of
-    /// the data.
-    pub fn with_length(width: VarIntWidth, data: D) -> Result<Self, LengthError> {
-        LengthError::check(data.remaining(), width)?;
+    /// The payload must fit the Length field and the frame must fit in `usize`.
+    pub fn with_length(width: VarIntWidth, data: D) -> Result<Self, DatagramFrameError> {
+        let len = data.remaining();
+        LengthError::check(len, width)?;
         Ok(Self {
             length: width,
+            encoded_len: frame_len(len, 1 + width.encoded_len())?,
             data,
         })
     }
 }
 
 impl<D: Buf> DatagramFrame<D, NoLength> {
-    /// The DATAGRAM frame without a Length field and with `data`; any data
-    /// is accepted.
-    pub fn without_length(data: D) -> Self {
+    /// A frame without a Length field for a slice, [`bytes::Bytes`] or
+    /// [`BytesMut`]. For other buffers use [`Self::try_without_length`].
+    pub fn without_length(data: D) -> Self
+    where
+        D: sakuya_wire::header::ContiguousPayload,
+    {
+        // A slice has at most isize::MAX bytes.
         Self {
             length: NoLength,
+            encoded_len: data.as_ref().len() + 1,
             data,
         }
+    }
+
+    /// A DATAGRAM frame without a Length field, for any buffer.
+    ///
+    /// # Errors
+    ///
+    /// The data and the one-byte Frame Type must fit together in `usize`.
+    pub fn try_without_length(data: D) -> Result<Self, DatagramFrameError> {
+        Ok(Self {
+            length: NoLength,
+            encoded_len: frame_len(data.remaining(), 1)?,
+            data,
+        })
     }
 }
 
@@ -405,11 +457,10 @@ impl<D: Buf> DatagramFrame<D> {
     ///
     /// # Errors
     ///
-    /// [`LengthError`] if there is a Length field and it is too narrow for
-    /// the length of the data. Without a Length field, any data is accepted.
-    pub fn new(length: Either<NoLength, VarIntWidth>, data: D) -> Result<Self, LengthError> {
+    /// The payload must fit any Length field and the frame must fit in `usize`.
+    pub fn new(length: Either<NoLength, VarIntWidth>, data: D) -> Result<Self, DatagramFrameError> {
         Ok(match length {
-            Either::Left(NoLength) => DatagramFrame::without_length(data).into(),
+            Either::Left(NoLength) => DatagramFrame::try_without_length(data)?.into(),
             Either::Right(width) => DatagramFrame::with_length(width, data)?.into(),
         })
     }
@@ -616,18 +667,23 @@ pub mod codec {
         } else {
             (Either::Left(NoLength), read_payload_to_end(src))
         };
-        let frame = DatagramFrame::new(length, data);
-        // invariant: the Length field, if any, was read at this width, and
-        // `read_payload` returns data of exactly the length it states: it
-        // fails on shorter data.
-        Ok(frame.unwrap_or_else(|error| unreachable!("{error}")))
+        // A caller of FrameSetPart::read_run can pass the Frame Type
+        // separately, so the source alone need not leave room for it.
+        DatagramFrame::new(length, data).context(read_datagram_error::FrameSizeSnafu { frame_type })
     }
 
-    /// Failures of reading a DATAGRAM frame; both are of type `0x31`, with a
-    /// Length field.
+    /// Failures of reading a DATAGRAM frame.
     #[derive(Debug, Snafu)]
     #[snafu(module(read_datagram_error))]
     pub enum ReadDatagramFrameError {
+        /// The complete encoding, including the Frame Type, does not fit.
+        #[snafu(display("DATAGRAM frame size cannot be represented"))]
+        FrameSize {
+            /// The type supplied separately from the source.
+            frame_type: DatagramTypeValue,
+            /// The unrepresentable length.
+            source: crate::DatagramFrameError,
+        },
         /// The Length field of type `0x31` could not be read.
         #[snafu(display("DATAGRAM Length read failed"))]
         Length {
@@ -645,6 +701,7 @@ pub mod codec {
     impl FrameFieldsError for ReadDatagramFrameError {
         fn frame_type(&self) -> VarInt {
             match self {
+                Self::FrameSize { frame_type, .. } => frame_type.get(),
                 Self::Length { .. } | Self::Data { .. } => {
                     type_var_int(type_value::DATAGRAM_WITH_LENGTH)
                 }
@@ -653,6 +710,7 @@ pub mod codec {
 
         fn is_incomplete(&self) -> bool {
             match self {
+                Self::FrameSize { .. } => false,
                 Self::Length { .. } | Self::Data { .. } => true,
             }
         }
@@ -718,557 +776,6 @@ pub mod codec {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::{
-        DatagramFrame,
-        codec::{
-            write_datagram_frame, write_datagram_frame_with_length,
-            write_datagram_frame_without_length,
-        },
-    };
-    use bytes::Buf;
-    use core::marker::PhantomData;
-    use either::Either;
-    use sakuya_var_int::{VarInt, VarIntWidth};
-    use sakuya_wire::parts::{List, PartsError, Sum, Sum1};
-    use sakuya_wire_v1::frame::{LengthError, NoLength};
-    use sakuya_wire_v1::{
-        encryption_level::EncryptionLevel,
-        frame::set::{
-            FrameFieldsError, FrameKind, FrameSetPart, Frames, OnlyPart as _, codec::ReadFrameError,
-        },
-        role::Role,
-    };
-
-    type ReadError = ReadFrameError<Sum![super::codec::ReadDatagramFrameError]>;
-
-    fn read<'a>(encoding: &mut &'a [u8]) -> Result<DatagramFrame<&'a [u8]>, ReadError> {
-        let mut frames = Frames::new(*encoding, PhantomData::<List![super::Part]>);
-        let item = frames.next().only_part();
-        *encoding = frames.into_remainder();
-        item.expect("the encoding is not empty")
-    }
-
-    fn datagram_frame<D: Buf>(
-        width: Option<VarIntWidth>,
-        data: D,
-    ) -> Result<DatagramFrame<D>, LengthError> {
-        DatagramFrame::new(width.map_or(Either::Left(NoLength), Either::Right), data)
-    }
-
-    /// Writes `frame`, reads it back and returns the encoding.
-    fn assert_round_trip(frame: DatagramFrame<&[u8]>) -> Vec<u8> {
-        let mut written = Vec::new();
-        write_datagram_frame(&mut written, frame);
-        assert_eq!(written.len(), frame.encoded_len());
-        let mut input = written.as_slice();
-        assert_eq!(read(&mut input).unwrap(), frame);
-        assert!(input.is_empty());
-        written
-    }
-
-    #[test]
-    fn round_trips_with_and_without_length() {
-        let with =
-            assert_round_trip(datagram_frame(Some(VarIntWidth::One), &b"datagram"[..]).unwrap());
-        assert_eq!(with[..2], [0x31, 0x08]);
-        let long =
-            assert_round_trip(datagram_frame(Some(VarIntWidth::Four), &b"datagram"[..]).unwrap());
-        assert_eq!(long[..5], [0x31, 0x80, 0, 0, 0x08]);
-        let without = assert_round_trip(datagram_frame(None, &b"to the end"[..]).unwrap());
-        assert_eq!(without[0], 0x30);
-        // An empty DATAGRAM without a Length field is the type alone.
-        let mut input = &[0x30][..];
-        assert_eq!(
-            read(&mut input).unwrap(),
-            DatagramFrame::without_length(&b""[..]).into()
-        );
-        // Reading keeps which of the two types it was.
-        for (encoding, length) in [
-            (&with, Either::Right(VarIntWidth::One)),
-            (&long, Either::Right(VarIntWidth::Four)),
-            (&without, Either::Left(NoLength)),
-        ] {
-            let mut input = encoding.as_slice();
-            assert_eq!(read(&mut input).unwrap().length(), length);
-        }
-    }
-
-    #[test]
-    fn each_kind_of_length_field_writes_its_type() {
-        let with = DatagramFrame::with_length(VarIntWidth::Two, &b"hi"[..]).unwrap();
-        let without = DatagramFrame::without_length(&b"hi"[..]);
-        assert_eq!(with.type_value(), VarInt::from(0x31u8));
-        assert_eq!(without.type_value(), VarInt::from(0x30u8));
-        let mut written = Vec::new();
-        write_datagram_frame_with_length(&mut written, with);
-        assert_eq!(written, [0x31, 0x40, 0x02, b'h', b'i']);
-        assert_eq!(with.encoded_len(), written.len());
-        let mut written = Vec::new();
-        write_datagram_frame_without_length(&mut written, without);
-        assert_eq!(written, [0x30, b'h', b'i']);
-        assert_eq!(without.encoded_len(), written.len());
-        // Both convert into the frame that reading gives, which writes the
-        // same bytes.
-        for (frame, length) in [
-            (DatagramFrame::from(with), Either::Right(VarIntWidth::Two)),
-            (DatagramFrame::from(without), Either::Left(NoLength)),
-        ] {
-            assert_eq!(frame.length(), length);
-            assert_eq!(frame, DatagramFrame::new(length, &b"hi"[..]).unwrap());
-            let mut written = Vec::new();
-            write_datagram_frame(&mut written, frame);
-            let mut input = written.as_slice();
-            assert_eq!(read(&mut input).unwrap(), frame);
-        }
-    }
-
-    #[test]
-    fn narrow_length_fields_are_rejected() {
-        let data = [0; 64];
-        let expected = LengthError::check(64, VarIntWidth::One).unwrap_err();
-        assert_eq!(
-            DatagramFrame::with_length(VarIntWidth::One, &data[..]),
-            Err(expected)
-        );
-        assert_eq!(
-            DatagramFrame::new(Either::Right(VarIntWidth::One), &data[..]),
-            Err(expected)
-        );
-        // Without a Length field, any length can be written.
-        let frame = DatagramFrame::without_length(&data[..]);
-        assert_eq!(*frame.data(), &data[..]);
-        let frame = DatagramFrame::new(Either::Left(NoLength), &data[..]).unwrap();
-        assert_eq!(*frame.data(), &data[..]);
-    }
-
-    #[test]
-    fn constructors_state_the_length_field_in_the_type() {
-        let with: DatagramFrame<&[u8], VarIntWidth> =
-            DatagramFrame::with_length(VarIntWidth::Two, &b"hi"[..]).unwrap();
-        assert_eq!(with.length(), VarIntWidth::Two);
-        let without: DatagramFrame<&[u8], NoLength> = DatagramFrame::without_length(&b"hi"[..]);
-        assert_eq!(without.length(), NoLength);
-        let read: DatagramFrame<&[u8]> =
-            DatagramFrame::new(Either::Right(VarIntWidth::Two), &b"hi"[..]).unwrap();
-        assert_eq!(read, with.into());
-        let read: DatagramFrame<&[u8]> =
-            DatagramFrame::new(Either::Left(NoLength), &b"hi"[..]).unwrap();
-        assert_eq!(read, without.into());
-    }
-
-    #[test]
-    fn every_kind_of_length_field_writes_the_same_frame() {
-        let with = DatagramFrame::with_length(VarIntWidth::Two, &b"hi"[..]).unwrap();
-        let without = DatagramFrame::without_length(&b"hi"[..]);
-        for (width, type_value, encoded_len) in
-            [(Some(VarIntWidth::Two), 0x31u8, 5), (None, 0x30, 3)]
-        {
-            let read: DatagramFrame<&[u8]> = match width {
-                Some(_) => with.into(),
-                None => without.into(),
-            };
-            let swapped: DatagramFrame<&[u8], Either<VarIntWidth, NoLength>> = match width {
-                Some(_) => with.into(),
-                None => without.into(),
-            };
-            assert_eq!(
-                swapped.length(),
-                width.map_or(Either::Right(NoLength), Either::Left)
-            );
-            assert_eq!(swapped.type_value(), VarInt::from(type_value));
-            assert_eq!(read.type_value(), VarInt::from(type_value));
-            assert_eq!(swapped.encoded_len(), encoded_len);
-            assert_eq!(read.encoded_len(), encoded_len);
-            assert_eq!(DatagramFrame::<_>::from(swapped), read);
-            assert_eq!(
-                DatagramFrame::<_, Either<VarIntWidth, NoLength>>::from(read),
-                swapped
-            );
-        }
-    }
-
-    #[test]
-    fn either_kinds_convert_to_either_of_frames_in_the_same_order() {
-        let with = DatagramFrame::with_length(VarIntWidth::Two, &b"hi"[..]).unwrap();
-        let without = DatagramFrame::without_length(&b"hi"[..]);
-
-        // `Either<NoLength, VarIntWidth>`, as read.
-        let read: DatagramFrame<&[u8]> = without.into();
-        let split: Either<DatagramFrame<_, NoLength>, DatagramFrame<_, VarIntWidth>> = read.into();
-        assert_eq!(split, Either::Left(without));
-        assert_eq!(DatagramFrame::from(split), read);
-        let read: DatagramFrame<&[u8]> = with.into();
-        let split: Either<DatagramFrame<_, NoLength>, DatagramFrame<_, VarIntWidth>> = read.into();
-        assert_eq!(split, Either::Right(with));
-        assert_eq!(DatagramFrame::from(split), read);
-
-        // `Either<VarIntWidth, NoLength>`, the other order.
-        let swapped: DatagramFrame<&[u8], Either<VarIntWidth, NoLength>> = with.into();
-        let split: Either<DatagramFrame<_, VarIntWidth>, DatagramFrame<_, NoLength>> =
-            swapped.into();
-        assert_eq!(split, Either::Left(with));
-        assert_eq!(DatagramFrame::from(split), swapped);
-        let swapped: DatagramFrame<&[u8], Either<VarIntWidth, NoLength>> = without.into();
-        let split: Either<DatagramFrame<_, VarIntWidth>, DatagramFrame<_, NoLength>> =
-            swapped.into();
-        assert_eq!(split, Either::Right(without));
-        assert_eq!(DatagramFrame::from(split), swapped);
-    }
-
-    #[test]
-    fn the_part_claims_only_its_frame_types() {
-        for value in [0x30u8, 0x31] {
-            assert_eq!(
-                super::Part::type_value_of(VarInt::from(value)).map(super::Part::kind_of),
-                Some(super::FrameType::Datagram)
-            );
-            assert!(super::Part::FRAME_TYPE_VALUES.contains(VarInt::from(value)));
-        }
-        for value in (0..0x30u8).chain(0x32..=0x3f) {
-            assert_eq!(
-                super::Part::type_value_of(VarInt::from(value)).map(super::Part::kind_of),
-                None,
-                "{value:#x}"
-            );
-            assert!(!super::Part::FRAME_TYPE_VALUES.contains(VarInt::from(value)));
-        }
-        // PING is a frame of version 1, unknown here.
-        let mut input = &[0x01][..];
-        assert!(matches!(
-            read(&mut input),
-            Err(ReadFrameError::UnknownType { frame_type }) if frame_type == VarInt::from(1u8)
-        ));
-    }
-
-    #[test]
-    fn the_kind_is_that_of_rfc_9221() {
-        use sakuya_wire_v1::frame::write::{
-            DelimitedFrame, FlightClass, FlightClassType, FrameProperties,
-        };
-
-        let kind = DatagramFrame::without_length(&b""[..]).frame_type();
-        assert!(kind.is_ack_eliciting());
-        assert!(kind.counts_in_flight());
-        assert!(!kind.is_probing());
-        assert!(kind.receivable_by(Role::Client) && kind.receivable_by(Role::Server));
-        for (level, allowed) in [
-            (EncryptionLevel::Initial, false),
-            (EncryptionLevel::ZeroRtt, true),
-            (EncryptionLevel::Handshake, false),
-            (EncryptionLevel::OneRtt, true),
-        ] {
-            assert_eq!(kind.can_appear_in(level), allowed, "{level:?}");
-        }
-
-        fn check_props<F: FrameProperties>(kind: super::FrameType) {
-            assert_eq!(F::ACK_ELICITING, kind.is_ack_eliciting());
-            assert_eq!(
-                F::Class::FLIGHT_CLASS == FlightClass::InFlight,
-                kind.counts_in_flight()
-            );
-        }
-        check_props::<DatagramFrame<&[u8], VarIntWidth>>(kind);
-        check_props::<DatagramFrame<&[u8], NoLength>>(kind);
-        const {
-            assert!(!DatagramFrame::<&[u8], VarIntWidth>::EXPANDS_DATAGRAM);
-        }
-    }
-
-    #[test]
-    fn max_data_len_and_encoded_len_for_respect_width_boundaries() {
-        assert_eq!(DatagramFrame::<&[u8], VarIntWidth>::max_data_len(0), None);
-        assert_eq!(DatagramFrame::<&[u8], VarIntWidth>::max_data_len(1), None);
-        assert_eq!(
-            DatagramFrame::<&[u8], VarIntWidth>::max_data_len(2),
-            Some(0)
-        );
-        assert_eq!(
-            DatagramFrame::<&[u8], VarIntWidth>::max_data_len(65),
-            Some(63)
-        );
-        assert_eq!(
-            DatagramFrame::<&[u8], VarIntWidth>::max_data_len(66),
-            Some(63)
-        );
-        assert_eq!(
-            DatagramFrame::<&[u8], VarIntWidth>::max_data_len(67),
-            Some(64)
-        );
-        for (room, expected) in [
-            (16_386usize, 16_383usize),
-            (16_387, 16_383),
-            (16_388, 16_383),
-            (16_389, 16_384),
-            (1_073_741_828, 1_073_741_823),
-            (1_073_741_829, 1_073_741_823),
-            (1_073_741_830, 1_073_741_823),
-            (1_073_741_831, 1_073_741_823),
-            (1_073_741_832, 1_073_741_823),
-            (1_073_741_833, 1_073_741_824),
-        ] {
-            let max = DatagramFrame::<&[u8], VarIntWidth>::max_data_len(room);
-            assert_eq!(max, Some(expected), "room={room}");
-            assert!(
-                DatagramFrame::<&[u8], VarIntWidth>::encoded_len_for(expected) <= room,
-                "room={room}"
-            );
-            assert!(
-                DatagramFrame::<&[u8], VarIntWidth>::encoded_len_for(expected + 1) > room,
-                "room={room}"
-            );
-        }
-        assert_eq!(DatagramFrame::<&[u8], VarIntWidth>::encoded_len_for(0), 2);
-        assert_eq!(DatagramFrame::<&[u8], VarIntWidth>::encoded_len_for(63), 65);
-        assert_eq!(DatagramFrame::<&[u8], VarIntWidth>::encoded_len_for(64), 67);
-        assert_eq!(
-            DatagramFrame::<&[u8], VarIntWidth>::encoded_len_for(16_383),
-            16_386
-        );
-        assert_eq!(
-            DatagramFrame::<&[u8], VarIntWidth>::encoded_len_for(16_384),
-            16_389
-        );
-    }
-
-    #[test]
-    fn failures_hold_the_frame_type() {
-        for (encoding, value) in [(&[0x31][..], 0x31u8), (&[0x31, 0x05, b'x'][..], 0x31)] {
-            let mut input = encoding;
-            let error = read(&mut input).unwrap_err();
-            assert!(error.is_incomplete(), "{error:?}");
-            assert_eq!(error.frame_type(), Some(VarInt::from(value)));
-        }
-        let mut input = &[0x31, 0x05, b'x'][..];
-        assert!(matches!(
-            read(&mut input),
-            Err(ReadFrameError::Fields {
-                source: PartsError(Sum1::V0(super::codec::ReadDatagramFrameError::Data { .. })),
-            })
-        ));
-        let mut input = &[0x31][..];
-        let Err(ReadFrameError::Fields {
-            source: PartsError(Sum1::V0(source)),
-        }) = read(&mut input)
-        else {
-            panic!()
-        };
-        assert_eq!(source.frame_type(), VarInt::from(0x31u8));
-    }
-}
-
+mod tests;
 #[cfg(test)]
-mod transport_parameter_tests {
-    use super::MaxDatagramFrameSize;
-    use core::marker::PhantomData;
-    use sakuya_var_int::VarInt;
-    use sakuya_wire::parts::{List, Lookup, Sculpt, Selection};
-    use sakuya_wire_v1 as v1;
-    use sakuya_wire_v1::parameters::{
-        KeyedParameter, ParametersOf, ReadValueError, UnknownParameter, codec::ReadParametersError,
-    };
-    use sakuya_wire_v1::{
-        role::Role,
-        transport_parameters::{
-            TransportParameterList, TransportParameterSlots, TransportParameterSpace,
-            TransportParameters,
-            codec::{
-                ReadTransportParametersError, read_transport_parameters, write_transport_parameters,
-            },
-            integer::{InitialMaxData, MaxAckDelay},
-        },
-    };
-
-    type V1First = List![v1::Part, super::Part];
-    type DatagramFirst = List![super::Part, v1::Part];
-
-    sakuya_wire_v1::assert_parameters_distinct!(
-        TransportParameterSpace,
-        TransportParameterList<V1First>
-    );
-    sakuya_wire_v1::assert_parameters_distinct!(
-        TransportParameterSpace,
-        TransportParameterList<DatagramFirst>
-    );
-
-    /// initial_max_data 7, max_datagram_frame_size 65535, max_ack_delay 9
-    /// and a reserved parameter.
-    const ENCODING: [u8; 17] = [
-        0x04, 0x01, 0x07, 0x20, 0x04, 0x80, 0x00, 0xff, 0xff, 0x0b, 0x01, 0x09, 0x3a, 0x02, 0xaa,
-        0xbb, 0x0c,
-    ];
-
-    /// Reads with the list of parts `Ps` and takes the slots by type. The
-    /// positions `I`, `J` and `K` are inferred where this is called, so the
-    /// body is the same for every order of the parts.
-    fn read_and_take<Ps, I, J, K>() -> Vec<u8>
-    where
-        Ps: ParametersOf<TransportParameterSpace>,
-        TransportParameterSlots<Ps>: Clone
-            + Lookup<Option<MaxDatagramFrameSize>, I>
-            + Lookup<Option<InitialMaxData>, J>
-            + Sculpt<TransportParameterSlots<List![v1::Part]>, K>,
-    {
-        // The last byte is `disable_active_migration` without its length.
-        let mut input = &ENCODING[..16];
-        let Ok(parameters) = read_transport_parameters(&mut input, Role::Client, PhantomData::<Ps>)
-        else {
-            panic!("the parameters are well formed")
-        };
-        let size = parameters.get::<MaxDatagramFrameSize, I>().unwrap();
-        assert_eq!(size.get(), VarInt::from(65535u16));
-        let data = parameters.get::<InitialMaxData, J>().unwrap();
-        assert_eq!(data.get(), VarInt::from(7u8));
-        assert_eq!(
-            parameters.unknown,
-            [UnknownParameter::new(
-                VarInt::from(0x3au8),
-                &[0xaa, 0xbb][..]
-            )]
-        );
-        // Version 1 takes all its slots at once, wherever its part is.
-        let Selection {
-            selected: version_1,
-            ..
-        } = Sculpt::sculpt(parameters.known.clone());
-        let version_1: TransportParameterSlots<List![v1::Part]> = version_1;
-        assert_eq!(
-            Lookup::<Option<MaxAckDelay>, _>::get(&version_1)
-                .as_ref()
-                .unwrap()
-                .get(),
-            VarInt::from(9u8)
-        );
-        assert_eq!(
-            Lookup::<Option<InitialMaxData>, _>::get(&version_1)
-                .as_ref()
-                .unwrap()
-                .get(),
-            VarInt::from(7u8)
-        );
-        let mut written = Vec::new();
-        write_transport_parameters(&mut written, parameters, Role::Client).unwrap();
-        written
-    }
-
-    #[test]
-    fn slots_are_taken_by_type_in_any_order_of_the_parts() {
-        // The slots are written in the order of the list.
-        let v1_first = read_and_take::<V1First, _, _, _>();
-        assert_eq!(
-            v1_first,
-            [
-                0x04, 0x01, 0x07, 0x0b, 0x01, 0x09, 0x20, 0x04, 0x80, 0x00, 0xff, 0xff, 0x3a, 0x02,
-                0xaa, 0xbb
-            ]
-        );
-        let datagram_first = read_and_take::<DatagramFirst, _, _, _>();
-        assert_eq!(
-            datagram_first,
-            [
-                0x20, 0x04, 0x80, 0x00, 0xff, 0xff, 0x04, 0x01, 0x07, 0x0b, 0x01, 0x09, 0x3a, 0x02,
-                0xaa, 0xbb
-            ]
-        );
-    }
-
-    #[test]
-    fn without_the_part_the_parameter_is_unknown() {
-        let mut input = &ENCODING[..9];
-        let parameters =
-            read_transport_parameters(&mut input, Role::Client, PhantomData::<List![v1::Part]>)
-                .unwrap();
-        assert_eq!(
-            parameters.unknown,
-            [UnknownParameter::new(
-                MaxDatagramFrameSize::ID,
-                &[0x80, 0x00, 0xff, 0xff][..]
-            )]
-        );
-    }
-
-    /// An absent parameter is `None`, apart from one that states the
-    /// default, 0, which is written and read back as `Some`.
-    #[test]
-    fn absent_and_default_are_distinct() {
-        let mut parameters = TransportParameters::<&[u8], V1First>::new();
-        assert!(parameters.get::<MaxDatagramFrameSize, _>().is_none());
-        assert_eq!(
-            parameters.get_or_default::<MaxDatagramFrameSize, _>().get(),
-            VarInt::ZERO
-        );
-        parameters.set(MaxDatagramFrameSize::default());
-        let mut written = Vec::new();
-        write_transport_parameters(&mut written, parameters.clone(), Role::Server).unwrap();
-        assert_eq!(written, [0x20, 0x01, 0x00]);
-        assert_eq!(written.len(), parameters.encoded_len());
-        let read = read_transport_parameters(
-            &mut written.as_slice(),
-            Role::Server,
-            PhantomData::<V1First>,
-        )
-        .unwrap();
-        assert_eq!(
-            read.get::<MaxDatagramFrameSize, _>(),
-            Some(&MaxDatagramFrameSize::new(VarInt::ZERO))
-        );
-        assert_eq!(read, parameters);
-    }
-
-    #[test]
-    fn malformed_and_repeated_values_are_rejected() {
-        fn read(
-            mut input: &[u8],
-        ) -> Result<
-            TransportParameters<&[u8], DatagramFirst>,
-            ReadTransportParametersError<DatagramFirst>,
-        > {
-            read_transport_parameters(&mut input, Role::Client, PhantomData::<DatagramFirst>)
-        }
-        // An integer and a byte after it.
-        let error = read(&[0x20, 0x02, 0x01, 0x00]).unwrap_err();
-        assert!(matches!(
-            error.value_error::<MaxDatagramFrameSize>(),
-            Some(ReadValueError::Trailing { source }) if source.unread().get() == 1
-        ));
-        // No integer.
-        let error = read(&[0x20, 0x00]).unwrap_err();
-        assert!(matches!(
-            error.value_error::<MaxDatagramFrameSize>(),
-            Some(ReadValueError::Content { .. })
-        ));
-        assert!(error.value_error::<InitialMaxData>().is_none());
-        let error = read(&[0x20, 0x01, 0x01, 0x20, 0x01, 0x01]).unwrap_err();
-        assert!(matches!(
-            error,
-            ReadParametersError::Duplicate { source } if source.id() == MaxDatagramFrameSize::ID
-        ));
-    }
-
-    /// The parts of both extensions with version 1 between them.
-    #[test]
-    fn three_parts_compose() {
-        use sakuya_wire_reset_stream_at::{self as reset_stream_at, ResetStreamAt};
-        type Parts = List![reset_stream_at::Part, v1::Part, super::Part];
-        sakuya_wire_v1::assert_parameters_distinct!(
-            TransportParameterSpace,
-            TransportParameterList<Parts>
-        );
-        let mut input = &[0x20, 0x01, 0x05, 0x1d, 0x00, 0x04, 0x01, 0x07][..];
-        let parameters =
-            read_transport_parameters(&mut input, Role::Server, PhantomData::<Parts>).unwrap();
-        assert_eq!(parameters.get::<ResetStreamAt, _>(), Some(&ResetStreamAt));
-        assert_eq!(
-            parameters.get::<MaxDatagramFrameSize, _>().unwrap().get(),
-            VarInt::from(5u8)
-        );
-        assert_eq!(
-            parameters.get::<InitialMaxData, _>().unwrap().get(),
-            VarInt::from(7u8)
-        );
-        assert!(parameters.unknown.is_empty());
-        let mut written = Vec::new();
-        write_transport_parameters(&mut written, parameters, Role::Server).unwrap();
-        assert_eq!(written, [0x1d, 0x00, 0x04, 0x01, 0x07, 0x20, 0x01, 0x05]);
-    }
-}
+mod transport_parameter_tests;

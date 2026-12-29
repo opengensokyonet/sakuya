@@ -221,7 +221,7 @@ impl PathControlSummary {
         false
     }
 
-    /// Return whether a frame is pending again.
+    /// Return whether a hint may be requested again or a control frame is pending.
     pub(crate) fn lost<F: PathLimitPolicy>(
         self,
         paths: Option<&mut Paths<F>>,
@@ -233,14 +233,8 @@ impl PathControlSummary {
                 paths.lost_max_path_id(limit);
                 before != paths.pending_max_path_id()
             }
-            (Self::PathsBlocked(limit), Some(paths)) => {
-                paths.lost_paths_blocked(limit);
-                false
-            }
-            (Self::PathCidsBlocked(path), Some(paths)) => {
-                paths.lost_first_id_hint(path);
-                false
-            }
+            (Self::PathsBlocked(limit), Some(paths)) => paths.lost_paths_blocked(limit),
+            (Self::PathCidsBlocked(path), Some(paths)) => paths.lost_first_id_hint(path),
             (Self::PathStatus { path, sequence }, Some(paths)) => {
                 paths.lost_path_status(path, sequence)
             }

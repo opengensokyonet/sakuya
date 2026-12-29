@@ -387,15 +387,17 @@ impl<I: Copy + Add<Duration, Output = I>, Local: Clone, Peer: Clone>
             *raise_wanted = true;
         }
 
-        match self.link.take() {
+        let seen = match self.link.take() {
             None => {
                 let shared = link.datagram_size_conclusion();
                 self.conclusion = self.conclusion.max(shared);
+                shared
             }
             Some((id, _)) if id != *link.id() => {
                 // The port changed: the path behind it is the same.
                 link.record_datagram_size_confirmed(self.conclusion);
                 self.record = None;
+                link.datagram_size_conclusion()
             }
             Some((_, seen)) => {
                 match self.record.take() {
@@ -411,9 +413,10 @@ impl<I: Copy + Add<Duration, Output = I>, Local: Clone, Peer: Clone>
                 if shared != seen {
                     self.adopt(shared);
                 }
+                shared
             }
-        }
-        self.link = Some((link.id().clone(), link.datagram_size_conclusion()));
+        };
+        self.link = Some((link.id().clone(), seen));
     }
 
     fn probe_acked(&mut self, size: usize, now: I) {

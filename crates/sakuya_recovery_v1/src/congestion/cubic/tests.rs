@@ -586,3 +586,20 @@ fn without_hystart_plus_plus_slow_start_ignores_the_delay() {
     assert_eq!(cubic.window(), 12000 + 56 * 100);
     assert_eq!(cubic.slow_start_threshold(), usize::MAX);
 }
+
+#[test]
+fn undo_excludes_only_the_idle_interval_after_loss() {
+    let mut cubic = after_one_loss();
+    let loss = cubic.on_lost([packet(120, 1200)].into_iter(), &drained(150));
+    assert_eq!(cubic.window(), 5880);
+    cubic.on_packet_sealed(&sealed(1200, ms(230)));
+    cubic.on_spurious_loss(loss, [spurious(120)].into_iter(), &context(240));
+    assert_eq!(cubic.window(), 8400);
+    cubic.on_acked([packet(230, 1200)].into_iter(), &context(270));
+
+    // The same growth as 90 ms of uninterrupted congestion avoidance.
+    let mut active = after_one_loss();
+    active.on_acked([packet(150, 1200)].into_iter(), &context(190));
+    assert!(active.window() > 8400);
+    assert_eq!(cubic.window(), active.window());
+}

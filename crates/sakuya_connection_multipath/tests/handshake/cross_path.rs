@@ -172,7 +172,7 @@ fn received(client: &mut Client, path: PathId) -> Vec<RangeInclusive<u64>> {
 }
 
 // A PATH_ACK for every packet the client has sent on path zero but `lost`.
-fn ack_path_zero_except(client: &mut Client, lost: &[u64]) -> Vec<u8> {
+pub(super) fn ack_path_zero_except(client: &mut Client, lost: &[u64]) -> Vec<u8> {
     let next = client
         .operate(&Path::at(PathId::ZERO), |view| {
             ViewField::<PathSendJournalsOf<ClientChoices, Parts>>::into_field(view)

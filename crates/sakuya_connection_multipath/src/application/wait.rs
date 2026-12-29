@@ -103,7 +103,7 @@ impl Waiters {
             if matches!(slot, Slot::Waiting(_))
                 && let Some(waker) = mem::replace(slot, Slot::Notified).into_waker()
             {
-                waker.wake();
+                sakuya_connection::protocol::wake_after_loan(waker);
             }
         }
     }

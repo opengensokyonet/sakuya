@@ -135,6 +135,18 @@ fn short_header_with_caller_supplied_lengths() {
         assert_eq!(header.version_specific_offset(), 1 + dcid_len);
         assert_eq!(*header.protected(), &datagram[1 + dcid_len..]);
         assert_eq!(header.end(), datagram.len());
+        let max = usize::MAX - header.version_specific_offset();
+        assert_eq!(
+            header
+                .clone()
+                .map_protected(|_| Segments(max))
+                .checked_end(),
+            Some(usize::MAX)
+        );
+        assert_eq!(
+            header.map_protected(|_| Segments(max + 1)).checked_end(),
+            None
+        );
         assert!(input.is_empty());
     }
     for (input, length) in [(&datagram[..], 12), (&datagram[..1], 20)] {
@@ -241,4 +253,20 @@ fn written_version_negotiation_keeps_the_header_form() {
         &[Version::new(1)],
     );
     assert_eq!(packet, [0xff, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1]);
+}
+
+// A finite sequence of one-byte chunks, with no allocation per chunk.
+#[derive(Debug, PartialEq, Eq)]
+struct Segments(usize);
+impl bytes::Buf for Segments {
+    fn remaining(&self) -> usize {
+        self.0
+    }
+    fn chunk(&self) -> &[u8] {
+        if self.0 == 0 { &[] } else { &[0] }
+    }
+    fn advance(&mut self, count: usize) {
+        assert!(count <= self.0);
+        self.0 -= count;
+    }
 }

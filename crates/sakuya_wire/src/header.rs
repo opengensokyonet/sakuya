@@ -185,10 +185,32 @@ impl<D> ShortHeader<D> {
     }
 }
 
+mod sealed {
+    pub trait Contiguous {}
+    impl Contiguous for &[u8] {}
+    impl Contiguous for bytes::Bytes {}
+    impl Contiguous for bytes::BytesMut {}
+}
+
+/// A buffer whose remaining bytes are a single slice. Its length is at
+/// most `isize::MAX`, so it always leaves room for a packet or frame header
+/// in a `usize`. This trait is sealed.
+pub trait ContiguousPayload: Buf + AsRef<[u8]> + sealed::Contiguous {}
+impl<T: Buf + AsRef<[u8]> + sealed::Contiguous> ContiguousPayload for T {}
+
+impl<D: ContiguousPayload> ShortHeader<D> {
+    /// The offset just past the packet. For arbitrary buffers use [`Self::checked_end`].
+    pub fn end(&self) -> usize {
+        self.version_specific_offset() + self.protected.as_ref().len()
+    }
+}
+
 impl<D: Buf> ShortHeader<D> {
     /// The offset just past the packet, the end of the source.
-    pub fn end(&self) -> usize {
-        self.version_specific_offset() + self.protected.remaining()
+    /// Returns `None` if a mapped payload pushes the end beyond `usize::MAX`.
+    pub fn checked_end(&self) -> Option<usize> {
+        self.version_specific_offset()
+            .checked_add(self.protected.remaining())
     }
 }
 

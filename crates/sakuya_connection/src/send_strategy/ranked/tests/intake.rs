@@ -873,4 +873,5 @@ fn a_plan_nothing_changed_for_meanwhile_wakes_nobody() {
     assert_eq!(wakes(&count), 0);
 }
 
+mod close;
 mod held_wakes;
