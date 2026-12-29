@@ -287,9 +287,9 @@ pub(super) struct SyncZone<C> {
 }
 
 impl<C> SyncZone<C> {
-    pub(super) fn new(link_paths: Vec<LinkPathWait>) -> Arc<Self> {
+    pub(super) fn new(closed: Option<CloseReason<C>>, link_paths: Vec<LinkPathWait>) -> Arc<Self> {
         Arc::new(Self {
-            closed: OnceLock::new(),
+            closed: closed.map_or_else(OnceLock::new, OnceLock::from),
             waits: Mutex::new(Waits {
                 changes: 0,
                 link_paths,

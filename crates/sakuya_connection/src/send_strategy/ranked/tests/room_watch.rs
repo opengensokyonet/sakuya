@@ -81,6 +81,20 @@ fn no_more_active_link_paths_changes_the_room() {
 }
 
 #[test]
+fn close_changes_the_generation_before_the_loan_releases_the_waiter() {
+    let (mut core, _planner) = watched();
+    let seen = core.datagram_room_generation();
+    let (count, waker) = waker();
+    core.wake_on_datagram_room_change(&waker);
+    let loan = crate::protocol::LinkLoan::enter();
+    core.no_more_active_link_paths(CloseReason::IdleTimeout);
+    assert_ne!(core.datagram_room_generation(), seen);
+    assert_eq!(woken(&count), 0);
+    drop(loan);
+    assert_eq!(woken(&count), 1);
+}
+
+#[test]
 fn keys_and_confirmation_change_the_room_once() {
     let (mut core, _planner) = watched();
     let seen = core.datagram_room_generation();

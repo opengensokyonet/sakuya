@@ -43,9 +43,9 @@ impl RoomWatch {
             state.generation = state.generation.wrapping_add(1);
             core::mem::take(&mut state.wakers)
         };
-        // woken after the lock is let go: a waker may poll at once
+        // A layer's waker can synchronously poll the connection again.
         for waker in wakers {
-            waker.wake();
+            crate::protocol::wake_after_loan(waker);
         }
     }
 

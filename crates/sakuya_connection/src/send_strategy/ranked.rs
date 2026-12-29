@@ -263,7 +263,7 @@ pub struct RankedSendStrategy<I: SendStrategyTypes> {
     link_paths: Vec<LinkPathEntry<I::LinkPathIdentifier>>,
     keys: [bool; 4],
     handshake_confirmed: bool,
-    closed: bool,
+    closed: Option<CloseReason<I::CloseCause>>,
     next_order: u64,
     next_serial: u64,
     /// `None` until a component asks for an intake.
@@ -325,7 +325,7 @@ impl<I: SendStrategyTypes> RankedSendStrategy<I> {
             link_paths: Vec::new(),
             keys: [false; 4],
             handshake_confirmed: false,
-            closed: false,
+            closed: None,
             next_order: 0,
             next_serial: 0,
             shared: None,
@@ -389,7 +389,7 @@ where
                 .any(|link_path| link_path.serial == wait.serial)
         });
         for change in published.changes.drain(..) {
-            if self.closed {
+            if self.closed.is_some() {
                 continue;
             }
             match change {
@@ -575,15 +575,16 @@ where
     }
 
     fn no_more_active_link_paths(&mut self, reason: CloseReason<I::CloseCause>) {
-        self.closed = true;
+        let reason = self.closed.get_or_insert(reason);
         // Readers can observe ENDED as soon as either collection releases
         // its first ticket. Publish the reason before both transitions.
         if let Some(shared) = &self.shared {
-            let _ = shared.zone.closed.set(reason);
+            let _ = shared.zone.closed.set(reason.clone());
         }
         self.intents.end();
         if let Some(shared) = &self.shared {
-            for published in lock(&shared.published).drain(..) {
+            let queued = core::mem::take(&mut *lock(&shared.published));
+            for published in queued {
                 published.cell.leave_waiting(ENDED);
             }
         }
@@ -608,6 +609,7 @@ where
         let shared = self.shared.get_or_insert_with(|| Shared {
             published: Arc::new(Mutex::new(Vec::new())),
             zone: SyncZone::new(
+                self.closed.clone(),
                 link_paths
                     .iter()
                     .map(|link_path| {

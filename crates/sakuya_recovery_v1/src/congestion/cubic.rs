@@ -200,6 +200,12 @@ pub struct Cubic<I> {
     window_full_at: Option<CubicSendSequence>,
 }
 
+enum Interval {
+    Idle,
+    ApplicationLimited,
+    Active,
+}
+
 /// One congestion avoidance stage.
 #[derive(Clone, Copy, Debug)]
 struct AvoidanceStage<I> {
@@ -251,6 +257,8 @@ impl<I: Ord + Copy + Add<Duration, Output = I> + Sub<Output = Duration>> Avoidan
 #[derive(Clone, Copy, Debug)]
 struct Undo<I> {
     event: CubicCongestionEvent,
+    /// An ACK at this instant can still classify the interval ending here.
+    lost_at: I,
     /// The packets of the event counted as lost and not yet acknowledged.
     outstanding: usize,
     window: usize,
@@ -316,13 +324,20 @@ impl<I> Cubic<I> {
 impl<I: Ord + Copy + Add<Duration, Output = I> + Sub<Output = Duration>> Cubic<I> {
     // Both epochs account for exactly the same intervals after the loss.
     // Undo must not reintroduce application-limited time (RFC 9438 §4.2).
-    fn account_until(&mut self, now: I, leave_out: bool) {
-        let saved = self.undo.as_mut().and_then(|undo| undo.stage.as_mut());
+    fn account_until(&mut self, now: I, interval: Interval) {
+        let saved = self.undo.as_mut().and_then(|undo| {
+            let stage = undo.stage.as_mut()?;
+            // A timer loss has no accompanying ACK. Count up to the loss
+            // before excluding any later idle or application-limited time.
+            if now != undo.lost_at || !matches!(interval, Interval::ApplicationLimited) {
+                stage.count_until(undo.lost_at);
+            }
+            Some(stage)
+        });
         for stage in self.stage.iter_mut().chain(saved) {
-            if leave_out {
-                stage.leave_out_until(now);
-            } else {
-                stage.count_until(now);
+            match interval {
+                Interval::Idle | Interval::ApplicationLimited => stage.leave_out_until(now),
+                Interval::Active => stage.count_until(now),
             }
         }
     }
@@ -357,11 +372,9 @@ impl<I: Ord + Copy + Add<Duration, Output = I> + Sub<Output = Duration>> Cubic<I
         }
         self.events += 1;
         let event = CubicCongestionEvent(self.events);
-        if let Some(stage) = &mut self.stage {
-            stage.count_until(now);
-        }
         self.undo = undoable.map(|outstanding| Undo {
             event,
+            lost_at: now,
             outstanding,
             window: self.window,
             window_prior: self.window_prior,
@@ -462,7 +475,7 @@ impl<I: Ord + Copy + Add<Duration, Output = I> + Sub<Output = Duration>> Congest
     /// window free notes that the window was used up.
     fn on_packet_sealed(&mut self, packet: &SealedPacket<I>) -> CubicSendSequence {
         if core::mem::take(&mut self.drained) {
-            self.account_until(packet.now, true);
+            self.account_until(packet.now, Interval::Idle);
         }
         let sequence = CubicSendSequence(self.slow_start.on_sealed());
         if packet
@@ -501,6 +514,9 @@ impl<I: Ord + Copy + Add<Duration, Output = I> + Sub<Output = Duration>> Congest
             self.slow_start_threshold = undo.slow_start_threshold;
             self.window_max = undo.window_max;
             self.stage = undo.stage;
+            if let Some(stage) = &mut self.stage {
+                stage.count_until(undo.lost_at);
+            }
             self.recovery_start = undo.recovery_start;
             self.slow_start.restore(undo.slow_start);
             self.growth_remainder = 0.0;
@@ -548,18 +564,20 @@ impl<I: Ord + Copy + Add<Duration, Output = I> + Sub<Output = Duration>> Congest
         context: &CongestionContext<I>,
     ) {
         let now = context.now;
-        let (mut grew, mut application_limited) = (false, false);
+        let (mut unrestricted, mut application_limited) = (false, false);
         let mut largest = None;
         for packet in packets {
             largest = largest.max(Some(packet.sent_state.0));
-            if self.in_recovery(packet.sent_at) {
-                continue;
-            }
+            // Loss detection precedes this callback. Recovery prevents
+            // growth, but the ACK still classifies time for the saved stage.
             if packet.app_limited && !self.window_full_since(packet.sent_state) {
                 application_limited = true;
                 continue;
             }
-            grew = true;
+            unrestricted = true;
+            if self.in_recovery(packet.sent_at) {
+                continue;
+            }
             if self.window < self.slow_start_threshold {
                 let divisor = self.slow_start.growth_divisor();
                 self.grow(packet.bytes as f64 / divisor as f64);
@@ -578,7 +596,12 @@ impl<I: Ord + Copy + Add<Duration, Output = I> + Sub<Output = Duration>> Congest
                 self.start_stage(now, self.window_max);
             }
         }
-        self.account_until(now, application_limited && !grew);
+        let interval = if application_limited && !unrestricted {
+            Interval::ApplicationLimited
+        } else {
+            Interval::Active
+        };
+        self.account_until(now, interval);
         self.drained |= context.bytes_in_flight == 0;
     }
 

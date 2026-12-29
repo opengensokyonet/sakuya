@@ -589,17 +589,54 @@ fn without_hystart_plus_plus_slow_start_ignores_the_delay() {
 
 #[test]
 fn undo_excludes_only_the_idle_interval_after_loss() {
-    let mut cubic = after_one_loss();
-    let loss = cubic.on_lost([packet(120, 1200)].into_iter(), &drained(150));
-    assert_eq!(cubic.window(), 5880);
-    cubic.on_packet_sealed(&sealed(1200, ms(230)));
-    cubic.on_spurious_loss(loss, [spurious(120)].into_iter(), &context(240));
-    assert_eq!(cubic.window(), 8400);
-    cubic.on_acked([packet(230, 1200)].into_iter(), &context(270));
+    for next_send in [150, 230] {
+        let mut cubic = after_one_loss();
+        let loss = cubic.on_lost([packet(120, 1200)].into_iter(), &drained(150));
+        assert_eq!(cubic.window(), 5880);
+        cubic.on_packet_sealed(&sealed(1200, ms(next_send)));
+        cubic.on_spurious_loss(loss, [spurious(120)].into_iter(), &context(next_send + 10));
+        assert_eq!(cubic.window(), 8400);
+        cubic.on_acked(
+            [packet(next_send, 1200)].into_iter(),
+            &context(next_send + 40),
+        );
 
-    // The same growth as 90 ms of uninterrupted congestion avoidance.
-    let mut active = after_one_loss();
-    active.on_acked([packet(150, 1200)].into_iter(), &context(190));
-    assert!(active.window() > 8400);
-    assert_eq!(cubic.window(), active.window());
+        // The same growth as 90 ms of uninterrupted congestion avoidance.
+        let mut active = after_one_loss();
+        active.on_acked([packet(150, 1200)].into_iter(), &context(190));
+        assert!(active.window() > 8400);
+        assert_eq!(cubic.window(), active.window());
+    }
+}
+
+#[test]
+fn undo_accounts_for_the_limited_ack_that_declared_the_loss() {
+    for full in [false, true] {
+        let mut cubic = after_one_loss();
+        let [first, second, third, fourth] = [1200, 2400, 3600, if full { 8400 } else { 4800 }]
+            .map(|bytes| sealed_limited(&mut cubic, bytes, 120));
+
+        // The ACK for packets 2..=4 first declares packet 1 lost.
+        let loss = cubic.on_lost(
+            [first].into_iter(),
+            &CongestionContext {
+                bytes_in_flight: 3600,
+                ..context(1100)
+            },
+        );
+        cubic.on_acked([second, third, fourth].into_iter(), &drained(1100));
+        cubic.on_spurious_loss(loss, [spurious(120)].into_iter(), &drained(1120));
+        assert_eq!(cubic.window(), 8400);
+        cubic.on_packet_sealed(&sealed(1200, ms(1150)));
+        cubic.on_acked([packet(1150, 1200)].into_iter(), &drained(1190));
+
+        // Exclude the 50 ms idle interval in both cases. Only a full
+        // window counts the second leading up to the reordered ACK.
+        let mut active = after_one_loss();
+        active.on_acked(
+            [packet(110, 1200)].into_iter(),
+            &drained(if full { 1140 } else { 140 }),
+        );
+        assert_eq!(cubic.window(), active.window(), "window full: {full}");
+    }
 }

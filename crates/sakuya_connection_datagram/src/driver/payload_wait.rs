@@ -14,13 +14,20 @@ use sakuya_stream_v1::waker_registration::{WakerRegistration, WakerRegistry};
 #[derive(Default)]
 struct Waiting(WakerRegistry);
 
+impl Waiting {
+    fn notify(&self) {
+        self.0
+            .wake_all_with(sakuya_connection::protocol::wake_after_loan);
+    }
+}
+
 impl Wake for Waiting {
     fn wake(self: Arc<Self>) {
-        self.0.wake_all();
+        self.notify();
     }
 
     fn wake_by_ref(self: &Arc<Self>) {
-        self.0.wake_all();
+        self.notify();
     }
 }
 
@@ -43,7 +50,7 @@ impl PayloadWaiters {
     pub(super) fn peer_updated(&mut self) {
         self.peer_generation = self.peer_generation.wrapping_add(1);
         if let Some(waiting) = &self.waiting {
-            waiting.0.wake_all();
+            waiting.notify();
         }
     }
 
@@ -80,7 +87,7 @@ impl Drop for PayloadWaiters {
     fn drop(&mut self) {
         // The layer ended, also when a panic skipped its end hook.
         if let Some(waiting) = &self.waiting {
-            waiting.0.wake_all();
+            waiting.notify();
         }
     }
 }
@@ -118,6 +125,25 @@ mod tests {
         let shared = waiters.register(wait, &waker, strategy_generation);
         drop(replaced);
         shared
+    }
+
+    #[test]
+    fn peer_update_and_layer_end_notify_after_the_loan() {
+        let mut waiters = PayloadWaiters::default();
+        let task = Arc::new(Count::default());
+        let mut wait = None;
+        register(&mut waiters, &mut wait, &task, 0);
+        sakuya_connection::protocol::with_link_loan(|| {
+            waiters.peer_updated();
+            assert_eq!(task.wakes(), 0);
+        });
+        assert_eq!(task.wakes(), 1);
+        register(&mut waiters, &mut wait, &task, 0);
+        sakuya_connection::protocol::with_link_loan(|| {
+            drop(waiters);
+            assert_eq!(task.wakes(), 1);
+        });
+        assert_eq!(task.wakes(), 2);
     }
 
     /// The peer's update wakes each task that waits once; the strategy is

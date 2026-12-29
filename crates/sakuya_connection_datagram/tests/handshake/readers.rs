@@ -295,3 +295,39 @@ fn a_datagram_dropped_for_a_new_one_wakes_its_ticket_with_the_connection_free() 
         },
     );
 }
+
+#[test]
+fn closing_wakes_the_payload_watch_with_the_connection_free() {
+    use sakuya_connection::send_strategy::AnyActiveLinkPath;
+    use sakuya_connection_datagram::application::{
+        DatagramPayloadSizeWatcher, WatchDatagramPayloadSize,
+    };
+
+    handshake(
+        |_| DatagramConnectionArgs::default(),
+        |run| {
+            let Poll::Ready(Ok(client)) = poll_now(run.client_handle.established()) else {
+                return false;
+            };
+            let watch = client.watch_datagram_payload_size(AnyActiveLinkPath);
+            let mut changed = pin!(watch.changed());
+            let waker = Waker::from(Arc::new(Runs));
+            let mut cx = Context::from_waker(&waker);
+            assert!(changed.as_mut().poll(&mut cx).is_pending());
+            let free = Rc::new(RefCell::new(Vec::new()));
+            ON_WAKE.set(Some(Box::new({
+                let (free, connection) = (Rc::clone(&free), run.client.clone());
+                move || free.borrow_mut().push(connection.try_borrow_mut().is_ok())
+            })));
+            run.client_handle.close(crate::common::AppClose(7));
+            run.poll_client();
+            ON_WAKE.set(None);
+            assert_eq!(*free.borrow(), [true]);
+            assert!(matches!(
+                changed.as_mut().poll(&mut cx),
+                Poll::Ready(Err(_))
+            ));
+            true
+        },
+    );
+}

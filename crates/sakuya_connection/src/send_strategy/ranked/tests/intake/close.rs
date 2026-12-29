@@ -61,3 +61,14 @@ fn accepted_tickets_can_be_read_and_withdrawn_while_the_driver_closes() {
         core.no_more_active_link_paths(CloseReason::IdleTimeout);
     });
 }
+
+#[test]
+fn the_first_intake_after_close_ends_new_tickets_with_the_original_reason() {
+    let mut core = Core::new();
+    core.no_more_active_link_paths(CloseReason::StatelessReset);
+    let reason = ConnectionClosedError::new(CloseReason::StatelessReset);
+    let handle = core.intake().handle::<TestIntent, _>();
+    let ticket = publish(&handle, data(1, 3));
+    assert_eq!(ticket.state(), IntentState::Ended(reason.clone()));
+    assert_eq!(ticket.withdraw(), IntentWithdrawReport::Ended(reason));
+}

@@ -5,8 +5,14 @@ use crate::{
     start::{ConnectionStartOf, PartStarts},
     v1::Choices,
 };
+use core::{cell::RefCell, mem::ManuallyDrop, task::Waker};
 use sakuya_wire::version::Version;
 use sakuya_wire_v1::{header::QuicBitReception, role::Role};
+use std::{
+    collections::{HashMap, hash_map::Entry},
+    sync::{LazyLock, Mutex, MutexGuard, PoisonError},
+    thread::{ThreadId, current_id},
+};
 
 /// A link that cannot deliver every first byte cannot meet this connection's promise.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, snafu::Snafu)]
@@ -104,70 +110,126 @@ impl<L: sakuya_link::Link + 'static> QuicBitLink<L> {
 // Keep rejected handles until the outermost synchronous lender has
 // unlocked, even during unwinding. Release needs type erasure:
 // nested loans may involve unrelated link types, including !Send ones.
+type Releases = Vec<Box<dyn core::any::Any>>;
+
 #[derive(Default)]
 struct LoanEnd {
-    releases: Vec<Box<dyn core::any::Any>>,
-    tasks: Vec<core::task::Waker>,
+    releases: Releases,
+    tasks: Vec<Waker>,
 }
 
 std::thread_local! {
-    static LOAN_END: core::cell::RefCell<Option<LoanEnd>> = const {core::cell::RefCell::new(None)};
+    static LOAN_END: RefCell<Option<LoanEnd>> = const { RefCell::new(None) };
+    // !Send values cannot go in the process-wide table. This slot has
+    // no TLS destructor. The outer guard takes the entire Vec, including
+    // its allocation, before invoking any callbacks.
+    static EXIT_RELEASES: ManuallyDrop<RefCell<Releases>> =
+        const { ManuallyDrop::new(RefCell::new(Vec::new())) };
+}
+
+// Only used by destructors running after LOAN_END. The thread ID survives
+// teardown even if the thread handle itself is no longer available.
+#[cold]
+fn exit_loans() -> MutexGuard<'static, HashMap<ThreadId, Vec<Waker>>> {
+    static LOANS: LazyLock<Mutex<HashMap<ThreadId, Vec<Waker>>>> = LazyLock::new(Mutex::default);
+    LOANS.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// Wake an extension waiter once the outermost shared connection loan
 /// on this thread has returned. Without such a loan, wake it immediately.
 #[doc(hidden)]
-pub fn wake_after_loan(task: core::task::Waker) {
+pub fn wake_after_loan(task: Waker) {
     let mut task = Some(task);
-    let _ = LOAN_END.try_with(|pending| {
-        if let Some(pending) = pending.borrow_mut().as_mut()
-            && let Some(waker) = task.take()
-        {
-            pending.tasks.push(waker);
-        }
-    });
+    let mut enqueue = |tasks: &mut Vec<Waker>| tasks.extend(task.take());
+    if LOAN_END
+        .try_with(|pending| {
+            if let Some(end) = pending.borrow_mut().as_mut() {
+                enqueue(&mut end.tasks);
+            }
+        })
+        .is_err()
+        && let Some(tasks) = exit_loans().get_mut(&current_id())
+    {
+        enqueue(tasks);
+    }
     if let Some(task) = task {
         task.wake();
     }
 }
 
-pub(crate) struct LinkLoan(bool);
+// The guard must take the releases on the thread that entered the loan.
+pub(crate) struct LinkLoan(LoanScope, core::marker::PhantomData<LoanEnd>);
+
+enum LoanScope {
+    Nested,
+    Local,
+    DuringExit(ThreadId),
+}
+
 impl LinkLoan {
     pub(crate) fn enter() -> Self {
-        Self(
-            LOAN_END
-                .try_with(|pending| {
-                    let mut pending = pending.borrow_mut();
-                    let outer = pending.is_none();
-                    pending.get_or_insert_with(LoanEnd::default);
-                    outer
-                })
-                .unwrap_or(false),
-        )
+        let scope = LOAN_END
+            .try_with(|pending| {
+                let mut pending = pending.borrow_mut();
+                if pending.is_some() {
+                    return LoanScope::Nested;
+                }
+                *pending = Some(LoanEnd::default());
+                LoanScope::Local
+            })
+            .unwrap_or_else(|_| {
+                let id = current_id();
+                match exit_loans().entry(id) {
+                    Entry::Occupied(_) => LoanScope::Nested,
+                    Entry::Vacant(slot) => {
+                        slot.insert(Vec::new());
+                        LoanScope::DuringExit(id)
+                    }
+                }
+            });
+        Self(scope, core::marker::PhantomData)
     }
 }
+
 impl Drop for LinkLoan {
     fn drop(&mut self) {
-        if self.0
-            && let Some(end) = LOAN_END
-                .try_with(|pending| pending.borrow_mut().take())
-                .ok()
-                .flatten()
-        {
-            crate::shared::writer_wakes::wake_each(end.tasks);
-            drop(end.releases);
-        }
+        let end = match self.0 {
+            LoanScope::Nested => return,
+            LoanScope::Local => LOAN_END
+                .with_borrow_mut(Option::take)
+                .expect("the outer loan owns the batch"),
+            LoanScope::DuringExit(id) => {
+                let tasks = exit_loans()
+                    .remove(&id)
+                    .expect("the outer loan owns the batch");
+                let releases = EXIT_RELEASES.with(|slot| slot.take());
+                LoanEnd { tasks, releases }
+            }
+        };
+        crate::shared::writer_wakes::wake_each(end.tasks);
+        drop(end.releases);
     }
 }
+
 fn release_after_loan<L: 'static>(link: &mut Option<L>) {
-    if link.is_some() && core::mem::needs_drop::<L>() {
-        let _ = LOAN_END.try_with(|pending| {
-            if let Some(pending) = pending.borrow_mut().as_mut()
-                && let Some(link) = link.take()
-            {
-                pending.releases.push(Box::new(link));
+    if link.is_none() || !core::mem::needs_drop::<L>() {
+        return;
+    }
+    let mut defer = |releases: &mut Releases| {
+        if let Some(link) = link.take() {
+            releases.push(Box::new(link));
+        }
+    };
+    if LOAN_END
+        .try_with(|pending| {
+            if let Some(end) = pending.borrow_mut().as_mut() {
+                defer(&mut end.releases);
             }
-        });
+        })
+        .is_err()
+        && exit_loans().contains_key(&current_id())
+    {
+        EXIT_RELEASES.with(|slot| defer(&mut slot.borrow_mut()));
     }
 }
 
@@ -294,5 +356,66 @@ mod tests {
         assert_eq!(task.0.load(Ordering::Relaxed), 1);
         wake_after_loan(task.clone().into());
         assert_eq!(task.0.load(Ordering::Relaxed), 2);
+    }
+
+    #[test]
+    fn teardown_defers_wakes_and_local_releases_until_the_outermost_loan_ends() {
+        use std::{cell::Cell, rc::Rc, sync::mpsc};
+
+        struct LocalId {
+            task: Arc<Task>,
+            wakes_at_drop: Rc<Cell<Option<usize>>>,
+        }
+        impl Drop for LocalId {
+            fn drop(&mut self) {
+                self.wakes_at_drop
+                    .set(Some(self.task.0.load(Ordering::Relaxed)));
+            }
+        }
+
+        struct DuringExit(mpsc::Sender<(bool, usize, Option<usize>)>);
+        impl Drop for DuringExit {
+            fn drop(&mut self) {
+                let destroyed = super::LOAN_END.try_with(|_| ()).is_err();
+                let task = Arc::new(Task::default());
+                let wakes_at_drop = Rc::new(Cell::new(None));
+                let observe = || {
+                    let _ = self.0.send((
+                        destroyed,
+                        task.0.load(Ordering::Relaxed),
+                        wakes_at_drop.get(),
+                    ));
+                };
+                let outer = LinkLoan::enter();
+                let inner = LinkLoan::enter();
+                wake_after_loan(task.clone().into());
+                drop(super::DeferredLinkId::new(LocalId {
+                    task: task.clone(),
+                    wakes_at_drop: wakes_at_drop.clone(),
+                }));
+                drop(inner);
+                observe();
+                drop(outer);
+                observe();
+                wake_after_loan(task.clone().into());
+                observe();
+            }
+        }
+
+        std::thread_local! {
+            static EXIT: Cell<Option<DuringExit>> = const { Cell::new(None) };
+        }
+        let (send, receive) = mpsc::channel();
+        std::thread::spawn(move || {
+            // Destructors run in reverse order of initialization.
+            EXIT.set(Some(DuringExit(send)));
+            drop(LinkLoan::enter());
+        })
+        .join()
+        .unwrap();
+        assert_eq!(
+            receive.into_iter().collect::<Vec<_>>(),
+            [(true, 0, None), (true, 1, Some(1)), (true, 2, Some(1)),]
+        );
     }
 }
