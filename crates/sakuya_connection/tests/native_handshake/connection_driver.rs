@@ -28,10 +28,11 @@ type ServerConnection = ConnectionDriver<ServerDriver>;
 /// Register `waiter`'s waker with the server's connection handle state.
 #[must_use = "dropping the registration withdraws it"]
 fn wait_on_handle_state(server: &mut ServerConnection, waiter: &Outer) -> WakerRegistration {
+    let mut task = Some(waiter.waker().clone());
     server
         .operate(&KeyAddress::<ServerRoot, ServerRoot>::here(), |view| {
             ViewField::<ConnectionHandleStateOf<ServerChoices, Parts>>::into_field(view)
-                .register_waker(waiter.waker())
+                .register_waker(task.take().unwrap())
         })
         .unwrap()
         .expect("the connected server has a live root")

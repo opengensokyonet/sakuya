@@ -116,14 +116,18 @@ type Slot<P> = (<P as PartPosition<Part>>::Index, In<0>);
 pub type SelectedAccess<'a, T, P, F> =
     DatagramAccess<'a, SelectedQueuesOf<T, P, F>, CloseCauseOf<T, P>, SendTypes<T, P>, Slot<P>>;
 
-enum State<D, Q, Lc, R> {
+enum State<D, Q, Lc, R, Layer> {
     Dormant(D),
-    Active { queues: Q, inbox: Inbox<Lc> },
+    Active {
+        queues: Q,
+        inbox: Inbox<Lc>,
+        layer: Layer,
+    },
     Ended(R),
     Taken,
 }
 
-impl<D, Q, Lc, R> State<D, Q, Lc, R> {
+impl<D, Q, Lc, R, Layer> State<D, Q, Lc, R, Layer> {
     fn synchronize<I, Idx>(
         &mut self,
         publisher: Option<&mut StrategyPublisherOf<I>>,
@@ -135,7 +139,7 @@ impl<D, Q, Lc, R> State<D, Q, Lc, R> {
         StrategyPublisherOf<I>:
             StrategyPublisherFor<DatagramIntent<Urgency>, Idx, StrategyDestinationOf<I>>,
     {
-        let State::Active { queues, inbox } = self else {
+        let State::Active { queues, inbox, .. } = self else {
             return;
         };
         if Self::apply::<I, Idx>(queues, inbox, publisher, tickets) {
@@ -221,6 +225,7 @@ type StateOf<T, P, F> = State<
     SelectedQueuesOf<T, P, F>,
     CloseCauseOf<T, P>,
     <F as DatagramQueuesFamily>::Remains<<T as V1Choices>::Side>,
+    sakuya_connection::v1::application_handles::connection::RetainedLayerOf<T, P>,
 >;
 
 /// One owner's queues and their connection to this layer's notifications.
@@ -271,7 +276,12 @@ where
     {
         let state = match self.state {
             State::Dormant(start) => State::Dormant(dormant(start)),
-            State::Active { queues, inbox } => State::Active {
+            State::Active {
+                queues,
+                inbox,
+                layer,
+            } => State::Active {
+                layer,
                 queues: active(queues),
                 inbox,
             },
@@ -311,6 +321,12 @@ where
     /// be published again, and [`DatagramQueues::driver_panicked`] marks
     /// the end and wakes waiters without touching publisher tickets.
     pub fn synchronize(&mut self, publisher: Option<&mut PublisherOf<T, P>>) {
+        if publisher.is_none()
+            && let State::Active { layer, inbox, .. } = &self.state
+            && let Some(end) = layer.end()
+        {
+            lock(inbox).stop.get_or_insert(Stop::Panic(end));
+        }
         self.state
             .synchronize::<SendTypes<T, P>, Slot<P>>(publisher, &mut self.tickets);
     }
@@ -362,13 +378,21 @@ where
         if matches!(self.state, State::Dormant(_)) {
             let inbox = Inbox::default();
             let control = Notifications::new(Arc::clone(&inbox));
-            let queues = layer.attach_owner(control, |facts, inputs| {
+            self.state = layer.attach_owner(control, |facts, inputs, handle, id| {
                 let State::Dormant(start) = mem::replace(&mut self.state, State::Taken) else {
                     unreachable!("only a dormant owner starts queues")
                 };
-                SelectedQueuesOf::<T, P, F>::new(facts, start.config, inputs.events, start.intake)
+                State::Active {
+                    queues: SelectedQueuesOf::<T, P, F>::new(
+                        facts,
+                        start.config,
+                        inputs.events,
+                        start.intake,
+                    ),
+                    inbox,
+                    layer: handle.retain_layer(Some(id)),
+                }
             })?;
-            self.state = State::Active { queues, inbox };
         }
         let (queues, tickets) = self.active(layer, publisher)?;
         Some(op(DatagramAccess::new(queues, publisher, tickets)))

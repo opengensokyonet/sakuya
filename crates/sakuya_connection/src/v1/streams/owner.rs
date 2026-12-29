@@ -94,15 +94,23 @@ pub struct StreamStart<Config, Intake> {
     pub intake: Intake,
 }
 
-enum Selection<Start, Set, Notices> {
-    Dormant { start: Start, driver: Option<Waker> },
-    Active { streams: Set, notices: Notices },
+enum Selection<Start, Set, Notices, Layer> {
+    Dormant {
+        start: Start,
+        driver: Option<Waker>,
+    },
+    Active {
+        streams: Set,
+        notices: Notices,
+        layer: Layer,
+    },
 }
 
 type SelectionOf<T, P, F> = Selection<
     StreamStart<<F as StreamSetFamily>::Config, SelectedIntakeOf<T, P, F>>,
     SelectedSetOf<T, P, F>,
     NoticesOf<T, P>,
+    crate::v1::application_handles::connection::RetainedLayerOf<T, P>,
 >;
 
 /// One owner's implementation for one layer. Moving this value transfers
@@ -174,9 +182,14 @@ where
                     start: dormant(start.config, start.intake),
                     driver,
                 },
-                Selection::Active { streams, notices } => Selection::Active {
+                Selection::Active {
+                    streams,
+                    notices,
+                    layer,
+                } => Selection::Active {
                     streams: active(streams),
                     notices,
+                    layer,
                 },
             }),
         }
@@ -207,11 +220,21 @@ where
 
     // Return true only when this activation is still available for work.
     fn synchronize_active(&mut self, mut publisher: Option<&mut PublisherOf<T, P>>) -> bool {
-        let Some(Selection::Active { streams, notices }) = &mut self.state else {
+        let Some(Selection::Active {
+            streams,
+            notices,
+            layer,
+        }) = &mut self.state
+        else {
             return false;
         };
         loop {
-            match notices.take(publisher.is_some()) {
+            let delivery = if publisher.is_some() {
+                notices.take(true)
+            } else {
+                notices.take_after_loss(layer)
+            };
+            match delivery {
                 Delivery::Idle => return true,
                 Delivery::Finished => return false,
                 Delivery::Wake(end) => {
@@ -295,7 +318,7 @@ where
         op: impl FnOnce(&mut SelectedStreamAccess<'_, T, P, F>) -> R,
     ) -> Option<R> {
         if matches!(self.state, Some(Selection::Dormant { .. })) {
-            driver.start_selected(|facts, events, window, queue| {
+            driver.start_selected(|facts, events, window, queue, layer| {
                 let Some(Selection::Dormant {
                     start,
                     driver: registered,
@@ -311,7 +334,11 @@ where
                     notices.register(&waker);
                 }
                 let control = notices.share();
-                self.state = Some(Selection::Active { streams, notices });
+                self.state = Some(Selection::Active {
+                    streams,
+                    notices,
+                    layer,
+                });
                 control
             });
         }

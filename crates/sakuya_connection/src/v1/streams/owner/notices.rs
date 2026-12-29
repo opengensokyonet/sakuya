@@ -153,6 +153,18 @@ impl<Lc, Support, Params> StreamNotices<Lc, Support, Params> {
         self.lock().end = End::Notified(end);
     }
 
+    // Read outside the notice lock. A concurrent end hook wins if it
+    // recorded a reason first, and cannot reopen a delivered end.
+    pub(super) fn take_after_loss<F, A>(
+        &self,
+        layer: &crate::v1::application_handles::connection::driver::RetainedLayer<Lc, F, A>,
+    ) -> Delivery<Lc, Support> {
+        if let Some(end) = layer.end() {
+            self.finish(End::Panicked(end));
+        }
+        self.take(false)
+    }
+
     fn finish(&self, end: End<Lc>) {
         let driver = {
             let mut pending = self.lock();
@@ -260,6 +272,38 @@ mod tests {
     use super::*;
 
     type Notices = StreamNotices<(), (), ()>;
+
+    #[test]
+    fn the_owner_finishes_before_the_discarding_thread_drops_the_stream_node() {
+        use crate::v1::application_handles::connection::ConnectionHandleState;
+        use sakuya_stream_v1::connection::{AbortCause, CloseReason};
+
+        let mut state = ConnectionHandleState::<(), (), (), ()>::new();
+        let id = state.building_layer();
+        state.keep_selection(());
+        state.layer_built();
+        let layer = state.retain_after_end().retain_layer(Some(id));
+        let owner = Notices::new(Some(4096), Default::default());
+        let driver = owner.share();
+        assert!(matches!(owner.take_after_loss(&layer), Delivery::Idle));
+
+        // The connection records are final. Keep the tree's stream node
+        // until the owner on the other thread has finished cleanup.
+        drop(state);
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                assert!(matches!(
+                    owner.take_after_loss(&layer),
+                    Delivery::Wake(LayerEnd::ConnectionClosed(CloseReason::Aborted(
+                        AbortCause::Panicked
+                    )))
+                ));
+                assert!(owner.lock().queue.is_empty());
+            });
+        });
+        driver.finish(End::Panicked(layer.end().unwrap()));
+        assert!(matches!(owner.take_after_loss(&layer), Delivery::Finished));
+    }
 
     #[test]
     fn unwinding_end_hook_keeps_the_first_reason_for_cleanup() {

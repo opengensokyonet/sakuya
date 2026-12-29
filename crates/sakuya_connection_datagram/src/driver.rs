@@ -115,6 +115,17 @@ enum QueueState<X, D> {
     Ready(X),
 }
 
+impl<X, D> QueueState<X, D> {
+    /// From now on there are `queues`: what they leave is read outside the
+    /// tree once their layer ended.
+    fn make_ready<R, Y>(&mut self, queues: X, outside: Option<&OutsideTree<X, R, Y>>) {
+        if let Some(outside) = outside {
+            (outside.share_remains)(&queues, outside);
+        }
+        *self = Self::Ready(queues);
+    }
+}
+
 #[cfg(feature = "test-util")]
 std::thread_local! {
     static CONSTRUCTIONS: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
@@ -160,7 +171,7 @@ where
                 inputs.events,
                 inputs.intake,
             );
-            self.make_ready(queues);
+            self.0.make_ready(queues, self.1.as_ref());
         }
         let QueueState::Ready(queues) = &mut self.0 else {
             unreachable!("constructed above")
@@ -177,31 +188,23 @@ where
 }
 
 impl<X, R, Y, D> DriverDatagramQueues<X, R, Y, D> {
-    /// From now on there are `queues`: what they leave is read outside the
-    /// tree once their layer ended.
-    fn make_ready(&mut self, queues: X) {
-        if let Some(outside) = &self.1 {
-            (outside.share_remains)(&queues, outside);
-        }
-        self.0 = QueueState::Ready(queues);
-    }
-
     /// Claim this layer once. The real queues stay with the owner while
     /// the tree keeps only the destination for control notifications.
     pub(crate) fn attach_owner<Q>(
         &mut self,
         control: X,
-        build: impl FnOnce(DatagramQueuesFacts, D) -> Q,
+        build: impl FnOnce(DatagramQueuesFacts, D, &R, LayerId) -> Q,
     ) -> Option<Q> {
         let QueueState::Waiting { peer, inputs } = &mut self.0 else {
             return None;
         };
+        let outside = self.1.as_ref()?;
         let facts = DatagramQueuesFacts { peer: *peer };
         let inputs = inputs.take()?;
-        self.make_ready(control);
+        self.0.make_ready(control, Some(outside));
         #[cfg(feature = "test-util")]
         CONSTRUCTIONS.set(CONSTRUCTIONS.get() + 1);
-        Some(build(facts, inputs))
+        Some(build(facts, inputs, &outside.handle, outside.layer))
     }
 
     /// Feedback, sending and teardown may only refer to existing queues.
@@ -675,4 +678,25 @@ where
             }
         }
     }
+}
+
+#[test]
+fn attaching_without_layer_records_leaves_the_inputs_unclaimed() {
+    let mut driver = DriverDatagramQueues::<(), (), (), _>(
+        QueueState::Waiting {
+            peer: MaxDatagramFrameSize::default(),
+            inputs: Some("original"),
+        },
+        None,
+        PayloadWaiters::default(),
+    );
+    let attached = driver.attach_owner((), |_, _, _, _| panic!("unexpected construction"));
+    assert_eq!(attached, None::<()>);
+    assert!(matches!(
+        driver.0,
+        QueueState::Waiting {
+            inputs: Some("original"),
+            ..
+        }
+    ));
 }

@@ -210,8 +210,8 @@ where
     /// Run `op` on the connection and its components, with the
     /// notifications of the layer applied before and after it. Once the
     /// layer's publisher is gone, the components are told the end after the
-    /// connection is let go: a tree that was given up tells the end only
-    /// then, as it is ended or, after a panic in it, dropped.
+    /// connection is let go. The retained records are final even if the
+    /// discarded tree has yet to run its own end hooks.
     fn with_layer<O>(
         &mut self,
         op: impl FnOnce(&mut ConnectionDriver<R::Composition>, &mut Attached<Application<S, D>>) -> O,

@@ -469,7 +469,7 @@ impl Wake for PanicOnWake {
 }
 
 #[test]
-fn a_panic_during_layer_end_keeps_the_layer_end_for_streams() {
+fn a_panicking_observer_cannot_interrupt_layer_end_or_replace_the_streams_reason() {
     with_shared_server(|shared, _, outer| {
         let (handle, layer) = handle_and_layer(&shared);
         let Poll::Ready(Ok((_writer, mut reader))) = poll_now(layer.open_bi()) else {
@@ -480,8 +480,8 @@ fn a_panic_during_layer_end_keeps_the_layer_end_for_streams() {
         assert!(read_waiter.poll(&mut read).is_pending());
         let reads_before = read_waiter.wakes();
 
-        // The lifecycle component wakes this waiter after recording the end.
-        // The stream set's end hook is next and has yet to wake the reader.
+        // The lifecycle component selects this waiter before the stream
+        // end hook. Its callback runs only after both hooks have finished.
         let waker = Waker::from(Arc::new(PanicOnWake));
         let mut ended = pin!(layer.ended());
         assert!(
@@ -506,9 +506,19 @@ fn a_panic_during_layer_end_keeps_the_layer_end_for_streams() {
         });
         assert_eq!(
             read_waiter.wakes(),
-            reads_before,
-            "the stream end hook was interrupted"
+            reads_before + 1,
+            "the reader wakes even when the layer observer panics"
         );
+        assert!(poll_now(handle.closed()).is_pending());
+        assert!(matches!(ended_now(&layer), LayerEnd::ZeroRttRejected));
+
+        // A later panic inside a driver operation does end the connection.
+        // The replaced layer must keep its earlier reason through cleanup.
+        assert_injected_panic(|| {
+            shared.with(|driver| {
+                let _ = driver.operate(&root, |_| panic_any(InjectedPanic));
+            });
+        });
         assert!(matches!(
             shared.with(|driver| ended::once_ended(driver, |ended| ended
                 .kept
@@ -522,10 +532,7 @@ fn a_panic_during_layer_end_keeps_the_layer_end_for_streams() {
             outer.poll(&mut ended),
             Poll::Ready(LayerEnd::ZeroRttRejected)
         ));
-        assert!(
-            read_waiter.wakes() > reads_before,
-            "tree drop wakes the reader"
-        );
+        assert_eq!(read_waiter.wakes(), reads_before + 1);
         assert!(matches!(
             read_waiter.poll(&mut read),
             Poll::Ready(Err(ReadError::LayerEnded { source }))

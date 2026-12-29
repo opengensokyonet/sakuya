@@ -19,8 +19,12 @@ where
             SharedEventsOf<T, P>,
             Option<usize>,
             crate::shared::writer_wakes::Queue,
+            crate::v1::application_handles::connection::RetainedLayerOf<T, P>,
         ) -> StreamsOf<T, P>,
     ) {
+        let Some(after) = &self.after_panic else {
+            return;
+        };
         if !matches!(self.streams, State::Waiting(_)) {
             return;
         }
@@ -36,6 +40,7 @@ where
             inputs.events,
             inputs.congestion_window,
             inputs.writers,
+            after.handle.retain_layer(self.layer),
         ));
     }
 }

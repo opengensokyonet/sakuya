@@ -710,3 +710,90 @@ fn selected_writer_ack_repoll_and_cancellation_release_after_access() {
 }
 
 mod selected_ends;
+
+#[test]
+fn connection_waits_can_reborrow_the_connection_on_wake_and_release() {
+    use sakuya_connection::shared::SharedConnection;
+    use std::{
+        sync::Arc,
+        task::{Wake, Waker},
+    };
+
+    thread_local! {
+        static ROOT: RefCell<std::rc::Weak<RefCell<ConnectionDriver<Client>>>> = RefCell::default();
+        static CALLS: RefCell<Vec<&'static str>> = const { RefCell::new(Vec::new()) };
+    }
+    struct Probe;
+    impl Probe {
+        fn visit(event: &'static str) {
+            let connection = ROOT.with_borrow(|root| root.upgrade().unwrap());
+            connection.with(|_| CALLS.with_borrow_mut(|calls| calls.push(event)));
+        }
+    }
+    impl Wake for Probe {
+        fn wake(self: Arc<Self>) {
+            Self::visit("wake");
+        }
+    }
+    impl Drop for Probe {
+        fn drop(&mut self) {
+            if !std::thread::panicking() {
+                Self::visit("drop");
+            }
+        }
+    }
+
+    let (_client, _observer, network, _server) = at_selection();
+    let root = network.connection.upgrade().unwrap();
+    ROOT.set(network.connection.clone());
+    let handle = ConnectionHandle::new(root.clone());
+    let mut cancelled = std::pin::pin!(handle.closed());
+    let mut closed = std::pin::pin!(handle.closed());
+    for wait in [&mut cancelled, &mut closed] {
+        let task = Waker::from(Arc::new(Probe));
+        assert!(Future::poll(wait.as_mut(), &mut Context::from_waker(&task)).is_pending());
+    }
+    // Withdraw an old registration under an outer borrow.
+    root.with(|_| {
+        cancelled.set(handle.closed());
+        CALLS.with_borrow(|calls| assert!(calls.is_empty()));
+    });
+    assert_eq!(CALLS.take(), ["drop"]);
+    handle.close(common::AppClose(42));
+    assert_eq!(CALLS.take(), ["wake", "drop"]);
+    assert!(matches!(
+        closed.poll(&mut Context::from_waker(Waker::noop())),
+        Poll::Ready(CloseReason::Local(_))
+    ));
+}
+
+#[test]
+fn connection_waits_clone_wake_and_drop_outside_the_connection_loan() {
+    use sakuya_connection::shared::SharedConnection;
+
+    let (client, _observer, network, _server) = at_selection();
+    let root = network.connection.upgrade().unwrap();
+    let handle = ConnectionHandle::new(root.clone());
+    let calls = Rc::new(RefCell::new(Vec::new()));
+    let seen = calls.clone();
+    let probe = selected_ends::TaskProbe::new(move |event| {
+        root.with(|_| seen.borrow_mut().push(event));
+    });
+    let mut cx = Context::from_waker(&probe.0);
+    let mut closed = std::pin::pin!(handle.closed());
+    assert!(closed.as_mut().poll(&mut cx).is_pending());
+    assert_eq!(calls.take(), ["clone"]);
+    assert!(closed.as_mut().poll(&mut cx).is_pending());
+    assert_eq!(calls.take(), ["clone", "drop"]);
+
+    handle.close(common::AppClose(42));
+    assert_eq!(calls.take(), ["by_ref", "drop"]);
+    // A ready poll releases its unused clone after the live loan.
+    assert!(closed.poll(&mut cx).is_ready());
+    assert_eq!(calls.take(), ["clone", "drop"]);
+
+    drop(client);
+    // The same holds when the driver only lends its retained records.
+    assert!(std::pin::pin!(handle.closed()).poll(&mut cx).is_ready());
+    assert_eq!(calls.take(), ["clone", "drop"]);
+}

@@ -51,6 +51,8 @@ where
     fn register(&mut self, _waker: &core::task::Waker) {}
 
     /// Apply outstanding control notifications in the order they arrived.
+    /// With no publisher, consult the retained layer end if the tree has
+    /// not delivered it yet. Another thread may still own the discarded tree.
     fn synchronize(&mut self, publisher: Option<&mut PublisherOf<T, P>>);
 }
 

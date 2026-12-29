@@ -232,14 +232,15 @@ type ServerState =
     Rc<RefCell<sakuya_connection::connection_driver::ConnectionDriver<crate::ServerDriver>>>;
 type ServerLayer = v1::application_handles::established_layer::EstablishedLayerHandle<ServerState>;
 
-type SelectedClient = Running<
-    sakuya_connection::connection_driver::ConnectionDriver<LateClient>,
+type ClientDriver = sakuya_connection::connection_driver::ConnectionDriver<LateClient>;
+type SelectedClient<R> = Running<
+    R,
     v1::streams::owner::SelectedStreams<LateChoices, Parts, OwnedStreamSetFamily>,
     datagram::owner::SelectedDatagrams<LateChoices, Parts, QueueFamily>,
 >;
 
-struct SelectedPair {
-    client: SelectedClient,
+struct SelectedPair<R: v1::continuation::DriverOwner<Composition = LateClient> = ClientDriver> {
+    client: SelectedClient<R>,
     tls: DirectFunction<LateClient>,
     server: driving::Shared<ServerState>,
     handle: ConnectionHandle<ServerState>,
@@ -254,6 +255,13 @@ struct SelectedPair {
 }
 
 fn selected_pair(config: crate::QueueConfig) -> SelectedPair {
+    selected_pair_with(config, std::convert::identity)
+}
+
+fn selected_pair_with<R: v1::continuation::DriverOwner<Composition = LateClient>>(
+    config: crate::QueueConfig,
+    wrap: impl FnOnce(ClientDriver) -> R,
+) -> SelectedPair<R> {
     let Resume {
         started,
         client_tls,
@@ -264,7 +272,7 @@ fn selected_pair(config: crate::QueueConfig) -> SelectedPair {
         before,
     } = resume_pair();
     let mut tls = client_tls.run_direct(HandshakeIo::new(started.handshake));
-    let mut client = Running::new(started.driver);
+    let mut client = Running::new(wrap(started.driver));
     let outer = Outer::new();
     let mut cx = Context::from_waker(outer.waker());
     let early = until("early writes", || poll_client!(client, tls, cx));

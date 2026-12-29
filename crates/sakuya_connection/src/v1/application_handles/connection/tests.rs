@@ -60,8 +60,8 @@ fn a_change_wakes_every_registered_waiter_once() {
     let mut state = TestState::new();
     let (wakes, waker) = counting();
     assert_eq!(state.kept(|kept| kept.closed()), None);
-    let registration = state.register_waker(&waker);
-    let withdrawn = state.register_waker(&waker);
+    let registration = state.register_waker(waker.clone());
+    let withdrawn = state.register_waker(waker);
     drop(withdrawn);
     state.connection_closed(idle());
     assert_eq!(wakes.count(), 1, "a withdrawn registration wakes nobody");
@@ -231,8 +231,11 @@ fn what_is_kept_once_the_connection_ended_ends_every_layer() {
     };
     state.connection_closed(idle());
     let outside = state.retain_after_end();
+    let selected = outside.retain_layer(Some(layer));
     assert_eq!(outside.closed(), None, "the tree has not ended");
+    assert_eq!(selected.end(), None);
     state.end(AbortCause::DriverDropped);
+    assert_eq!(selected.end(), Some(LayerEnd::ConnectionClosed(idle())));
     assert_eq!(
         state.kept(|kept| kept.layer_end(layer)),
         Some(LayerEnd::ConnectionClosed(idle())),
@@ -242,4 +245,30 @@ fn what_is_kept_once_the_connection_ended_ends_every_layer() {
     // nothing changes what is kept any more
     drop(state);
     assert_eq!(outside.closed(), Some(idle()));
+}
+
+#[test]
+fn broadcasts_detach_at_each_change_and_wait_for_the_outermost_loan() {
+    let mut state = TestState::new();
+    let queue = state.kept.writers();
+    let (first, task) = counting();
+    let cancelled = task.clone();
+    let (next, next_task) = counting();
+    let outer = queue.hold();
+    let inner = queue.hold();
+    let _first = state.register_waker(task);
+    let withdrawn = state.register_waker(cancelled);
+    state.handshake_completed(7, None);
+    let _next = state.register_waker(next_task);
+    drop(withdrawn);
+    drop(inner);
+    assert_eq!((first.count(), next.count()), (0, 0));
+    drop(outer);
+    assert_eq!((first.count(), next.count()), (1, 0));
+
+    let outer = queue.hold();
+    state.end(AbortCause::DriverDropped);
+    assert_eq!(next.count(), 0);
+    drop(outer);
+    assert_eq!((first.count(), next.count()), (1, 1));
 }

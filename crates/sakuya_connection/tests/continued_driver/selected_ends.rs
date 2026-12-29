@@ -361,28 +361,46 @@ fn selected_delivery_counts_copy_chunk_and_skip() {
         .unwrap();
 }
 
+type Visit = Box<dyn Fn(&'static str)>;
+thread_local! { static VISIT: RefCell<Option<Visit>> = const { RefCell::new(None) }; }
+
+pub(super) struct TaskProbe(pub(super) Waker);
+
+impl TaskProbe {
+    pub(super) fn new(hook: impl Fn(&'static str) + 'static) -> Self {
+        use std::task::{RawWaker, RawWakerVTable};
+        fn visit(event: &'static str) {
+            let _ = VISIT.try_with(|visit| {
+                if let Some(visit) = &*visit.borrow() {
+                    visit(event);
+                }
+            });
+        }
+        static VT: RawWakerVTable = RawWakerVTable::new(
+            |p| {
+                visit("clone");
+                RawWaker::new(p, &VT)
+            },
+            |_| visit("wake"),
+            |_| visit("by_ref"),
+            |_| visit("drop"),
+        );
+        VISIT.set(Some(Box::new(hook)));
+        // SAFETY: no callback dereferences data. Each thread accesses only its own hook.
+        let task = unsafe { Waker::from_raw(RawWaker::new(core::ptr::null(), &VT)) };
+        Self(task)
+    }
+}
+
+impl Drop for TaskProbe {
+    fn drop(&mut self) {
+        VISIT.take();
+    }
+}
+
 #[test]
 fn reclaim_and_driver_replacement_reenter_after_both_loans() {
     use sakuya_connection::v1::continuation::SharedApplication;
-    use std::task::{RawWaker, RawWakerVTable};
-    type Visit = Box<dyn Fn(&'static str)>;
-    thread_local! { static VISIT: RefCell<Option<Visit>> = const { RefCell::new(None) }; }
-    fn visit(event: &'static str) {
-        let _ = VISIT.try_with(|visit| {
-            if let Some(visit) = &*visit.borrow() {
-                visit(event);
-            }
-        });
-    }
-    static VT: RawWakerVTable = RawWakerVTable::new(
-        |p| {
-            visit("clone");
-            RawWaker::new(p, &VT)
-        },
-        |_| visit("wake"),
-        |_| visit("by_ref"),
-        |_| visit("drop"),
-    );
     for unwind in [false, true] {
         let (client, observer, network, _server) = connected();
         let mut storage = None;
@@ -395,11 +413,9 @@ fn reclaim_and_driver_replacement_reenter_after_both_loans() {
             .unwrap();
         let slot = storage.unwrap();
         let root = network.connection.upgrade().unwrap();
-        // SAFETY: no callback dereferences data. Each thread accesses only its own hook.
-        let task = unsafe { Waker::from_raw(RawWaker::new(core::ptr::null(), &VT)) };
         let calls = Rc::new(RefCell::new(Vec::new()));
         let seen = calls.clone();
-        VISIT.set(Some(Box::new(move |event| {
+        let probe = TaskProbe::new(move |event| {
             let free = slot.try_borrow_mut().is_ok() && root.try_borrow_mut().is_ok();
             let entered = free
                 && catch_unwind(AssertUnwindSafe(|| {
@@ -407,8 +423,8 @@ fn reclaim_and_driver_replacement_reenter_after_both_loans() {
                 }))
                 .is_ok();
             seen.borrow_mut().push((event, entered));
-        })));
-        for next in [&task, &task, Waker::noop(), &task] {
+        });
+        for next in [&probe.0, &probe.0, Waker::noop(), &probe.0] {
             assert!(
                 Pin::new(&mut driver)
                     .poll(&mut Context::from_waker(next))
@@ -453,7 +469,7 @@ fn reclaim_and_driver_replacement_reenter_after_both_loans() {
         }
         drop(driver);
         common::drop_kept_wakers();
-        VISIT.take();
+        drop(probe);
         let calls = calls.borrow();
         assert!(calls.iter().all(|(_, entered)| *entered), "{calls:?}");
         assert!(

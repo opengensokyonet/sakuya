@@ -91,10 +91,15 @@ impl<T: Choices, P: ConnectionErrorsOf> RecordClose<'_, T, P> {
         self.record.is_written()
     }
 
-    /// Registers `waker` with the handle's state for as long as the
-    /// connection has no reason to close; `None` once it has one.
-    pub(crate) fn wait_at_selection(&mut self, waker: &Waker) -> Option<WakerRegistration> {
-        (!self.record.is_written()).then(|| self.state.register_waker(waker))
+    /// Leave the prepared task with the caller if closing has begun.
+    pub(crate) fn wait_at_selection(
+        &mut self,
+        task: &mut Option<Waker>,
+    ) -> Option<WakerRegistration> {
+        if self.closing() {
+            return None;
+        }
+        task.take().map(|waker| self.state.register_waker(waker))
     }
 
     pub(crate) fn handshake_abandoned(&mut self) {

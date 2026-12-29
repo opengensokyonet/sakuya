@@ -53,7 +53,8 @@ pub(in crate::v1) mod driver;
 pub(in crate::v1) mod established_driver;
 #[doc(hidden)]
 pub use driver::{
-    RetainHandleNeeds, RetainedHandleState, RetainedHandleStateOf, retain_handle_records,
+    RetainHandleNeeds, RetainedHandleState, RetainedHandleStateOf, RetainedLayerOf,
+    retain_handle_records,
 };
 
 use crate::v1::common_choices::CommonSide;
@@ -113,13 +114,6 @@ pub struct ServerHandshakeFacts<T> {
     pub selected: SelectedTarget<T>,
     /// Whether the client authenticated with the PSK of a ticket.
     pub resumed: bool,
-}
-
-/// Wake every waker of `wakers`, which is left empty.
-pub fn wake_all(wakers: &mut Vec<Waker>) {
-    for waker in core::mem::take(wakers) {
-        waker.wake();
-    }
 }
 
 /// The identity of an established layer among the layers of one
@@ -319,7 +313,7 @@ pub struct ConnectionHandleState<C, F, X, A> {
     /// handshake completed: a client's application asks for 0-RTT so
     /// (RFC 9001 §5.6).
     early_taken: bool,
-    wakers: WakerRegistry,
+    wakers: std::sync::OnceLock<WakerRegistry>,
 }
 
 impl<C, F, X, A> ExternalAuthority for ConnectionHandleState<C, F, X, A> {
@@ -337,7 +331,7 @@ impl<C, F, X, A> ConnectionHandleState<C, F, X, A> {
             current: None,
             layers_built: 0,
             early_taken: false,
-            wakers: WakerRegistry::default(),
+            wakers: std::sync::OnceLock::new(),
         }
     }
 
@@ -378,14 +372,24 @@ impl<C, F, X, A> ConnectionHandleState<C, F, X, A> {
     /// Change the state with `change`, and wake every waiter.
     fn change(&mut self, change: impl FnOnce(&mut Self)) {
         change(self);
-        self.wakers.wake_all();
+        self.notify_waiters();
+    }
+
+    // Detach this generation now. A wait registered before delivery but
+    // after this change belongs to the next generation.
+    fn notify_waiters(&mut self) {
+        if let Some(batch) = self.wakers.take() {
+            self.deferred_wakes().broadcast(batch);
+        }
     }
 
     test_util_pub! {
         /// Keep `waker` until the state changes or the registration is
-        /// dropped.
-        pub fn register_waker(&self, waker: &Waker) -> WakerRegistration {
-            self.wakers.register(waker)
+        /// dropped. Clone the executor task before borrowing the connection.
+        pub fn register_waker(&self, waker: Waker) -> WakerRegistration {
+            // Withdrawal may itself run inside a connection loan.
+            let registry = self.wakers.get_or_init(WakerRegistry::default);
+            self.deferred_wakes().register(registry, waker)
         }
     }
 
@@ -399,7 +403,7 @@ impl<C, F, X, A> ConnectionHandleState<C, F, X, A> {
     fn end(&mut self, cause: AbortCause) {
         self.kept.end(cause);
         self.exporter = None;
-        self.wakers.wake_all();
+        self.notify_waiters();
     }
 
     /// Whether `id` is the layer the connection has now.

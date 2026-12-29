@@ -211,3 +211,128 @@ fn unused_shared_queues_leave_no_records() {
     assert_eq!(shared.handle.with_datagram_remains(|_| ()), None);
     assert_eq!(test_queue_constructions(), before);
 }
+
+// The test transport uses a thread-local receive queue. Run the other
+// borrowed entry at the exact unlock boundary, before the first entry
+// returns to shared::borrow and drops its Discarded.
+struct Interleaved {
+    driver: RefCell<ClientDriver>,
+    after_unlock: std::cell::Cell<Option<Box<dyn FnOnce()>>>,
+}
+
+impl nitori_sync::SharedState for Interleaved {
+    type State = ClientDriver;
+    fn with<R>(&self, op: impl FnOnce(&mut ClientDriver) -> R) -> R {
+        let out = op(&mut self.driver.borrow_mut());
+        if let Some(after) = self.after_unlock.take() {
+            after();
+        }
+        out
+    }
+}
+
+#[test]
+fn continuing_before_the_panicked_tree_drops_finishes_both_components() {
+    use sakuya_connection::{shared::SharedConnectionDriver, v1::streams::StreamWaiter};
+    use sakuya_stream_v1::connection::AbortCause;
+    use sakuya_wire_v1::stream_id::Directionality;
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+
+    let mut storage = None;
+    let SelectedPair {
+        mut client,
+        mut tls,
+        mut server,
+        layer,
+        client_link,
+        server_link,
+        client_route,
+        server_route,
+        outer,
+        server_outer,
+        ..
+    } = selected_pair_with(Default::default(), |driver| {
+        let shared = Rc::new(Interleaved {
+            driver: RefCell::new(driver),
+            after_unlock: Default::default(),
+        });
+        storage = Some(shared.clone());
+        SharedConnectionDriver::new(shared)
+    });
+    let storage = storage.unwrap();
+    let observer = ConnectionHandle::new(storage.clone());
+    let mut cx = Context::from_waker(outer.waker());
+    fill(&layer, || {
+        assert!(server_outer.poll(&mut server).is_pending());
+        deliver(&client_route, &client_link);
+        assert!(poll_client!(client, tls, cx).is_pending());
+        deliver(&server_route, &server_link);
+    });
+    let stream = Outer::new();
+    let datagram = Outer::new();
+    let mut registration = None;
+    client
+        .with_stream_access(|access| {
+            assert!(
+                access
+                    .poll_accept_held(
+                        Directionality::Bidirectional,
+                        StreamWaiter::new(&mut registration, stream.waker())
+                    )
+                    .is_pending()
+            );
+        })
+        .unwrap();
+    let ticket = client
+        .with_datagram_access(|mut access| {
+            let ticket = access
+                .send_with(
+                    Bytes::from_static(b"unsent"),
+                    &Urgency::default(),
+                    &AnyActiveLinkPath,
+                )
+                .unwrap();
+            assert_eq!(
+                access.poll_settled(&ticket, &mut Context::from_waker(datagram.waker())),
+                Some(Poll::Pending)
+            );
+            ticket
+        })
+        .unwrap();
+    let interrupted = catch_unwind(AssertUnwindSafe(|| {
+        client.with_streams::<()>(|_, _| panic!("interrupted stream operation"));
+    }));
+    assert!(interrupted.is_err());
+    assert_eq!((stream.wakes(), datagram.wakes()), (0, 0));
+
+    storage.after_unlock.set(Some(Box::new(move || {
+        let mut cx = Context::from_waker(outer.waker());
+        assert!(matches!(
+            client.poll_step(&mut cx),
+            Poll::Ready(Err(CloseReason::Aborted(AbortCause::Panicked)))
+        ));
+        assert_eq!(
+            ticket.finished_settlement(),
+            Some(DatagramSettlement::Withdrawn(
+                datagram::send::DatagramWithdrawCause::LayerEnded
+            ))
+        );
+        client
+            .with_datagram_remains(|records| {
+                assert_eq!(
+                    records.pop_received().unwrap().value,
+                    Bytes::from_static(b"first")
+                );
+                assert_eq!(
+                    records.pop_received().unwrap().value,
+                    Bytes::from_static(b"second")
+                );
+            })
+            .expect("records are available before the tree drops");
+    })));
+    assert!(matches!(
+        poll_now(observer.closed()),
+        Poll::Ready(CloseReason::Aborted(AbortCause::Panicked))
+    ));
+    assert_eq!((stream.wakes(), datagram.wakes()), (1, 1));
+}

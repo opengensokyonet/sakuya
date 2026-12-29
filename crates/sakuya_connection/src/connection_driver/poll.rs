@@ -52,20 +52,23 @@ impl<C: ConnectionComposition> ConnectionDriver<C> {
         attached: bool,
         poll: impl FnOnce(&mut Driver<C::Driver>, &mut Context<'_>) -> Poll<()>,
     ) -> Poll<<Self as Future>::Output> {
+        assert!(!self.completed, "a connection is not polled after it ended");
+        // Shared entries already supplied a proxy. For a direct poll,
+        // clone the executor task before entering the driver loan.
+        let mut selection_task = (matches!(self.attachment, Attachment::Choosing(_))
+            || matches!(self.attachment, Attachment::Selected) && !attached)
+            .then(|| cx.waker().clone());
         self.with_loan(|this| {
-            assert!(!this.completed, "a connection is not polled after it ended");
             this.poll_handshake_watch(cx.waker());
             // Do not admit another packet until this owner has selected a
             // representation. A close or an abandoned handshake still runs.
-            if matches!(this.attachment, Attachment::Choosing(_))
-                || matches!(this.attachment, Attachment::Selected) && !attached
-            {
+            if selection_task.is_some() {
                 use crate::v1::application_handles::atomic_caps::RecordCloseCap;
                 use nitori_driver::need::Cap;
                 let waiting = this
                     .lend_public::<_, Cap<RecordCloseCap<C::Choices, C::Protocol>>, _>(
                         &KeyAddress::here(),
-                        |mut close| close.wait_at_selection(cx.waker()),
+                        |mut close| close.wait_at_selection(&mut selection_task),
                     );
                 if let Ok(Some(wait @ Some(_))) = waiting {
                     let replaced = core::mem::replace(&mut this.selection_wait, wait);

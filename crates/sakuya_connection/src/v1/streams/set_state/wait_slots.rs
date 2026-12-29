@@ -51,6 +51,7 @@ impl<W> WaitSlots<W> {
         self.waiting.is_empty()
     }
 
+    /// Draining the table does not release identities held by woken handles.
     /// Reserve before taking ownership of any task. Exhaustion aborts the
     /// operation while the caller's unlocked cleanup still owns the waker.
     pub(super) fn reserve(&mut self, slot: &mut Option<WaitSlot>) -> WaitSlot {
@@ -211,4 +212,32 @@ fn exhaustion_never_reuses_the_last_slot() {
             .withdraw(&mut first)
             .is_some()
     );
+}
+
+#[test]
+fn the_last_two_handles_keep_distinct_slots_even_after_a_broadcast() {
+    let mut waits = WaitSlots::new();
+    waits.last = WaitSlot(NonZeroU64::new(u64::MAX - 2).unwrap());
+    let (mut first, mut second) = (None, None);
+    let a = waits.reserve(&mut first);
+    let b = waits.reserve(&mut second);
+    assert_ne!(a, b);
+    assert_eq!(b, WaitSlot(NonZeroU64::MAX));
+    assert_eq!(waits.keep(a, 1), None);
+    assert_eq!(waits.keep(b, 2), None);
+    assert!(waits.take().eq([1, 2]));
+
+    for _ in 0..2 {
+        let mut fresh = None;
+        let rejected =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| waits.reserve(&mut fresh)));
+        assert!(rejected.is_err());
+        assert_eq!(fresh, None);
+    }
+    assert_eq!(waits.reserve(&mut second), b);
+    assert_eq!(waits.reserve(&mut first), a);
+    assert_eq!(waits.keep(b, 3), None);
+    assert_eq!(waits.keep(a, 4), None);
+    assert_eq!(waits.withdraw(&mut first), Some(4));
+    assert_eq!(waits.withdraw(&mut second), Some(3));
 }

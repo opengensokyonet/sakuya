@@ -66,6 +66,9 @@ where
         live: impl FnOnce(&mut StateOf<S>) -> Option<R>,
         ended: impl FnOnce(&RemainsOf<S>) -> Option<R>,
     ) -> Poll<R> {
+        // Both cloning and releasing the executor task can reenter the
+        // connection. Only transfer ownership in the loan that needs it.
+        let mut task = Some(cx.waker().clone());
         let (found, registration) =
             lend_connection_with_of::<S, HandleStateNeeds<ChoicesOf<S>, ProtocolOf<S>>, _, _>(
                 self.connection,
@@ -74,7 +77,10 @@ where
                 |loan| match loan {
                     ConnectionLoan::Live(list_pat![state]) => match live(state) {
                         Some(found) => (Some(found), None),
-                        None => (None, Some(state.register_waker(cx.waker()))),
+                        None => {
+                            let task = task.take().expect("one registration per poll");
+                            (None, Some(state.register_waker(task)))
+                        }
                     },
                     ConnectionLoan::Ended(connection) => {
                         let found = ended(connection.kept);
@@ -88,8 +94,8 @@ where
                     }
                 },
             );
-        // The waker of the poll before is dropped here, where the connection
-        // is not borrowed.
+        // Release the previous registration and any unused task outside
+        // the loan, including when the connection has already ended.
         self.registration = registration;
         found.map_or(Poll::Pending, Poll::Ready)
     }

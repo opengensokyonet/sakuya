@@ -37,7 +37,7 @@ use crate::{
 type Index = (In<0>, In<0>);
 type Publisher = RankedSendPublisher<TestTypes>;
 type Queues = OwnedDatagramQueues<(), KeyIntentTicket, TestSide>;
-type Owner = State<(), Queues, (), crate::owned::OwnedDatagramQueuesRemains<()>>;
+type Owner = State<(), Queues, (), crate::owned::OwnedDatagramQueuesRemains<()>, ()>;
 type Recorder = Notifications<(), NoEvents>;
 
 fn size(bytes: u32) -> MaxDatagramFrameSize {
@@ -46,6 +46,7 @@ fn size(bytes: u32) -> MaxDatagramFrameSize {
 
 fn active(recorder: &Recorder) -> Owner {
     State::Active {
+        layer: (),
         inbox: Arc::clone(&recorder.inbox),
         queues: <Queues as DatagramQueues<(), TestTypes>>::new(
             DatagramQueuesFacts { peer: size(100) },
@@ -199,7 +200,7 @@ fn end_without_withdrawal(panic: bool) {
         );
     }
     assert_eq!(wake.calls.load(Ordering::Relaxed), 0);
-    let State::Active { queues, inbox } = &mut owner else {
+    let State::Active { queues, inbox, .. } = &mut owner else {
         panic!("expected active queues");
     };
     let mut tickets = Tickets::default();

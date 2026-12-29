@@ -55,7 +55,42 @@ pub struct RetainedHandleState<C, F, A> {
 pub type RetainedHandleStateOf<T, L> =
     RetainedHandleState<CloseCauseOf<T, L>, HandshakeFactsOf<T>, LayerSelectionOf<T>>;
 
+/// The records of a selected component's own activation. The tree can
+/// remain in another thread's discard batch after these records are final.
+#[doc(hidden)]
+pub struct RetainedLayer<C, F, A> {
+    handle: RetainedHandleState<C, F, A>,
+    id: Option<LayerId>,
+}
+
+/// The retained layer records for choices `T` and protocol parts `P`.
+pub type RetainedLayerOf<T, P> =
+    RetainedLayer<CloseCauseOf<T, P>, HandshakeFactsOf<T>, LayerSelectionOf<T>>;
+
+impl<C, F, A> RetainedLayer<C, F, A> {
+    /// A close request alone does not end a live component.
+    pub fn end(&self) -> Option<LayerEnd<C>> {
+        self.handle.read(|kept| {
+            if !kept.ended {
+                return None;
+            }
+            // A layer that ended before its selection has no handle record.
+            self.id
+                .and_then(|id| kept.layer_end(id))
+                .or_else(|| kept.closed().map(LayerEnd::ConnectionClosed))
+        })
+    }
+}
+
 impl<C, F, A> RetainedHandleState<C, F, A> {
+    #[doc(hidden)]
+    pub fn retain_layer(&self, id: Option<LayerId>) -> RetainedLayer<C, F, A> {
+        RetainedLayer {
+            handle: self.clone(),
+            id,
+        }
+    }
+
     pub(super) fn new() -> Self {
         let records = Retained::new();
         records.keep(ConnectionHandleRemains::default());
