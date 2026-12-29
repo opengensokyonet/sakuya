@@ -111,24 +111,33 @@ std::thread_local! {
 pub(crate) struct LinkLoan(bool);
 impl LinkLoan {
     pub(crate) fn enter() -> Self {
-        Self(RELEASES.with_borrow_mut(|pending| {
-            let outer = pending.is_none();
-            pending.get_or_insert_with(Vec::new);
-            outer
-        }))
+        Self(
+            RELEASES
+                .try_with(|pending| {
+                    let mut pending = pending.borrow_mut();
+                    let outer = pending.is_none();
+                    pending.get_or_insert_with(Vec::new);
+                    outer
+                })
+                .unwrap_or(false),
+        )
     }
 }
 impl Drop for LinkLoan {
     fn drop(&mut self) {
         if self.0 {
-            drop(RELEASES.with_borrow_mut(Option::take));
+            let pending = RELEASES
+                .try_with(|pending| pending.borrow_mut().take())
+                .ok()
+                .flatten();
+            drop(pending);
         }
     }
 }
 fn release_after_loan<L: 'static>(link: &mut Option<L>) {
     if link.is_some() && core::mem::needs_drop::<L>() {
-        RELEASES.with_borrow_mut(|pending| {
-            if let Some(pending) = pending
+        let _ = RELEASES.try_with(|pending| {
+            if let Some(pending) = pending.borrow_mut().as_mut()
                 && let Some(link) = link.take()
             {
                 pending.push(Box::new(link));

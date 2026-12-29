@@ -47,13 +47,16 @@ pub(crate) struct Scope {
 
 pub(crate) fn scope() -> Scope {
     Scope {
-        outermost: BATCHES.with_borrow_mut(|slot| {
-            if slot.is_some() {
-                return false;
-            }
-            *slot = Some(Batches::default());
-            true
-        }),
+        outermost: BATCHES
+            .try_with(|slot| {
+                let mut slot = slot.borrow_mut();
+                if slot.is_some() {
+                    return false;
+                }
+                *slot = Some(Batches::default());
+                true
+            })
+            .unwrap_or(false),
         local: PhantomData,
         required_only: false,
     }
@@ -61,7 +64,11 @@ pub(crate) fn scope() -> Scope {
 impl Drop for Scope {
     fn drop(&mut self) {
         if self.outermost {
-            let batches = BATCHES.take().unwrap_or_default();
+            let batches = BATCHES
+                .try_with(|slot| slot.borrow_mut().take())
+                .ok()
+                .flatten()
+                .unwrap_or_default();
             // Never enter host code from a destructor already unwinding.
             // Dropping the batches releases their barriers. Even a full
             // queue schedules another drain on its next publication.
@@ -101,8 +108,9 @@ pub(super) fn schedule(
     release: impl FnOnce(bool) + 'static,
 ) {
     let mut now = Some((release, barrier));
-    BATCHES.with_borrow_mut(|slot| {
-        if let Some(batch) = slot {
+    let _ = BATCHES.try_with(|slot| {
+        let mut slot = slot.borrow_mut();
+        if let Some(batch) = slot.as_mut() {
             let index = *batch.queues.entry(queue).or_insert(batch.pending.len());
             if index == batch.pending.len() {
                 let (release, barrier) = now.take().expect("first drain");
@@ -122,7 +130,10 @@ pub(super) fn schedule(
     });
     if let Some((release, barrier)) = now {
         drop(barrier);
-        if !std::thread::panicking() && BATCHES.with_borrow(Option::is_none) {
+        let no_scope = BATCHES
+            .try_with(|slot| slot.borrow().is_none())
+            .unwrap_or(true);
+        if !std::thread::panicking() && no_scope {
             release(false);
         }
     }

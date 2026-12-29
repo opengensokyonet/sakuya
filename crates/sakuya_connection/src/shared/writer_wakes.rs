@@ -90,7 +90,7 @@ impl Proxy {
     }
 
     fn selected_queue(&self) -> Option<*const ()> {
-        let (queue, target) = SELECTED.get()?;
+        let (queue, target) = SELECTED.try_with(core::cell::Cell::get).ok()??;
         (target == self.direct() || self.0.get() == Some(&target)).then_some(queue)
     }
 
@@ -114,10 +114,14 @@ fn selected(queue: *const (), id: Target, call: impl FnOnce()) {
     struct Restore(Selection);
     impl Drop for Restore {
         fn drop(&mut self) {
-            SELECTED.set(self.0);
+            let _ = SELECTED.try_with(|slot| slot.set(self.0));
         }
     }
-    let _restore = Restore(SELECTED.replace(Some((queue, id))));
+    let previous = SELECTED
+        .try_with(|slot| slot.replace(Some((queue, id))))
+        .ok()
+        .flatten();
+    let _restore = Restore(previous);
     call();
 }
 
@@ -201,7 +205,7 @@ impl Queue {
         // An executor callback may reenter the driver or an application
         // slot. Revoke its selection before the new loan does any work.
         // Only the enclosing delivery frame can restore its caller's token.
-        SELECTED.set(None);
+        let _ = SELECTED.try_with(|slot| slot.set(None));
         let id = self.0.lend_filled(|pending| {
             let id = pending
                 .active
