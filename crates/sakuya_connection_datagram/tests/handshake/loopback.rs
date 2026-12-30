@@ -111,7 +111,7 @@ fn constructs_server_before_receiving_a_first_flight() {
             &routing,
             first_local(&SERVER_CID, 0x5e),
         ),
-        Default::default(),
+        sakuya_connection_datagram::DatagramConnectionArgs::recommended(),
         TestLink(server_link.clone()),
     );
     let mut server = sakuya_test_support::driving::Direct::new(started, server_configuration(&tls_clock()));

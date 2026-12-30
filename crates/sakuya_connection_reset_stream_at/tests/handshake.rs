@@ -59,8 +59,8 @@ use sakuya_connection::{
     },
 };
 use sakuya_connection_reset_stream_at::{
-    self as reset_stream_at, PeerResetStreamAt, ResetAtError, ResetStreamAt as ResetsAt,
-    ResetStreamAtChoices,
+    self as reset_stream_at, LocalResetStreamAt, PeerResetStreamAt, ResetAtError,
+    ResetStreamAt as ResetsAt, ResetStreamAtChoices,
 };
 use sakuya_stream_reset_stream_at::send::ResetAtError as SendResetAtError;
 use sakuya_stream_v1::{
@@ -390,6 +390,42 @@ fn a_layer_tells_whether_its_peer_takes_reset_stream_at() {
     }
 }
 
+#[test]
+fn local_reset_stream_at_matches_peer_support_in_each_direction() {
+    for announced in [false, true] {
+        let clock = tls_clock();
+        let mut server_layer = None;
+        run_announcing(announced, !announced, &clock, |run| {
+            let (Poll::Ready(Ok(client)), Poll::Ready(Ok(server))) = (
+                poll_now(run.client_handle.established()),
+                poll_now(run.server_handle.established()),
+            ) else {
+                return false;
+            };
+            assert_eq!(
+                server.local_advertises_reset_stream_at().unwrap(),
+                announced
+            );
+            assert_eq!(client.peer_supports_reset_stream_at().unwrap(), announced);
+            assert_eq!(
+                client.local_advertises_reset_stream_at().unwrap(),
+                !announced
+            );
+            assert_eq!(server.peer_supports_reset_stream_at().unwrap(), !announced);
+            server_layer = Some(server);
+            true
+        });
+        let ended = server_layer
+            .unwrap()
+            .local_advertises_reset_stream_at()
+            .unwrap_err();
+        assert!(matches!(
+            ended.end(),
+            LayerEnd::ConnectionClosed(CloseReason::Aborted(_))
+        ));
+    }
+}
+
 fn poll_reliable<W: LocalSend<Reset = ConfirmedResetAt>>(
     mut writer: W,
     outer: &Outer,
@@ -560,6 +596,8 @@ macro_rules! writers_agree_on_the_layer_end {
                     ),
                     "the query itself tells why: {ended:?}"
                 );
+                let local_end = layer.local_advertises_reset_stream_at().unwrap_err();
+                assert!(matches!(local_end.end(), LayerEnd::ConnectionClosed(CloseReason::Local(_))));
                 let first_err = first
                     .reset_at(code(7), VarInt::ZERO)
                     .expect_err("the first writer must report layer end");

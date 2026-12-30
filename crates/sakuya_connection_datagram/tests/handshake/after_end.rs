@@ -16,7 +16,7 @@ use sakuya_connection::{
 };
 use sakuya_connection_datagram::{
     DatagramConnectionArgs,
-    application::{DatagramSend, DatagramWriter, Datagrams, SendDatagramError},
+    application::{DatagramSend, DatagramWriter, Datagrams, LocalDatagrams, SendDatagramError},
     send::{DatagramSettlement, DatagramState, DatagramWithdrawCause, WithdrawReport},
 };
 use sakuya_stream_v1::{
@@ -82,7 +82,7 @@ impl Ending {
 /// A connection whose server takes DATAGRAM frames only if `server_takes`.
 fn arguments(server_takes: bool) -> impl Fn(Role) -> DatagramConnectionArgs<QueueConfig> {
     move |role| {
-        let mut arguments = DatagramConnectionArgs::default();
+        let mut arguments = DatagramConnectionArgs::recommended();
         if role == Role::Server && !server_takes {
             arguments.transport_parameters = list![None::<MaxDatagramFrameSize>];
         }
@@ -206,6 +206,10 @@ fn end_as(ending: Ending, server_takes: bool) {
     });
     // the drivers were dropped with the run
     let client = layer.expect("the handshake completes");
+    let error = client
+        .local_max_datagram_frame_size()
+        .expect_err("layer ended");
+    assert!(ending.is(error.end()), "{ending:?}");
     let mut writer = taken_before.expect("taken with the layer");
     check_writer(&mut writer, ending, "taken before, with the tree gone");
     check_writer(&mut client.datagram_writer(), ending, "with the tree gone");

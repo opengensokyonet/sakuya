@@ -13,7 +13,7 @@ use super::*;
 use crate::{
     ClientDriver,
     datagram::application::{
-        DatagramPayloadSize, DatagramPayloadSizeWatcher, SendDatagramError,
+        DatagramPayloadSize, DatagramPayloadSizeWatcher, LocalDatagrams, SendDatagramError,
         WatchDatagramPayloadSize,
     },
     fixtures::Waiting,
@@ -215,6 +215,8 @@ fn a_higher_limit_of_the_peer_ends_the_wait_on_the_early_layer() {
 #[test]
 fn a_rejection_ends_the_watch_and_drops_what_was_sent_for_no_ticket() {
     let mut pair = EarlyClient::new(1300, 1200);
+    let local = Some(MaxDatagramFrameSize::new(VarInt::from_u32(1200)));
+    assert_eq!(pair.layer.local_max_datagram_frame_size().unwrap(), local);
     let mut watch = pair.layer.watch_datagram_payload_size(AnyActiveLinkPath);
     let mut writer = pair.layer.datagram_writer();
     watch.read();
@@ -248,6 +250,9 @@ fn a_rejection_ends_the_watch_and_drops_what_was_sent_for_no_ticket() {
         matches!(writer.datagram_limits(), Err(error) if matches!(error.end(), LayerEnd::ZeroRttRejected))
     );
     assert_ne!(layer.reach().id(), pair.layer.reach().id());
+    let ended = pair.layer.local_max_datagram_frame_size().unwrap_err();
+    assert!(matches!(ended.end(), LayerEnd::ZeroRttRejected));
+    assert_eq!(layer.local_max_datagram_frame_size().unwrap(), local);
     for ended in [waiting.poll(), poll_now(watch.changed())] {
         assert!(
             matches!(&ended, Poll::Ready(Err(error)) if matches!(error.end(), LayerEnd::ZeroRttRejected)),

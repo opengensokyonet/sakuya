@@ -15,7 +15,7 @@ use sakuya_connection::{
     v1::application_handles::established_layer::TryOpenStreamError,
 };
 use sakuya_connection_datagram::application::{
-    DatagramPayloadSize, DatagramSend, Datagrams, DroppedDatagrams,
+    DatagramPayloadSize, DatagramSend, Datagrams, DroppedDatagrams, LocalDatagrams,
 };
 use sakuya_stream_v1::connection::LayerEndedError;
 use sakuya_var_int::VarInt;
@@ -61,6 +61,59 @@ fn run_announcing(server: u32, client: u32, done: impl FnMut(&Run) -> bool) -> R
         },
         done,
     )
+}
+
+#[test]
+fn local_frame_size_matches_the_parameter_received_by_the_peer() {
+    use nitori_driver::need::Ref;
+    use sakuya_connection::v1::{
+        application_handles::entry::LayerLoan, parameters::PeerTransportParameters,
+    };
+    use sakuya_wire::parts::Lookup;
+    use sakuya_wire_v1::transport_parameters::TransportParameterSlots;
+
+    type Peer = PeerTransportParameters<TransportParameterSlots<crate::Parts>>;
+    let size = |n| MaxDatagramFrameSize::new(VarInt::from_u32(n));
+    for expected in [None, Some(size(0)), Some(size(1234))] {
+        let before = test_queue_constructions();
+        handshake(
+            |role| match role {
+                Role::Client => DatagramConnectionArgs::recommended(),
+                Role::Server => match expected {
+                    None => DatagramConnectionArgs::default(),
+                    Some(limit) => DatagramConnectionArgs {
+                        transport_parameters: sakuya_wire::parts::list![Some(limit)],
+                        ..Default::default()
+                    },
+                },
+            },
+            |run| {
+                let (Poll::Ready(Ok(client)), Poll::Ready(Ok(server))) = (
+                    poll_now(run.client_handle.established()),
+                    poll_now(run.server_handle.established()),
+                ) else {
+                    return false;
+                };
+                assert_eq!(
+                    client.local_max_datagram_frame_size().unwrap(),
+                    Some(size(65535))
+                );
+                assert_eq!(server.local_max_datagram_frame_size().unwrap(), expected);
+                client.reach().lend_layer::<Ref<Peer>, (), _>(|loan| {
+                    let LayerLoan::Live(peer) = loan else {
+                        panic!("client layer ended")
+                    };
+                    let slots = peer.known().expect("server parameters received");
+                    assert_eq!(
+                        *Lookup::<Option<MaxDatagramFrameSize>, _>::get(slots),
+                        expected
+                    );
+                });
+                assert_eq!(test_queue_constructions(), before);
+                true
+            },
+        );
+    }
 }
 
 /// The client opens a stream and sends a datagram through the same

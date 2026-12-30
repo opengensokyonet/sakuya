@@ -194,7 +194,7 @@ fn server(established: bool) -> (Driver<NativeSending>, LinkAddress) {
     } = sakuya_connection::kind::driver_before_initial_path::<NativeSending, _, _>(
         TestClock,
         list![start, ()],
-        list![v1, datagram::DatagramConnectionArgs::default(), ()],
+        list![v1, datagram::DatagramConnectionArgs::recommended(), ()],
         ConnectionPriority::Normal,
     );
     let root = KeyAddress::<Root, Root>::here();

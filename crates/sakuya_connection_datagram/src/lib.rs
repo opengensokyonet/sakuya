@@ -11,8 +11,10 @@
 //! - **Transport parameter.** The part sends `max_datagram_frame_size`
 //!   (§3) as it is configured: its share of the connection node is its own
 //!   [`LocalTransportParameters`], made from the part's `Args`
-//!   ([`DatagramConnectionArgs`]); by default 65535, the value §3
-//!   recommends. A value of the peer's that cannot be read closes the
+//!   ([`DatagramConnectionArgs`]). The default omits it. Use
+//!   [`DatagramConnectionArgs::recommended`] to announce 65535 and
+//!   [`application::LocalDatagrams`] to read what was sent.
+//!   A value of the peer's that cannot be read closes the
 //!   connection with TRANSPORT_PARAMETER_ERROR. A server that resumes a
 //!   connection settles it by the composition's policy
 //!   ([`DatagramChoices::ResumedParametersPolicy`]); accepting 0-RTT, it
@@ -198,9 +200,7 @@ pub(crate) fn lock<X>(mutex: &std::sync::Mutex<X>) -> std::sync::MutexGuard<'_, 
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
-/// The `max_datagram_frame_size` this side announces unless it is
-/// configured otherwise: 65535, as RFC 9221 §3 recommends, so that the
-/// peer's datagrams are limited by the path, not by the parameter.
+/// The `max_datagram_frame_size` recommended by RFC 9221 §3.
 pub const RECOMMENDED_MAX_DATAGRAM_FRAME_SIZE: u16 = 65535;
 
 /// The DATAGRAM extension, one part of a composition.
@@ -1020,7 +1020,7 @@ impl<K: PacketKind> FrameSourcePart<K> for Part {
 /// (`DatagramConnectionArgs`): its transport parameter as this side sends
 /// it, the configuration `C` of the queues, and the policy `R` of the
 /// transport parameter on resumption.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct DatagramConnectionArgs<C, R = UseConfiguredParameters> {
     /// The slots of the extension's transport parameter:
     /// `list![Some(MaxDatagramFrameSize)]` announces it, `list![None]` or
@@ -1033,16 +1033,14 @@ pub struct DatagramConnectionArgs<C, R = UseConfiguredParameters> {
     pub resumed_parameters_policy: R,
 }
 
-/// The recommended `max_datagram_frame_size`, the default queues and the
-/// default policy.
-impl<C: Default, R: Default> Default for DatagramConnectionArgs<C, R> {
-    fn default() -> Self {
+impl<C: Default, R: Default> DatagramConnectionArgs<C, R> {
+    /// Announce 65535 (RFC 9221 §3) with the default queues and policy.
+    pub fn recommended() -> Self {
         Self {
             transport_parameters: list![Some(MaxDatagramFrameSize::new(VarInt::from(
                 RECOMMENDED_MAX_DATAGRAM_FRAME_SIZE
             )))],
-            queues: C::default(),
-            resumed_parameters_policy: R::default(),
+            ..Self::default()
         }
     }
 }
@@ -1287,6 +1285,10 @@ impl FrameSetPart for Part {
     }
 }
 
+fn announced_size(local: &LocalTransportParameters<Part>) -> Option<MaxDatagramFrameSize> {
+    local.sent().and_then(|slots| slots.0)
+}
+
 /// Check `frame` against what this side announced in the parameters it
 /// sent, `local`: a `max_datagram_frame_size` other than 0, and not
 /// smaller than the frame; parameters not sent yet announce nothing.
@@ -1299,10 +1301,7 @@ fn check_announced<D: Buf>(
     frame: &DatagramFrame<D>,
 ) -> Result<(), ConnectionError> {
     let has_length = frame.length().is_right();
-    let announced = local
-        .sent()
-        .and_then(|slots| *Lookup::<Option<MaxDatagramFrameSize>, _>::get(slots))
-        .filter(|limit| limit.get() != VarInt::ZERO);
+    let announced = announced_size(local).filter(|limit| limit.get() != VarInt::ZERO);
     let Some(limit) = announced else {
         return NotAnnouncedSnafu { has_length }.fail();
     };

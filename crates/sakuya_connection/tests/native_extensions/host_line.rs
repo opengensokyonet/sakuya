@@ -82,7 +82,7 @@ mod client {
             TestClock,
             list![
                 args,
-                datagram::DatagramConnectionArgs::default(),
+                datagram::DatagramConnectionArgs::recommended(),
                 reset_args()
             ],
             SoleLogicalPath,
@@ -118,7 +118,7 @@ mod server {
             list![
                 args,
                 reset_args(),
-                datagram::DatagramConnectionArgs::default()
+                datagram::DatagramConnectionArgs::recommended()
             ],
             SoleLogicalPath,
             TestLink(link.clone()),

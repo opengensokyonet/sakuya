@@ -122,7 +122,7 @@ fn client_config(
             list![
                 v1_config_flowing!(ClientChoices, 16 << 20),
                 paths,
-                grease::GreaseQuicBitConnectionArgs::default()
+                grease::GreaseQuicBitConnectionArgs::enabled()
             ],
             ClientTokens::new(),
             ContinueOnRetry,
@@ -581,7 +581,7 @@ impl Ends {
                 list![
                     v1_config_flowing!(ServerChoices, 16 << 20),
                     server_paths,
-                    grease::GreaseQuicBitConnectionArgs::default()
+                    grease::GreaseQuicBitConnectionArgs::enabled()
                 ],
             )
             .unwrap(),

@@ -131,7 +131,7 @@ mod native_receive;
 mod native_sending;
 
 fn datagram_args() -> DatagramConnectionArgs<LockedDatagramQueuesConfig> {
-    DatagramConnectionArgs::default()
+    DatagramConnectionArgs::recommended()
 }
 
 macro_rules! assert_datagram_handshake_limit {

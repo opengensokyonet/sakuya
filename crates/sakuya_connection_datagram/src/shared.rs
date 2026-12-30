@@ -32,16 +32,26 @@ pub use access::{DatagramAccess, QueuesReach};
 pub use lender::{DatagramLayerLender, DatagramLender};
 pub use room::DatagramPayloadSizeWatch;
 
+use nitori_driver::{driver::Lend, need::Ref};
 use sakuya_connection::{
     connection_driver::ConnectionComposition,
+    kind,
     shared::SharedConnection,
-    v1::{CloseCauseOf, application_handles::established_layer::EstablishedLayerHandle},
+    v1::{
+        CloseCauseOf,
+        application_handles::{
+            connection::ConnectionAccess, entry::LayerLoan,
+            established_layer::EstablishedLayerHandle,
+        },
+        parameters::LocalTransportParameters,
+    },
 };
+use sakuya_stream_v1::connection::LayerEndedError;
 use sakuya_stream_v1::send_options::destination::AnyActiveLinkPath;
 
 use super::{
-    DatagramLayerRemains, DatagramQueues,
-    application::{DatagramSend, DatagramWriter, Datagrams, DroppedDatagrams},
+    DatagramLayerRemains, DatagramQueues, MaxDatagramFrameSize, Part, announced_size,
+    application::{DatagramSend, DatagramWriter, Datagrams, DroppedDatagrams, LocalDatagrams},
 };
 
 type CompositionOf<S> = <S as SharedConnection>::Composition;
@@ -53,6 +63,24 @@ type EndCauseOf<S> = CloseCauseOf<
 /// The queues of the layer.
 type QueuesOf<S> = <CompositionOf<S> as DatagramAccess>::Queues;
 type SendTypesOf<S> = <CompositionOf<S> as DatagramAccess>::SendTypes;
+
+impl<S, C> LocalDatagrams for EstablishedLayerHandle<S>
+where
+    S: SharedConnection<Composition = C>,
+    C: ConnectionAccess,
+    C::Driver:
+        Lend<kind::Established<C::Choices, C::Protocol>, Ref<LocalTransportParameters<Part>>>,
+{
+    fn local_max_datagram_frame_size(
+        &self,
+    ) -> Result<Option<MaxDatagramFrameSize>, LayerEndedError<Self::CloseCause>> {
+        self.reach()
+            .lend_layer::<Ref<LocalTransportParameters<Part>>, (), _>(|loan| match loan {
+                LayerLoan::Live(local) => Ok(announced_size(local)),
+                LayerLoan::Ended(ended) => Err(LayerEndedError::new(ended.end)),
+            })
+    }
+}
 
 /// Reading how many datagrams were dropped on the handle of the
 /// established layer `S`, whatever its queues.

@@ -136,10 +136,11 @@ fn a_peer_parameter_that_cannot_be_read_is_a_transport_parameter_error() {
     }
 }
 
-/// The part announces 65535 unless it is configured otherwise.
 #[test]
-fn the_part_announces_the_recommended_size_by_default() {
-    let args = DatagramConnectionArgs::<()>::default();
+fn the_default_omits_the_size_and_the_recommended_preset_announces_65535() {
+    let omitted = DatagramConnectionArgs::<()>::default();
+    assert_eq!(omitted.transport_parameters, list![None]);
+    let args = DatagramConnectionArgs::<()>::recommended();
     assert_eq!(args.transport_parameters, list![Some(size(65535))]);
 }
 

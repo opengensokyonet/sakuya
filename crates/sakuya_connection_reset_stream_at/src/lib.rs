@@ -20,8 +20,9 @@
 //!   configured: its share of the connection node is its own
 //!   [`LocalTransportParameters`], made from the slots the part is given
 //!   when the connection is made (its `Args`,
-//!   [`ResetStreamAtConnectionArgs`]). A composition with the part need not
-//!   announce it. A value of the peer's that is not empty closes the
+//!   [`ResetStreamAtConnectionArgs`]). The default omits the parameter.
+//!   [`LocalResetStreamAt`] reports whether this side announced it.
+//!   A value of the peer's that is not empty closes the
 //!   connection with TRANSPORT_PARAMETER_ERROR (§3). A server that resumes
 //!   a connection settles it by the composition's policy
 //!   ([`ResetStreamAtChoices::ResumedParametersPolicy`]); accepting 0-RTT,
@@ -122,10 +123,12 @@ use sakuya_wire_v1::{
 };
 use snafu::{Snafu, ensure};
 
+use nitori_driver::{driver::Lend, need::Ref};
 use sakuya_connection::{
     dispatch::FrameFieldsErrorPart,
     error::{ConnectionErrorPart, TransportParameterValueErrorPart},
     frame_source::{FrameSourcePart, PacketKind},
+    kind,
     send_strategy::{AnyActiveLinkPath, HoldWakes, IntentPublisher, SendIntentPart},
     shared::SharedConnection,
     start::PartStart,
@@ -133,6 +136,8 @@ use sakuya_connection::{
         Choices, HostOf,
         application_handles::{
             capabilities::ConnectionCloseCause,
+            connection::ConnectionAccess,
+            entry::LayerLoan,
             established_layer::EstablishedLayerHandle,
             layer_call::LayerLender,
             stream::{StreamSendOptions, StreamWriter, holder::StreamHolder},
@@ -186,12 +191,11 @@ pub type ResetStreamAtResumedParametersPolicyOf<T> =
 /// What the extension is given when the connection is made
 /// (`ResetStreamAtConnectionArgs`): its transport parameter as this side
 /// sends it, and the policy `R` of the parameter on resumption.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct ResetStreamAtConnectionArgs<R = UseConfiguredParameters> {
     /// The slots of the extension's transport parameter:
-    /// `list![Some(ResetStreamAt)]` announces `reset_stream_at`, which is
-    /// what a composition with the part is for, and `list![None]` leaves
-    /// it out.
+    /// `list![Some(ResetStreamAt)]` announces `reset_stream_at`.
+    /// The default, `list![None]`, leaves it out.
     pub transport_parameters: PartSlots<Part>,
     /// What decides how the transport parameter goes when a server resumes
     /// a connection; a client does not use it.
@@ -391,6 +395,32 @@ impl<C> From<LayerEndedError<C>> for ResetAtError<C> {
 /// A borrowed share resets as the share does.
 mod writer;
 // ---- the handle of the layer ----
+
+/// The receive commitment this side made on the established layer.
+pub trait LocalResetStreamAt: ConnectionCloseCause {
+    /// Whether this side sent `reset_stream_at` in this handshake.
+    ///
+    /// # Errors
+    ///
+    /// [`LayerEndedError`] once this layer ended, even if another replaced it.
+    fn local_advertises_reset_stream_at(&self) -> Result<bool, LayerEndedError<Self::CloseCause>>;
+}
+
+impl<S, C> LocalResetStreamAt for EstablishedLayerHandle<S>
+where
+    S: SharedConnection<Composition = C>,
+    C: ConnectionAccess,
+    C::Driver:
+        Lend<kind::Established<C::Choices, C::Protocol>, Ref<LocalTransportParameters<Part>>>,
+{
+    fn local_advertises_reset_stream_at(&self) -> Result<bool, LayerEndedError<Self::CloseCause>> {
+        self.reach()
+            .lend_layer::<Ref<LocalTransportParameters<Part>>, (), _>(|loan| match loan {
+                LayerLoan::Live(local) => Ok(announced(local)),
+                LayerLoan::Ended(ended) => Err(LayerEndedError::new(ended.end)),
+            })
+    }
+}
 
 /// Asking an established layer whether its peer takes RESET_STREAM_AT
 /// (`PeerResetStreamAt`), before any stream is reset at a reliable size: a
@@ -646,11 +676,12 @@ impl FrameSetPart for Part {
 ///
 /// [`ConnectionError::NotAnnounced`] if it did not.
 fn check_announced<R>(local: &LocalTransportParameters<Part>) -> Result<(), ConnectionError<R>> {
-    let announced = local
-        .sent()
-        .is_some_and(|slots| Lookup::<Option<ResetStreamAtParameter>, _>::get(slots).is_some());
-    ensure!(announced, NotAnnouncedSnafu);
+    ensure!(announced(local), NotAnnouncedSnafu);
     Ok(())
+}
+
+fn announced(local: &LocalTransportParameters<Part>) -> bool {
+    local.sent().is_some_and(|slots| slots.0.is_some())
 }
 
 impl<L: StreamResetsOf> FrameFieldsErrorPart<L> for Part {

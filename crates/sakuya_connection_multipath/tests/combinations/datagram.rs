@@ -86,7 +86,7 @@ sakuya_connection::composition!(
 
 /// Both ends announce the recommended `max_datagram_frame_size`.
 fn extension(_: Role) -> DatagramConnectionArgs<OwnedDatagramQueuesConfig> {
-    DatagramConnectionArgs::default()
+    DatagramConnectionArgs::recommended()
 }
 
 /// What the tests look for in a packet.

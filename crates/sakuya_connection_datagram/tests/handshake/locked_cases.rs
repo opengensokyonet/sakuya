@@ -29,7 +29,7 @@ fn a_datagram_intent_the_strategy_ends_is_published_again_at_once() {
     let mut received = None;
     let mut settled = None;
     handshake(
-        |_| DatagramConnectionArgs::default(),
+        |_| DatagramConnectionArgs::recommended(),
         |run| {
             let (Poll::Ready(Ok(client)), Poll::Ready(Ok(server))) = (
                 poll_now(run.client_handle.established()),
@@ -95,7 +95,7 @@ fn a_shared_ticket_and_a_writer_on_another_thread_settle_their_datagrams() {
     let mut received = Vec::new();
     let mut settled = (None, None);
     handshake(
-        |_| DatagramConnectionArgs::default(),
+        |_| DatagramConnectionArgs::recommended(),
         |run| {
             let (Poll::Ready(Ok(client)), Poll::Ready(Ok(server))) = (
                 poll_now(run.client_handle.established()),
@@ -162,7 +162,7 @@ fn a_shared_ticket_and_a_writer_on_another_thread_settle_their_datagrams() {
 #[test]
 fn a_layer_with_locked_queues_answers_for_its_writer() {
     handshake(
-        |_| DatagramConnectionArgs::default(),
+        |_| DatagramConnectionArgs::recommended(),
         |run| {
             let Poll::Ready(Ok(server)) = poll_now(run.server_handle.established()) else {
                 return false;

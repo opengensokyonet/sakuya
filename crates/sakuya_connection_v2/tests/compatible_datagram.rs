@@ -56,7 +56,7 @@ fn compatible_v1_to_v2_works_with_datagram_extension() {
         common::test_common::TestClock,
         nitori_hetero::list![
             VnConnectionArgs::client(c_base, client_args),
-            DatagramConnectionArgs::default(),
+            DatagramConnectionArgs::recommended(),
         ],
         SoleLogicalPath,
         common::test_common::TestLink(client_link.clone()),
@@ -92,7 +92,7 @@ fn compatible_v1_to_v2_works_with_datagram_extension() {
                 ])
                 .unwrap()
             ),
-            DatagramConnectionArgs::default(),
+            DatagramConnectionArgs::recommended(),
         ],
         SoleLogicalPath,
         common::test_common::TestLink(server_link.clone()),

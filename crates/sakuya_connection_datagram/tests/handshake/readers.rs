@@ -59,7 +59,7 @@ fn a_reader_borrows_the_connection_as_its_queues_need() {
     let mut counted = None;
     let mut received = Vec::new();
     handshake(
-        |_| DatagramConnectionArgs::default(),
+        |_| DatagramConnectionArgs::recommended(),
         |run| {
             let Poll::Ready(Ok(server)) = poll_now(run.server_handle.established()) else {
                 return false;
@@ -108,7 +108,7 @@ fn what_was_left_is_read_by_readers_taken_before_and_after_the_end() {
     let mut sent = false;
     let mut taken = None;
     handshake(
-        |_| DatagramConnectionArgs::default(),
+        |_| DatagramConnectionArgs::recommended(),
         |run| {
             let (Poll::Ready(Ok(client)), Poll::Ready(Ok(server))) = (
                 poll_now(run.client_handle.established()),
@@ -149,7 +149,7 @@ fn what_was_left_is_read_by_readers_taken_before_and_after_the_end() {
 #[test]
 fn a_wait_given_up_keeps_no_waker_past_its_reader_or_the_next_poll() {
     handshake(
-        |_| DatagramConnectionArgs::default(),
+        |_| DatagramConnectionArgs::recommended(),
         |run| {
             let Poll::Ready(Ok(client)) = poll_now(run.client_handle.established()) else {
                 return false;
@@ -202,7 +202,7 @@ fn a_datagram_wakes_the_latest_task_of_a_reader_only() {
     let tasks = [(); 3].map(|()| Arc::new(Task::default()));
     let mut waiting = None;
     handshake(
-        |_| DatagramConnectionArgs::default(),
+        |_| DatagramConnectionArgs::recommended(),
         |run| {
             let (Poll::Ready(Ok(client)), Poll::Ready(Ok(server))) = (
                 poll_now(run.client_handle.established()),
@@ -262,7 +262,7 @@ fn a_datagram_dropped_for_a_new_one_wakes_its_ticket_with_the_connection_free() 
                 },
                 ..QueueConfig::default()
             },
-            ..DatagramConnectionArgs::default()
+            ..DatagramConnectionArgs::recommended()
         },
         |run| {
             let Poll::Ready(Ok(client)) = poll_now(run.client_handle.established()) else {
@@ -304,7 +304,7 @@ fn closing_wakes_the_payload_watch_with_the_connection_free() {
     };
 
     handshake(
-        |_| DatagramConnectionArgs::default(),
+        |_| DatagramConnectionArgs::recommended(),
         |run| {
             let Poll::Ready(Ok(client)) = poll_now(run.client_handle.established()) else {
                 return false;

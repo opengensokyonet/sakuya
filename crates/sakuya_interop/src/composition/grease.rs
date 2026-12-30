@@ -71,5 +71,5 @@ connection_configs!(
     EndpointParts<ServerChoices>,
     Parts<ClientChoices>,
     EndpointParts<ClientChoices>,
-    bit::GreaseQuicBitConnectionArgs::default()
+    bit::GreaseQuicBitConnectionArgs::enabled()
 );

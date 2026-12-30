@@ -74,6 +74,7 @@ fn an_early_layer_tells_what_was_remembered_and_then_what_is_announced() {
                 assert!(
                     matches!(layer.peer_supports_reset_stream_at(), Ok(told) if told == remembered)
                 );
+                assert!(layer.local_advertises_reset_stream_at().unwrap());
                 let (mut writer, reader) = layer
                     .try_open_bi()
                     .expect("the remembered parameters grant streams");

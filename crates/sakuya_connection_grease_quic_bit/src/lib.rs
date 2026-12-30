@@ -1,7 +1,8 @@
 //! RFC 9287 QUIC Bit greasing for v1 and v2.
 //!
 //! Add `Part<MyChoices>` to the connection and wrap it in the endpoint's
-//! `PassThroughPart`. Enable clear reception explicitly on the binding.
+//! `PassThroughPart`. The default omits `grease_quic_bit`. To advertise it,
+//! enable clear reception on the binding and use [`GreaseQuicBitConnectionArgs::enabled`].
 //! The backend supplied in the connection state must implement [Random].
 //! A client always waits for this handshake's validated parameters.
 #![feature(associated_type_defaults)]
@@ -100,21 +101,21 @@ impl QuicBitPolicy for RandomQuicBitPolicy {
     }
 }
 /// Local receive commitment. Clones share the count of random failures.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct GreaseQuicBitConnectionArgs {
     /// Advertise reception of either value. Disable on multiplexed bindings.
     pub advertise: bool,
     failures: Arc<AtomicUsize>,
 }
-impl Default for GreaseQuicBitConnectionArgs {
-    fn default() -> Self {
+impl GreaseQuicBitConnectionArgs {
+    /// Advertise that this endpoint accepts either value of the QUIC Bit.
+    pub fn enabled() -> Self {
         Self {
             advertise: true,
-            failures: Arc::default(),
+            ..Self::default()
         }
     }
-}
-impl GreaseQuicBitConnectionArgs {
+
     /// Number of packets falling back to one, saturating at usize::MAX.
     pub fn random_failures(&self) -> usize {
         self.failures.load(Ordering::Relaxed)
@@ -352,7 +353,7 @@ mod tests {
     }
     #[test]
     fn permission_precedes_selection_and_failures_retry_at_the_next_packet() {
-        let args = GreaseQuicBitConnectionArgs::default();
+        let args = GreaseQuicBitConnectionArgs::enabled();
         let mut policy = RandomQuicBitPolicy::default();
         let source = Source(Cell::new(0));
         let context = QuicBitContext {
@@ -376,12 +377,19 @@ mod tests {
         assert_eq!(args.random_failures(), 1);
     }
     #[test]
+    fn advertisement_requires_explicit_opt_in() {
+        assert!(!GreaseQuicBitConnectionArgs::default().advertise);
+        assert!(GreaseQuicBitConnectionArgs::enabled().advertise);
+    }
+
+    #[test]
     fn disabling_advertisement_changes_only_local_parameters() {
-        let mut args = GreaseQuicBitConnectionArgs::default();
+        let mut args = GreaseQuicBitConnectionArgs::enabled();
         let configured = |a: &GreaseQuicBitConnectionArgs| {
             <() as LocalTransportParametersArgs<Part<()>>>::configured_for(&(), a.advertise.into())
                 .0
         };
+        assert_eq!(configured(&GreaseQuicBitConnectionArgs::default()), None);
         assert_eq!(configured(&args), Some(GreaseQuicBit));
         args.advertise = false;
         assert_eq!(configured(&args), None);

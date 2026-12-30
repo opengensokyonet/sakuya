@@ -86,7 +86,7 @@ fn a_send_survives_a_panicking_post_borrow_hook() {
 
     let mut sent = false;
     loopback::handshake(
-        |_| DatagramConnectionArgs::default(),
+        |_| DatagramConnectionArgs::recommended(),
         |run| {
             if !sent {
                 let connection = hooked::Hooked::new(run.client.clone());
@@ -149,7 +149,7 @@ fn a_notification_panic_does_not_poison_a_refusing_host_when_dropping_the_ticket
     }
 
     loopback::handshake(
-        |_| DatagramConnectionArgs::default(),
+        |_| DatagramConnectionArgs::recommended(),
         |run| {
             let host = RefusedPoisoned {
                 inner: run.client.clone(),

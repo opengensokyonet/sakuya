@@ -36,6 +36,7 @@ use sakuya_stream_v1::{
         urgency::{SetSendUrgency, Urgency},
     },
 };
+use sakuya_wire_datagram::MaxDatagramFrameSize;
 use snafu::Snafu;
 
 /// What a datagram may hold (`DatagramFrameLimits`), in bytes of payload.
@@ -336,6 +337,20 @@ where
 }
 
 // ---- how much a datagram can hold now ----
+
+/// The receive limit this side announced on the established layer.
+pub trait LocalDatagrams: ConnectionCloseCause {
+    /// The `max_datagram_frame_size` sent in this handshake, in bytes
+    /// including the frame header. An omitted parameter gives `None`.
+    /// An explicit zero is preserved. Only a nonzero value permits receipt.
+    ///
+    /// # Errors
+    ///
+    /// [`LayerEndedError`] once this layer ended, even if another replaced it.
+    fn local_max_datagram_frame_size(
+        &self,
+    ) -> Result<Option<MaxDatagramFrameSize>, LayerEndedError<Self::CloseCause>>;
+}
 
 /// How much one datagram can hold now on a layer (`DatagramPayloadSize`):
 /// a capability of the established layer's handle, which has the link paths

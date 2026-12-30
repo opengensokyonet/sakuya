@@ -267,7 +267,7 @@ fn exchange_with_loss(sender: Role) {
             &client_routing,
             first_local(&CLIENT_CID, 0xc1),
         ),
-        DatagramConnectionArgs::default(),
+        DatagramConnectionArgs::recommended(),
         TestLink(client_link.clone()),
     );
     let SharedStart {
@@ -297,7 +297,7 @@ fn exchange_with_loss(sender: Role) {
             &server_routing,
             first_local(&SERVER_CID, 0x5e),
         ),
-        DatagramConnectionArgs::default(),
+        DatagramConnectionArgs::recommended(),
         TestLink(server_link.clone()),
     );
     let SharedStart {
@@ -463,7 +463,7 @@ fn writes_custom_frame_when_optional_datagram_queue_is_absent_and_returns_loans(
             &client_routing,
             first_local(&CLIENT_CID, 0xc1),
         ),
-        DatagramConnectionArgs::default(),
+        DatagramConnectionArgs::recommended(),
         TestLink(client_link),
     );
     let mut driver =

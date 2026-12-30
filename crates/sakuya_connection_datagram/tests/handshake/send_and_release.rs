@@ -105,7 +105,7 @@ fn a_send_borrows_once_and_the_drop_of_its_ticket_once_more() {
 #[test]
 fn it_fails_once_the_layer_ended() {
     let run = handshake(
-        |_| DatagramConnectionArgs::default(),
+        |_| DatagramConnectionArgs::recommended(),
         |run| poll_now(run.client_handle.established()).is_ready(),
     );
     // The client's driver was dropped with the run.
@@ -143,7 +143,7 @@ fn a_refused_item_stays_in_its_slot() {
                 },
                 ..QueueConfig::default()
             },
-            ..DatagramConnectionArgs::default()
+            ..DatagramConnectionArgs::recommended()
         },
         |run| {
             let Poll::Ready(Ok(client)) = poll_now(run.client_handle.established()) else {

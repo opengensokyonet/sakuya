@@ -31,7 +31,7 @@ use sakuya_connection::{
         retry::ContinueOnRetry,
     },
 };
-use sakuya_connection_grease_quic_bit as grease;
+use sakuya_connection_grease_quic_bit::{self as grease, GreaseQuicBitConnectionArgs as Args};
 use sakuya_datagram_routing_v1::claim::queue::DatagramDeliveryQueue;
 use sakuya_datagram_routing_v1::route::{
     association::{MatchAssociation, PacketForms, RouteMatcher},
@@ -104,10 +104,12 @@ fn composition_allows_an_inherent_try_connection() {
 sakuya_connection::composition!(impl for ClientDriver:client Client,[v1::Part,grease::Part<Client>]);
 sakuya_connection::composition!(impl for ServerDriver:server Server,[v1::Part,grease::Part<Server>]);
 
-fn config(advertise: bool) -> grease::GreaseQuicBitConnectionArgs {
-    let mut settings = grease::GreaseQuicBitConnectionArgs::default();
-    settings.advertise = advertise;
-    settings
+fn config(advertise: bool) -> Args {
+    if advertise {
+        Args::enabled()
+    } else {
+        Args::default()
+    }
 }
 
 #[allow(
