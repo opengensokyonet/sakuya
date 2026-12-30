@@ -25,7 +25,7 @@ use crate::{
     driver::{Coverage, link_local, scoped},
     end::End,
     link::SystemError,
-    network::{Attachment, Loss, Network, NetworkListener, Tie},
+    network::{Attachment, Interfaces, Loss, Network, NetworkListener, Tie},
     receive_pool::{ReceivePool, new_receive_pool},
     request::InterfaceIndex,
     sockets::{Places, Socket, Sockets},
@@ -373,8 +373,16 @@ impl<C: MonotonicClock + 'static> Shared<C> {
         if let Some(end) = self.end.get() {
             return Err(end.clone().into());
         }
+        // Check under the same lock as attachment. A route can outlast
+        // the carrier, and the loss may not have reached the demux yet.
+        let interfaces = self.network.interfaces();
+        check_connected(&interfaces, interface, peer)?;
         let entry = match demux.live(&key) {
             Some(entry) => {
+                if entry.attachment.interface != interface {
+                    check_connected(&interfaces, entry.attachment.interface, peer)?;
+                }
+                drop(interfaces);
                 if matches!(*lock(&entry.charge), Charge::Unaccepted { .. }) {
                     // Under the demux lock an unaccepted entry still owns
                     // exactly one place in the backlog. Transfer that clone.
@@ -391,11 +399,12 @@ impl<C: MonotonicClock + 'static> Shared<C> {
             }
             None => {
                 let attachment =
-                    self.attach(interface, local_ip)
+                    self.attach(&interfaces, interface, local_ip)
                         .ok_or_else(|| ConnectError::NoRoute {
                             peer,
                             source: io::Error::from_raw_os_error(sys::INTERFACE_GONE),
                         })?;
+                drop(interfaces);
                 let entry = new_entry::<C>(local, peer, &self.id, attachment, Charge::Taken);
                 demux.links.insert(key, Arc::clone(&entry));
                 entry
@@ -441,14 +450,18 @@ impl<C: MonotonicClock + 'static> Shared<C> {
         // An address may have come since the reports were last taken in.
         self.network.catch_up();
         let interface = self.replying(local_ip, interface, peer);
-        self.attach(interface, local_ip)
+        self.attach(&self.network.interfaces(), interface, local_ip)
     }
 
     /// What a link from `local_ip` through `interface` depends on from now on;
     /// `None` if the interface is gone, or if the binding does not cover the
     /// address, which may have moved since it was looked up.
-    fn attach(&self, interface: InterfaceIndex, local_ip: IpAddr) -> Option<Attachment> {
-        let interfaces = self.network.interfaces();
+    fn attach(
+        &self,
+        interfaces: &Interfaces,
+        interface: InterfaceIndex,
+        local_ip: IpAddr,
+    ) -> Option<Attachment> {
         match self.coverage.tie {
             Tie::Host | Tie::Address(..) => interfaces.attach(interface, local_ip),
             Tie::Interface(holder, _) => interfaces.attach_from(interface, holder, local_ip),
@@ -636,6 +649,23 @@ impl<C: MonotonicClock + 'static> Shared<C> {
         }
         Ok(())
     }
+}
+
+fn check_connected(
+    interfaces: &Interfaces,
+    interface: InterfaceIndex,
+    peer: SocketAddr,
+) -> Result<(), ConnectError> {
+    if interfaces
+        .get(interface)
+        .is_some_and(|facts| !facts.running)
+    {
+        return Err(ConnectError::NoRoute {
+            peer,
+            source: io::ErrorKind::NetworkDown.into(),
+        });
+    }
+    Ok(())
 }
 
 impl<C: MonotonicClock + 'static> NetworkListener for Shared<C> {

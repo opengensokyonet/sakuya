@@ -66,6 +66,117 @@ fn conclude(links: &TwoLinks, outcome: PathValidationOutcome) {
 }
 
 #[test]
+fn losing_the_only_link_before_validation_abandons_the_path_and_releases_its_slot() {
+    let mut links = TwoLinks::prepared();
+    let handle = ConnectionHandle::new(Rc::clone(&links.client));
+    let path = ready(handle.open_path(TestLink(links.extra.clone()))).unwrap();
+    links.poll();
+    assert!(gives_up_at(&links, path.id(), &links.extra).is_some());
+    let task = Task::new();
+    let mut validated = pin!(path.validated());
+    assert!(task.poll(validated.as_mut()).is_pending());
+
+    // No clock advance: ending the link also removes its validation timer.
+    let from = sent_count();
+    common::end_link(&links.extra);
+    links.poll();
+    assert!(!has_link_path(&links));
+    assert!(task.woken() > 0);
+    assert!(matches!(
+        task.poll(validated),
+        Poll::Ready(Err(PathValidationError::PathAbandoned))
+    ));
+    assert!(!links.has_send_side());
+    assert!(
+        sent_from(from).iter().any(|packet| {
+            !packet.on_path_one && packet.abandons == Some(PATH_UNSTABLE_OR_POOR)
+        })
+    );
+
+    // The peer acknowledges our frame, answers and allows path two. The
+    // client's two slots are still occupied until path one's retention ends.
+    let next = PathId::new(2);
+    let mut payload = path_zero_ack(&mut links.client.borrow_mut());
+    abandon(&mut payload);
+    write_max_path_id_frame(
+        &mut payload,
+        MaxPathIdFrame::new(VarIntField::shortest(next)),
+    );
+    links.deliver(1002, &payload);
+    let open_task = Task::new();
+    let mut opening = pin!(handle.open_path(TestLink(link())));
+    assert!(open_task.poll(opening.as_mut()).is_pending());
+    advance_to(common::now() + ms(2000));
+    links.poll();
+    let entry = KeyAddress::<Root, Root>::child::<Entry, _>(path.id());
+    assert_eq!(links.client.borrow_mut().operate(&entry, |_| ()), Ok(None));
+    assert!(open_task.woken() > 0);
+    assert!(open_task.poll(opening.as_mut()).is_pending());
+
+    payload.clear();
+    write_path_new_connection_id_frame(
+        &mut payload,
+        PathNewConnectionIdFrame::new(
+            VarIntField::shortest(next),
+            VarIntField::shortest(VarInt::ZERO),
+            VarIntField::shortest(VarInt::ZERO),
+            NonEmptyCid::new(cid(&[0x53; 8])).unwrap(),
+            StatelessResetToken::new([0x53; 16]),
+        )
+        .unwrap(),
+    );
+    let wakes = open_task.woken();
+    links.deliver(1003, &payload);
+    assert!(open_task.woken() > wakes);
+    assert_eq!(ready(opening).unwrap().id(), next);
+}
+
+#[test]
+fn losing_the_only_link_ends_validation_even_while_path_abandon_is_blocked() {
+    let links = TwoLinks::prepared();
+    let path = opened(&links);
+    let task = Task::new();
+    let mut validated = pin!(path.validated());
+    assert!(task.poll(validated.as_mut()).is_pending());
+    // Hold path zero's link mid-send so it cannot build or write PATH_ABANDON yet.
+    common::plan_sends([common::SendOutcome::Hold(1)]);
+    let _stream = links.queue_stream(16);
+    links.poll();
+    common::end_link(&links.extra);
+    links.poll();
+    assert!(
+        links.has_send_side(),
+        "PATH_ABANDON is blocked while path zero's send is held"
+    );
+    assert!(task.woken() > 0);
+    assert!(matches!(
+        task.poll(validated),
+        Poll::Ready(Err(PathValidationError::PathAbandoned))
+    ));
+    common::release_held_send();
+    links.poll();
+    assert!(!links.has_send_side());
+}
+
+#[test]
+fn losing_the_only_link_after_validation_does_not_abandon_the_path() {
+    let links = TwoLinks::prepared();
+    let path = opened(&links);
+    conclude(&links, PathValidationOutcome::Validated);
+    let from = sent_count();
+    common::end_link(&links.extra);
+    links.poll();
+    assert!(!has_link_path(&links));
+    assert!(ready(path.validated()).is_ok());
+    assert!(links.has_send_side());
+    assert!(
+        sent_from(from)
+            .iter()
+            .all(|packet| packet.abandons.is_none())
+    );
+}
+
+#[test]
 fn a_path_is_validated_once_its_address_and_its_minimum_are() {
     let links = TwoLinks::prepared();
     let path = opened(&links);
@@ -132,6 +243,12 @@ fn a_failed_active_link_does_not_override_a_candidates_success() {
     conclude(&links, PathValidationOutcome::AddressFailed);
     assert_eq!(task.woken(), 0);
     assert!(task.poll(validated.as_mut()).is_pending());
+    common::end_link(&links.extra);
+    links.poll();
+    assert!(!has_link_path(&links));
+    assert!(links.has_send_side());
+    assert_eq!(task.woken(), 0);
+    assert!(task.poll(validated.as_mut()).is_pending());
     let at = Path::below(
         ADDITIONAL_PATH,
         KeyAddress::child::<LinkPath<ClientChoices, Parts>, _>(candidate),
@@ -149,6 +266,71 @@ fn a_failed_active_link_does_not_override_a_candidates_success() {
         .unwrap();
     assert!(task.woken() > 0);
     assert!(matches!(task.poll(validated), Poll::Ready(Ok(()))));
+}
+
+#[test]
+fn a_remaining_candidate_that_fails_after_the_active_link_ends_abandons_the_path() {
+    let links = TwoLinks::prepared();
+    let path = opened(&links);
+    let candidate = link();
+    request!(
+        links.client.borrow_mut(),
+        ConnectionRequest::AddLinkPath {
+            path: ADDITIONAL_PATH,
+            link: candidate.clone(),
+            start: LinkPathStart {
+                link: TestLink(candidate.clone()),
+                role: LinkPathInitialRole::Candidate {
+                    activate_on_validation: false,
+                },
+                peer_switched_local_id: false,
+                amplification_prepayment: 0,
+                validation: None,
+                peer_address_may_change: false,
+            },
+        }
+    );
+    let task = Task::new();
+    let mut validated = pin!(path.validated());
+    assert!(task.poll(validated.as_mut()).is_pending());
+
+    common::end_link(&links.extra);
+    links.poll();
+    assert!(!has_link_path(&links));
+    assert!(links.has_send_side());
+    assert_eq!(task.woken(), 0);
+    assert!(task.poll(validated.as_mut()).is_pending());
+
+    let from = sent_count();
+    let at = Path::below(
+        ADDITIONAL_PATH,
+        KeyAddress::child::<LinkPath<ClientChoices, Parts>, _>(candidate.clone()),
+    );
+    links
+        .client
+        .borrow_mut()
+        .operate_named(|mut operations| {
+            operations.conclude_validation(&at, |mut firing| {
+                firing.fire(PathValidationOutcome::AddressFailed);
+            })
+        })
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    // Mirror `apply_conclusion` ending the failed non-active candidate link path.
+    common::end_link(&candidate);
+    links.poll();
+    assert!(task.woken() > 0);
+    assert!(matches!(
+        task.poll(validated),
+        Poll::Ready(Err(PathValidationError::AddressNotValidated))
+    ));
+    assert!(!links.has_send_side());
+    assert!(
+        sent_from(from).iter().any(|packet| {
+            !packet.on_path_one && packet.abandons == Some(PATH_UNSTABLE_OR_POOR)
+        })
+    );
 }
 
 // Path one only has a candidate link path, whose validation gives up by

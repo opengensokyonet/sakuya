@@ -108,9 +108,8 @@ pub(crate) enum PathValidity {
 struct PathRecord {
     validity: PathValidity,
     sending_stopped: bool,
-    // An open claimed the path, and its link path may only probe until its
-    // address is validated. Nobody else abandons it when that fails.
-    opened_unvalidated: bool,
+    // A part that claims a path itself decides when to abandon it.
+    opened_by_host: bool,
     waiters: Waiters,
 }
 
@@ -119,7 +118,7 @@ impl PathRecord {
         Self {
             validity: PathValidity::Pending,
             sending_stopped: false,
-            opened_unvalidated: false,
+            opened_by_host: false,
             waiters: Waiters::default(),
         }
     }
@@ -205,10 +204,10 @@ impl PathHandleStates {
         record.wake();
     }
 
-    /// An open claimed `path`, whose first link path is a candidate.
-    pub(super) fn opened_unvalidated(&mut self, path: PathId) {
+    /// The host claimed `path`, whether its first link starts active or as a candidate.
+    pub(super) fn opened_by_host(&mut self, path: PathId) {
         if let Some(record) = self.paths.get_mut(&path) {
-            record.opened_unvalidated = true;
+            record.opened_by_host = true;
         }
     }
 
@@ -526,10 +525,8 @@ where
     }
 }
 
-/// Abandon a path that an open started over a candidate, as its last link
-/// path ends before any was active: "If validation fails, the client MUST
-/// NOT use the path" and "the endpoint MUST explicitly close the path"
-/// (RFC 10069 §3.1). A part that claims a path itself decides this for it.
+/// Abandon a path the host opened if its last link ends before validation
+/// (RFC 10069 §3.1). A link can already be active while still validating.
 #[doc(hidden)]
 pub struct AbandonUnvalidatedPath<T, P>(PhantomData<fn() -> (T, P)>);
 
@@ -545,7 +542,7 @@ where
         Ref<PathEntryKey<P>>,
         Under<DatagramAcceptance, Ref<PathTableOf<T>>>,
         Under<PacketNumbers, List![OwnKey<LinkIdOf<T>>, Ref<PendingProbePings>]>,
-        Ref<PathHandleStates>,
+        Mut<PathHandleStates>,
         Requests<NodeRequest<kind::Connection<T, P>, kind::Connection<T, P>>>,
     ];
 
@@ -554,21 +551,35 @@ where
         (): (),
     ) {
         let path = key.0;
-        let is_unvalidated_open = states
-            .paths
-            .get(&path)
-            .is_some_and(|record| record.opened_unvalidated)
-            && tables
-                .iter()
-                .next()
-                .and_then(|(_, table)| table.paths())
-                .and_then(|paths| paths.state(path))
-                == Some(State::Claimed);
+        let Some(record) = states.paths.get_mut(&path) else {
+            return;
+        };
         if reason.is_written()
-            || !is_unvalidated_open
+            || !record.opened_by_host
             || links.iter().any(|(_, list_pat![link, _])| *link != ending)
         {
             return;
+        }
+        let state = tables
+            .iter()
+            .next()
+            .and_then(|(_, table)| table.paths())
+            .and_then(|paths| paths.state(path));
+        match (state, record.validity) {
+            (Some(State::Claimed | State::Open), PathValidity::Pending) => {
+                // The validation timer ends with the link. A congested path
+                // may delay PATH_ABANDON, but validation cannot continue.
+                record.validity = PathValidity::Abandoned;
+                record.wake();
+            }
+            // A candidate can give up before activation, or as the last
+            // surviving link after an active link ended before validation.
+            // Keep the failure already reported to validation waiters.
+            (
+                Some(State::Claimed | State::Open),
+                PathValidity::AddressFailed | PathValidity::MinimumUnsupported,
+            ) => {}
+            _ => return,
         }
         requests.push(NodeRequest::new(
             KeyAddress::here(),

@@ -84,9 +84,9 @@
 //! - From an IPv6 address on `lo0` nothing can be sent to other hosts, although
 //!   what they send to it arrives: the first send of such a link reports
 //!   [`SendDatagramError::Refused`].
-//! - An interface whose cable is unplugged keeps its addresses and routes, so links
-//!   can still be made on it. Nothing arrives there, and it takes the timeouts of
-//!   the layers above to notice.
+//! - An interface whose cable is unplugged can keep its addresses and routes.
+//!   If the system still reports it as running, links can still be made on it
+//!   and the layers above have to notice the loss by their timeouts.
 //! - In the App Sandbox the system does not tell that an interface was
 //!   disconnected. The links on it then last until the interface is down or its
 //!   addresses are gone, or until a timeout above them. Nor does it tell there of

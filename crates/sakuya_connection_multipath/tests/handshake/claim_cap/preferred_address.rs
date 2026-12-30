@@ -233,6 +233,26 @@ fn a_path_from_another_local_address_only_probes_until_the_address_is_validated(
 }
 
 #[test]
+fn losing_the_preferred_address_candidate_abandons_the_opened_path() {
+    let (pair, _) = prepared();
+    let handle = ConnectionHandle::new(Rc::clone(&pair.client));
+    let target = link_from(1, PREFERRED.into());
+    let path = handle.try_open_path(TestLink(target.clone())).unwrap();
+    let task = common::Outer::new();
+    let mut validated = pin!(path.validated());
+    pair.poll_client();
+    assert_eq!(may_await::active_link_of_additional_path(&pair), None);
+    assert!(task.poll(&mut validated).is_pending());
+    common::end_link(&target);
+    pair.poll_client();
+    assert!(matches!(
+        task.poll(&mut validated),
+        Poll::Ready(Err(PathValidationError::PathAbandoned))
+    ));
+    assert_eq!(abandons(ADDITIONAL_PATH), [PATH_UNSTABLE_OR_POOR]);
+}
+
+#[test]
 fn an_opened_path_is_abandoned_when_the_preferred_address_does_not_answer() {
     let (pair, _) = prepared();
     let handle = ConnectionHandle::new(Rc::clone(&pair.client));

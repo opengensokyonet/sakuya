@@ -129,7 +129,9 @@ pub enum ConnectError {
         peer: SocketAddr,
     },
     /// The system has no route to the peer from what the binding covers, or
-    /// one from an address that no interface the binding covers has. On a
+    /// one from an address that no interface the binding covers has. A
+    /// route through an interface known to be disconnected also fails
+    /// with [`std::io::ErrorKind::NetworkDown`]. On a
     /// binding of one interface, Linux takes an IPv4 peer without a route for
     /// one directly on that interface.
     #[snafu(display("no local address routes to {peer}"))]

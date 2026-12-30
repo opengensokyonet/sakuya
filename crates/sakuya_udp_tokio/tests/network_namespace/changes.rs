@@ -230,6 +230,16 @@ fn a_disconnected_interface_ends_its_links_and_not_the_binding() {
         assert!(poll_once(pin!(on_other.ended())).is_pending());
         assert!(takes(&on_other, 100).await);
         assert!(poll_once(pin!(binding.ended())).is_pending());
+        assert!(matches!(
+            within(binding.connect("192.0.2.9:9".parse().unwrap())).await,
+            Err(ConnectError::NoRoute { source, .. })
+                if source.kind() == std::io::ErrorKind::NetworkDown
+        ));
+        assert!(matches!(
+            within(host.connect("192.0.2.9:9".parse().unwrap())).await,
+            Err(ConnectError::NoRoute { source, .. })
+                if source.kind() == std::io::ErrorKind::NetworkDown
+        ));
 
         ip("link set cable up");
         tokio::time::sleep(Duration::from_millis(300)).await;

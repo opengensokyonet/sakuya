@@ -73,7 +73,8 @@ use crate::{
 /// [`path_validated`](super::PathValidated::path_validated). If the
 /// validation fails, the connection abandons the path.
 ///
-/// Once opened, the connection manages the path: dropping its handles
+/// Once opened, the connection manages the path. It abandons the path if
+/// its last link ends before validation completes. Dropping its handles
 /// does not abandon it.
 ///
 /// Only a client opens a path (RFC 10069 §3.1): the connection handle of a
@@ -381,8 +382,8 @@ where
                             waiter.finish(states, None);
                         }
                     }
-                    if let Ok((path, FirstUse::AfterValidation)) = claimed {
-                        states.opened_unvalidated(path);
+                    if let Ok((path, _)) = claimed {
+                        states.opened_by_host(path);
                     }
                     claimed
                 });

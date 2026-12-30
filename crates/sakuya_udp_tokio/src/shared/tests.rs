@@ -487,6 +487,8 @@ fn a_receive_that_finds_the_network_changed_tells_after_releasing_locks() {
     });
 }
 
+mod carrier;
+
 /// The source of a link is looked up before the link is made, and its address
 /// can move to another interface in between.
 #[test]
