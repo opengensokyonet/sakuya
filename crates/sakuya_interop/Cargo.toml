@@ -33,8 +33,10 @@ sakuya_connection_defaults = { workspace = true, features = ["datagram", "reset_
 sakuya_connection_handshake.workspace = true
 sakuya_connection_migration.workspace = true
 sakuya_connection_reset_stream_at = { workspace = true, features = ["qlog"] }
+sakuya_connection_v2 = { workspace = true, features = ["qlog"] }
 sakuya_datagram_routing_v1.workspace = true
 sakuya_endpoint_v1 = { path = "../sakuya_endpoint_v1" }
+sakuya_packet_protection_v2.workspace = true
 sakuya_qlog_v1.workspace = true
 sakuya_recovery_v1.workspace = true
 sakuya_stream_v1.workspace = true
@@ -48,3 +50,6 @@ sakuya_wire_datagram.workspace = true
 sakuya_wire_reset_stream_at.workspace = true
 snafu.workspace = true
 tokio = { workspace = true, features = ["rt", "sync", "time"] }
+
+[dev-dependencies]
+tempfile = "3.27.0"

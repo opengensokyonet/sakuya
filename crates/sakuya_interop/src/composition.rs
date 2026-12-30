@@ -1,5 +1,5 @@
 //! The composition of the programs' endpoints and connections: UDP on
-//! tokio, QUIC version 1 with the components sakuya has, the handshake
+//! tokio, QUIC v1 or compatible v1/v2 negotiation, the handshake
 //! configurations with the runner's certificates, and the key log.
 //!
 //! It follows `sakuya_test_support`'s `tests/first_connection.rs`, with
@@ -8,8 +8,8 @@
 //! verifying the chain ([`crate::verify`]), random connection IDs and
 //! larger limits. The DATAGRAM and reliable stream reset extensions are
 //! parts of every connection; each announces its transport parameter
-//! only in the test case for it ([`Extensions`]), so that the runner's
-//! test cases run with the transport parameters of QUIC version 1 alone.
+//! only in the test case for it ([`Extensions`]). Only `v2` uses the
+//! compatible version negotiation root and advertises `version_information`.
 
 use core::{
     fmt,
@@ -18,11 +18,12 @@ use core::{
 };
 use std::{
     hash::RandomState,
-    net::{IpAddr, SocketAddr},
     path::{Path, PathBuf},
     sync::Arc,
 };
 
+#[cfg(test)]
+pub(crate) use crate::loopback::bind;
 use bytes::Bytes;
 use kasen_handshake::{
     cipher_suite::CipherSuite,
@@ -83,10 +84,10 @@ use sakuya_endpoint_v1::{
 };
 use sakuya_qlog_v1::{QlogConfig, QlogWriter};
 use sakuya_recovery_v1::loss::LossThresholds;
-use sakuya_udp_tokio::{
-    BindError, IpVersions, ReadInterfacesError, UdpBinding, UdpBindingConfig, UdpBindingRequest,
-    UdpLink, UdpLinkDriver,
-};
+#[cfg(test)]
+use sakuya_test_support::network::MemoryLink as UdpLink;
+#[cfg(not(test))]
+use sakuya_udp_tokio::UdpLink;
 use sakuya_var_int::VarInt;
 use sakuya_wire_v1::connection_id::{ConnectionIdLength, NonEmptyCid, StatelessResetToken};
 use sakuya_wire_v1::{
@@ -108,25 +109,56 @@ use crate::{hq, key_log::KeyLogFile, verify::LeafKeyVerifier};
 
 // ---- the endpoint's choices ----
 
-/// The endpoints of the programs: UDP on tokio.
-pub(crate) struct Udp;
-
+pub(crate) type Links = Sum![UdpLink<TokioClock>];
 type UdpSynchronization = crate::TlsSynchronization;
 
-impl EndpointChoices for Udp {
-    type Links = Sum![UdpLink<TokioClock>];
-    type Clock = TokioClock;
-    type Crypto = AwsLcBackend;
-    type Random = AwsLcBackend;
-    type WallClock = SystemClock;
-    type ConnectionIds = sakuya_endpoint_v1::issuer::generator::DeduplicatingConnectionIdGenerator<
-        RandomConnectionIds,
-    >;
-    type Recognizer = ConnectionIdLengths;
-    /// The family of `std` locks: the programs spawn locally, yet keep the
-    /// composition an endpoint on several threads would have.
-    type Synchronization = UdpSynchronization;
+macro_rules! udp_endpoint {
+    ($recognizer:ty) => {
+        /// The endpoints of the programs: UDP on tokio.
+        pub(crate) struct Udp;
+
+        impl EndpointChoices for Udp {
+            type Links = Links;
+            type VersionRecognizer = $recognizer;
+            type Clock = TokioClock;
+            type Crypto = AwsLcBackend;
+            type Random = AwsLcBackend;
+            type WallClock = SystemClock;
+            type ConnectionIds =
+                sakuya_endpoint_v1::issuer::generator::DeduplicatingConnectionIdGenerator<
+                    RandomConnectionIds,
+                >;
+            type Recognizer = ConnectionIdLengths;
+            /// The family of `std` locks: the programs spawn locally, yet keep the
+            /// composition an endpoint on several threads would have.
+            type Synchronization = UdpSynchronization;
+        }
+
+        /// Routing and identity settings shared by both programs.
+        pub(crate) fn endpoint_config() -> EndpointConfig<Udp> {
+            EndpointConfig {
+                clock: TokioClock,
+                crypto: AwsLcBackend,
+                random: AwsLcBackend,
+                wall_clock: SystemClock,
+                connection_ids:
+                    sakuya_endpoint_v1::issuer::generator::DeduplicatingConnectionIdGenerator::new(
+                        RandomConnectionIds,
+                        sakuya_endpoint_v1::issuer::generator::ConnectionIdLimits {
+                            total: core::num::NonZeroUsize::new(4096).unwrap(),
+                            attempts: core::num::NonZeroUsize::new(3).unwrap(),
+                        },
+                    ),
+                // invariant: 8 is a valid length
+                recognizer: ConnectionIdLengths::new([
+                    ConnectionIdLength::new(CID_LENGTH.into()).expect("a length")
+                ]),
+            }
+        }
+    };
 }
+
+udp_endpoint!(sakuya_wire_v1::header::V1);
 
 /// The length of the connection IDs this side issues.
 const CID_LENGTH: u8 = 8;
@@ -179,66 +211,74 @@ impl v1::close::ApplicationClose for HqClose {
     }
 }
 
-/// What the programs choose of version 1: their application error, qlog
-/// for the connections' events, written where `QLOGDIR` says, and the
-/// default of everything else. The endpoint fixes the rest
-/// ([`ServerChoices`], [`ClientChoices`]).
-pub(crate) struct InteropChoices;
-
-sakuya_connection_defaults::host_choices!(impl for InteropChoices {
-    common {
-        type ApplicationError = HqClose;
-        type Events<L> = QlogWriter<QlogWriterParts, TokioClock>;
-    }
-});
-
-impl v1::common_choices::ServerHandshakeTypes for InteropChoices {
-    type Exporter = Exporter<AwsLcBackend>;
-    type AlertError =
-        SharedServerAlertError<PassThroughLayers, SniTargets<Files>, CertifiedKey<SharedKey>>;
-    type Target = Files;
-}
-
-impl v1::common_choices::ClientHandshakeTypes for InteropChoices {
-    type Exporter = Exporter<AwsLcBackend>;
-    type AlertError = SharedClientAlertError<LeafKeyVerifier>;
-}
-
-/// The choices of the server's connections.
-pub(crate) type ServerChoices =
-    ServerConnectionChoices<Udp, InteropChoices, AeadNewTokenIssuer<AwsLcBackend>>;
-/// The choices of the client's connections.
-pub(crate) type ClientChoices =
-    ClientConnectionChoices<Udp, InteropChoices, ClientTokens, ContinueOnRetry>;
-
-/// The parts of the connections: version 1, and the two extensions.
-pub(crate) type Parts = List![v1::Part, datagram::Part, reset_stream_at::Part];
-/// The endpoint's parts for [`Parts`]: version 1, and the two extensions,
-/// configured with what their connections are given.
-pub(crate) type EndpointParts = List![
-    v1::Part,
-    PassThroughPart<datagram::Part>,
-    PassThroughPart<reset_stream_at::Part>
-];
-/// The parts of qlog's writer for [`Parts`]: version 1, and the two
-/// extensions.
-pub(crate) type QlogWriterParts = List![
-    v1::Part,
-    sakuya_connection_datagram::qlog::Part,
-    sakuya_connection_reset_stream_at::qlog::Part
-];
-pub(crate) struct ServerComposition;
-pub(crate) struct ClientComposition;
-
-sakuya_connection::composition!(impl Send for ServerComposition: server ServerChoices, [v1::Part, datagram::Part, reset_stream_at::Part]);
-sakuya_connection::composition!(impl Send for ClientComposition: client ClientChoices, [v1::Part, datagram::Part, reset_stream_at::Part]);
-
-pub(crate) type Server = AcceptingServer<ServerComposition, EndpointParts, ServerTokens>;
 pub(crate) type ServerTokens = AeadAddressTokens<AwsLcBackend>;
 /// Where the client keeps the address validation tokens servers give it.
 pub(crate) type ClientTokens = BoundedAddressTokenStore<ServerTarget, UdpSynchronization>;
-pub(crate) type Client =
-    ConnectingClient<ClientComposition, EndpointParts, ClientTokens, ContinueOnRetry>;
+
+macro_rules! hq_composition {
+    ($root:ident, $endpoint:ty, $qlog:ty) => {
+        /// The programs' choices: their application error, qlog
+        /// for the connections' events, written where `QLOGDIR` says, and the
+        /// default of everything else. The endpoint fixes the rest
+        /// ([`ServerChoices`], [`ClientChoices`]).
+        pub(crate) struct InteropChoices;
+
+        sakuya_connection_defaults::host_choices!(impl for InteropChoices {
+            common {
+                type ApplicationError = HqClose;
+                type Events<L> = QlogWriter<QlogWriterParts, TokioClock>;
+            }
+        });
+
+        impl v1::common_choices::ServerHandshakeTypes for InteropChoices {
+            type Exporter = Exporter<AwsLcBackend>;
+            type AlertError =
+                SharedServerAlertError<PassThroughLayers, SniTargets<Files>, CertifiedKey<SharedKey>>;
+            type Target = Files;
+        }
+
+        impl v1::common_choices::ClientHandshakeTypes for InteropChoices {
+            type Exporter = Exporter<AwsLcBackend>;
+            type AlertError = SharedClientAlertError<LeafKeyVerifier>;
+        }
+
+        /// The choices of the server's connections.
+        pub(crate) type ServerChoices =
+            ServerConnectionChoices<Udp, InteropChoices, AeadNewTokenIssuer<AwsLcBackend>>;
+        /// The choices of the client's connections.
+        pub(crate) type ClientChoices =
+            ClientConnectionChoices<Udp, InteropChoices, ClientTokens, ContinueOnRetry>;
+
+        /// The parts of the connections: the root, and the two extensions.
+        pub(crate) type Parts = List![$root, datagram::Part, reset_stream_at::Part];
+        /// The endpoint's parts for [`Parts`]: the root, and the two extensions,
+        /// configured with what their connections are given.
+        pub(crate) type EndpointParts = List![
+            $endpoint,
+            PassThroughPart<datagram::Part>,
+            PassThroughPart<reset_stream_at::Part>
+        ];
+        /// The parts of qlog's writer for [`Parts`]: the root, and the two
+        /// extensions.
+        pub(crate) type QlogWriterParts = List![
+            $qlog,
+            sakuya_connection_datagram::qlog::Part,
+            sakuya_connection_reset_stream_at::qlog::Part
+        ];
+        pub(crate) struct ServerComposition;
+        pub(crate) struct ClientComposition;
+
+        sakuya_connection::composition!(impl Send for ServerComposition: server ServerChoices, [$root, datagram::Part, reset_stream_at::Part]);
+        sakuya_connection::composition!(impl Send for ClientComposition: client ClientChoices, [$root, datagram::Part, reset_stream_at::Part]);
+
+        pub(crate) type Server = AcceptingServer<ServerComposition, EndpointParts, ServerTokens>;
+        pub(crate) type Client =
+            ConnectingClient<ClientComposition, EndpointParts, ClientTokens, ContinueOnRetry>;
+    };
+}
+
+use v1::Part;
+hq_composition!(Part, v1::Part, v1::Part);
 
 /// The stateless Retry policy of the server: always for the `retry` test
 /// case, otherwise under load.
@@ -558,11 +598,13 @@ impl ClientTicketStore for WatchedTicketStore {
 
 // ---- the configurations ----
 
-/// The configuration of version 1 for both sides: the default, with the
-/// transport parameters both sides send: room for the runner's files (up
-/// to 10 MB on a stream) and for many streams, and no unidirectional
+/// Shared transport settings for both versions and roles, with the
+/// transport parameters both sides send: room for the runner's regular
+/// transfers and for many streams, and no unidirectional
 /// streams of the peer; the stream set raises the limits as the
-/// application reads. A bidirectional stream takes a whole file at once: a
+/// application reads. Only the 25 MiB crosstraffic measurement exceeds
+/// the initial stream credit. For the regular transfers a bidirectional
+/// stream takes a whole file at once: a
 /// peer may give up on a write its stream's credit holds back for a few
 /// seconds (mvfst's HTTP/0.9 server resets the stream after 5 s), and the
 /// stream set raises a stream's limit only once half of it was read.
@@ -635,36 +677,14 @@ fn thresholds() -> LossThresholds {
     LossThresholds::recommended(Duration::from_millis(1)).expect("thresholds")
 }
 
-/// Routing and identity settings shared by both programs.
-pub(crate) fn endpoint_config() -> EndpointConfig<Udp> {
-    EndpointConfig {
-        clock: TokioClock,
-        crypto: AwsLcBackend,
-        random: AwsLcBackend,
-        wall_clock: SystemClock,
-        connection_ids:
-            sakuya_endpoint_v1::issuer::generator::DeduplicatingConnectionIdGenerator::new(
-                RandomConnectionIds,
-                sakuya_endpoint_v1::issuer::generator::ConnectionIdLimits {
-                    total: core::num::NonZeroUsize::new(4096).unwrap(),
-                    attempts: core::num::NonZeroUsize::new(3).unwrap(),
-                },
-            ),
-        // invariant: 8 is a valid length
-        recognizer: ConnectionIdLengths::new([
-            ConnectionIdLength::new(CID_LENGTH.into()).expect("a length")
-        ]),
-    }
-}
-
 /// How many packets sealed with one generation of 1-RTT keys make the
 /// client initiate a key update under `keyupdate`: the runner's transfer of
 /// 3 MB has the client seal far more ACK packets than that.
 pub(crate) const KEY_UPDATE_AFTER: NonZeroU64 = NonZeroU64::new(100).unwrap();
 
-// Keep transport limits and admission identical for both protocol lists.
+// Keep transport limits and admission identical for all protocol lists.
 macro_rules! connection_configs {
-    ($server_parts:ty, $server_endpoint:ty, $client_parts:ty, $client_endpoint:ty $(, $extra:expr)?) => {
+    ($server_parts:ty, $server_endpoint:ty, $client_parts:ty, $client_endpoint:ty, $server_root:path, $client_root:path $(, $extra:expr)?) => {
         /// The host keeps the admission policy apart from the connection settings.
         pub(crate) struct ServerSettings {
             pub(crate) connection: ServerConnectionConfig<ServerChoices, $server_endpoint>,
@@ -701,7 +721,7 @@ macro_rules! connection_configs {
                     handshake: 4096,
                 },
                 thresholds(),
-                list![v1_config!(ServerChoices, qlog_dir, $server_parts), extensions.datagram(), extensions.reset_stream_at() $(,$extra)?],
+                list![$server_root(v1_config!(ServerChoices, qlog_dir, $server_parts)), extensions.datagram(), extensions.reset_stream_at() $(,$extra)?],
             )
             .expect("a consistent server configuration");
             connection.preferred_address =
@@ -738,7 +758,7 @@ macro_rules! connection_configs {
                     one_rtt: 16 * 1024 + 4,
                 },
                 thresholds(),
-                list![v1, extensions.datagram(), extensions.reset_stream_at() $(,$extra)?],
+                list![$client_root(v1), extensions.datagram(), extensions.reset_stream_at() $(,$extra)?],
                 ClientTokens::new(),
                 ContinueOnRetry,
             )
@@ -747,39 +767,23 @@ macro_rules! connection_configs {
     };
 }
 
-connection_configs!(Parts, EndpointParts, Parts, EndpointParts);
+connection_configs!(
+    Parts,
+    EndpointParts,
+    Parts,
+    EndpointParts,
+    core::convert::identity,
+    core::convert::identity
+);
 
-/// A UDP binding cannot be made.
-#[derive(Debug, Snafu)]
-pub(crate) enum OpenBindingError {
-    /// The network of this host cannot be read.
-    #[snafu(transparent)]
-    ReadInterfaces {
-        /// Why.
-        source: ReadInterfacesError,
-    },
-    /// The address cannot be bound.
-    #[snafu(transparent)]
-    Bind {
-        /// Why.
-        source: BindError,
-    },
-}
-
-/// A UDP binding on `address`: on every address of the host for the
-/// unspecified one, IPv4 too for that of IPv6.
-pub(crate) fn bind(address: SocketAddr) -> Result<UdpBinding<TokioClock>, OpenBindingError> {
-    let request = match address.ip() {
-        IpAddr::V4(ip) if ip.is_unspecified() => {
-            UdpBindingRequest::host(IpVersions::V4, address.port())
-        }
-        IpAddr::V6(ip) if ip.is_unspecified() => {
-            UdpBindingRequest::host(IpVersions::Both, address.port())
-        }
-        ip => UdpBindingRequest::address(ip, address.port()),
-    };
-    let driver = UdpLinkDriver::new(TokioClock)?;
-    Ok(driver.bind(&request, UdpBindingConfig::default())?)
-}
+#[cfg(not(test))]
+mod udp;
+#[cfg(not(test))]
+pub(crate) use udp::bind;
 
 pub(crate) mod grease;
+pub(crate) fn routing() -> sakuya_endpoint_v1::unmatched::RoutingConfig {
+    Default::default()
+}
+
+pub(crate) mod v2;

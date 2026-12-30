@@ -11,7 +11,7 @@ use std::{
 
 use futures_util::{StreamExt as _, stream::FuturesUnordered};
 use sakuya_endpoint_v1::{
-    choices::LinkOf,
+    choices::{EndpointChoices, LinkOf},
     incoming::{
         InitialInputError,
         registered::{ReadyInput, RegisteredInput},
@@ -33,23 +33,34 @@ use crate::composition::{RetryPolicy, ServerTokens, Udp};
 const INITIAL_WAIT: Duration = Duration::from_secs(30);
 type Reply = StatelessResponse<LinkOf<Udp>>;
 
-pub(super) struct Ready {
-    pub(super) input: ReadyInput<Udp, ServerTokens>,
+// Both version recognizers use the same links and address tokens.
+pub(super) trait InteropEndpoint:
+    EndpointChoices<Links = crate::composition::Links, Synchronization = crate::TlsSynchronization>
+{
+}
+impl<
+    E: EndpointChoices<Links = crate::composition::Links, Synchronization = crate::TlsSynchronization>,
+> InteropEndpoint for E
+{
+}
+
+pub(super) struct Ready<E: InteropEndpoint> {
+    pub(super) input: ReadyInput<E, ServerTokens>,
     // Keep counting an early attempt until the application takes it.
     _early: Option<OwnedSemaphorePermit>,
 }
 
-enum Event {
-    Input(Option<Box<UnclaimedInitial<Udp>>>),
-    Ready(Box<Ready>),
+enum Event<E: InteropEndpoint> {
+    Input(Option<Box<UnclaimedInitial<E>>>),
+    Ready(Box<Ready<E>>),
     Reply(Reply),
     Finished,
 }
 
-async fn wait(
-    input: RegisteredInput<Udp, ServerTokens>,
+async fn wait<E: InteropEndpoint>(
+    input: RegisteredInput<E, ServerTokens>,
     early: Option<OwnedSemaphorePermit>,
-) -> Event {
+) -> Event<E> {
     match tokio::time::timeout(INITIAL_WAIT, input.initial_arrived()).await {
         Ok(Ok(input)) => Event::Ready(Box::new(Ready {
             input,
@@ -74,14 +85,14 @@ async fn send(reply: Reply) {
     }
 }
 
-pub(super) async fn receive(
-    mut inputs: InitialQueue<Udp>,
+pub(super) async fn receive<E: InteropEndpoint>(
+    mut inputs: InitialQueue<E>,
     tokens: ServerTokens,
     retry: RetryPolicy,
     quotas: ServerQuotas,
-    ready: mpsc::Sender<Box<Ready>>,
+    ready: mpsc::Sender<Box<Ready<E>>>,
 ) {
-    let admission = Admission::<Udp, _>::new(tokens, quotas.used_new_tokens_capacity);
+    let admission = Admission::<E, _>::new(tokens, quotas.used_new_tokens_capacity);
     let early = Arc::new(Semaphore::new(quotas.zero_rtt_incoming_limit));
     let mut waiting = FuturesUnordered::new();
     let mut sending = FuturesUnordered::new();

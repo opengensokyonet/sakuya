@@ -1,5 +1,8 @@
 //! The outcome of a UDP binding driver.
 use sakuya_endpoint_v1::binding::BindingStopReason;
+#[cfg(test)]
+use sakuya_test_support::network::BindingEndedError;
+#[cfg(not(test))]
 use sakuya_udp_tokio::BindingEndedError;
 
 #[derive(Debug, Clone, Copy)]

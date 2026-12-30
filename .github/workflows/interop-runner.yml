@@ -10,7 +10,7 @@ on:
         type: string
         default: quic-go,quinn,quiche,ngtcp2,picoquic,lsquic,mvfst,neqo,msquic,s2n-quic,aioquic,kwik,xquic,go-x-net,rama,haproxy,nginx
       tests:
-        description: Comma-separated test cases (empty for the ones run.sh names)
+        description: Comma-separated test cases or measurements (empty for the ones run.sh names)
         type: string
         default: ""
 
@@ -149,6 +149,9 @@ jobs:
         run: |
           zstd -dc "$RUNNER_TEMP/sakuya-image.tar.zst" | docker load
           images=(martenseemann/quic-network-simulator)
+          case ",${TESTS//[[:space:]]/}," in
+            *,crosstraffic,*|*,onlyMeasurements,*|*,C,*) images+=(martenseemann/quic-interop-iperf-endpoint) ;;
+          esac
           if [ "$PEER" != sakuya ]; then
             images+=("$(jq -r --arg peer "$PEER" '.[$peer].image // empty' "$RUNNER_DIR/implementations_quic.json")")
           fi

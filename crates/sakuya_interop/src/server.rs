@@ -39,7 +39,7 @@ use sakuya_endpoint_v1::{
     config::BindingDeclarations,
     endpoint::Endpoint,
     quota::ServerQuotas,
-    unmatched::{RoutingConfig, queue::queued, serving::serve_versions},
+    unmatched::{queue::queued, serving::serve_versions},
 };
 use sakuya_var_int::VarInt;
 use sakuya_wire_v1::{
@@ -51,10 +51,7 @@ use crate::environment::RESET_AT_CODE;
 use crate::{
     HANDSHAKE,
     binding::{Port, drive},
-    composition::{
-        Extensions, OptionalKeyLog, Server, ServerStarts, Udp, bind, cipher_suites,
-        endpoint_config, server_config,
-    },
+    composition::{Extensions, OptionalKeyLog, ServerStarts, bind, cipher_suites},
     environment::{Environment, PREFERRED_PORT, ServerTestCase, UNSUPPORTED},
     hq,
 };
@@ -120,35 +117,47 @@ pub fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    if test_case == ServerTestCase::GreaseQuicBit {
-        return crate::run_local(serve_greased(starts, test_case, environment.qlog_dir));
-    }
-    crate::run_local(serve(starts, test_case, environment.qlog_dir))
+    crate::run_local(run(starts, test_case, environment.qlog_dir, Path::new(WWW)))
 }
 
-// Instantiate the same HQ transfer with two distinct static protocol lists.
+pub(crate) async fn run(
+    starts: ServerStarts,
+    test_case: ServerTestCase,
+    qlog_dir: Option<PathBuf>,
+    www: &Path,
+) -> ExitCode {
+    match test_case {
+        ServerTestCase::V2 => serve_v2(starts, test_case, qlog_dir, www).await,
+        ServerTestCase::GreaseQuicBit => serve_greased(starts, test_case, qlog_dir, www).await,
+        _ => serve(starts, test_case, qlog_dir, www).await,
+    }
+}
+
+// Instantiate the same HQ transfer with each static protocol list.
 macro_rules! transfer {
-    ($run:ident, $role:ty, $configure:path, $dual:literal) => {
+    ($run:ident, $protocol:path, $dual:literal) => {
 async fn $run(
     starts: ServerStarts,
     test_case: ServerTestCase,
     qlog_dir: Option<PathBuf>,
+    www: &Path,
 ) -> ExitCode {
+    use $protocol as protocol;
     let extensions = Extensions {
         datagram: test_case == ServerTestCase::Datagram,
         reset_stream_at: test_case == ServerTestCase::ResetStreamAt,
     };
     let reset_at = extensions.reset_stream_at;
-    let settings = $configure(
+    let settings = protocol::server_config(
         test_case == ServerTestCase::Retry,
         extensions,
         (test_case == ServerTestCase::ConnectionMigration).then_some(PREFERRED_ADDRESS),
         qlog_dir,
     );
     let quotas = ServerQuotas::default();
-    let queues = queued::<Udp>(quotas.version_negotiation_queue_capacity);
+    let queues = queued::<protocol::Udp>(quotas.version_negotiation_queue_capacity);
     let server =
-        match Endpoint::<Udp>::new(endpoint_config(), RoutingConfig::default(), queues.receiver) {
+        match Endpoint::<protocol::Udp>::new(protocol::endpoint_config(), protocol::routing(), queues.receiver) {
             Ok(made) => made,
             Err(error) => {
                 eprintln!(
@@ -214,7 +223,7 @@ async fn $run(
         services.spawn_local(async move { Some(drive(Port::Preferred, driver).await) });
         eprintln!("sakuya server: preferred address on {preferred}");
     }
-    let www: Rc<Path> = Path::new(WWW).into();
+    let www: Rc<Path> = www.into();
     let versions = serve_versions(
         queues.versions,
         AwsLcBackend,
@@ -263,7 +272,7 @@ async fn $run(
         let facts = input.facts().clone();
         let peer = facts.peer;
         let configuration = starts.start();
-        let started = match input.start::<$role>(settings.connection.clone()) {
+        let started = match input.start::<protocol::Server>(settings.connection.clone()) {
             Ok(started) => started,
             Err(error) => {
                 eprintln!(
@@ -478,13 +487,9 @@ async fn $run(
 
     };
 }
-transfer!(serve, Server, server_config, false);
-transfer!(
-    serve_greased,
-    crate::composition::grease::Server,
-    crate::composition::grease::server_config,
-    true
-);
+transfer!(serve, crate::composition, false);
+transfer!(serve_v2, crate::composition::v2, false);
+transfer!(serve_greased, crate::composition::grease, true);
 
 fn code(code: u32) -> ApplicationErrorCode {
     ApplicationErrorCode::new(VarInt::from_u32(code))

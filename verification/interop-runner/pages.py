@@ -35,8 +35,8 @@ Usage:
 The runner's web pages expect to be served at the root of a host, at /quic,
 from a server that answers /quic with index.html. `site` changes them to
 work from any directory; drops the runner's analytics script, the
-WebTransport choice, the empty table of measurements, and the corner ribbon,
-the invitation to join and the sponsor box of the runner's public site; and
+WebTransport choice, the corner ribbon, the invitation to join and the
+sponsor box of the runner's public site; and
 describes these runs in place of the runner's own public matrix.
 """
 
@@ -59,6 +59,20 @@ USER_AGENT = "sakuya-interop-runner-pages (+https://github.com/opengensokyonet/s
 # exactly once, so that a change of the runner's pages fails here instead of
 # making a site that does not work.
 PATCHES = [
+    (
+        "index.html",
+        'The results were obtained with QUIC version <span id="quic-vers"></span>.',
+        'The default QUIC version is <span id="quic-vers"></span>. '
+        'The <code>v2</code> test checks a compatible upgrade to <code>0x6b3343cf</code>.',
+    ),
+    # Re-evaluate on every run selection, including historical runs.
+    (
+        "script.js",
+        "    if (!result.measurements) return;",
+        '    document.getElementById("measurements-section").hidden = '
+        '!(result.measurements || []).some(row => row.length);\n'
+        '    if (!result.measurements) return;',
+    ),
     (
         "script.js",
         'return "/" + sanitizeProtocol(protocol);',
@@ -125,7 +139,6 @@ NOTICE = (
     "<!-- Changed from the QUIC Interop Runner's web pages (Apache-2.0, see"
     " LICENSE.md) by sakuya's verification/interop-runner/pages.py. -->\n"
 )
-STYLE = "\n/* sakuya's runs have no measurements. */\n#measurements-section { display: none; }\n"
 
 
 def human(size):
@@ -229,7 +242,6 @@ def command_site(args):
     files["index.html"] = files["index.html"].replace(
         "<!DOCTYPE html>\n", "<!DOCTYPE html>\n" + NOTICE, 1
     )
-    files["styles.css"] += STYLE
 
     if out.exists():
         shutil.rmtree(out)

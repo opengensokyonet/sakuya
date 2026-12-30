@@ -16,8 +16,8 @@
 #   RUNNER_REPO   where to clone it from (default the runner on GitHub)
 #   SAKUYA_IMAGE  the tag of sakuya's endpoint image, built from Dockerfile
 #                 in this directory (default sakuya-interop:runner)
-#   TESTS         comma-separated test cases (default the ones below; for
-#                 nginx, without those it is known to fail)
+#   TESTS         comma-separated test cases or measurements (default the ones
+#                 below, minus known failures for nginx)
 #   OUT           output directory (default ./runner-out). Each run of a
 #                 server and a client writes
 #                 results/<server>_<client>_results.json, the runner's
@@ -27,20 +27,21 @@
 #
 # sakuya is added to the checkout's implementations_quic.json with
 # SAKUYA_IMAGE as its image; the peers' images are the tags the file names
-# at RUNNER_COMMIT. The runner uses the fixed container names sim, server
-# and client, so only one run at a time can use a docker daemon.
+# at RUNNER_COMMIT. The runner uses the fixed container names sim, server,
+# client and, for crosstraffic, iperf_server and iperf_client. Only one run at
+# a time can use a docker daemon.
 #
 # The exit status is 0 when the runner wrote a result for every run, whether
 # or not the test cases passed, and 1 otherwise; 2 is a usage error.
 set -euo pipefail
 
-# quic-interop-runner, 2026-11-10.
-RUNNER_COMMIT=f4d1e9350e24e394cf0d795908a1ef4a041e4a77
+# quic-interop-runner, 2026-12-12.
+RUNNER_COMMIT=1458e18e271c55dae8acc972ee54714296b60c8f
 # The runner's test cases that sakuya_interop supports. The runner hands a
 # program the names it reads (handshake, transfer, multiconnect, chacha20,
-# retry, resumption, zerortt, keyupdate, ecn, connectionmigration); the
+# retry, resumption, zerortt, keyupdate, ecn, v2, connectionmigration); the
 # other test cases differ in the network or in what the runner checks.
-DEFAULT_TESTS=handshake,transfer,longrtt,chacha20,multiplexing,retry,resumption,zerortt,keyupdate,amplificationlimit,blackhole,handshakeloss,transferloss,handshakecorruption,transfercorruption,ecn,ipv6,rebind-port,rebind-addr,connectionmigration
+DEFAULT_TESTS=handshake,transfer,longrtt,chacha20,multiplexing,retry,resumption,zerortt,keyupdate,amplificationlimit,blackhole,handshakeloss,transferloss,handshakecorruption,transfercorruption,ecn,ipv6,v2,rebind-port,rebind-addr,connectionmigration
 
 if [ $# -ne 1 ]; then
   echo "usage: $0 checkout | <peer>" >&2
@@ -129,9 +130,10 @@ run_pair() {
   # The runner stops its containers at the end of a test case and leaves
   # them; running ones belong to a run that is not over.
   local running
-  running=$(docker ps --quiet --filter name='^(sim|server|client)$')
+  local containers='sim|server|client|iperf_server|iperf_client'
+  running=$(docker ps --quiet --filter "name=^($containers)$")
   if [ -n "$running" ]; then
-    echo "a container named sim, server or client is running; another run is using this docker daemon" >&2
+    echo "a runner container is running; another run is using this docker daemon" >&2
     return 1
   fi
   rm -rf "$json" "$logs" "$run_logs"

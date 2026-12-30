@@ -8,11 +8,7 @@
 //! saved, and how it ended is written to the file's name with `.end`
 //! added.
 
-use core::{
-    net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
-    num::NonZeroUsize,
-    time::Duration,
-};
+use core::{net::SocketAddr, num::NonZeroUsize, time::Duration};
 use std::{
     io::Write as _,
     net::ToSocketAddrs as _,
@@ -45,10 +41,7 @@ use sakuya_stream_v1::receive::read::ReadError;
 use crate::{
     HANDSHAKE,
     binding::{Port, drive},
-    composition::{
-        Client, ClientStarts, Extensions, HqClose, OptionalKeyLog, Udp, bind, cipher_suites,
-        client_config, endpoint_config,
-    },
+    composition::{ClientStarts, Extensions, HqClose, OptionalKeyLog, bind, cipher_suites},
     environment::{ClientTestCase, Environment, UNSUPPORTED},
     hq::Url,
 };
@@ -157,25 +150,46 @@ pub fn main() -> ExitCode {
         }
         ClientTestCase::Datagram => vec![environment.requests.into_iter().take(1).collect()],
         ClientTestCase::OneConnection
+        | ClientTestCase::V2
         | ClientTestCase::ChaCha20
         | ClientTestCase::KeyUpdate
         | ClientTestCase::ResetStreamAt
         | ClientTestCase::GreaseQuicBit => vec![environment.requests],
     };
-    if test_case == ClientTestCase::GreaseQuicBit {
-        return crate::run_local(fetch_all_greased(
-            starts,
-            test_case,
-            batches,
-            environment.qlog_dir,
-        ));
+    crate::run_local(run(
+        starts,
+        test_case,
+        batches,
+        environment.qlog_dir,
+        Path::new(DOWNLOADS),
+    ))
+}
+
+pub(crate) async fn run(
+    starts: ClientStarts,
+    test_case: ClientTestCase,
+    batches: Vec<Vec<Url>>,
+    qlog_dir: Option<PathBuf>,
+    downloads: &Path,
+) -> ExitCode {
+    match test_case {
+        ClientTestCase::V2 => fetch_all_v2(starts, test_case, batches, qlog_dir, downloads).await,
+        ClientTestCase::GreaseQuicBit => {
+            fetch_all_greased(starts, test_case, batches, qlog_dir, downloads).await
+        }
+        _ => fetch_all(starts, test_case, batches, qlog_dir, downloads).await,
     }
-    crate::run_local(fetch_all(starts, test_case, batches, environment.qlog_dir))
 }
 
 /// A failure of the client, already reported.
 struct Failed;
 
+#[cfg(test)]
+use crate::loopback::route_source;
+#[cfg(not(test))]
+use core::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+
+#[cfg(not(test))]
 /// The local address the kernel sends to `peer` from.
 fn route_source(peer: SocketAddr) -> std::io::Result<IpAddr> {
     let any = match peer {
@@ -187,15 +201,17 @@ fn route_source(peer: SocketAddr) -> std::io::Result<IpAddr> {
     Ok(probe.local_addr()?.ip())
 }
 
-// Instantiate the same HQ transfer with two distinct static protocol lists.
+// Instantiate the same HQ transfer with each static protocol list.
 macro_rules! transfer {
-    ($run:ident, $role:ty, $configure:path, $dual:literal) => {
+    ($run:ident, $protocol:path, $dual:literal) => {
 async fn $run(
     starts: ClientStarts,
     test_case: ClientTestCase,
     batches: Vec<Vec<Url>>,
     qlog_dir: Option<PathBuf>,
+    downloads: &Path,
 ) -> ExitCode {
+    use $protocol as protocol;
     let extensions = Extensions {
         datagram: test_case == ClientTestCase::Datagram,
         reset_stream_at: test_case == ClientTestCase::ResetStreamAt,
@@ -226,12 +242,12 @@ async fn $run(
             return ExitCode::FAILURE;
         }
     };
-    let config = $configure(extensions, test_case == ClientTestCase::KeyUpdate, qlog_dir);
+    let config = protocol::client_config(extensions, test_case == ClientTestCase::KeyUpdate, qlog_dir);
     // The client only originates connections. Never retain unsolicited input.
-    let queues = queued::<Udp>(NonZeroUsize::MIN);
+    let queues = queued::<protocol::Udp>(NonZeroUsize::MIN);
     queues.control.pause();
     let client =
-        match Endpoint::<Udp>::new(endpoint_config(), RoutingConfig::default(), queues.receiver) {
+        match Endpoint::<protocol::Udp>::new(protocol::endpoint_config(), RoutingConfig::default(), queues.receiver) {
             Ok(made) => made,
             Err(error) => {
                 eprintln!(
@@ -284,7 +300,7 @@ async fn $run(
         };
         let configuration = starts.start(&target);
         let outgoing = match tokio::time::timeout(STEP, binding.connect_link(server)).await {
-            Ok(Ok(link)) => link.configure::<$role>(config.clone(), target),
+            Ok(Ok(link)) => link.configure::<protocol::Client>(config.clone(), target),
             Ok(Err(error)) => {
                 eprintln!(
                     "sakuya client: connection {number} cannot get a link: {}",
@@ -371,7 +387,7 @@ async fn $run(
                     eprintln!("sakuya client: {} names no file under the download directory", url.path);
                     return Err(Failed);
                 };
-                let path: PathBuf = Path::new(DOWNLOADS).join(name);
+                let path: PathBuf = downloads.join(name);
                 let (mut writer, mut reader) = layer.open_bi().await.map_err(|error| {
                     eprintln!("sakuya client: no stream for {}: {}", url.path, crate::report(&error));
                     Failed
@@ -552,13 +568,9 @@ async fn $run(
 
     };
 }
-transfer!(fetch_all, Client, client_config, false);
-transfer!(
-    fetch_all_greased,
-    crate::composition::grease::Client,
-    crate::composition::grease::client_config,
-    true
-);
+transfer!(fetch_all, crate::composition, false);
+transfer!(fetch_all_v2, crate::composition::v2, false);
+transfer!(fetch_all_greased, crate::composition::grease, true);
 
 /// Writes how the answer saved at `path` ended next to it.
 fn write_end(path: &Path, end: &str) -> Result<(), Failed> {

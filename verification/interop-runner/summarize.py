@@ -56,11 +56,23 @@ def read_runs(directory):
     return runs
 
 
+def outcomes(data):
+    """One pair's tests and measurements, in the runner's order."""
+    items = (data.get("results") or [[]])[0] + (data.get("measurements") or [[]])[0]
+    yield from items
+    # The runner omits skipped measurements from the pair, but lists them
+    # in "tests" along with the ordinary cases it was asked to run.
+    reported = {item["abbr"] for item in items}
+    for abbr, test in data["tests"].items():
+        if abbr not in reported:
+            yield {"abbr": abbr, "name": test["name"], "result": None}
+
+
 def test_order(runs):
     """The test cases as (abbreviation, name), in the order of the runs."""
     order = []
     for data in runs.values():
-        for item in data["results"][0]:
+        for item in outcomes(data):
             entry = (item["abbr"], item["name"])
             if entry not in order:
                 order.append(entry)
@@ -70,12 +82,14 @@ def test_order(runs):
 def cell(data, server, client, abbr):
     if data is None:
         return "?"
-    for item in data["results"][0]:
+    for item in outcomes(data):
         if item["abbr"] == abbr:
             result = item["result"]
             if result is None:
                 return "?"
             mark = MARKS.get(result, result)
+            if result == "succeeded" and item.get("details"):
+                mark += f" {item['details']}"
             if result == "failed":
                 mark += f" `{server}_{client}/{item['name']}`"
             return mark
@@ -86,7 +100,7 @@ def markdown(runs, peers, run, notes, images, roles):
     tests = test_order(runs)
     counts = {}
     for data in runs.values():
-        for item in data["results"][0]:
+        for item in outcomes(data):
             counts[item["result"]] = counts.get(item["result"], 0) + 1
     lines = [f"## Interop runner: {run}", ""]
     for note in notes:

@@ -19,6 +19,8 @@ pub enum ServerTestCase {
     /// `blackhole`, `keyupdate`, `amplificationlimit` and the others that
     /// differ only in the network or the client.
     Serve,
+    /// `v2`: select QUIC v2 during compatible version negotiation.
+    V2,
     /// `chacha20`: offer TLS_CHACHA20_POLY1305_SHA256 alone.
     ChaCha20,
     /// `retry`: answer every Initial without a token with a Retry.
@@ -58,6 +60,7 @@ impl ServerTestCase {
         match name {
             // `ecn` asks for nothing of its own: the runner reads the marks
             "handshake" | "transfer" | "multiconnect" | "resumption" | "ecn" => Some(Self::Serve),
+            "v2" => Some(Self::V2),
             "chacha20" => Some(Self::ChaCha20),
             "retry" => Some(Self::Retry),
             "zerortt" => Some(Self::ZeroRtt),
@@ -77,6 +80,8 @@ pub enum ClientTestCase {
     /// connection; under `retry` the server answers the first Initial with
     /// a Retry, which the connection follows.
     OneConnection,
+    /// `v2`: start with QUIC v1 and offer QUIC v2 in `version_information`.
+    V2,
     /// `multiconnect`: a connection of its own for each request, one after
     /// the other.
     ConnectionPerRequest,
@@ -117,6 +122,7 @@ impl ClientTestCase {
             // as the server
             "handshake" | "transfer" | "retry" | "ecn" => Some(Self::OneConnection),
             "multiconnect" => Some(Self::ConnectionPerRequest),
+            "v2" => Some(Self::V2),
             "chacha20" => Some(Self::ChaCha20),
             "keyupdate" => Some(Self::KeyUpdate),
             "resumption" => Some(Self::Resumption),
@@ -183,6 +189,23 @@ impl Environment {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_v2_requests_compatible_negotiation() {
+        assert_eq!(ClientTestCase::from_name("v2"), Some(ClientTestCase::V2));
+        assert_eq!(ServerTestCase::from_name("v2"), Some(ServerTestCase::V2));
+        for name in ["handshake", "transfer"] {
+            assert_eq!(
+                ClientTestCase::from_name(name),
+                Some(ClientTestCase::OneConnection)
+            );
+            assert_eq!(ServerTestCase::from_name(name), Some(ServerTestCase::Serve));
+        }
+        for name in ["http3", "versionnegotiation", "goodput", "crosstraffic"] {
+            assert_eq!(ClientTestCase::from_name(name), None);
+            assert_eq!(ServerTestCase::from_name(name), None);
+        }
+    }
 
     #[test]
     fn unknown_test_cases_are_not_supported() {

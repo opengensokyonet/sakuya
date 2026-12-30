@@ -1,5 +1,6 @@
 //! Dedicated RFC 9287 composition. Baseline cases never install this part.
 use super::*;
+pub(crate) use super::{Udp, endpoint_config, routing};
 use sakuya_connection_grease_quic_bit as bit;
 pub(crate) struct ServerHost;
 pub(crate) struct ClientHost;
@@ -71,5 +72,7 @@ connection_configs!(
     EndpointParts<ServerChoices>,
     Parts<ClientChoices>,
     EndpointParts<ClientChoices>,
+    core::convert::identity,
+    core::convert::identity,
     bit::GreaseQuicBitConnectionArgs::enabled()
 );

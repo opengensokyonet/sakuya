@@ -66,7 +66,7 @@ whole file at once, and the test case passes (2026-11-19).
 The test cases are those `run.sh` names: `handshake`, `transfer`,
 `longrtt`, `chacha20`, `multiplexing`, `retry`, `resumption`, `zerortt`,
 `keyupdate`, `amplificationlimit`, `blackhole`, `handshakeloss`, `transferloss`,
-`handshakecorruption`, `transfercorruption`, `ecn`, `ipv6`, `rebind-port`,
+`handshakecorruption`, `transfercorruption`, `ecn`, `ipv6`, `v2`, `rebind-port`,
 `rebind-addr` and `connectionmigration`. A manual run can choose other
 peers and test cases. Against nginx `run.sh` leaves out
 `handshakeloss`, `handshakecorruption`, `rebind-port` and `rebind-addr`
@@ -112,6 +112,31 @@ Others fail for how the runner checks them:
   with mvfst as the server: the runner wants a PATH_CHALLENGE in the first
   packet on a new path, and theirs comes in a later one.
 
+## QUIC versions and measurements
+
+The [pinned runner](https://github.com/quic-interop/quic-interop-runner/blob/1458e18e271c55dae8acc972ee54714296b60c8f/testcases_quic.py)
+checks both the long headers and the `version_information` transport
+parameters for `v2`. The client starts in v1 and offers v2, the server
+selects v2 (`0x6b3343cf`), and both send their Handshake packets in v2.
+Keep `SSLKEYLOGFILE` enabled for the runner to check the handshake.
+All other cases use QUIC v1. The endpoints speak `hq-interop`, so the
+runner's `http3` case is unsupported. The runner does not register
+`versionnegotiation` (an unsupported-version probe) as a test case.
+
+The runner sets `TESTCASE=handshake` for `longrtt` and `multiconnect` for
+`handshakeloss` and `handshakecorruption`. It uses `transfer` for
+`multiplexing`, `amplificationlimit`, `blackhole`, `transferloss`,
+`transfercorruption`, `ipv6` and both rebinding cases. Only the client
+gets `keyupdate` and only the server gets `connectionmigration`. The other
+endpoint gets `transfer` in each case.
+
+The optional measurements `goodput` and `crosstraffic` each run five
+transfers over a 10 Mbps link. Both endpoints get `TESTCASE=transfer`.
+The first uses a 10 MiB file and the second a 25 MiB file with competing
+TCP traffic from two iperf containers. Select them with `TESTS` to include
+their rates in the summary and web pages. The daily matrix omits these
+extra transfers and their packet captures.
+
 ## Files
 
 - `Dockerfile`: sakuya's endpoint image, in two stages: the toolchain that
@@ -138,10 +163,15 @@ Others fail for how the runner checks them:
 ## Running
 
 Prerequisites: docker with Docker Engine 28.1 or newer and Docker Compose
-2.36 or newer, without `sudo`; tshark 4.5.0 or newer; Python 3.12 or 3.13
-(pyshark 0.6 does not run on 3.14); git.
+2.36 or newer, without `sudo`; tshark 4.5.0 or newer; Python 3.12 (as in the
+upstream workflow) and git. The runner reads captures directly with tshark.
 
-From the repository root:
+For a local check without Docker, install Bash and OpenSSL and run
+`cargo test -p sakuya_interop --lib loopback` from the repository root.
+It runs the HQ client and server over an in-memory network, checks the
+packet versions and transport parameters, and compares the downloaded bytes.
+
+To run the simulator from the repository root:
 
 ```sh
 docker build -f verification/interop-runner/Dockerfile -t sakuya-interop:runner .
@@ -158,7 +188,10 @@ verification/interop-runner/run.sh sakuya
 verification/interop-runner/run.sh quic-go
 
 # fewer test cases
-TESTS=handshake,transfer verification/interop-runner/run.sh quinn
+TESTS=handshake,transfer,v2 verification/interop-runner/run.sh quinn
+
+# optional measurements (replace the earlier self-run in this output directory)
+TESTS=goodput,crosstraffic verification/interop-runner/run.sh sakuya
 
 # the matrix and the web pages
 verification/interop-runner/summarize.py --results "$OUT/results" --run local --result "$OUT/result.json" \
@@ -169,13 +202,15 @@ verification/interop-runner/pages.py site --web "$RUNNER_DIR/web" --result "$OUT
 (cd "$OUT/site" && python3 -m http.server 8000)   # http://localhost:8000/
 ```
 
-The runner names its containers `sim`, `server` and `client`, so only one
+The runner uses fixed container names (`sim`, `server`, `client`, and for
+`crosstraffic` also `iperf_server` and `iperf_client`), so only one
 run at a time can use a docker daemon; `run.sh` stops when they are
 running. It writes temporary files under `/tmp`.
 
 ## On GitHub's hosted runners
 
-The jobs run on `ubuntu-24.04`, as the runner's own workflow does:
+The jobs run on `ubuntu-24.04`. The pinned runner uses a newer Ubuntu
+image, so the Docker and tshark installation steps differ.
 
 - The hosted image's Docker Engine (28.0.4) is older than the runner's
   `docker-compose.yml` needs, so the job installs 28.3.0 with
@@ -194,16 +229,16 @@ The jobs run on `ubuntu-24.04`, as the runner's own workflow does:
 - The peers run in parallel jobs, at most eight at once (`max-parallel`),
   so that the other workflows keep some of the 20 jobs a public repository
   on the Free plan can run at once; with sakuya against itself there are
-  18 jobs, in three rounds. On a developer machine the twelve test cases
+  18 jobs, in three rounds. On a developer machine an earlier set of twelve cases
   took about 5 minutes for one server and client (sakuya and quic-go, either
   way round), and `handshake` and `transfer` in both roles about 80 seconds
   for each peer. Hosted runners are slower and each job first installs
   Docker and tshark and loads the images, so a job should take some 15 to
   30 minutes and a whole run, with building the image, one to two hours.
-  These are estimates; the workflow has not run on GitHub yet.
+  These are estimates for that earlier set.
 - Logs: most pairs of `handshake` and `transfer` left 20 to 120 MB, but
   haproxy's server log of one `transfer` was about 450 MB, so its job may
-  come near the hosted runner's free disk with all twelve test cases. The
+  come near the hosted runner's free disk with the full set of test cases. The
   job compresses files larger than 50 MB with zstd before uploading them. Test cases
   under loss and corruption can fail now and then on a slow runner; the
   matrix shows each run as it came out.

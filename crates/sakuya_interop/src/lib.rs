@@ -11,6 +11,10 @@
 //! - [`key_log::KeyLogFile`] appends the TLS secrets to the file
 //!   `SSLKEYLOGFILE` names, in the NSS key log format.
 //!
+//! In the runner's `v2` case the client starts with QUIC v1 and the
+//! server selects v2 through compatible version negotiation. The other
+//! cases use QUIC v1 alone.
+//!
 //! Besides the runner's test cases, both programs run three of their own,
 //! for extensions including `greasequicbit` (RFC 9287), `datagram` (RFC 9221) and
 //! `resetstreamat` (draft-ietf-quic-reliable-stream-reset); see
@@ -35,30 +39,23 @@
 #![warn(missing_docs)]
 
 mod binding;
-#[cfg(not(test))]
 pub mod client;
-#[cfg(not(test))]
 mod composition;
 pub mod environment;
 pub mod hq;
 pub mod key_log;
+#[cfg(test)]
+mod loopback;
 mod requests;
-#[cfg(not(test))]
 pub mod server;
 mod verify;
 
-#[cfg(not(test))]
 use core::{future::Future, time::Duration};
-#[cfg(not(test))]
 use std::process::ExitCode;
 
-#[cfg(not(test))]
 use kasen_handshake::handshake::{HandshakeError, RunHandshakeError};
-#[cfg(not(test))]
 use sakuya_connection::v1::close::LocalCloseCause;
-#[cfg(not(test))]
 use sakuya_connection_handshake::connection_io::HandshakeConnectionError;
-#[cfg(not(test))]
 use sakuya_stream_v1::connection::CloseReason;
 
 /// The synchronization family shared by the endpoint and TLS stores.
@@ -74,7 +71,6 @@ pub(crate) type TlsSynchronization = sakuya_sync_std::endpoint::LockingEndpointS
 /// and at long round-trip times the idle timeout is what ends a connection
 /// that receives nothing more. A server that never received a packet it can
 /// open has no idle timeout running, and only this bound ends it.
-#[cfg(not(test))]
 pub(crate) const HANDSHAKE: Duration = Duration::from_secs(60);
 
 /// `error` with the chain of its sources, for standard error.
@@ -91,14 +87,12 @@ fn report(error: &dyn std::error::Error) -> String {
 
 /// How a kasen handshake function ends on a connection that `E`, `H`, `A` and
 /// `L` may close.
-#[cfg(not(test))]
 type HandshakeFailure<R, F, E, H, A, L> =
     RunHandshakeError<R, F, HandshakeConnectionError<LocalCloseCause<E, H, A, L>>>;
 
 /// Why a handshake failed, for standard error. A connection that closed for
 /// another reason before its handshake completed gives nothing: whoever waits
 /// for the connection reports that reason.
-#[cfg(not(test))]
 fn handshake_failure<R, F, E, H, A, L>(error: &HandshakeFailure<R, F, E, H, A, L>) -> Option<String>
 where
     HandshakeFailure<R, F, E, H, A, L>: std::error::Error,
@@ -120,12 +114,10 @@ where
 /// Holds at compile time that `value` is `Send`, so that the futures of the
 /// real compositions could run on a multi-threaded runtime as well; the
 /// programs still spawn them locally.
-#[cfg(not(test))]
 fn assert_send<T: Send>(_value: &T) {}
 
 /// Runs `program` on a tokio runtime of the current thread, where the
 /// endpoints' and connections' futures are spawned locally.
-#[cfg(not(test))]
 fn run_local(program: impl Future<Output = ExitCode>) -> ExitCode {
     let runtime = match tokio::runtime::Builder::new_current_thread()
         .enable_all()

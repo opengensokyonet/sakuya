@@ -1289,8 +1289,10 @@ dependencies = [
  "sakuya_connection_handshake",
  "sakuya_connection_migration",
  "sakuya_connection_reset_stream_at",
+ "sakuya_connection_v2",
  "sakuya_datagram_routing_v1",
  "sakuya_endpoint_v1",
+ "sakuya_packet_protection_v2",
  "sakuya_qlog_v1",
  "sakuya_recovery_v1",
  "sakuya_stream_v1",
@@ -1303,6 +1305,7 @@ dependencies = [
  "sakuya_wire_reset_stream_at",
  "sakuya_wire_v1",
  "snafu",
+ "tempfile",
  "tokio",
 ]
 
