@@ -140,7 +140,7 @@ pub struct OwnedStreamSet<Lc, K, Rs: StreamResets, P = Urgency, E = NoEvents> {
     facts: StreamSetFacts<Rs::PeerSupport>,
     config: OwnedStreamSetConfig,
     /// The handle the events of the streams are given through.
-    events: StreamEvents<E>,
+    pub(super) events: StreamEvents<E>,
     /// How the layer ended, once the driver panicked: only marked, with
     /// the rest left as the panic left it.
     panic_end: Option<LayerEnd<Lc>>,
@@ -635,6 +635,9 @@ fn placed<R, P, Ij>(publish: &mut R) -> PlacedPublisher<'_, R, StreamIntent<P>, 
 impl<Lc, K, Rs: StreamResets, P, E> super::credit::LayerNotifications
     for OwnedStreamSet<Lc, K, Rs, P, E>
 {
+    fn event_scope(&self) -> Option<super::delivery::Scope> {
+        self.events.scope()
+    }
     fn hold_notifications(&self) -> Option<crate::shared::writer_wakes::Hold> {
         Some(self.writers.hold())
     }

@@ -1,8 +1,9 @@
 //! Application handles borrow the connection from caller-chosen storage.
 //! All driver cleanup is released outside that borrow.
+pub mod loans;
 pub(crate) mod writer_wakes;
 pub use crate::connection_driver::ConnectionState;
-use crate::connection_driver::{Cleanup, ConnectionComposition, ConnectionEntry};
+use crate::connection_driver::{Cleanup, ConnectionEntry};
 pub use nitori_sync::SharedState;
 pub use writer_wakes::DeferredWakes;
 
@@ -10,7 +11,14 @@ pub(crate) fn borrow<S: SharedState + ConnectionState, R>(
     state: &S,
     op: impl FnOnce(&mut ConnectionEntry<'_, '_, '_, S::Composition>) -> R,
 ) -> R {
-    borrow_with(state, op, drop)
+    Cleanup::run(|deferred| {
+        let result = state.with(|connection| {
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                connection.transact(deferred, op)
+            }))
+        });
+        result.unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+    })
 }
 
 /// A stream operation may have returned handles that borrow again in Drop.
@@ -21,15 +29,15 @@ pub(crate) fn try_borrow_layer<S: SharedState + ConnectionState, R>(
     op: impl FnOnce(&mut ConnectionEntry<'_, '_, '_, S::Composition>) -> R,
 ) -> std::thread::Result<R> {
     use crate::v1::streams::delivery;
-    let _links = crate::protocol::LinkLoan::enter();
-    delivery::within(delivery::connection_scope::<S::Composition>(), || {
+    delivery::within(|scope| {
         let mut deferred = Cleanup::default();
         let result = state.with(|connection| {
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 connection.transact(&mut deferred, op)
             }))
         });
-        match result {
+        *scope = deferred.effects.take();
+        let outcome = match result {
             Ok(out) => match deferred.release_layer() {
                 Ok(()) => Ok(out),
                 Err(panic) => {
@@ -42,36 +50,17 @@ pub(crate) fn try_borrow_layer<S: SharedState + ConnectionState, R>(
                 }
             },
             Err(panic) => {
-                let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(deferred)));
+                drop(nitori_sync::unwinding::catch(|| drop(deferred)));
                 Err(panic)
             }
+        };
+        // An error returned as a value still commits ordinary events.
+        // A failing observer cannot replace the notification failure.
+        if outcome.is_err()
+            && let Some(scope) = scope.take()
+        {
+            drop(nitori_sync::unwinding::catch(|| scope.finish(false)));
         }
-    })
-}
-
-fn borrow_with<S: SharedState + ConnectionState, R>(
-    state: &S,
-    op: impl FnOnce(&mut ConnectionEntry<'_, '_, '_, S::Composition>) -> R,
-    release: impl FnOnce(Cleanup<<S::Composition as ConnectionComposition>::Driver>),
-) -> R {
-    use crate::v1::streams::delivery;
-    let _links = crate::protocol::LinkLoan::enter();
-    delivery::within(delivery::connection_scope::<S::Composition>(), || {
-        let mut deferred = Cleanup::default();
-        let result = state.with(|connection| {
-            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                connection.transact(&mut deferred, op)
-            }))
-        });
-        match result {
-            Ok(out) => {
-                release(deferred);
-                out
-            }
-            Err(panic) => {
-                let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(deferred)));
-                std::panic::resume_unwind(panic)
-            }
-        }
+        outcome
     })
 }

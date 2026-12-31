@@ -196,7 +196,13 @@ impl<X, R, Y, D> DriverDatagramQueues<X, R, Y, D> {
     pub(crate) fn attach_owner<Q>(
         &mut self,
         control: X,
-        build: impl FnOnce(DatagramQueuesFacts, D, &R, LayerId) -> Q,
+        build: impl FnOnce(
+            DatagramQueuesFacts,
+            D,
+            &R,
+            LayerId,
+            sakuya_connection::shared::DeferredWakes,
+        ) -> Q,
     ) -> Option<Q> {
         let QueueState::Waiting { peer, inputs } = &mut self.0 else {
             return None;
@@ -207,7 +213,13 @@ impl<X, R, Y, D> DriverDatagramQueues<X, R, Y, D> {
         self.0.make_ready(control, Some(outside));
         #[cfg(feature = "test-util")]
         CONSTRUCTIONS.set(CONSTRUCTIONS.get() + 1);
-        Some(build(facts, inputs, &outside.handle, outside.layer))
+        Some(build(
+            facts,
+            inputs,
+            &outside.handle,
+            outside.layer,
+            outside.wakes.clone(),
+        ))
     }
 
     /// Feedback, sending and teardown may only refer to existing queues.
@@ -570,7 +582,7 @@ where
                 inputs: Some(Bound::<Q<L>>::prepare(config, events, core)),
             },
             Some(outside),
-            PayloadWaiters::default(),
+            PayloadWaiters::new(handle.deferred_wakes()),
         )]
     }
 }
@@ -695,7 +707,7 @@ fn attaching_without_layer_records_leaves_the_inputs_unclaimed() {
         None,
         PayloadWaiters::default(),
     );
-    let attached = driver.attach_owner((), |_, _, _, _| panic!("unexpected construction"));
+    let attached = driver.attach_owner((), |_, _, _, _, _| panic!("unexpected construction"));
     assert_eq!(attached, None::<()>);
     assert!(matches!(
         driver.0,

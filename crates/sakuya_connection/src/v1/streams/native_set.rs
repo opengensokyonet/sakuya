@@ -82,6 +82,9 @@ where
 
 type SetAfterPanicOf<T, P> = SetAfterPanic<StreamsOf<T, P>, RetainedHandleStateOf<T, P>>;
 
+type ConnectQueues<S, E> =
+    fn(&mut S, crate::shared::writer_wakes::Queue, super::delivery::Queue<E>);
+
 struct Inputs<T, P>
 where
     T: Choices,
@@ -95,7 +98,8 @@ where
     intake: Intake<T, P>,
     congestion_window: Option<usize>,
     writers: crate::shared::writer_wakes::Queue,
-    connect: fn(&mut StreamsOf<T, P>, crate::shared::writer_wakes::Queue),
+    batches: super::delivery::Queue<SharedEventsOf<T, P>>,
+    connect: ConnectQueues<StreamsOf<T, P>, SharedEventsOf<T, P>>,
 }
 
 enum State<A, S> {
@@ -313,7 +317,7 @@ where
             }
             let mut streams =
                 StreamsOf::<T, P>::new(inputs.facts, inputs.config, inputs.events, inputs.intake);
-            (inputs.connect)(&mut streams, inputs.writers);
+            (inputs.connect)(&mut streams, inputs.writers, inputs.batches);
             self.streams = State::Active(streams);
             inputs.congestion_window
         } else {
@@ -375,13 +379,14 @@ where
         Ref<ConnectionEventSink<EventsOf<T, P>>>,
         Mut<SendStrategyCore<SendStrategyOf<T, P>>>,
         Mut<ConnectionHandleStateOf<T, P>>,
+        Ref<crate::shared::loans::LoanQueues<T, P>>,
     ];
 
     fn build<I: Pos>(
         _: &mut (),
         _: &O::Args,
         _: &ArgsOf<L>,
-        ::nitori_driver::nitori_hetero::list_pat![local, peer, config, events, core, handle]: View<
+        ::nitori_driver::nitori_hetero::list_pat![local, peer, config, events, core, handle, loans]: View<
             '_,
             Self::BuildNeeds,
             I,
@@ -397,6 +402,9 @@ where
             handle.retain_after_end(),
             read_peer_reset_support::<L::Composition, _, _>,
         );
+        if let State::Waiting(inputs) = &mut set.streams {
+            inputs.batches = loans.events.clone();
+        }
         set.layer = Some(layer);
         set
     }
@@ -469,7 +477,8 @@ where
             intake,
             congestion_window: None,
             writers: handle.writers(),
-            connect: |streams, queue| {
+            batches: super::delivery::Queue::new(),
+            connect: |streams, queue, batches| {
                 // StreamSet is open to third parties. Only the two built-in
                 // sets use this connection's private writer notifications.
                 type Ticket<T, P> = <StreamSetFamilyOf<T> as ComponentPublishing<
@@ -494,8 +503,9 @@ where
                 let set = streams as &mut dyn core::any::Any;
                 if let Some(owned) = set.downcast_mut::<Owned<T, P>>() {
                     owned.writers = queue;
+                    owned.events.batches = batches;
                 } else if let Some(locked) = set.downcast_mut::<Locked<T, P>>() {
-                    locked.use_writer_queue(queue);
+                    locked.use_writer_queue(queue, batches);
                 }
             },
         }),

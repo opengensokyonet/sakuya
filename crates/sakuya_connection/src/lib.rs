@@ -58,7 +58,6 @@
 #![feature(
     allow_internal_unstable,
     associated_type_defaults,
-    current_thread_id,
     impl_trait_in_assoc_type,
     min_specialization,
     iter_array_chunks

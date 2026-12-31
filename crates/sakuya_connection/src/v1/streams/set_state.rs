@@ -98,7 +98,7 @@ mod final_size;
 use final_size::{ReceiveWait, SendWait};
 mod part_events;
 pub(super) use part_events::{
-    Deferred, Delivery, EventsDue, StreamEvents, part_made, part_reclaimed, state_after,
+    Batch, Deferred, Delivery, EventsDue, StreamEvents, part_made, part_reclaimed, state_after,
     state_before,
 };
 mod part_waiters;

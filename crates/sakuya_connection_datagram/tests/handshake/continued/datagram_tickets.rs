@@ -115,7 +115,8 @@ fn follow_ticket(expected: EarlyDataOutcome) {
         }
     )));
     let waiter = Outer::new();
-    let mut wait = Context::from_waker(waiter.waker());
+    let task = sakuya_connection_datagram::application::prepare_datagram_waker(waiter.waker());
+    let mut wait = Context::from_waker(&task);
     assert_eq!(
         client.with_datagram_access(|mut access| access.poll_settled(&ticket, &mut wait)),
         Some(Some(Poll::Pending))

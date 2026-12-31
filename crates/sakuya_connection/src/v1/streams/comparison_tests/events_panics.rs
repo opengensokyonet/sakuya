@@ -740,7 +740,9 @@ fn reenter_from_enabled_and_delivery<S: ComparedSet>() {
     ON_ENABLED.set(Some(Box::new(move || write(&mut second, 2))));
     ON_MOVED.set(Some(Box::new(move || write(&mut third, 3))));
     {
-        let _outer = crate::v1::streams::delivery::scope();
+        let _outer = h.drive(|set, _| {
+            crate::v1::streams::credit::LayerNotifications::event_scope(set).unwrap()
+        });
         write(&mut writer, 1);
         assert!(APPENDED.take().is_empty());
     }

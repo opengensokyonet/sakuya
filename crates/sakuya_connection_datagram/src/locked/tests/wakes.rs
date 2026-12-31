@@ -547,3 +547,71 @@ fn a_strategy_panic_before_the_last_publication_keeps_the_key_and_only_reports_c
         assert_eq!(events.taken(), [moved]);
     }
 }
+
+#[test]
+fn registration_clones_and_releases_raw_tasks_outside_queue_and_progress_locks() {
+    use std::task::{RawWaker, RawWakerVTable};
+
+    struct Watch {
+        probe: Probe<StrategyTicket, Strategy, Nowhere>,
+        clones: AtomicUsize,
+        drops: AtomicUsize,
+    }
+    fn clone(data: *const ()) -> RawWaker {
+        // SAFETY: each live raw waker owns one strong reference. Borrow
+        // that reference for the probe and create another for the clone.
+        let watch = unsafe { &*data.cast::<Watch>() };
+        watch.probe.look();
+        watch.clones.fetch_add(1, Ordering::SeqCst);
+        // SAFETY: the source waker stays live until this call returns.
+        unsafe { Arc::increment_strong_count(data.cast::<Watch>()) };
+        RawWaker::new(data, &TABLE)
+    }
+    fn release(data: *const ()) {
+        // SAFETY: consume the reference from into_raw or clone exactly once.
+        let watch = unsafe { Arc::from_raw(data.cast::<Watch>()) };
+        watch.probe.look();
+        watch.drops.fetch_add(1, Ordering::SeqCst);
+    }
+    static TABLE: RawWakerVTable = RawWakerVTable::new(clone, release, |_| {}, release);
+    let queues = shared(Strategy::default());
+    let _ticket = queues
+        .send(Bytes::from_static(b"wait"), Urgency::default(), Nowhere)
+        .unwrap();
+    let cell = lock(&queues.state).waiting.values().next().unwrap().clone();
+    let watch = Arc::new(Watch {
+        probe: Probe {
+            queues: Arc::downgrade(&queues),
+            datagram: Arc::downgrade(&cell),
+            seen: Arc::default(),
+        },
+        clones: AtomicUsize::new(0),
+        drops: AtomicUsize::new(0),
+    });
+    let raw = RawWaker::new(Arc::into_raw(watch.clone()).cast(), &TABLE);
+    // SAFETY: the vtable owns one reference per handle and only accesses
+    // thread-safe state. No wake is expected during these cancelled waits.
+    let task = unsafe { Waker::from_raw(raw) };
+    let mut reader = None;
+    assert!(queues.poll_receive(&mut reader, &task).is_pending());
+    drop(reader);
+    let (progress, panicked) = cell.progress();
+    let mut ticket = None;
+    for _ in 0..2 {
+        assert!(
+            progress
+                .poll_settled(&mut ticket, &task, panicked)
+                .is_pending()
+        );
+        assert!(
+            progress
+                .poll_settled_alone(&mut Some(panicked.prepare(&task)), panicked)
+                .is_pending()
+        );
+    }
+    drop(ticket);
+    progress.stop_polling();
+    assert_eq!(watch.clones.load(Ordering::SeqCst), 5);
+    assert_eq!(watch.drops.load(Ordering::SeqCst), 5);
+    assert_eq!(watch.probe.seen.under_a_lock.load(Ordering::SeqCst), 0);
+}

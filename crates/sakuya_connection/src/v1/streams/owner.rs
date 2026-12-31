@@ -318,7 +318,7 @@ where
         op: impl FnOnce(&mut SelectedStreamAccess<'_, T, P, F>) -> R,
     ) -> Option<R> {
         if matches!(self.state, Some(Selection::Dormant { .. })) {
-            driver.start_selected(|facts, events, window, queue, layer| {
+            driver.start_selected(|facts, events, window, queue, batches, layer| {
                 let Some(Selection::Dormant {
                     start,
                     driver: registered,
@@ -328,7 +328,7 @@ where
                 };
                 let mut streams =
                     SelectedSetOf::<T, P, F>::new(facts, start.config, events, start.intake);
-                streams.use_writer_queue(queue.clone());
+                streams.use_writer_queue(queue.clone(), batches);
                 let notices = StreamNotices::new(window, queue);
                 if let Some(waker) = registered {
                     notices.register(&waker);

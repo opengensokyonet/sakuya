@@ -25,7 +25,10 @@ use core::task::Waker;
 use nitori_driver::driver::OperationView;
 
 use crate::protocol::IncompatibleQuicBitError;
-use crate::shared::writer_wakes::{Hold, Queue};
+use crate::shared::{
+    loans::LoanQueues,
+    writer_wakes::{Hold, Queue},
+};
 use crate::v1::continuation::Attachment;
 use nitori_driver::host::{
     ClaimTransaction, Deferred, DriverClaim, DriverClaimedError, DriverHost, DriverLifecycle,
@@ -75,13 +78,17 @@ pub trait ConnectionComposition: Sized + 'static {
             Remains = ConnectionHandleRemainsOf<Self::Choices, Self::Protocol>,
         > + ConnectionErrorsOf
         + 'static;
-    /// The driver composition that runs this connection's tree.
+    /// The driver composition that runs this connection's tree. Its root
+    /// lends the same retirement and event queues to every activation.
     type Driver: Composition<
             Root = kind::Connection<Self::Choices, Self::Protocol>,
             Priority = ConnectionPriority,
         > + Lend<
             kind::Connection<Self::Choices, Self::Protocol>,
             StartInitialPath<Self::Choices, Self::Protocol>,
+        > + Lend<
+            kind::Connection<Self::Choices, Self::Protocol>,
+            nitori_driver::need::Ref<LoanQueues<Self::Choices, Self::Protocol>>,
         > + Lend<
             kind::Connection<Self::Choices, Self::Protocol>,
             nitori_driver::need::Cap<
@@ -192,6 +199,14 @@ where
         }
         let mut driver = Driver::new(clock, starts.root, args, ConnectionPriority::Normal);
         let root = KeyAddress::here();
+        let loans = driver
+            .lend_authorized::<_, nitori_driver::need::Ref<LoanQueues<T, P>>, _>(
+                &root,
+                (),
+                |queues| queues.clone(),
+            )
+            .expect("fresh driver")
+            .expect("connection root");
         let outside = Arc::new(P::retain(&mut driver));
         let versions = P::handshake_parameters(&mut starts.open);
         let open = P::open_start_mut(&mut starts.open);
@@ -218,6 +233,7 @@ where
 
         let writers = Self::queue(&outside);
         let records = Records {
+            loans,
             writers,
             outside,
             selection_wait: None,
@@ -253,6 +269,7 @@ pub struct Connection<C: ConnectionComposition> {
     host: Owned<DriverHost<C::Driver, Records<C>>>,
 }
 pub(crate) struct Records<C: ConnectionComposition> {
+    loans: LoanQueues<C::Choices, C::Protocol>,
     outside: Arc<PartsRetainedOf<C::Choices, C::Protocol>>,
     writers: Queue,
     selection_wait: Option<WakerRegistration>,
@@ -311,6 +328,7 @@ impl<S: ConnectionState> MutState for Project<S> {
 pub struct Cleanup<Q: Composition> {
     deferred: Owned<Deferred<'static, Q>>,
     hold: Option<Hold>,
+    pub(crate) effects: Option<v1::streams::delivery::Scope>,
 }
 
 impl<Q: Composition> Default for Cleanup<Q> {
@@ -318,11 +336,27 @@ impl<Q: Composition> Default for Cleanup<Q> {
         Self {
             deferred: Owned::default(),
             hold: None,
+            effects: None,
         }
     }
 }
 
 impl<Q: Composition> Cleanup<Q> {
+    pub(crate) fn run<R>(op: impl FnOnce(&mut Self) -> R) -> R {
+        v1::streams::delivery::within(|scope| {
+            let mut cleanup = Self::default();
+            let result = nitori_sync::unwinding::catch(|| op(&mut cleanup));
+            *scope = cleanup.effects.take();
+            let mut steps = nitori_sync::unwinding::Steps::new();
+            steps.run(|| drop(cleanup));
+            steps.finish_with(result)
+        })
+    }
+
+    pub(crate) fn hold_writers(&mut self, queue: &Queue) {
+        self.hold.get_or_insert_with(|| queue.hold());
+    }
+
     // A layer operation that creates handles has to distinguish failure
     // of its final notifications from unrelated cleanup failures.
     pub(crate) fn release_layer(self) -> std::thread::Result<()> {
@@ -405,6 +439,9 @@ impl<C: ConnectionComposition> Connection<C> {
         cleanup: &mut Cleanup<C::Driver>,
         op: impl FnOnce(&mut ConnectionEntry<'_, '_, '_, C>) -> R,
     ) -> R {
+        cleanup
+            .effects
+            .get_or_insert_with(|| self.host.lifecycle().loans.hold());
         cleanup.hold.get_or_insert_with(|| self.writers().hold());
         self.host.transact_deferred(&mut cleanup.deferred, |tx| {
             op(&mut ConnectionEntry {
@@ -423,12 +460,7 @@ impl<C: ConnectionComposition> Connection<C> {
 }
 
 fn scope<C: ConnectionComposition, R>(op: impl FnOnce(&mut Cleanup<C::Driver>) -> R) -> R {
-    use crate::v1::streams::delivery;
-    let _links = crate::protocol::LinkLoan::enter();
-    delivery::within(delivery::connection_scope::<C>(), || {
-        let mut deferred = Cleanup::default();
-        op(&mut deferred)
-    })
+    Cleanup::run(op)
 }
 impl<C: ConnectionComposition> ConnectionEntry<'_, '_, '_, C> {
     pub(crate) fn records(&self) -> &Records<C> {
@@ -508,6 +540,9 @@ impl<S: ConnectionState> ConnectionDriver<S> {
         self.claim
             .transact_claim_deferred(&mut cleanup.deferred, |tx| {
                 // A waiting borrower must never inherit an earlier borrow's wakes.
+                cleanup
+                    .effects
+                    .get_or_insert_with(|| tx.host().lifecycle().loans.hold());
                 cleanup.hold.get_or_insert_with(|| self.writers.hold());
                 op(tx)
             })

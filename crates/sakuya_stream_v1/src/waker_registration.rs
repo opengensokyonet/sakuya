@@ -61,23 +61,38 @@ impl WakerRegistry {
     /// Keeps `waker` until it is woken or the returned registration is
     /// dropped, at a place after all given before.
     pub fn register(&self, waker: &Waker) -> WakerRegistration {
-        self.register_where(waker, WaitPlace)
+        self.register_owned(waker.clone())
+    }
+
+    /// Register a task cloned before acquiring an outer lock. Ownership
+    /// passes directly to the registry without invoking its clone callback.
+    pub fn register_owned(&self, waker: Waker) -> WakerRegistration {
+        self.register_prepared(&mut Some(waker))
+            .expect("prepared task")
+    }
+
+    /// Take a prepared task only when the registration commits. An empty
+    /// slot returns `None`. If identifier allocation fails, the caller
+    /// still owns the task and can release it after its outer lock.
+    pub fn register_prepared(&self, task: &mut Option<Waker>) -> Option<WakerRegistration> {
+        self.register_where(task, WaitPlace)
     }
 
     /// Keeps `waker` as [`register`](Self::register) does, at `place`, which
     /// an earlier registration here had ([`WakerRegistration::place`]).
     pub fn register_at(&self, waker: &Waker, place: WaitPlace) -> WakerRegistration {
-        self.register_where(waker, |_| place)
+        self.register_where(&mut Some(waker.clone()), |_| place)
+            .expect("prepared task")
     }
 
     /// Keeps `waker` at the place `choose` gives for the number of the
     /// registration.
     fn register_where(
         &self,
-        waker: &Waker,
+        waker: &mut Option<Waker>,
         choose: impl FnOnce(u64) -> WaitPlace,
-    ) -> WakerRegistration {
-        let waker = waker.clone();
+    ) -> Option<WakerRegistration> {
+        waker.as_ref()?;
         let mut waiting = lock(&self.waiting);
         let number = waiting.next;
         let Some(next) = number.checked_add(1) else {
@@ -86,13 +101,15 @@ impl WakerRegistry {
         };
         waiting.next = next;
         let place = choose(number);
-        waiting.wakers.insert((place, number), waker);
+        waiting
+            .wakers
+            .insert((place, number), waker.take().expect("prepared task"));
         drop(waiting);
-        WakerRegistration {
+        Some(WakerRegistration {
             waiting: Arc::clone(&self.waiting),
             place,
             number,
-        }
+        })
     }
 
     /// Wakes every registered waker once, in the order of their places, and

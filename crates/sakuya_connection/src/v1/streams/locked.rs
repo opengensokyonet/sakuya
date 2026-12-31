@@ -238,11 +238,20 @@ pub struct LockedStreamSet<Lc, K, H, Rs: StreamResets, P = Urgency, E = NoEvents
 }
 
 impl<Lc, K, H, Rs: StreamResets, P, E> LockedStreamSet<Lc, K, H, Rs, P, E> {
-    pub(super) fn use_writer_queue(&mut self, queue: crate::shared::writer_wakes::Queue) {
+    #[cfg(test)]
+    pub(super) fn event_batches(&self) -> super::delivery::Queue<E> {
+        self.shared.events.batches.clone()
+    }
+
+    pub(super) fn use_writer_queue(
+        &mut self,
+        queue: crate::shared::writer_wakes::Queue,
+        events: super::delivery::Queue<E>,
+    ) {
         // Installed immediately after construction, before any share exists.
-        Arc::get_mut(&mut self.shared)
-            .expect("new stream set")
-            .writers = queue;
+        let shared = Arc::get_mut(&mut self.shared).expect("new stream set");
+        shared.writers = queue;
+        shared.events.batches = events;
     }
 }
 
@@ -585,6 +594,9 @@ where
 impl<Lc, K, H, Rs: StreamResets, P, E> super::credit::LayerNotifications
     for LockedStreamSet<Lc, K, H, Rs, P, E>
 {
+    fn event_scope(&self) -> Option<super::delivery::Scope> {
+        self.shared.events.scope()
+    }
     fn hold_notifications(&self) -> Option<crate::shared::writer_wakes::Hold> {
         Some(self.shared.writers.hold())
     }

@@ -405,7 +405,7 @@ nitori_driver::part! { pub
             One<HandshakeKeys<<T as StateMakerChoices>::Crypto, VersionOf<P>>>,
             One<EarlyKeys>,
             One<OneRttKeys<<T as StateMakerChoices>::Crypto, InstantOf<T>, VersionOf<P>, OneRttKeyOf<<T as StateMakerChoices>::Crypto, P>>>,
-            One<AeadUsage>,One<QuicBitState<P>>,
+            One<AeadUsage>,One<QuicBitState<P>>,One<LoanQueues<T,P>>,
             One<InitialDestinationRegistration<LocalConnectionIdRegistrationOf<T>>>,
             One<LocalHandshakeConnectionId>,
             One<PeerHandshakeConnectionId>,

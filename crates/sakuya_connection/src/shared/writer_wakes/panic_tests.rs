@@ -58,7 +58,7 @@ fn dropping_a_loan_during_unwind_wakes_every_waiter_and_preserves_the_outer_pani
 
 #[test]
 fn link_loan_finishes_wakes_and_releases_before_propagating_a_panic() {
-    use crate::protocol::{DeferredLinkId, LinkLoan, wake_after_loan};
+    use crate::protocol::Releases;
     use std::{cell::Cell, rc::Rc};
 
     struct Release {
@@ -75,17 +75,35 @@ fn link_loan_finishes_wakes_and_releases_before_propagating_a_panic() {
         }
     }
 
+    struct LoanGuard<H> {
+        wakes: Option<Hold>,
+        ids: Option<H>,
+    }
+
+    impl<H> Drop for LoanGuard<H> {
+        fn drop(&mut self) {
+            let mut steps = nitori_sync::unwinding::Steps::new();
+            steps.run(|| drop(self.wakes.take()));
+            steps.run(|| drop(self.ids.take()));
+        }
+    }
+
     for unwind in [false, true] {
         let observed = Rc::new(Cell::new(None));
         let later = Arc::new(Counter::default());
         let error = catch_unwind(AssertUnwindSafe(|| {
-            let _loan = LinkLoan::enter();
-            drop(DeferredLinkId::new(Release {
+            let releases = Releases::default();
+            let queue = Queue::default();
+            let _loan = LoanGuard {
+                wakes: Some(queue.hold()),
+                ids: Some(releases.hold()),
+            };
+            drop(releases.protect(Release {
                 later: later.clone(),
                 observed: observed.clone(),
             }));
-            wake_after_loan(Waker::from(Arc::new(Panics("first"))));
-            wake_after_loan(Waker::from(later.clone()));
+            queue.wake(Waker::from(Arc::new(Panics("first"))));
+            queue.wake(Waker::from(later.clone()));
             if unwind {
                 panic!("outer");
             }

@@ -326,5 +326,7 @@ mod tests {
     }
 }
 
+mod releases;
+pub use releases::{Releases, Retired};
 mod quic_bit;
 pub use quic_bit::*;

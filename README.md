@@ -86,6 +86,8 @@ The connection arguments omit these transport parameters by default, even when t
 - For `reset_stream_at`, set `ResetStreamAtConnectionArgs::transport_parameters` to `list![Some(ResetStreamAt)]` using the parameter from `sakuya_wire_reset_stream_at`. Read the local advertisement with `LocalResetStreamAt::local_advertises_reset_stream_at`.
 - For `grease_quic_bit`, enable reception of a clear QUIC Bit on the binding and use `GreaseQuicBitConnectionArgs::enabled()`.
 
+Each connection defers stream events, retired path identities and waiter notifications until its own enclosing borrows end. Borrowing another connection on the same thread does not delay those effects. Extensions can use `ConnectionHandleState::deferred_wakes` or `ConnectionHandle::deferred_wakes` to register tasks on the connection’s queue.
+
 Multipath QUIC uses `sakuya_packet_protection_multipath` for path-scoped 1-RTT protection. The connection package provides path ID limits and lifetimes, path-specific ACK and connection ID frames, and qlog output. A host can claim an additional path through the connection handle and add a link for validation. Path operations select the required capabilities by type. When opening or claiming a path leaves a hint pending, or a status change queues a frame, the operation borrows the path component’s waker with `WakerOf` and schedules it at normal priority.
 
 The package of an extension in the `stream` layer defines the extension's reset targets, reset facts and frames. `sakuya_stream_sets` adds the extension to its stream sender and stream receiver behind the feature named after the extension.

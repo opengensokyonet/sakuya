@@ -16,8 +16,7 @@ struct Waiting(WakerRegistry);
 
 impl Waiting {
     fn notify(&self) {
-        self.0
-            .wake_all_with(sakuya_connection::protocol::wake_after_loan);
+        self.0.wake_all();
     }
 }
 
@@ -35,6 +34,7 @@ impl Wake for Waiting {
 /// The layer keeps the limit even before the queues exist.
 #[derive(Default)]
 pub(crate) struct PayloadWaiters {
+    wakes: Option<sakuya_connection::shared::DeferredWakes>,
     peer_generation: u64,
     waiting: Option<Arc<Waiting>>,
     /// The generation of the strategy at which it was given the layer's
@@ -43,6 +43,14 @@ pub(crate) struct PayloadWaiters {
 }
 
 impl PayloadWaiters {
+    pub(super) fn new(wakes: sakuya_connection::shared::DeferredWakes) -> Self {
+        Self {
+            wakes: Some(wakes),
+            peer_generation: 0,
+            waiting: None,
+            strategy_waker_given_at: None,
+        }
+    }
     pub(crate) fn peer_generation(&self) -> u64 {
         self.peer_generation
     }
@@ -63,7 +71,7 @@ impl PayloadWaiters {
     pub(crate) fn register(
         &mut self,
         registration: &mut Option<WakerRegistration>,
-        waker: &Waker,
+        waker: Waker,
         strategy_generation: u64,
     ) -> Option<Waker> {
         debug_assert!(
@@ -71,7 +79,11 @@ impl PayloadWaiters {
             "dropped under the connection's borrow"
         );
         let waiting = self.waiting.get_or_insert_with(Arc::default);
-        *registration = Some(waiting.0.register(waker));
+        let task = match &self.wakes {
+            Some(wakes) => wakes.wrap(waker),
+            None => waker,
+        };
+        *registration = Some(waiting.0.register_owned(task));
         (self.strategy_waker_given_at != Some(strategy_generation))
             .then(|| Waker::from(Arc::clone(waiting)))
     }
@@ -122,24 +134,26 @@ mod tests {
     ) -> Option<Waker> {
         let replaced = wait.take();
         let waker = Waker::from(Arc::clone(task));
-        let shared = waiters.register(wait, &waker, strategy_generation);
+        let shared = waiters.register(wait, waker, strategy_generation);
         drop(replaced);
         shared
     }
 
     #[test]
     fn peer_update_and_layer_end_notify_after_the_loan() {
-        let mut waiters = PayloadWaiters::default();
+        use sakuya_connection::v1::application_handles::connection::ConnectionHandleState;
+        let wakes = ConnectionHandleState::<(), (), (), ()>::new().deferred_wakes();
+        let mut waiters = PayloadWaiters::new(wakes.clone());
         let task = Arc::new(Count::default());
         let mut wait = None;
         register(&mut waiters, &mut wait, &task, 0);
-        sakuya_connection::protocol::with_link_loan(|| {
+        wakes.with_loan(|| {
             waiters.peer_updated();
             assert_eq!(task.wakes(), 0);
         });
         assert_eq!(task.wakes(), 1);
         register(&mut waiters, &mut wait, &task, 0);
-        sakuya_connection::protocol::with_link_loan(|| {
+        wakes.with_loan(|| {
             drop(waiters);
             assert_eq!(task.wakes(), 1);
         });

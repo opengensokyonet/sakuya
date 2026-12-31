@@ -13,6 +13,7 @@ use sakuya_connection::{
     part::FirstParameterPosition,
     role::{ActiveLinkPath, ActiveLinkPathChanged},
     share::LogicalPathKeys,
+    shared::loans::LoanQueues,
     start::PartStarts,
     v1::{
         Choices,
@@ -45,6 +46,26 @@ pub struct ReportsPending;
 impl ReactionPoint for ReportsPending {
     type Payload<'a> = ();
     type Timing = Deferred;
+}
+
+/// Connect both stores to the root's retirement queues before the first
+/// link path starts. Root constructors cannot borrow sibling components.
+pub struct AttachReleaseQueues<T, P>(PhantomData<fn() -> (T, P)>);
+
+#[nitori_driver::export_needs(export)]
+impl<T, P> Reaction<NodeStarted<kind::Connection<T, P>>> for AttachReleaseQueues<T, P>
+where
+    T: Choices,
+    P: LogicalPathKeys + PartStarts<T, P> + 'static,
+{
+    type Needs = List![Mut<AddressDiscoveryStateOf<T, P>>, Ref<LoanQueues<T, P>>];
+
+    fn run<I: Pos>(list_pat![state, loans]: View<'_, Self::Needs, I>, (): ()) {
+        state.link_paths.keys = loans.paths.clone();
+        state.link_paths.ids = loans.ids.clone();
+        state.link_paths.identifiers = loans.identifiers.clone();
+        state.observations.ids = loans.ids.clone();
+    }
 }
 
 /// Start to report once the peer's parameters say it wants observations.

@@ -30,12 +30,12 @@ use crate::{
     share::{InitialLogicalPathKey, LogicalPathKeys, PathKey},
     start::PartStarts,
     v1::{
-        Choices, ClientSide, CloseCauseOf, advancing::cancel_driver::HandshakeCancellation,
-        amplification::AddressValidation, close::CloseReasonRecord,
-        close_request::DatagramAcceptance, confirmation::HandshakeConfirmation,
-        connection_ids::PathDestinationConnectionIdsOf, migration::rules::ConnectionMigrationOf,
-        parameters::PeerTransportParameters, preferred_address::driver::MigrationObservers,
-        send::PendingProbePings, spaces::driver::PacketNumbers,
+        Choices, ClientSide, advancing::cancel_driver::HandshakeCancellation,
+        amplification::AddressValidation, close_request::DatagramAcceptance,
+        confirmation::HandshakeConfirmation, connection_ids::PathDestinationConnectionIdsOf,
+        migration::rules::ConnectionMigrationOf, parameters::PeerTransportParameters,
+        preferred_address::driver::MigrationObservers, send::PendingProbePings,
+        spaces::driver::PacketNumbers,
     },
 };
 
@@ -188,7 +188,7 @@ where
 pub type ProbeLinkPathCapNeeds<T, P> = SequentialNeeds<
     List![
         Under<DatagramAcceptance, Ref<HandshakeCancellation>>,
-        List![Ref<CloseReasonRecord<CloseCauseOf<T, P>>>,Ref<crate::protocol::QuicBitState<P>>],
+        super::LinkAdmissionNeeds<T, P>,
         Cap<HandshakeConfirmation>,
         Under<DatagramAcceptance, Ref<PeerTransportParameters<TransportParameterSlots<P>>>>,
         Ref<MigrationObservers<T, P>>,
@@ -237,7 +237,7 @@ where
     /// that automatically switches the active link path once validation completes.
     ///
     /// Takes ownership of the link. Success commits it to the path request.
-    /// On rejection the outermost link loan releases it after shared borrows
+    /// On rejection the connection releases it after its enclosing borrows
     /// end. The error does not return the link.
     ///
     /// Only available to client endpoints (`T::Side: ClientSide`), since
@@ -306,20 +306,20 @@ where
                 <P as BaseTransportParameterPosition<DisableActiveMigration>>::Index,
             >,
     {
-        let candidate = crate::protocol::QuicBitLink::admitted(link);
-        let link = candidate.link();
         let (open, steps) = self.steps.next(|nodes| nodes.iter().next().is_some());
-        if !open {
-            return Err(ProbeLinkPathError::NotOpen);
-        }
-        let (closing, steps) = steps.next(|list_pat![record, bit]| {
+        let (candidate, steps) = steps.next(|list_pat![queues, record, bit]| {
+            let candidate = queues.admit(link);
+            if !open {
+                return Err(ProbeLinkPathError::NotOpen);
+            }
             bit.check_capability(&candidate)?;
-            Ok::<_, ProbeLinkPathError>(record.reason().is_some())
+            if record.reason().is_some() {
+                return Err(ProbeLinkPathError::Closing);
+            }
+            Ok(candidate)
         });
-        let closing = closing?;
-        if closing {
-            return Err(ProbeLinkPathError::Closing);
-        }
+        let candidate = candidate?;
+        let link = candidate.link();
         let (confirmed, steps) =
             steps.next(|confirmation| confirmation == HandshakeConfirmation::Confirmed);
         if !confirmed {
@@ -425,7 +425,7 @@ where
     ) -> <Self::Needs as AuthorizedNeed>::Proof {
         list![
             (),
-            list![(), ()],
+            list![(), (), ()],
             (),
             (),
             (),

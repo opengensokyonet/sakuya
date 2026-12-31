@@ -165,7 +165,8 @@ where
     ) -> Poll<Result<DatagramItem<S::Metadata>, LayerEndedError<Lc>>> {
         // dropped once the layer is let go
         let earlier = registration.take();
-        let polled = lender.with(|queues, _| queues.poll_receive_now(registration, waker));
+        let mut task = Some(waker.clone());
+        let polled = lender.with(|queues, _| queues.poll_receive_now(registration, &mut task));
         drop(earlier);
         polled.unwrap_or_else(|ended| {
             let unread = left.and_then(|left| left.pop_received(S::metadata));
@@ -432,9 +433,10 @@ where
         poll_fn(move |cx| {
             // dropped once the layer is let go
             let earlier = registration.take();
-            let polled = this.lender.with(|queues, _| {
-                queues.poll_held_settled(this.key, &mut registration, cx.waker())
-            });
+            let mut task = Some(cx.waker().clone());
+            let polled = this
+                .lender
+                .with(|queues, _| queues.poll_held_settled(this.key, &mut registration, &mut task));
             drop(earlier);
             polled.unwrap_or_else(|_| Poll::Ready(settlement_after_end(this.state_after_end())))
         })

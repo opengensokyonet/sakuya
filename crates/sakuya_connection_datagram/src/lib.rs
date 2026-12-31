@@ -391,6 +391,10 @@ impl ServerDatagramMetadata {
 /// publisher gives for them ([`StrategyPublisherForTicket`]); its callers
 /// infer both.
 ///
+/// When calling a poll method inside a driver or application borrow, use
+/// [`application::prepare_datagram_waker`] before entering that borrow.
+/// Standalone queues can take an executor waker directly.
+///
 /// A datagram of the queues is found by its key ([`DatagramKey`]): its
 /// intent, the summary of its frame and a ticket that holds no datagram
 /// itself name it by it. The queues keep a held datagram until its holder
@@ -444,7 +448,7 @@ pub trait DatagramQueues<Lc, I: HostSendStrategyTypes>: Sized {
     ) -> Self;
 
     /// Route layer-end notifications through the enclosing connection.
-    /// Called once on newly built in-tree queues. Queues with no external
+    /// Called once on newly built in-tree or selected queues. Queues with no external
     /// waiters need no additional registration.
     fn defer_end_wakes(&mut self, _wakes: sakuya_connection::shared::DeferredWakes) {}
 
@@ -605,7 +609,10 @@ pub trait DatagramQueues<Lc, I: HostSendStrategyTypes>: Sized {
     ///
     /// `registration` is empty: the caller takes out the one an earlier poll
     /// left, and drops it once it gave back what it borrowed, as dropping it
-    /// drops a waker.
+    /// drops a waker. Prepare `waker` with
+    /// [`prepare_datagram_waker`](crate::application::prepare_datagram_waker)
+    /// before borrowing the queue and keep that prepared handle alive until
+    /// the borrow returns.
     ///
     /// # Errors
     ///
@@ -646,7 +653,10 @@ pub trait DatagramQueues<Lc, I: HostSendStrategyTypes>: Sized {
     /// `Pending` with the waker of `cx` kept while there is none, also
     /// while it waits as too large for now. The datagram has one holder here:
     /// its last poll's waker is the one kept. Once its holder gave it back,
-    /// withdrawn as the layer ended.
+    /// withdrawn as the layer ended. Build `cx` from a waker prepared with
+    /// [`prepare_datagram_waker`](crate::application::prepare_datagram_waker)
+    /// before borrowing the queue and keep that prepared handle alive until
+    /// the borrow returns.
     fn poll_ticket_settled(
         &mut self,
         key: DatagramKey,

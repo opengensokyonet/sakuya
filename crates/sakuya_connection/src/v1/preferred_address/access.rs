@@ -7,7 +7,7 @@ use core::{fmt, net::SocketAddr};
 use futures_util::FutureExt;
 use nitori_driver::{
     call::{Composition, RootOf},
-    driver::{AuthorizedNeed, Lend, Lent, OperateError},
+    driver::{AuthorizedNeed, AuthorizedProof, Lend, Lent, OperateError},
     need::{Cap, Clock, Keyed, Members, Mut, Pos, Ref, Requests, SequentialNeeds, Under},
     request::NodeRequest,
     structure::KeyAddress,
@@ -133,7 +133,10 @@ impl<
     where
         Q: Lend<RootOf<Q>, N>,
     {
-        crate::shared::borrow(&self.connection, |driver| driver.root::<N, _>(proof, read))
+        let checked = AuthorizedProof::<N>::new(proof);
+        crate::shared::borrow(&self.connection, |driver| {
+            driver.lend_checked(&KeyAddress::here(), checked, read)
+        })
     }
 }
 #[cfg(feature = "test-util")]

@@ -101,7 +101,7 @@ where
         ) -> Result<ReadOutcome<R>, ReadErrorOf<Lc, Rs>>,
     ) -> Poll<Result<ReadOutcome<R>, ReadErrorOf<Lc, Rs>>> {
         let (shared, stream_id, part) = (self.shared, self.stream_id, self.part);
-        let task = (maximum != 0).then(|| crate::v1::streams::credit::independent(cx.waker()));
+        let task = (maximum != 0).then(|| shared.writers.terminal_task(cx.waker()));
         let mut prepared = OnPanic::new(task, |task| {
             if let Some(task) = task {
                 shared.writers.release(task);

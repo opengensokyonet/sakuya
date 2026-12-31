@@ -1,174 +1,248 @@
-//! A synchronous connection borrow can nest inside an application slot.
-//! The outermost scope releases the batches after all borrows have ended.
-//! This queue is thread local because receivers may be single-threaded.
-use std::{cell::RefCell, marker::PhantomData, rc::Rc};
-
-use super::set_state::Deferred;
+//! One typed event queue per connection. Standalone sets own a queue too.
+//! A guard lives in the synchronous lender, never in the shared state.
+//! Only acquired scopes participate: a later concurrent scope cannot delay
+//! or suppress events committed by an earlier scope.
+use super::set_state::{Batch, Deferred};
+use crate::{connection_driver::Retained, v1::events::SharedEvents};
+use nitori_sync::unwinding::{Steps, catch};
+use smallvec::SmallVec;
 use std::collections::HashMap;
 
-#[derive(Default)]
-struct Batches {
-    queues: HashMap<usize, usize>,
-    pending: Vec<Drain>,
+/// Typed pending batches shared by one connection and its stream sets.
+pub struct Queue<E>(Option<Retained<Batches<E>>>);
+
+impl<E> Clone for Queue<E> {
+    fn clone(&self) -> Self {
+        Self(self.0.clone())
+    }
 }
 
-struct Drain {
-    release: Box<dyn FnOnce(bool)>,
-    must_drain: bool,
-    // Each distinct record barrier protects an entry in the bounded
-    // backlog. All omitted batches share a single counter per queue.
-    records: Vec<Deferred>,
-    full: Option<Deferred>,
+struct Batches<E> {
+    active: SmallVec<[Borrow<E>; 3]>,
 }
-impl Drain {
-    fn retain(&mut self, barrier: Option<Deferred>, full: bool, must_drain: bool) {
-        // Both the last return and layer end can be the queue's last drain.
-        self.must_drain |= must_drain;
-        if full {
-            if self.full.is_none() {
-                self.full = barrier;
-            }
-        } else {
-            self.records.extend(barrier);
+impl<E> Default for Batches<E> {
+    fn default() -> Self {
+        Self {
+            active: SmallVec::new(),
         }
     }
 }
 
-thread_local! {
-    static BATCHES: RefCell<Option<Batches>> = const { RefCell::new(None) };
+struct Borrow<E> {
+    id: u64,
+    queues: HashMap<usize, usize>,
+    pending: Vec<Drain<E>>,
+    #[cfg(test)]
+    callbacks: Vec<Box<dyn FnOnce() + Send>>,
+}
+impl<E> Borrow<E> {
+    fn new(id: u64) -> Self {
+        Self {
+            id,
+            queues: HashMap::new(),
+            pending: Vec::new(),
+            #[cfg(test)]
+            callbacks: Vec::new(),
+        }
+    }
+
+    fn merge(&mut self, incoming: Drain<E>) {
+        let index = *self
+            .queues
+            .entry(incoming.queue_id)
+            .or_insert(self.pending.len());
+        if index == self.pending.len() {
+            self.pending.push(incoming);
+            return;
+        }
+        let target = &mut self.pending[index];
+        target.must_drain |= incoming.must_drain;
+        target.deliver_normal |= incoming.deliver_normal;
+        if target.full.is_none() {
+            target.full = incoming.full;
+        }
+        target.records.extend(incoming.records);
+    }
 }
 
-#[must_use]
-pub(crate) struct Scope {
-    outermost: bool,
-    required_only: bool,
-    local: PhantomData<Rc<()>>,
+struct Drain<E> {
+    queue_id: usize,
+    batch: Batch<E>,
+    must_drain: bool,
+    // Set when a nested or concurrent borrow exited normally and handed
+    // its batch to an earlier enclosing borrow, so an outer panic or
+    // unwind cannot suppress already-committed normal events.
+    deliver_normal: bool,
+    records: Vec<Deferred>,
+    full: Option<Deferred>,
 }
 
-pub(crate) fn scope() -> Scope {
-    Scope {
-        outermost: BATCHES
-            .try_with(|slot| {
-                let mut slot = slot.borrow_mut();
-                if slot.is_some() {
-                    return false;
+impl<E: SharedEvents> Queue<E> {
+    pub(crate) fn new() -> Self {
+        Self((E::ENABLED || cfg!(test)).then(Retained::new))
+    }
+
+    // The first batch owns the backlog Arc, so its address cannot be
+    // reused while the queue index is live.
+    pub(super) fn schedule(&self, id: usize, mut batch: Batch<E>) {
+        let Some(state) = &self.0 else { return };
+        let mut barrier = batch.barrier.take();
+        let full = batch.full;
+        let required = batch.must_drain;
+        let mut next = Some(batch);
+        let held = state.lend_filled(|pending| {
+            let Some(owner) = pending.active.last_mut() else {
+                return false;
+            };
+            let index = *owner.queues.entry(id).or_insert(owner.pending.len());
+            if index == owner.pending.len() {
+                owner.pending.push(Drain {
+                    queue_id: id,
+                    batch: next.take().expect("first batch"),
+                    must_drain: false,
+                    deliver_normal: false,
+                    records: Vec::new(),
+                    full: None,
+                });
+            }
+            let drain = &mut owner.pending[index];
+            drain.must_drain |= required;
+            if full {
+                // All omitted records use one counter for this queue.
+                if drain.full.is_none() {
+                    drain.full = barrier.take();
                 }
-                *slot = Some(Batches::default());
-                true
-            })
-            .unwrap_or(false),
-        local: PhantomData,
-        required_only: false,
+            } else {
+                drain.records.extend(barrier.take());
+            }
+            true
+        });
+        drop(barrier);
+        if !held && !std::thread::panicking() {
+            next.expect("standalone batch").deliver(false);
+        }
+    }
+
+    pub(crate) fn scope(&self) -> Option<Scope>
+    where
+        E: 'static,
+    {
+        let state = self.0.as_ref()?.clone();
+        let scope_id = state.lend_filled(|pending| {
+            let id = pending
+                .active
+                .last()
+                .map_or(Some(0), |entry| entry.id.checked_add(1))
+                .expect("delivery scope identifiers exhausted");
+            pending.active.push(Borrow::new(id));
+            id
+        });
+        Some(Scope::new(move |required_only| {
+            let normal_exit = !required_only && !std::thread::panicking();
+            let ready = state.lend_filled(|pending| {
+                let at = pending
+                    .active
+                    .iter()
+                    .position(|entry| entry.id == scope_id)
+                    .expect("each delivery scope exits once");
+                let leaving = pending.active.remove(at);
+                // At scheduling, every earlier live scope also protected these
+                // batches. If one remains, hand them to the nearest earlier
+                // scope while preserving normal-exit delivery intent. Later
+                // concurrent entrants never inherit or delay earlier scopes.
+                if at > 0 {
+                    let target = &mut pending.active[at - 1];
+                    #[cfg(test)]
+                    target.callbacks.extend(leaving.callbacks);
+                    for mut drain in leaving.pending {
+                        if normal_exit {
+                            drain.deliver_normal = true;
+                        }
+                        target.merge(drain);
+                    }
+                    None
+                } else {
+                    Some(leaving)
+                }
+            });
+            let Some(ready) = ready else {
+                return;
+            };
+            let mut steps = Steps::new();
+            #[cfg(test)]
+            for callback in ready.callbacks {
+                steps.run(callback);
+            }
+            let unwinding = std::thread::panicking();
+            for Drain {
+                batch,
+                records,
+                full,
+                must_drain,
+                deliver_normal,
+                ..
+            } in ready.pending
+            {
+                drop((records, full));
+                if !unwinding {
+                    steps.run(|| batch.deliver(required_only && !must_drain && !deliver_normal));
+                } else if deliver_normal {
+                    // Already committed by a normal non-unwinding exit; run
+                    // inside `Steps` (`catch_unwind`) so a failing observer
+                    // cannot abort the active unwind.
+                    steps.run(|| batch.deliver(false));
+                }
+            }
+        }))
+    }
+}
+#[cfg(test)]
+impl<E> Queue<E> {
+    pub(super) fn pending_drains(&self) -> usize {
+        self.0.as_ref().map_or(0, |state| {
+            state.lend_filled(|p| p.active.iter().map(|entry| entry.pending.len()).sum())
+        })
+    }
+    pub(super) fn after_borrow(&self, callback: impl FnOnce() + Send + 'static) {
+        let mut callback = Some(callback);
+        self.0.as_ref().unwrap().lend_filled(|p| {
+            if let Some(owner) = p.active.last_mut() {
+                owner.callbacks.push(Box::new(callback.take().unwrap()));
+            }
+        });
+        if let Some(callback) = callback {
+            callback();
+        }
+    }
+}
+
+// Only the local guard erases E. The queue keeps its precise auto-traits.
+#[must_use]
+pub(crate) struct Scope(Option<Box<dyn FnOnce(bool)>>);
+impl Scope {
+    pub(crate) fn new(end: impl FnOnce(bool) + 'static) -> Self {
+        Self(Some(Box::new(end)))
+    }
+    pub(crate) fn finish(mut self, required: bool) {
+        self.0.take().expect("scope ends once")(required);
     }
 }
 impl Drop for Scope {
     fn drop(&mut self) {
-        if self.outermost {
-            let batches = BATCHES
-                .try_with(|slot| slot.borrow_mut().take())
-                .ok()
-                .flatten()
-                .unwrap_or_default();
-            // Never enter host code from a destructor already unwinding.
-            // Dropping the batches releases their barriers. Even a full
-            // queue schedules another drain on its next publication.
-            if std::thread::panicking() {
-                return;
-            }
-            let mut first = None;
-            for Drain {
-                release,
-                records,
-                full,
-                must_drain,
-            } in batches.pending
-            {
-                drop((records, full));
-                // Another thread may have finished this queue while our
-                // barriers held it back. Decide under its lock after release.
-                let only_if_final = self.required_only && !must_drain;
-                if let Err(payload) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    release(only_if_final)
-                })) {
-                    first.get_or_insert(payload);
-                }
-            }
-            if let Some(payload) = first {
-                std::panic::resume_unwind(payload);
-            }
+        if let Some(end) = self.0.take() {
+            end(false);
         }
     }
 }
 
-pub(super) fn schedule(
-    queue: usize,
-    barrier: Option<Deferred>,
-    full: bool,
-    must_drain: bool,
-    release: impl FnOnce(bool) + 'static,
-) {
-    let mut now = Some((release, barrier));
-    let _ = BATCHES.try_with(|slot| {
-        let mut slot = slot.borrow_mut();
-        if let Some(batch) = slot.as_mut() {
-            let index = *batch.queues.entry(queue).or_insert(batch.pending.len());
-            if index == batch.pending.len() {
-                let (release, barrier) = now.take().expect("first drain");
-                let mut drain = Drain {
-                    release: Box::new(release),
-                    must_drain: false,
-                    records: Vec::new(),
-                    full: None,
-                };
-                drain.retain(barrier, full, must_drain);
-                batch.pending.push(drain);
-            } else {
-                let (_, barrier) = now.as_mut().expect("additional barrier");
-                batch.pending[index].retain(barrier.take(), full, must_drain);
-            }
-        }
-    });
-    if let Some((release, barrier)) = now {
-        drop(barrier);
-        let no_scope = BATCHES
-            .try_with(|slot| slot.borrow().is_none())
-            .unwrap_or(true);
-        if !std::thread::panicking() && no_scope {
-            release(false);
-        }
+/// Unwind through the lender first. Retry mandatory drains outside the
+/// borrow, preserving the original failure even if a receiver also fails.
+pub(crate) fn within<R>(op: impl FnOnce(&mut Option<Scope>) -> R) -> R {
+    let mut scope = None;
+    let result = catch(|| op(&mut scope));
+    let mut steps = Steps::new();
+    if let Some(scope) = scope {
+        steps.run(|| scope.finish(result.is_err()));
     }
-}
-
-#[cfg(test)]
-pub(super) fn after_borrow(release: impl FnOnce() + 'static) {
-    schedule(0, None, false, true, move |_| release())
-}
-
-#[cfg(test)]
-pub(super) fn pending_drains() -> usize {
-    BATCHES.with_borrow(|s| s.as_ref().map_or(0, |b| b.pending.len()))
-}
-
-#[inline]
-pub(crate) fn connection_scope<C: crate::connection_driver::ConnectionComposition>() -> Option<Scope>
-{
-    use crate::v1::{SharedEventsOf, events::SharedEvents};
-    SharedEventsOf::<C::Choices, C::Protocol>::ENABLED.then(scope)
-}
-
-/// Catch outside the outer borrow. A loan return may have inherited the
-/// last drain of another connection. Run those retries with no unwind in
-/// flight and preserve the original panic even if a receiver fails.
-pub(crate) fn within<R>(scope: Option<Scope>, op: impl FnOnce() -> R) -> R {
-    let Some(mut outer) = scope.filter(|scope| scope.outermost) else {
-        return op();
-    };
-    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(op)) {
-        Ok(result) => result,
-        Err(payload) => {
-            outer.required_only = true;
-            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(outer)));
-            std::panic::resume_unwind(payload);
-        }
-    }
+    steps.finish_with(result)
 }

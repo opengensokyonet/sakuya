@@ -19,7 +19,6 @@ use crate::{
         packet_service::{Application, Attached},
         send::SendTypes,
         send_planning::{HostSendStrategyTypes, PublisherOf},
-        streams::delivery,
     },
 };
 use core::{
@@ -40,10 +39,18 @@ use snafu::Snafu;
 /// an extension that started. Only the shared slot can initiate this step.
 #[doc(hidden)]
 pub trait ApplicationOwner {
-    const STREAM_EVENTS: bool = false;
     type Records;
     /// Held outside the application slot throughout each operation.
     type Cleanup: Default;
+    /// Keep component cleanup outside the storage borrow.
+    fn with_cleanup<O>(op: impl FnOnce(&mut Self::Cleanup) -> O) -> O {
+        op(&mut Self::Cleanup::default())
+    }
+    /// Attach writer notifications to `deferred` when it already schedules
+    /// cleanup, returning `true` if `deferred` owns the hold.
+    fn attach_writers(_deferred: &mut Self::Cleanup, _queue: &Queue) -> bool {
+        false
+    }
     fn finish(&mut self, permit: Finish, deferred: &mut Self::Cleanup) -> Option<Self::Records>;
 }
 
@@ -53,12 +60,15 @@ impl<R: ConnectionState, S, D> ApplicationOwner for Running<R, S, D>
 where
     Application<S, D>: Layer<R::Composition>,
 {
-    const STREAM_EVENTS: bool = <crate::v1::SharedEventsOf<
-        <R::Composition as ConnectionComposition>::Choices,
-        <R::Composition as ConnectionComposition>::Protocol,
-    > as crate::v1::events::SharedEvents>::ENABLED;
     type Records = <Application<S, D> as Layer<R::Composition>>::ExtensionRecords;
     type Cleanup = Cleanup<<R::Composition as ConnectionComposition>::Driver>;
+    fn with_cleanup<O>(op: impl FnOnce(&mut Self::Cleanup) -> O) -> O {
+        Cleanup::run(op)
+    }
+    fn attach_writers(deferred: &mut Self::Cleanup, queue: &Queue) -> bool {
+        deferred.hold_writers(queue);
+        true
+    }
     fn finish(&mut self, _: Finish, deferred: &mut Self::Cleanup) -> Option<Self::Records> {
         self.release(deferred)
     }
@@ -81,13 +91,13 @@ impl<D: ApplicationOwner> ApplicationSlot<D> {
         queue: &Queue,
         op: impl FnOnce(&mut Self, &mut D::Cleanup) -> O,
     ) -> O {
-        let _links = crate::protocol::LinkLoan::enter();
-        delivery::within(D::STREAM_EVENTS.then(delivery::scope), || {
+        D::with_cleanup(|deferred| {
             let mut writers = None;
-            let mut deferred = D::Cleanup::default();
             state.with(|slot| {
-                writers = Some(queue.hold());
-                op(slot, &mut deferred)
+                if !D::attach_writers(deferred, queue) {
+                    writers = Some(queue.hold());
+                }
+                op(slot, deferred)
             })
         })
     }
@@ -356,14 +366,12 @@ where
         &mut self,
         op: impl FnOnce(&mut ApplicationSlot<D>, &mut D::Cleanup, &mut Option<D>) -> O,
     ) -> O {
-        let _links = crate::protocol::LinkLoan::enter();
-        delivery::within(D::STREAM_EVENTS.then(delivery::scope), || {
-            let mut writers = None;
-            let mut finished = None;
-            let mut deferred = D::Cleanup::default();
+        let mut writers = None;
+        let mut finished = None;
+        D::with_cleanup(|deferred| {
             self.state.with_mut(|slot| {
                 writers = Some(self.writers.hold());
-                op(slot, &mut deferred, &mut finished)
+                op(slot, deferred, &mut finished)
             })
         })
     }

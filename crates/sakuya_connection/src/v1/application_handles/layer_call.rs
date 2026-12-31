@@ -146,34 +146,34 @@ impl<A: LayerLender, Op: LayerOperation<A>> Future for LayerCall<A, Op> {
     type Output = Result<Op::Output, LayerEndedError<A::CloseCause>>;
 
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-        crate::v1::streams::delivery::within(
-            Op::STREAM_EVENTS.then(crate::v1::streams::delivery::scope),
-            || {
-                let stage = &mut self.get_mut().stage;
-                let Stage::Running {
-                    lender,
-                    operation,
-                    wait,
-                } = stage
-                else {
-                    panic!("a LayerCall was polled after it gave its result");
-                };
-                let mut hold = None;
-                let task = crate::v1::streams::credit::independent(cx.waker());
-                let polled = lender.with(|set, publish| {
-                    hold = LayerNotifications::hold_notifications(set);
-                    operation.poll(set, publish, &*lender, wait, &task)
-                });
-                let result = match polled {
-                    Ok(Poll::Pending) => return Poll::Pending,
-                    Ok(Poll::Ready(output)) => Ok(output),
-                    Err(ended) => Err(ended),
-                };
-                // the registration, if any, went with the result or with the layer
-                *stage = Stage::Done;
-                Poll::Ready(result)
-            },
-        )
+        crate::v1::streams::delivery::within(|scope| {
+            let stage = &mut self.get_mut().stage;
+            let Stage::Running {
+                lender,
+                operation,
+                wait,
+            } = stage
+            else {
+                panic!("a LayerCall was polled after it gave its result");
+            };
+            let mut hold = None;
+            let task = crate::v1::streams::credit::independent(cx.waker());
+            let polled = lender.with(|set, publish| {
+                if Op::STREAM_EVENTS {
+                    *scope = LayerNotifications::event_scope(set);
+                }
+                hold = LayerNotifications::hold_notifications(set);
+                operation.poll(set, publish, &*lender, wait, &task)
+            });
+            let result = match polled {
+                Ok(Poll::Pending) => return Poll::Pending,
+                Ok(Poll::Ready(output)) => Ok(output),
+                Err(ended) => Err(ended),
+            };
+            // the registration, if any, went with the result or with the layer
+            *stage = Stage::Done;
+            Poll::Ready(result)
+        })
     }
 }
 

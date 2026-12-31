@@ -265,16 +265,21 @@ fn disabled_layer_calls_do_not_install_delivery_scopes() {
         type WaitRegistration = ();
         fn poll(
             &mut self,
-            _: &mut Locked,
+            set: &mut Locked,
             _: &mut TestPublisher,
             _: &Lender<Locked>,
             _: &mut Option<()>,
             _: &Waker,
         ) -> Poll<bool> {
-            let released = Rc::new(std::cell::Cell::new(false));
+            use std::sync::{
+                Arc,
+                atomic::{AtomicBool, Ordering},
+            };
+            let released = Arc::new(AtomicBool::new(false));
             let flag = released.clone();
-            crate::v1::streams::delivery::after_borrow(move || flag.set(true));
-            Poll::Ready(released.get())
+            set.event_batches()
+                .after_borrow(move || flag.store(true, Ordering::Release));
+            Poll::Ready(released.load(Ordering::Acquire))
         }
         fn cancel_wait(_: &mut Locked, (): ()) -> Option<Waker> {
             unreachable!()

@@ -502,7 +502,7 @@ where
     ) -> Result<FoundStream<Lc, K, Rs, P>, OpenRefused<Lc>> {
         // Direct held access has no LayerCall to prepare the task.
         let mut prepared = waiter.as_ref().map(|w| {
-            OnPanic::new(crate::v1::streams::credit::independent(w.waker), |task| {
+            OnPanic::new(self.writers.terminal_task(w.waker), |task| {
                 self.writers.release(task)
             })
         });
@@ -564,10 +564,9 @@ where
         waiter: StreamWaiter<'_>,
         held: bool,
     ) -> Poll<Result<FoundStream<Lc, K, Rs, P>, LayerEnd<Lc>>> {
-        let mut prepared = OnPanic::new(
-            crate::v1::streams::credit::independent(waiter.waker),
-            |task| self.writers.release(task),
-        );
+        let mut prepared = OnPanic::new(self.writers.terminal_task(waiter.waker), |task| {
+            self.writers.release(task)
+        });
         let waiter = StreamWaiter::new(waiter.token, prepared.held());
         let set = lock(&self.set);
         if let Some(end) = self.panic_end().or(set.end.as_ref()) {

@@ -397,9 +397,10 @@ fn resumed_client_adds_datagrams_after_the_early_stream_selection() {
 
     let waiting = Outer::new();
     let mut registration = None;
+    let task = sakuya_connection_datagram::application::prepare_datagram_waker(waiting.waker());
     client
         .with_datagrams(|queues, _| {
-            let read = waiting.waker();
+            let read = &task;
             assert_eq!(
                 <Queues as DatagramQueues<Cause, Strategy>>::limits(queues)
                     .unwrap()
@@ -426,7 +427,9 @@ fn resumed_client_adds_datagrams_after_the_early_stream_selection() {
         })
         .unwrap();
     let acknowledged = Outer::new();
-    let mut ack_cx = Context::from_waker(acknowledged.waker());
+    let ack_task =
+        sakuya_connection_datagram::application::prepare_datagram_waker(acknowledged.waker());
+    let mut ack_cx = Context::from_waker(&ack_task);
     let reply_ticket = client
         .with_datagram_access(|mut access| {
             let ticket = access

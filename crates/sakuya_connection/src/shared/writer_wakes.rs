@@ -20,9 +20,30 @@ const SPARES: usize = 8;
 struct Pending {
     // Outer application slot, connection and any nested operations.
     active: SmallVec<[Borrow; 3]>,
+    // A detached batch can contain a proxy registered on this same queue.
+    // Resolve it by both Waker components, without granting other calls
+    // (including reentrant calls) permission to bypass a newer hold.
+    proxies: std::collections::HashMap<TaskKey, std::sync::Weak<DeferredTask>>,
     spare: SmallVec<[Arc<Slot>; SPARES]>,
     #[cfg(test)]
     slots_created: usize,
+}
+
+// Identity only. No data pointer is dereferenced. Compare the actual
+// vtable that escaped, even across separately generated code units.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct TaskKey {
+    data: usize,
+    vtable: usize,
+}
+
+impl TaskKey {
+    fn of(task: &Waker) -> Self {
+        Self {
+            data: task.data().addr(),
+            vtable: core::ptr::from_ref(task.vtable()).addr(),
+        }
+    }
 }
 
 struct Borrow {
@@ -38,166 +59,37 @@ enum Notification {
 }
 
 impl Notification {
-    fn deliver(self, queue: *const ()) {
+    fn deliver(self, queue: &Queue) {
         match self {
-            Self::Wake(task) => selected(queue, Target::of(&task), || task.wake()),
-            Self::WakeRef(task) => task.finish(),
-            Self::Release(task) => selected(queue, Target::of(&task), || drop(task)),
+            Self::Wake(task) => queue.deliver_task(task, true),
+            Self::WakeRef(task) => task.finish(true),
+            Self::Release(task) => queue.deliver_task(task, false),
             Self::Broadcast(registry) => {
-                registry.wake_all_with(|task| Self::Wake(task).deliver(queue))
+                registry.wake_all_with(|task| queue.deliver_task(task, true))
             }
         }
     }
-}
-
-// Compare both components of the actual Waker created for a proxy. The
-// addresses are identity tokens only. A typed WakeRef never passes through
-// a Waker, so its final release can name the proxy directly.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Target {
-    Waker { data: usize, vtable: usize },
-    Direct(usize),
-}
-
-impl Target {
-    fn of(task: &Waker) -> Self {
-        Self::Waker {
-            data: task.data().addr(),
-            vtable: core::ptr::from_ref(task.vtable()).addr(),
-        }
-    }
-}
-
-type Selection = Option<(*const (), Target)>;
-std::thread_local! {
-    static SELECTED: core::cell::Cell<Selection> = const {core::cell::Cell::new(None)};
-}
-
-/// Records the identity before the first handle escapes. Drop needs the
-/// same check as wake, even when there is no longer an Arc to clone.
-#[derive(Default)]
-pub(crate) struct Proxy(std::sync::OnceLock<Target>);
-
-impl Proxy {
-    pub(crate) fn waker<T: Wake + Send + Sync + 'static>(&self, owner: &Arc<T>) -> Waker {
-        let task = Waker::from(owner.clone());
-        self.0.get_or_init(|| Target::of(&task));
-        task
-    }
-
-    fn direct(&self) -> Target {
-        Target::Direct(core::ptr::from_ref(self).addr())
-    }
-
-    fn selected_queue(&self) -> Option<*const ()> {
-        let (queue, target) = SELECTED.try_with(core::cell::Cell::get).ok()??;
-        (target == self.direct() || self.0.get() == Some(&target)).then_some(queue)
-    }
-
-    // A queue-independent observer forwards only the current selection.
-    pub(crate) fn wake_by_ref(&self, task: &Waker) {
-        if let Some(queue) = self.selected_queue() {
-            selected(queue, Target::of(task), || task.wake_by_ref());
-        } else {
-            task.wake_by_ref();
-        }
-    }
-
-    pub(crate) fn release(&self, task: Waker) {
-        // The enclosing delivery owns a normal release failure. A wake
-        // already unwinding through this proxy must keep its original panic.
-        isolate(|| {
-            if let Some(queue) = self.selected_queue() {
-                Notification::Release(task).deliver(queue);
-            } else {
-                drop(task);
-            }
-        });
-    }
-}
-
-fn selected(queue: *const (), id: Target, call: impl FnOnce()) {
-    struct Restore(Selection);
-    impl Drop for Restore {
-        fn drop(&mut self) {
-            let _ = SELECTED.try_with(|slot| slot.set(self.0));
-        }
-    }
-    let previous = SELECTED
-        .try_with(|slot| slot.replace(Some((queue, id))))
-        .ok()
-        .flatten();
-    let _restore = Restore(previous);
-    call();
 }
 
 /// A cleanup callback may fail normally. During unwind preserve the
 /// original failure and allow the remaining cleanup to run.
 pub(crate) fn isolate<R>(call: impl FnOnce() -> R) -> Option<R> {
     if std::thread::panicking() {
-        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(call)) {
-            Ok(result) => Some(result),
-            Err(payload) => {
-                discard(payload);
-                None
-            }
-        }
+        nitori_sync::unwinding::catch(call).ok()
     } else {
         Some(call())
     }
 }
 
-fn discard(payload: Box<dyn core::any::Any + Send>) {
-    if let Err(nested) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(payload))) {
-        core::mem::forget(nested);
-    }
-}
-
-/// Each notification runs even if an earlier one failed. A guard dropped
-/// normally still owes the caller the first panic. Only an unwind already
-/// in progress takes precedence over it.
-#[derive(Default)]
-pub(crate) struct WakeBatch {
-    first: Option<Box<dyn core::any::Any + Send>>,
-}
-
-impl WakeBatch {
-    pub(crate) fn run(&mut self, notify: impl FnOnce()) {
-        if let Err(payload) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(notify)) {
-            if self.first.is_none() && !std::thread::panicking() {
-                self.first = Some(payload);
-            } else {
-                discard(payload);
-            }
-        }
-    }
-
-    pub(crate) fn wake(&mut self, task: Waker) {
-        self.run(|| Notification::Wake(task).deliver(core::ptr::null()));
-    }
-}
-
-impl Drop for WakeBatch {
-    fn drop(&mut self) {
-        if let Some(payload) = self.first.take() {
-            if std::thread::panicking() {
-                discard(payload);
-            } else {
-                std::panic::resume_unwind(payload);
-            }
-        }
-    }
-}
-
 pub(crate) fn wake_each(tasks: impl IntoIterator<Item = Waker>) {
-    let mut batch = WakeBatch::default();
+    let mut batch = nitori_sync::wakes::WakeBatch::new();
     for task in tasks {
         batch.wake(task);
     }
 }
 
-fn deliver(queue: *const (), batch: impl IntoIterator<Item = Notification>) {
-    let mut wakes = WakeBatch::default();
+fn deliver(queue: &Queue, batch: impl IntoIterator<Item = Notification>) {
+    let mut wakes = nitori_sync::unwinding::Steps::new();
     for item in batch {
         wakes.run(|| item.deliver(queue));
     }
@@ -226,7 +118,7 @@ impl Drop for Hold {
             }
             leaving.batch
         });
-        deliver(self.queue.0.identity(), ready);
+        deliver(&self.queue, ready);
     }
 }
 
@@ -234,10 +126,6 @@ impl Queue {
     /// Acquire inside the lender's callback. The caller keeps the guard
     /// outside it, so the wrapper unlocks before any notifications run.
     pub(crate) fn hold(&self) -> Hold {
-        // An executor callback may reenter the driver or an application
-        // slot. Revoke its selection before the new loan does any work.
-        // Only the enclosing delivery frame can restore its caller's token.
-        let _ = SELECTED.try_with(|slot| slot.set(None));
         let id = self.0.lend_filled(|pending| {
             let id = pending
                 .active
@@ -265,29 +153,25 @@ impl Queue {
                 Some(action)
             }
         });
-        deliver(self.0.identity(), ready);
+        deliver(self, ready);
     }
 
-    fn selected(&self, proxy: &Proxy) -> bool {
-        proxy.selected_queue() == Some(self.0.identity())
+    fn proxy(&self, task: &Waker) -> Option<Arc<DeferredTask>> {
+        self.0.lend_filled(|pending| {
+            pending
+                .proxies
+                .get(&TaskKey::of(task))
+                .and_then(std::sync::Weak::upgrade)
+        })
     }
 
-    // Preserve ownership through a chain of proxies, including the final
-    // release of a Held task after a by-reference wake.
-    fn forward(&self, proxy: &Proxy, action: Notification) {
-        if self.selected(proxy) {
-            action.deliver(self.0.identity());
-        } else {
-            self.submit(action);
+    fn deliver_task(&self, task: Waker, wake: bool) {
+        if let Some(proxy) = self.proxy(&task) {
+            drop(task);
+            proxy.finish(wake);
+        } else if wake {
+            task.wake();
         }
-    }
-
-    pub(crate) fn forward_wake(&self, proxy: &Proxy, task: Waker) {
-        self.forward(proxy, Notification::Wake(task));
-    }
-
-    pub(crate) fn forward_release(&self, proxy: &Proxy, task: Waker) {
-        isolate(|| self.forward(proxy, Notification::Release(task)));
     }
 
     pub(crate) fn wake(&self, task: Waker) {
@@ -316,8 +200,16 @@ impl Queue {
 
     pub(crate) fn deferred_task(&self, task: Waker) -> Arc<DeferredTask> {
         Arc::new(DeferredTask {
-            proxy: Proxy::default(),
-            task: Some(task),
+            key: Default::default(),
+            target: Target::Executor(Some(task)),
+            queue: self.clone(),
+        })
+    }
+
+    pub(crate) fn cancellable(&self, task: &Waker) -> Arc<DeferredTask> {
+        Arc::new(DeferredTask {
+            key: Default::default(),
+            target: Target::Cancellable(std::sync::Mutex::new(Some(self.terminal_task(task)))),
             queue: self.clone(),
         })
     }
@@ -395,7 +287,7 @@ impl DeferredWakes {
     /// Withdrawal releases it through this connection even if the batch
     /// has already been transferred. Clone the task before the loan.
     pub fn register(&self, registry: &WakerRegistry, task: Waker) -> WakerRegistration {
-        registry.register(&self.wrap(task))
+        registry.register_owned(self.wrap(task))
     }
 
     /// Transfer a detached batch. Withdrawal before selection by the
@@ -414,35 +306,99 @@ impl DeferredWakes {
 }
 
 pub(crate) struct DeferredTask {
-    proxy: Proxy,
-    task: Option<Waker>,
+    key: std::sync::OnceLock<TaskKey>,
+    target: Target,
     queue: Queue,
 }
 
+enum Target {
+    Executor(Option<Waker>),
+    // Only a library proxy can occupy this slot, so cloning it while
+    // locked cannot call the executor.
+    Cancellable(std::sync::Mutex<Option<Waker>>),
+}
+
 impl DeferredTask {
-    fn waker(self: Arc<Self>) -> Waker {
-        self.proxy.waker(&self)
+    pub(crate) fn cancel(&self) {
+        if let Target::Cancellable(slot) = &self.target {
+            let task = slot
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .take();
+            if let Some(task) = task {
+                self.queue.release(task);
+            }
+        }
     }
 
-    fn finish(self: Arc<Self>) {
-        // A by-reference wake may still have a retained registration.
-        // If this is the final reference, release it in the same delivery.
-        let queue = self.queue.0.identity();
-        selected(queue, self.proxy.direct(), move || {
-            let target = self.task.as_ref().expect("registered task");
-            selected(queue, Target::of(target), || target.wake_by_ref());
+    pub(crate) fn waker(self: Arc<Self>) -> Waker {
+        let task = Waker::from(self.clone());
+        self.key.get_or_init(|| {
+            let key = TaskKey::of(&task);
+            self.queue.0.lend_filled(|pending| {
+                pending.proxies.insert(key, Arc::downgrade(&self));
+            });
+            key
         });
+        task
+    }
+
+    fn finish(self: Arc<Self>, wake: bool) {
+        let mut batch = nitori_sync::unwinding::Steps::new();
+        if wake {
+            let notify = |task: &Waker| {
+                if let Some(proxy) = self.queue.proxy(task) {
+                    proxy.finish(true);
+                } else {
+                    task.wake_by_ref();
+                }
+            };
+            if let Target::Cancellable(slot) = &self.target {
+                let task = slot
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .clone();
+                if let Some(task) = task {
+                    batch.run(|| notify(&task));
+                }
+            } else if let Target::Executor(Some(task)) = &self.target {
+                batch.run(|| notify(task));
+            }
+        }
+        // A last reference is part of this selection, even if another
+        // borrower has since entered. A retained registration stays live.
+        if let Ok(mut last) = Arc::try_unwrap(self)
+            && let Some(task) = last.take_task()
+        {
+            batch.run(|| last.queue.deliver_task(task, false));
+        }
+    }
+
+    fn take_task(&mut self) -> Option<Waker> {
+        match &mut self.target {
+            Target::Cancellable(slot) => slot
+                .get_mut()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .take(),
+            Target::Executor(task) => task.take(),
+        }
     }
 
     pub(crate) fn will_wake(&self, other: &Waker) -> bool {
-        self.task.as_ref().is_some_and(|task| task.will_wake(other))
+        matches!(&self.target, Target::Executor(Some(task)) if task.will_wake(other))
     }
 }
 
 impl Wake for DeferredTask {
     fn wake(self: Arc<Self>) {
-        if self.queue.selected(&self.proxy) {
-            self.finish();
+        if let Target::Cancellable(slot) = &self.target {
+            let task = slot
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clone();
+            if let Some(task) = task {
+                self.queue.wake(task);
+            }
         } else {
             self.queue.clone().submit(Notification::WakeRef(self));
         }
@@ -451,15 +407,19 @@ impl Wake for DeferredTask {
 
 impl Drop for DeferredTask {
     fn drop(&mut self) {
-        if let Some(task) = self.task.take() {
-            self.queue.forward_release(&self.proxy, task);
+        if let Some(key) = self.key.get() {
+            self.queue.0.lend_filled(|pending| {
+                pending.proxies.remove(key);
+            });
+        }
+        if let Some(task) = self.take_task() {
+            isolate(|| self.queue.release(task));
         }
     }
 }
 
 #[derive(Default)]
 struct Slot {
-    proxy: Proxy,
     queue: Option<Queue>,
     task: RetainedCell<Waker>,
 }
@@ -468,10 +428,7 @@ impl Wake for Slot {
     fn wake(self: Arc<Self>) {
         let task = self.task.take();
         if let Some(task) = task {
-            self.queue
-                .as_ref()
-                .expect("registered")
-                .forward_wake(&self.proxy, task);
+            self.queue.as_ref().expect("registered").wake(task);
         }
     }
 }
@@ -482,7 +439,7 @@ pub(crate) struct Registration(Option<Arc<Slot>>);
 impl Registration {
     pub(crate) fn waker(&self) -> Waker {
         let slot = self.0.as_ref().expect("live registration");
-        slot.proxy.waker(slot)
+        Waker::from(slot.clone())
     }
 }
 

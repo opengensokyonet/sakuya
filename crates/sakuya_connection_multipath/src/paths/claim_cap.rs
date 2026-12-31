@@ -152,6 +152,7 @@ crate::branches::path_branches! {
         Connection: List![
             Ref<CloseReasonRecord<CloseCauseOf<T, P>>>,
             Ref<sakuya_connection::protocol::QuicBitState<P>>,
+            Ref<sakuya_connection::shared::loans::LoanQueues<T,P>>,
         ],
         Confirmation: Cap<HandshakeConfirmation>,
         LiveLinks: LiveLinksNeed<T>,
@@ -430,10 +431,15 @@ where
         O: ExternalAuthority + PartKeeps<T, P>,
         P: FindPartRetained<O, T, P> + FindPartRetained<crate::Part, T, P>,
     {
-        let candidate = sakuya_connection::protocol::QuicBitLink::admitted(link);
-        let ((reason, check), next) = self.steps.next(|list_pat![record, bit]| {
-            (record.reason().cloned(), bit.check_capability(&candidate))
-        });
+        let ((reason, check, candidate), next) =
+            self.steps.next(|list_pat![record, bit, queues]| {
+                let candidate = queues.admit(link);
+                (
+                    record.reason().cloned(),
+                    bit.check_capability(&candidate),
+                    candidate,
+                )
+            });
         if let Some(reason) = reason {
             return Err(ConnectionClosedError::new(reason).into());
         }
@@ -598,10 +604,15 @@ where
         O: ExternalAuthority + PartKeeps<T, P>,
         P: FindPartRetained<O, T, P>,
     {
-        let candidate = sakuya_connection::protocol::QuicBitLink::admitted(link);
-        let ((reason, check), next) = self.steps.next(|list_pat![record, bit]| {
-            (record.reason().cloned(), bit.check_capability(&candidate))
-        });
+        let ((reason, check, candidate), next) =
+            self.steps.next(|list_pat![record, bit, queues]| {
+                let candidate = queues.admit(link);
+                (
+                    record.reason().cloned(),
+                    bit.check_capability(&candidate),
+                    candidate,
+                )
+            });
         if let Some(reason) = reason {
             return Err(ConnectionClosedError::new(reason).into());
         }
@@ -709,7 +720,7 @@ where
         _: nitori_driver::driver::AuthorizeToken<Self>,
     ) -> <Self::Needs as AuthorizedNeed>::Proof {
         list![
-            list![(), ()],
+            list![(), (), ()],
             (),
             list![(), ()],
             list![(), (), (), (), ()],

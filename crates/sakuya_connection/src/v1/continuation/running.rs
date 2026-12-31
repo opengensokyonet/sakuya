@@ -170,13 +170,7 @@ where
         &mut self,
         op: impl FnOnce(&mut Self, &mut Cleanup<<R::Composition as ConnectionComposition>::Driver>) -> O,
     ) -> O {
-        use crate::v1::streams::delivery;
-
-        let _links = crate::protocol::LinkLoan::enter();
-        delivery::within(delivery::connection_scope::<R::Composition>(), || {
-            let mut deferred = Cleanup::default();
-            op(self, &mut deferred)
-        })
+        Cleanup::run(|deferred| op(self, deferred))
     }
 
     /// Borrow the connection, for example to advance the external handshake.

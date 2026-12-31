@@ -412,6 +412,7 @@ where
             registration.is_none(),
             "an earlier wait is dropped once nothing is locked"
         );
+        let mut task = Some(self.panicked.prepare(waker));
         let mut state = lock(&self.state);
         if let Some(datagram) = self.left.pop_received(S::metadata) {
             state.events.push::<E>(DatagramEvent::DataMoved {
@@ -426,7 +427,7 @@ where
         match self.panic_end.get().or(self.end.get()) {
             Some(end) => Poll::Ready(Err(LayerEndedError::new(end.clone()))),
             None => {
-                *registration = Some(self.receivers.register(waker));
+                *registration = self.receivers.register_prepared(&mut task);
                 Poll::Pending
             }
         }
@@ -799,6 +800,10 @@ where
     }
 
     fn defer_end_wakes(&mut self, wakes: sakuya_connection::shared::DeferredWakes) {
+        let share = Arc::get_mut(&mut self.shared).expect("new queues");
+        Arc::get_mut(&mut share.panicked)
+            .expect("no tickets yet")
+            .wakes = Some(wakes.clone());
         self.end_wakes = Some(wakes);
     }
 
@@ -957,10 +962,11 @@ where
         key: DatagramKey,
         cx: &mut Context<'_>,
     ) -> Poll<DatagramSettlement> {
+        let mut task = Some(self.shared.panicked.prepare(cx.waker()));
         match self.shared.held_ticket(key, false) {
             Some(cell) => {
                 let (progress, panicked) = cell.progress();
-                progress.poll_settled_alone(cx.waker(), panicked)
+                progress.poll_settled_alone(&mut task, panicked)
             }
             None => Poll::Ready(DatagramSettlement::Withdrawn(GONE)),
         }

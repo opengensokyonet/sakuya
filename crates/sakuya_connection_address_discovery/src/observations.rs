@@ -2,7 +2,7 @@
 
 use alloc::vec::Vec;
 use core::{net::SocketAddr, task::Waker};
-use sakuya_connection::protocol::DeferredLinkId;
+use sakuya_connection::protocol::{Releases, Retired};
 use sakuya_connection::shared::DeferredWakes;
 
 use sakuya_stream_v1::waker_registration::{WakerRegistration, WakerRegistry};
@@ -11,6 +11,7 @@ use sakuya_var_int::VarInt;
 /// The newest report the peer sent on each link `L`.
 #[derive(Debug)]
 pub(crate) struct Observations<L: 'static> {
+    pub(crate) ids: Releases<L>,
     latest: Vec<Observation<L>>,
     /// How many times `latest` changed.
     changes: u64,
@@ -27,7 +28,7 @@ struct Waiters {
 /// The newest report on a link.
 #[derive(Debug)]
 pub(crate) struct Observation<L: 'static> {
-    pub(crate) link: DeferredLinkId<L>,
+    pub(crate) link: Retired<L>,
     sequence_number: VarInt,
     pub(crate) address: SocketAddr,
 }
@@ -35,6 +36,7 @@ pub(crate) struct Observation<L: 'static> {
 impl<L> Default for Observations<L> {
     fn default() -> Self {
         Self {
+            ids: Releases::default(),
             latest: Vec::new(),
             changes: 0,
             waiting: Default::default(),
@@ -94,7 +96,7 @@ impl<L: PartialEq> Observations<L> {
             known.sequence_number = sequence_number;
             known.address = address;
         } else {
-            let link = DeferredLinkId::new(link.clone());
+            let link = self.ids.protect(link.clone());
             self.advance();
             self.latest.push(Observation {
                 link,
@@ -215,6 +217,7 @@ mod tests {
     #[test]
     fn generations_never_wrap_or_publish_a_partial_change() {
         let mut observations = Observations {
+            ids: Releases::default(),
             latest: Vec::new(),
             changes: u64::MAX - 1,
             waiting: Default::default(),
@@ -232,7 +235,6 @@ mod tests {
 
     #[test]
     fn reports_borrow_existing_endpoints_and_retire_them_outside_the_loan() {
-        use sakuya_connection::protocol::with_link_loan;
         use sakuya_link::{BindingId, LinkId};
         use std::{
             cell::{Cell, RefCell},
@@ -253,23 +255,30 @@ mod tests {
             let id = LinkId::new::<()>(endpoint.clone(), endpoint, &BindingId::new());
             let mut paths = crate::link_paths::LinkPaths::default();
             let mut reports = Observations::default();
-            with_link_loan(|| {
-                let _borrow = root.borrow_mut();
-                let _ = paths.started(&0, &id, id.clone(), None, true);
-                for sequence in [1, 1, 0, 2] {
-                    let link = paths.link_for(&id).unwrap();
-                    reports.observed(link, VarInt::from_u32(sequence), addr("192.0.2.1:1"));
-                    assert_eq!(Rc::strong_count(&drops), 9);
-                }
-                assert_eq!(reports.changes(), 2);
-                with_link_loan(|| {
-                    if end {
-                        reports.link_ended(&id);
-                        paths.ended(&0, &id);
+            let ids = reports.ids.clone();
+            let identifiers = paths.identifiers.clone();
+            paths.ids = ids.clone();
+            ids.with_loan(|| {
+                identifiers.with_loan(|| {
+                    let _borrow = root.borrow_mut();
+                    let _ = paths.started(&0, &id, id.clone(), None, true);
+                    for sequence in [1, 1, 0, 2] {
+                        let link = paths.link_for(&id).unwrap();
+                        reports.observed(link, VarInt::from_u32(sequence), addr("192.0.2.1:1"));
+                        assert_eq!(Rc::strong_count(&drops), 9);
                     }
-                    drop((reports, paths));
-                });
-                assert_eq!(drops.get(), 0);
+                    assert_eq!(reports.changes(), 2);
+                    ids.with_loan(|| {
+                        identifiers.with_loan(|| {
+                            if end {
+                                reports.link_ended(&id);
+                                paths.ended(&0, &id);
+                            }
+                            drop((reports, paths));
+                        })
+                    });
+                    assert_eq!(drops.get(), 0);
+                })
             });
             assert_eq!(drops.get(), 6);
         }

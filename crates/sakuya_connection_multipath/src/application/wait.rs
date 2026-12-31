@@ -97,13 +97,34 @@ impl Waiters {
     }
 
     pub(super) fn wake(&mut self) {
+        let mut first_panic = None;
         for slot in &mut self.0 {
             // taken first: a waker that panics is not woken again as the
             // waits end
             if matches!(slot, Slot::Waiting(_))
                 && let Some(waker) = mem::replace(slot, Slot::Notified).into_waker()
+                && let Err(payload) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    waker.wake();
+                }))
             {
-                sakuya_connection::protocol::wake_after_loan(waker);
+                if first_panic.is_none() && !std::thread::panicking() {
+                    first_panic = Some(payload);
+                } else if let Err(nested) =
+                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(payload)))
+                {
+                    mem::forget(nested);
+                }
+            }
+        }
+        if let Some(payload) = first_panic {
+            if std::thread::panicking() {
+                if let Err(nested) =
+                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(payload)))
+                {
+                    mem::forget(nested);
+                }
+            } else {
+                std::panic::resume_unwind(payload);
             }
         }
     }
@@ -153,14 +174,12 @@ where
             drop(given_up);
         },
     };
+    let wakes = handle.deferred_wakes();
     poll_fn(|cx| {
+        let task = wakes.wrap(cx.waker().clone());
         // Dropped after the poll's loan of the connection.
         let mut given_up = None;
-        poll(Waiter::new(
-            &mut registration.slot,
-            cx.waker(),
-            &mut given_up,
-        ))
+        poll(Waiter::new(&mut registration.slot, &task, &mut given_up))
     })
     .await
 }
@@ -204,5 +223,36 @@ mod tests {
         waiters.wake();
         assert_eq!(task.0.load(Ordering::Relaxed), 1);
         assert!(waiters.cancel(slot.expect("kept")).is_none());
+    }
+
+    #[derive(Default)]
+    struct Count(AtomicUsize);
+
+    impl Wake for Count {
+        fn wake(self: Arc<Self>) {
+            self.0.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    #[test]
+    fn wake_isolates_a_panicking_waker_and_notifies_the_rest() {
+        let first = Arc::new(Panics::default());
+        let after = Arc::new(Count::default());
+        let mut waiters = Waiters::default();
+        let (mut s1, mut g1) = (None, None);
+        let (mut s2, mut g2) = (None, None);
+        waiters.keep(Waiter::new(
+            &mut s1,
+            &Waker::from(Arc::clone(&first)),
+            &mut g1,
+        ));
+        waiters.keep(Waiter::new(
+            &mut s2,
+            &Waker::from(Arc::clone(&after)),
+            &mut g2,
+        ));
+        assert!(catch_unwind(AssertUnwindSafe(|| waiters.wake())).is_err());
+        assert_eq!(first.0.load(Ordering::Relaxed), 1);
+        assert_eq!(after.0.load(Ordering::Relaxed), 1);
     }
 }

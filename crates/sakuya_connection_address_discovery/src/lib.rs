@@ -82,8 +82,8 @@ pub mod driver_declarations {
     pub use crate::reactions::ReportsPending;
     #[nitori_driver::reexport_declarations(Reaction)]
     pub use crate::reactions::{
-        FollowActiveLinkPath, ForgetLink, ForgetLinkPath, LearnPeerParticipation, NoteLinkPath,
-        RepeatWithChallenge, WakeWatchesOnClose,
+        AttachReleaseQueues, FollowActiveLinkPath, ForgetLink, ForgetLinkPath,
+        LearnPeerParticipation, NoteLinkPath, RepeatWithChallenge, WakeWatchesOnClose,
     };
     #[nitori_driver::reexport_declarations(Contribute)]
     pub use crate::receiving::ReceiveObservedAddress;

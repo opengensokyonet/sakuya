@@ -332,3 +332,57 @@ fn closing_wakes_the_payload_watch_with_the_connection_free() {
         },
     );
 }
+
+#[test]
+fn reader_and_ticket_clone_and_release_the_executor_after_unlock() {
+    use std::task::{RawWaker, RawWakerVTable};
+
+    fn observe(_: *const ()) {
+        ON_WAKE.with_borrow(|hook| hook.as_ref().expect("active poll probe")());
+    }
+    fn duplicate(data: *const ()) -> RawWaker {
+        observe(data);
+        RawWaker::new(data, &TABLE)
+    }
+    static TABLE: RawWakerVTable = RawWakerVTable::new(duplicate, observe, observe, observe);
+
+    handshake(
+        |_| DatagramConnectionArgs::recommended(),
+        |run| {
+            let Poll::Ready(Ok(client)) = poll_now(run.client_handle.established()) else {
+                return false;
+            };
+            let mut reader = client.datagram_reader();
+            let mut ticket = client
+                .datagram_writer()
+                .sync_send_unpin(Bytes::from_static(b"pending"), ())
+                .expect("the server announced support");
+            let free = Rc::new(RefCell::new(Vec::new()));
+            ON_WAKE.set(Some(Box::new({
+                let (free, connection) = (free.clone(), run.client.clone());
+                move || free.borrow_mut().push(connection.try_borrow_mut().is_ok())
+            })));
+            {
+                // SAFETY: callbacks ignore data, own no resource and only
+                // inspect the calling thread's test hook.
+                let task = unsafe { Waker::from_raw(RawWaker::new(core::ptr::null(), &TABLE)) };
+                let mut cx = Context::from_waker(&task);
+                {
+                    let mut receive = pin!(reader.receive_item_unpin());
+                    let mut settled = pin!(ticket.settled());
+                    for _ in 0..2 {
+                        assert!(receive.as_mut().poll(&mut cx).is_pending());
+                        assert!(settled.as_mut().poll(&mut cx).is_pending());
+                    }
+                }
+                drop(reader);
+                drop(ticket);
+            }
+            ON_WAKE.set(None);
+            // Two registrations on each poll, their four releases and
+            // the original task. No driver step could select a waiter.
+            assert_eq!(free.borrow().as_slice(), &[true; 9]);
+            true
+        },
+    );
+}

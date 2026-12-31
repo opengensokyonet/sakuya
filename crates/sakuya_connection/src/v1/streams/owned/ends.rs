@@ -36,16 +36,14 @@ fn with_part<A, Lc, K, Rs: StreamResets, P, E: SharedEvents, R>(
 where
     A: LayerLender<Set = OwnedStreamSet<Lc, K, Rs, P, E>, CloseCause = Lc>,
 {
-    crate::v1::streams::delivery::within(
-        E::ENABLED.then(crate::v1::streams::delivery::scope),
-        || {
-            let mut notifications = None;
-            lender.with(|set, publish| {
-                notifications = Some(set.writers.hold());
-                op(set, publish)
-            })
-        },
-    )
+    crate::v1::streams::delivery::within(|scope| {
+        let mut notifications = None;
+        lender.with(|set, publish| {
+            *scope = set.events.scope();
+            notifications = Some(set.writers.hold());
+            op(set, publish)
+        })
+    })
 }
 
 /// What a handle has the set let go of as it is dropped (`LetGo`).

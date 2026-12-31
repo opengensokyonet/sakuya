@@ -373,7 +373,7 @@ where
 pub type AddLinkPathCapNeeds<T, P> = SequentialNeeds<
     List![
         Under<DatagramAcceptance, Ref<HandshakeCancellation>>,
-        List![Ref<CloseReasonRecord<CloseCauseOf<T, P>>>,Ref<crate::protocol::QuicBitState<P>>],
+        super::LinkAdmissionNeeds<T, P>,
         Under<DatagramAcceptance, Ref<PacketNumbers>>,
         Under<
             DatagramAcceptance,
@@ -483,7 +483,7 @@ where
         self.add_prepared(
             _admission_proof,
             path,
-            crate::protocol::QuicBitLink::admitted(link),
+            crate::protocol::QuicBitLink::unsampled(link),
             recovery,
         )
     }
@@ -548,7 +548,7 @@ where
         self.add_candidate_prepared(
             _admission_proof,
             path,
-            crate::protocol::QuicBitLink::admitted(link),
+            crate::protocol::QuicBitLink::unsampled(link),
             options,
         )
     }
@@ -597,24 +597,25 @@ where
     fn finish(
         self,
         path: PathKey<P>,
-        link: crate::protocol::QuicBitLink<T::Link>,
+        mut link: crate::protocol::QuicBitLink<T::Link>,
         start: kind::LinkPathStart<()>,
         require_no_active: bool,
         recovery: Option<kind::RecoveryStart>,
     ) -> Result<(), AddLinkPathError> {
-        let link_id = link.link().id().clone();
         let (open, steps) = self.steps.next(|nodes| nodes.iter().next().is_some());
-        if !open {
-            return Err(AddLinkPathError::NotOpen);
-        }
-        let (closing, steps) = steps.next(|list_pat![record, bit]| {
+        let (link_id, steps) = steps.next(|list_pat![queues, record, bit]| {
+            // Even a rejected request may own the last link handle.
+            queues.protect(&mut link);
+            if !open {
+                return Err(AddLinkPathError::NotOpen);
+            }
             bit.check_capability(&link)?;
-            Ok::<_, AddLinkPathError>(record.reason().is_some())
+            if record.reason().is_some() {
+                return Err(AddLinkPathError::Closing);
+            }
+            Ok(link.link().id().clone())
         });
-        let closing = closing?;
-        if closing {
-            return Err(AddLinkPathError::Closing);
-        }
+        let link_id = link_id?;
         let (has_path, steps) = steps.next(|paths| paths.get(&path).is_some());
         if !has_path {
             return Err(AddLinkPathError::PathMissing);
@@ -690,7 +691,7 @@ where
     ) -> <Self::Needs as AuthorizedNeed>::Proof {
         list![
             (),
-            list![(), ()],
+            list![(), (), ()],
             (),
             list![(), (), ()],
             (),

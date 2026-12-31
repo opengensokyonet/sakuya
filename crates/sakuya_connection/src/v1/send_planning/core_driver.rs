@@ -173,7 +173,7 @@ where
     ];
 
     fn run<I: Pos>(list_pat![key, mut planners]: View<'_, Self::Needs, I>, _: ()) {
-        let mut batch = crate::shared::writer_wakes::WakeBatch::default();
+        let mut batch = nitori_sync::unwinding::Steps::new();
         for (_, list_pat![link, planner]) in planners.iter_mut() {
             if *link == key {
                 batch.run(|| planner.wake());
@@ -203,7 +203,7 @@ where
     ];
 
     fn run<I: Pos>(list_pat![key, mut planners]: View<'_, Self::Needs, I>, _: ()) {
-        let mut batch = crate::shared::writer_wakes::WakeBatch::default();
+        let mut batch = nitori_sync::unwinding::Steps::new();
         for (_, list_pat![link, planner]) in planners.iter_mut() {
             if *link != key {
                 batch.run(|| planner.wake());
@@ -240,7 +240,7 @@ where
     where
         Planner<T, P>: 'a,
     {
-        let mut batch = crate::shared::writer_wakes::WakeBatch::default();
+        let mut batch = nitori_sync::unwinding::Steps::new();
         for planner in planners {
             batch.run(|| planner.wake());
         }
@@ -354,7 +354,7 @@ where
                     list![*core, initial, handshake, early, one, record],
                     confirmed,
                 ) {
-                    let mut batch = crate::shared::writer_wakes::WakeBatch::default();
+                    let mut batch = nitori_sync::unwinding::Steps::new();
                     for (_, planner) in planners.iter_mut() {
                         batch.run(|| planner.wake());
                     }

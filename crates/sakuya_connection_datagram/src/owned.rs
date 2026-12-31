@@ -456,7 +456,7 @@ where
     fn poll_receive_now(
         &mut self,
         registration: &mut Option<WakerRegistration>,
-        waker: &Waker,
+        waker: &mut Option<Waker>,
     ) -> Poll<Result<DatagramItem<S::Metadata>, LayerEndedError<Lc>>> {
         debug_assert!(
             registration.is_none(),
@@ -478,9 +478,16 @@ where
                 Poll::Ready(Err(LayerEndedError::new(end.clone())))
             }
             Phase::Running => {
-                *registration = Some(self.receivers.register(waker));
+                self.protect(waker);
+                *registration = self.receivers.register_prepared(waker);
                 Poll::Pending
             }
+        }
+    }
+
+    fn protect(&self, task: &mut Option<Waker>) {
+        if let Some(wakes) = &self.end_wakes {
+            *task = task.take().map(|task| wakes.wrap(task));
         }
     }
 
@@ -661,8 +668,9 @@ where
         &mut self,
         key: DatagramKey,
         registration: &mut Option<WakerRegistration>,
-        waker: &Waker,
+        waker: &mut Option<Waker>,
     ) -> Poll<DatagramSettlement> {
+        self.protect(waker);
         let panicked = self.panicked();
         match self.held_mut(key) {
             Some(datagram) => datagram
@@ -963,7 +971,7 @@ where
         registration: &mut Option<WakerRegistration>,
         waker: &Waker,
     ) -> Poll<Result<DatagramItem<S::Metadata>, LayerEndedError<Lc>>> {
-        self.poll_receive_now(registration, waker)
+        self.poll_receive_now(registration, &mut Some(waker.clone()))
     }
 
     fn limits(&self) -> Result<Option<DatagramFrameLimits>, LayerEndedError<Lc>> {
@@ -991,10 +999,12 @@ where
         key: DatagramKey,
         cx: &mut Context<'_>,
     ) -> Poll<DatagramSettlement> {
+        let mut task = Some(cx.waker().clone());
+        self.protect(&mut task);
         let panicked = self.panicked();
         match self.held_mut(key) {
             Some(datagram) => {
-                let (settled, earlier) = datagram.progress.poll_settled_alone(cx.waker(), panicked);
+                let (settled, earlier) = datagram.progress.poll_settled_alone(&mut task, panicked);
                 drop(earlier);
                 settled
             }

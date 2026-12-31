@@ -11,7 +11,7 @@
 
 use alloc::vec::Vec;
 use core::net::SocketAddr;
-use sakuya_connection::protocol::DeferredLinkId;
+use sakuya_connection::protocol::{Releases, Retired};
 
 use sakuya_var_int::{VarInt, VarIntField};
 use sakuya_wire_address_discovery::ObservedAddressFrame;
@@ -31,6 +31,9 @@ pub(crate) enum ReportsDue {
 #[derive(Debug)]
 pub(crate) struct LinkPaths<K: 'static, L: 'static, Id: 'static> {
     /// Whether this side provides observations and the peer wants them.
+    pub(crate) keys: Releases<K>,
+    pub(crate) ids: Releases<L>,
+    pub(crate) identifiers: Releases<Id>,
     reporting: bool,
     next_sequence: u64,
     paths: Vec<LogicalPathReports<K, L, Id>>,
@@ -38,7 +41,7 @@ pub(crate) struct LinkPaths<K: 'static, L: 'static, Id: 'static> {
 
 #[derive(Debug)]
 struct LogicalPathReports<K: 'static, L: 'static, Id: 'static> {
-    path: DeferredLinkId<K>,
+    path: Retired<K>,
     /// The newest sequence number given to one of its link paths, which may
     /// have ended.
     newest: Option<VarInt>,
@@ -47,10 +50,10 @@ struct LogicalPathReports<K: 'static, L: 'static, Id: 'static> {
 
 #[derive(Debug)]
 struct LinkPathReport<L: 'static, Id: 'static> {
-    link: DeferredLinkId<L>,
+    link: Retired<L>,
     // Build once per path. Even single-path identification clones both
     // endpoints, so computing this during a report lookup is not harmless.
-    identifier: DeferredLinkId<Id>,
+    identifier: Retired<Id>,
     /// The peer's address on the link path, if it has one.
     address: Option<SocketAddr>,
     role: Role,
@@ -85,6 +88,9 @@ enum Delivery {
 impl<K, L, Id> Default for LinkPaths<K, L, Id> {
     fn default() -> Self {
         Self {
+            keys: Releases::default(),
+            ids: Releases::default(),
+            identifiers: Releases::default(),
             reporting: false,
             next_sequence: 0,
             paths: Vec::new(),
@@ -168,8 +174,8 @@ impl<K: PartialEq, L: PartialEq, Id> LinkPaths<K, L, Id> {
         L: Clone,
     {
         let mut link_path = LinkPathReport {
-            identifier: DeferredLinkId::new(identifier),
-            link: DeferredLinkId::new(link.clone()),
+            identifier: self.identifiers.protect(identifier),
+            link: self.ids.protect(link.clone()),
             address,
             role: if is_active {
                 Role::Active
@@ -182,7 +188,7 @@ impl<K: PartialEq, L: PartialEq, Id> LinkPaths<K, L, Id> {
             Some(index) => index,
             None => {
                 self.paths.push(LogicalPathReports {
-                    path: DeferredLinkId::new(path.clone()),
+                    path: self.keys.protect(path.clone()),
                     newest: None,
                     link_paths: Vec::new(),
                 });

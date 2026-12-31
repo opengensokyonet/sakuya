@@ -68,8 +68,13 @@ where
     type ReceiveTerminationReason = ReceiveTerminationReasonOf<Rs>;
     type Chunk = ChunkOf;
 
-    fn use_writer_queue(&mut self, queue: crate::shared::writer_wakes::Queue) {
+    fn use_writer_queue(
+        &mut self,
+        queue: crate::shared::writer_wakes::Queue,
+        events: crate::v1::streams::delivery::Queue<Self::Events>,
+    ) {
         self.writers = queue;
+        self.events.batches = events;
     }
 
     fn open_held<Ij, Kp>(

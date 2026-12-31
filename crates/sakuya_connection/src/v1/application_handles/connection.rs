@@ -661,6 +661,13 @@ pub struct ConnectionHandle<S> {
 pub struct DriverNotClaimedError;
 
 impl<S: SharedState + ConnectionState> ConnectionHandle<S> {
+    /// The connection's queue for extension notifications. Prepare a
+    /// proxy here before borrowing the connection to register a wait.
+    pub fn deferred_wakes(&self) -> crate::shared::DeferredWakes {
+        self.connection
+            .with(|state| crate::shared::DeferredWakes(state.writers().clone()))
+    }
+
     /// Claims a control handle after the unique driver has been constructed.
     pub fn new(connection: S) -> Result<Self, DriverNotClaimedError> {
         if !connection.with(|state| state.claimed()) {

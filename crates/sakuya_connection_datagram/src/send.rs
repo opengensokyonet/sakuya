@@ -459,7 +459,7 @@ impl ProgressState {
     pub(super) fn poll_settled(
         &mut self,
         registration: &mut Option<WakerRegistration>,
-        waker: &Waker,
+        waker: &mut Option<Waker>,
         panicked: bool,
     ) -> Poll<DatagramSettlement> {
         debug_assert!(
@@ -476,7 +476,7 @@ impl ProgressState {
             Stage::Withdrawn(cause) => Poll::Ready(DatagramSettlement::Withdrawn(cause)),
             Stage::Waiting | Stage::Sent | Stage::WithdrawnByHolder => {
                 let waits = self.waits.get_or_insert_with(WakerRegistry::default);
-                *registration = Some(waits.register(waker));
+                *registration = waits.register_prepared(waker);
                 Poll::Pending
             }
         }
@@ -490,13 +490,12 @@ impl ProgressState {
     /// [`stop_polling`](Self::stop_polling).
     pub(super) fn poll_settled_alone(
         &mut self,
-        waker: &Waker,
+        waker: &mut Option<Waker>,
         panicked: bool,
     ) -> (Poll<DatagramSettlement>, Option<WakerRegistration>) {
-        let earlier = self.polled.take();
         let mut polled = None;
         let settled = self.poll_settled(&mut polled, waker, panicked);
-        self.polled = polled;
+        let earlier = core::mem::replace(&mut self.polled, polled);
         (settled, earlier)
     }
 
@@ -680,7 +679,8 @@ impl DatagramProgress {
     ) -> Poll<DatagramSettlement> {
         // dropped once the lock is let go
         let earlier = registration.take();
-        let settled = lock(&self.state).poll_settled(registration, waker, panicked.is_set());
+        let mut task = Some(panicked.prepare(waker));
+        let settled = lock(&self.state).poll_settled(registration, &mut task, panicked.is_set());
         drop(earlier);
         settled
     }
@@ -689,10 +689,10 @@ impl DatagramProgress {
     /// polls.
     pub(crate) fn poll_settled_alone(
         &self,
-        waker: &Waker,
+        task: &mut Option<Waker>,
         panicked: &DriverPanicFlag,
     ) -> Poll<DatagramSettlement> {
-        let (settled, earlier) = lock(&self.state).poll_settled_alone(waker, panicked.is_set());
+        let (settled, earlier) = lock(&self.state).poll_settled_alone(task, panicked.is_set());
         drop(earlier);
         settled
     }
@@ -737,17 +737,27 @@ pub(super) const GONE: DatagramWithdrawCause = DatagramWithdrawCause::LayerEnded
 /// tickets of their datagrams, which nothing else tells of the layer's end
 /// then.
 #[derive(Debug, Default)]
-pub(crate) struct DriverPanicFlag(AtomicBool);
+pub(crate) struct DriverPanicFlag {
+    panicked: AtomicBool,
+    pub(super) wakes: Option<sakuya_connection::shared::DeferredWakes>,
+}
 
 impl DriverPanicFlag {
+    pub(super) fn prepare(&self, waker: &Waker) -> Waker {
+        let task = waker.clone();
+        match &self.wakes {
+            Some(wakes) => wakes.wrap(task),
+            None => task,
+        }
+    }
     /// The driver panicked.
     pub(crate) fn set(&self) {
-        self.0.store(true, Ordering::SeqCst);
+        self.panicked.store(true, Ordering::SeqCst);
     }
 
     /// Whether the driver panicked.
     pub(crate) fn is_set(&self) -> bool {
-        self.0.load(Ordering::SeqCst)
+        self.panicked.load(Ordering::SeqCst)
     }
 }
 

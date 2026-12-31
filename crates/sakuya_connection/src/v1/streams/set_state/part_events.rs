@@ -20,6 +20,7 @@ use sakuya_wire_v1::stream_id::StreamId;
 
 use super::{OnPanic, PartState};
 use crate::v1::events::{EventInitiator, SharedEvents, StreamDataMoved, StreamStateChange};
+use crate::v1::streams::delivery::{Queue, Scope};
 
 use std::{collections::VecDeque, sync::Mutex};
 
@@ -47,28 +48,36 @@ struct Receiver<E> {
 pub(in crate::v1::streams) struct StreamEvents<E> {
     receiver: Option<Arc<Receiver<E>>>,
     owned: Option<Arc<Mutex<Backlog>>>,
-    schedule: fn(Batch<E>),
+    pub(in crate::v1::streams) batches: Queue<E>,
+    hold: fn(&Queue<E>) -> Option<Scope>,
+    schedule: fn(&Queue<E>, Batch<E>),
 }
 
-struct Batch<E> {
+pub(in crate::v1::streams) struct Batch<E> {
     receiver: Arc<Receiver<E>>,
     queue: Arc<Mutex<Backlog>>,
-    barrier: Option<Deferred>,
-    full: bool,
-    must_drain: bool,
+    pub(in crate::v1::streams) barrier: Option<Deferred>,
+    pub(in crate::v1::streams) full: bool,
+    pub(in crate::v1::streams) must_drain: bool,
 }
 
 /// Dropped after releasing the direction lock. The first record of each
 /// batch stays blocked until the enclosing connection borrow ends too.
 pub struct Delivery<E> {
     batch: Option<Batch<E>>,
-    schedule: fn(Batch<E>),
+    batches: Queue<E>,
+    schedule: fn(&Queue<E>, Batch<E>),
 }
 impl<E> Drop for Delivery<E> {
     fn drop(&mut self) {
         if let Some(batch) = self.batch.take() {
-            (self.schedule)(batch);
+            (self.schedule)(&self.batches, batch);
         }
+    }
+}
+impl<E> StreamEvents<E> {
+    pub(in crate::v1::streams) fn scope(&self) -> Option<Scope> {
+        (self.hold)(&self.batches)
     }
 }
 impl<E: SharedEvents> StreamEvents<E> {
@@ -84,17 +93,9 @@ impl<E: SharedEvents> StreamEvents<E> {
                 })
             }),
             owned: E::ENABLED.then(Default::default),
-            schedule: |mut batch| {
-                // The first drain keeps the queue alive, so its address
-                // cannot be reused for the duration of the borrow.
-                crate::v1::streams::delivery::schedule(
-                    Arc::as_ptr(&batch.queue) as usize,
-                    batch.barrier.take(),
-                    batch.full,
-                    batch.must_drain,
-                    move |only_if_final| batch.deliver(only_if_final),
-                );
-            },
+            batches: Queue::new(),
+            hold: Queue::scope,
+            schedule: |batches, batch| batches.schedule(Arc::as_ptr(&batch.queue) as usize, batch),
         }
     }
 
@@ -133,6 +134,7 @@ impl<E: SharedEvents> StreamEvents<E> {
 
     fn drain(&self, queue: Arc<Mutex<Backlog>>) -> Option<Delivery<E>> {
         Some(Delivery {
+            batches: self.batches.clone(),
             schedule: self.schedule,
             batch: Some(Batch {
                 receiver: self.receiver.clone()?,
@@ -202,13 +204,14 @@ impl<E: SharedEvents> StreamEvents<E> {
                 full: available == 0,
                 must_drain: false,
             }),
+            batches: self.batches.clone(),
             schedule: self.schedule,
         })
     }
 }
 
 impl<E: SharedEvents> Batch<E> {
-    fn deliver(self, only_if_final: bool) {
+    pub(in crate::v1::streams) fn deliver(self, only_if_final: bool) {
         let Self {
             receiver, queue, ..
         } = self;
@@ -689,7 +692,7 @@ mod tests {
                     .unwrap()
                     .is_empty()
             );
-            let outer = crate::v1::streams::delivery::scope();
+            let outer = events.scope();
             drop(queue(&mut due, 2000));
             resume.send(()).unwrap();
             drainer.join().unwrap();
@@ -749,14 +752,13 @@ mod tests {
     }
     #[test]
     fn one_borrow_keeps_one_drain_even_when_full() {
-        use crate::v1::streams::delivery;
         let events = StreamEvents::new(Counting::default());
         let mut due = EventsDue::new();
-        let outer = delivery::scope();
+        let outer = events.scope();
         for _ in 0..(BACKLOG * 8) {
             push(&mut due);
             events.give(StreamId::from(VarInt::ZERO), &mut due);
-            assert_eq!(delivery::pending_drains(), 1);
+            assert_eq!(events.batches.pending_drains(), 1);
         }
         let full = events.owned.as_ref().unwrap().lock().unwrap().full.clone();
         assert_eq!(full.load(Ordering::Acquire), 1);
@@ -777,7 +779,7 @@ mod tests {
         for _ in 0..BACKLOG {
             push(&mut due);
         }
-        let outer = crate::v1::streams::delivery::scope();
+        let outer = events.scope();
         let barrier = due.defer_since(due.position());
         push(&mut due);
         assert!(events.queue(id, &mut due, BACKLOG).is_none());
@@ -796,13 +798,14 @@ mod tests {
     #[test]
     fn full_queue_recovers_after_unwind_and_another_receiver_panics() {
         let good = StreamEvents::new(Counting::default());
-        let bad = StreamEvents::new(Counting(AtomicUsize::default(), true));
+        let mut bad = StreamEvents::new(Counting(AtomicUsize::default(), true));
+        bad.batches = good.batches.clone();
         let id = StreamId::from(VarInt::ZERO);
         let mut due = EventsDue::new();
         let total = &good.receiver.as_ref().unwrap().receiver.0;
         assert!(
             catch_unwind(AssertUnwindSafe(|| {
-                let _outer = crate::v1::streams::delivery::scope();
+                let _outer = good.scope();
                 for _ in 0..BACKLOG {
                     push(&mut due);
                 }
@@ -814,7 +817,7 @@ mod tests {
         assert_eq!(total.load(Ordering::Relaxed), 0);
         assert!(
             catch_unwind(AssertUnwindSafe(|| {
-                let _outer = crate::v1::streams::delivery::scope();
+                let _outer = good.scope();
                 push(&mut due);
                 bad.give(id, &mut due);
                 push(&mut due);

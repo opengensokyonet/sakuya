@@ -235,6 +235,7 @@ where
         // The registration this poll replaces is dropped after the loan: its
         // waker may run the application's code.
         let replaced = wait.take();
+        let mut task = Some(cx.waker().clone());
         let polled = layer.lend_layer_with::<WatchRoom<ChoicesOf<S>, ProtocolOf<S>>, (), _>(
             list![DATAGRAM_AUTH, ()],
             (),
@@ -255,7 +256,10 @@ where
                 if seen != Some(PayloadSizeGeneration { strategy, peer }) {
                     return Poll::Ready(Ok(()));
                 }
-                let wake = queues.2.register(wait, cx.waker(), strategy);
+                let wake =
+                    queues
+                        .2
+                        .register(wait, task.take().expect("one registration"), strategy);
                 if let Some(wake) = &wake {
                     core.wake_on_datagram_room_change::<
                         SendTypes<ChoicesOf<S>, ProtocolOf<S>>,

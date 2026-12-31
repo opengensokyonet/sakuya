@@ -113,13 +113,14 @@ fn the_native_datagram_queues_follow_peer_parameters_and_layer_rebuild() {
     let mut registration = None;
     let mut wait = poll_fn(|cx| {
         let earlier = registration.take();
+        let task = sakuya_connection_datagram::application::prepare_datagram_waker(cx.waker());
         let polled = driver
             .operate(&layer, |view| {
                 let queues = ViewField::<NativeQueues>::into_field(view);
                 DatagramQueues::<Cause, QueueTypes>::poll_receive(
                     queues.test_queues_mut(),
                     &mut registration,
-                    cx.waker(),
+                    &task,
                 )
             })
             .unwrap()

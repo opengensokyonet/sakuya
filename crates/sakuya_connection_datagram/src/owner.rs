@@ -378,17 +378,19 @@ where
         if matches!(self.state, State::Dormant(_)) {
             let inbox = Inbox::default();
             let control = Notifications::new(Arc::clone(&inbox));
-            self.state = layer.attach_owner(control, |facts, inputs, handle, id| {
+            self.state = layer.attach_owner(control, |facts, inputs, handle, id, wakes| {
                 let State::Dormant(start) = mem::replace(&mut self.state, State::Taken) else {
                     unreachable!("only a dormant owner starts queues")
                 };
+                let mut queues = SelectedQueuesOf::<T, P, F>::new(
+                    facts,
+                    start.config,
+                    inputs.events,
+                    start.intake,
+                );
+                queues.defer_end_wakes(wakes);
                 State::Active {
-                    queues: SelectedQueuesOf::<T, P, F>::new(
-                        facts,
-                        start.config,
-                        inputs.events,
-                        start.intake,
-                    ),
+                    queues,
                     inbox,
                     layer: handle.retain_layer(Some(id)),
                 }

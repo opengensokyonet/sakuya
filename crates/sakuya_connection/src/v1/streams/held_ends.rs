@@ -56,7 +56,11 @@ use crate::v1::{
 /// nothing where it reports no error.
 pub trait HeldEnds<Lc, I: HostSendStrategyTypes, X: StreamResets>: StreamSet<Lc, I, X> {
     /// Install the connection's notification queue before the first operation.
-    fn use_writer_queue(&mut self, queue: crate::shared::writer_wakes::Queue);
+    fn use_writer_queue(
+        &mut self,
+        queue: crate::shared::writer_wakes::Queue,
+        events: crate::v1::streams::delivery::Queue<Self::Events>,
+    );
 
     /// The reason the termination policy of a sending part gives for a
     /// write limit ([`WriteError`]).

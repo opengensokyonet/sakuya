@@ -549,13 +549,8 @@ where
 
     fn finish_exchange(&mut self, deferred: Deferred) {
         let id = self.stream_id;
-        crate::v1::streams::delivery::within(
-            E::ENABLED.then(crate::v1::streams::delivery::scope),
-            || {
-                drop(deferred);
-                let _ = self.lender.with(|set, _| set.finish_exchange(id));
-            },
-        )
+        drop(deferred);
+        let _ = super::with_part(&self.lender, |set, _| set.finish_exchange(id));
     }
 
     fn give_back(&mut self, loan: &mut Option<LoanOf<MarkerOf<P>>>, options: &MarkerOf<P>) {

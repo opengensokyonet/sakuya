@@ -49,9 +49,9 @@ impl RoomWatch {
             core::mem::take(&mut state.wakers)
         };
         // A layer's waker can synchronously poll the connection again.
-        let mut batch = crate::shared::writer_wakes::WakeBatch::default();
+        let mut batch = nitori_sync::wakes::WakeBatch::new();
         for waker in wakers {
-            batch.run(|| crate::protocol::wake_after_loan(waker));
+            batch.wake(waker);
         }
         for path in paths {
             batch.wake(path);
@@ -61,9 +61,10 @@ impl RoomWatch {
     /// Wake `waker` at the next change; a waker that wakes the same task
     /// as one already waiting is kept once.
     pub(super) fn wake_on_change(&self, waker: &Waker) {
+        let prepared = waker.clone();
         let mut state = self.state();
         if !state.wakers.iter().any(|kept| kept.will_wake(waker)) {
-            state.wakers.push(waker.clone());
+            state.wakers.push(prepared);
         }
     }
 }

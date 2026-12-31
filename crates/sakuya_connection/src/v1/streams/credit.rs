@@ -1,8 +1,5 @@
 //! Independent subscriptions to the availability of local stream numbers.
-use crate::{
-    shared::writer_wakes::{Proxy, Queue},
-    v1::application_handles::layer_call::LayerLender,
-};
+use crate::{shared::writer_wakes::Queue, v1::application_handles::layer_call::LayerLender};
 use sakuya_stream_v1::{
     connection::LayerEndedError,
     waker_registration::{WakerRegistration, WakerRegistry},
@@ -31,7 +28,7 @@ impl Observers {
         // `independent` already cloned the executor outside the loan.
         // Withdrawal removes the entry immediately, but the connection
         // owns the final release even after the registry was detached.
-        self.waiting.register(&self.queue.terminal_task(waker))
+        self.waiting.register_owned(self.queue.terminal_task(waker))
     }
 }
 
@@ -65,25 +62,22 @@ pub(crate) trait StreamLimits {
 // under the set lock only clones this Arc. Withdrawal needs no layer access.
 pub(crate) fn independent(task: &Waker) -> Waker {
     let observer = Arc::new(Observer {
-        proxy: Proxy::default(),
         task: Some(task.clone()),
     });
-    observer.proxy.waker(&observer)
+    Waker::from(observer)
 }
 struct Observer {
-    proxy: Proxy,
     task: Option<Waker>,
 }
 impl Wake for Observer {
     fn wake(self: Arc<Self>) {
-        self.proxy
-            .wake_by_ref(self.task.as_ref().expect("live observer"));
+        self.task.as_ref().expect("live observer").wake_by_ref();
     }
 }
 impl Drop for Observer {
     fn drop(&mut self) {
         if let Some(task) = self.task.take() {
-            self.proxy.release(task);
+            crate::shared::writer_wakes::isolate(|| drop(task));
         }
     }
 }
@@ -108,9 +102,13 @@ pub(crate) async fn wait<A: LayerLender<Set: StreamLimits>>(
 
 // A LayerCall can also run through a custom lender with no driver wrapper.
 pub(crate) trait LayerNotifications {
+    fn event_scope(&self) -> Option<super::delivery::Scope>;
     fn hold_notifications(&self) -> Option<crate::shared::writer_wakes::Hold>;
 }
 impl<S> LayerNotifications for S {
+    default fn event_scope(&self) -> Option<super::delivery::Scope> {
+        None
+    }
     default fn hold_notifications(&self) -> Option<crate::shared::writer_wakes::Hold> {
         None
     }

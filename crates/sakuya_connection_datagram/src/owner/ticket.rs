@@ -268,6 +268,9 @@ where
 
     /// Poll the actual queue's settlement, including late acknowledgments.
     /// Returns None for a foreign ticket. Reborrow for every poll.
+    /// Build `cx` from a [prepared task](crate::application::prepare_datagram_waker)
+    /// before entering the application borrow, and keep that prepared handle
+    /// alive until the borrow returns.
     pub fn poll_settled(
         &mut self,
         ticket: &SelectedDatagramTicket,

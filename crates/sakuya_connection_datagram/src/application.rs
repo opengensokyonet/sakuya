@@ -39,6 +39,22 @@ use sakuya_stream_v1::{
 use sakuya_wire_datagram::MaxDatagramFrameSize;
 use snafu::Snafu;
 
+/// Prepare the task for a low-level queue or ticket poll before borrowing
+/// the application or driver. Keep this handle until the borrow returns.
+/// Clones made inside the borrow only increment an Arc reference count.
+/// The high-level reader and ticket futures prepare their own tasks.
+#[must_use = "pass the prepared waker into the borrow and keep it alive until the borrow returns"]
+pub fn prepare_datagram_waker(task: &core::task::Waker) -> core::task::Waker {
+    use std::sync::Arc;
+    struct Task(core::task::Waker);
+    impl std::task::Wake for Task {
+        fn wake(self: Arc<Self>) {
+            self.0.wake_by_ref();
+        }
+    }
+    core::task::Waker::from(Arc::new(Task(task.clone())))
+}
+
 /// What a datagram may hold (`DatagramFrameLimits`), in bytes of payload.
 ///
 /// Both can change once while the layer lives: on a client that sends 0-RTT

@@ -85,8 +85,9 @@ fn close_changes_the_generation_before_the_loan_releases_the_waiter() {
     let (mut core, _planner) = watched();
     let seen = core.datagram_room_generation();
     let (count, waker) = waker();
-    core.wake_on_datagram_room_change(&waker);
-    let loan = crate::protocol::LinkLoan::enter();
+    let queue = crate::shared::writer_wakes::Queue::default();
+    core.wake_on_datagram_room_change(&queue.terminal_task(&waker));
+    let loan = queue.hold();
     core.no_more_active_link_paths(CloseReason::IdleTimeout);
     assert_ne!(core.datagram_room_generation(), seen);
     assert_eq!(woken(&count), 0);

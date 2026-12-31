@@ -47,8 +47,9 @@ use crate::{
     driver_state::AddressDiscoveryStateOf,
     feedback::ReturnReports,
     reactions::{
-        FollowActiveLinkPath, ForgetLink, ForgetLinkPath, LearnPeerParticipation, NoteLinkPath,
-        RepeatWithChallenge, ReportsPending, WakeWatchesOnClose,
+        AttachReleaseQueues, FollowActiveLinkPath, ForgetLink, ForgetLinkPath,
+        LearnPeerParticipation, NoteLinkPath, RepeatWithChallenge, ReportsPending,
+        WakeWatchesOnClose,
     },
     receiving::ReceiveObservedAddress,
     sending::{GatherReports, WriteReports},
@@ -114,6 +115,7 @@ nitori_driver::part! {
         ];
         reactions [
             kind::Connection<T, P>: [
+                NodeStarted<kind::Connection<T, P>> => AttachReleaseQueues<T, P>,
                 PeerTransportParametersKnown => LearnPeerParticipation<T, P>,
                 ReportsPending => WakeLinkPlanners<T, P, ReportsPending, DatagramAcceptance>,
                 CloseReasonWritten => WakeWatchesOnClose<T, P>,

@@ -22,7 +22,9 @@ use core::{marker::PhantomData, task::Waker};
 use nitori_driver::{
     capability::Capability,
     driver::{AuthorizedCapability, AuthorizedNeed, ExternalAuthority},
-    need::{At, BranchSource, ComponentWaker, Fire, Firing, Mut, Pos, Requests, View, WakeBox},
+    need::{
+        At, BranchSource, ComponentWaker, Fire, Firing, Mut, Pos, Ref, Requests, View, WakeBox,
+    },
     nitori_hetero::{List, list, list_pat},
     request::NodeRequest,
 };
@@ -56,6 +58,14 @@ use crate::{
         },
     },
 };
+
+// Only root fields can be borrowed together here. Each path capability
+// checks the open child in a separate sequential step.
+type LinkAdmissionNeeds<T, P> = List![
+    Ref<crate::shared::loans::LoanQueues<T, P>>,
+    Ref<CloseReasonRecord<CloseCauseOf<T, P>>>,
+    Ref<crate::protocol::QuicBitState<P>>,
+];
 
 /// Capability to record an application close error and schedule closing
 /// atomically at the connection node.

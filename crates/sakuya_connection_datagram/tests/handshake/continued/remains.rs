@@ -290,6 +290,7 @@ fn continuing_before_the_panicked_tree_drops_finishes_both_components() {
             );
         })
         .unwrap();
+    let task = sakuya_connection_datagram::application::prepare_datagram_waker(datagram.waker());
     let ticket = client
         .with_datagram_access(|mut access| {
             let ticket = access
@@ -300,7 +301,7 @@ fn continuing_before_the_panicked_tree_drops_finishes_both_components() {
                 )
                 .unwrap();
             assert_eq!(
-                access.poll_settled(&ticket, &mut Context::from_waker(datagram.waker())),
+                access.poll_settled(&ticket, &mut Context::from_waker(&task)),
                 Some(Poll::Pending)
             );
             ticket

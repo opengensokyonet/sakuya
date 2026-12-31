@@ -4,6 +4,7 @@
 pub use crate::{
     kind::{LogicalPathAdmissions, PathEntryKey},
     role::{ActiveLinkPath, driver::LinkPathExpiry},
+    shared::loans::LoanQueues,
     v1::{
         advancing::cancel_driver::HandshakeCancellation,
         application_handles::connection::established_driver::EstablishedLifecycle,
