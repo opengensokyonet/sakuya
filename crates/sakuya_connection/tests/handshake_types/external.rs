@@ -197,15 +197,14 @@ async fn run(
     } = config;
     let limits = settings.limits;
     let scope = io.resumption_scope();
+    let ticket = core::iter::from_fn(|| tickets.take(&target, &scope))
+        .find(|ticket| verifier.allow_resumption(&target, &ticket.identity));
     let input = ClientHelloInput {
         target,
         offer,
         transport_parameters: io.local(),
         application_protocols,
-        ticket: tickets.take(
-            &ServerTarget::from_host_name("example.com").unwrap(),
-            &scope,
-        ),
+        ticket,
         early_data: settings.early_data,
     };
     let hello = client_hello(backend, input, &clock).map_err(alert)?;

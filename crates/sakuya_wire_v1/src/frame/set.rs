@@ -34,30 +34,54 @@
 //! claims is unknown, including the values of an extension that is not in the
 //! set: a FRAME_ENCODING_ERROR ([RFC 9000 §12.4]).
 //!
-//! The parts of a set must claim disjoint Frame Type values, or the frames of
-//! one would be read as those of another. Two checks reject a set that breaks
-//! this at compile time: [`assert_frame_types_disjoint!`](crate::assert_frame_types_disjoint),
-//! which whoever composes a set writes for it and which `cargo check` already
-//! evaluates, and an assertion in [`FrameSet::type_value_of`], which fails when the
-//! code that reads with the set is built.
+//! The parts of a set must claim disjoint Frame Type values. Reading the
+//! combined [claims](FrameSet::FRAME_TYPE_VALUES) checks for overlaps at
+//! compile time. Use [`assert_frame_types_disjoint!`](crate::assert_frame_types_disjoint)
+//! to check a composition during `cargo check`. A type alias alone does
+//! not evaluate the claims.
 //!
-//! ```compile_fail
+//! ```compile_fail,E0080
 //! use sakuya_wire::parts::List;
-//! use sakuya_wire_v1::assert_frame_types_disjoint;
-//! use sakuya_wire_v1 as v1;
+//! use sakuya_wire_v1::{Part, assert_frame_types_disjoint};
 //!
-//! // Version 1 twice claims every value twice.
-//! assert_frame_types_disjoint!(List![v1::Part, v1::Part]);
+//! assert_frame_types_disjoint!(List![Part, Part]);
 //! ```
 //!
-//! ```compile_fail
+//! ```compile_fail,E0080
+//! use sakuya_wire::parts::List;
+//! use sakuya_wire_v1::{Part, frame::set::{FrameSet, FrameTypeValues}};
+//!
+//! const _: &FrameTypeValues = <List![Part, Part] as FrameSet>::FRAME_TYPE_VALUES;
+//! ```
+//!
+//! Without an explicit check, building a reader or dispatching through
+//! the list still rejects overlapping claims, even for an empty payload.
+//!
+//! ```compile_fail,E0080
 //! use core::marker::PhantomData;
 //! use sakuya_wire::parts::List;
-//! use sakuya_wire_v1::frame::set::Frames;
-//! use sakuya_wire_v1 as v1;
+//! use sakuya_wire_v1::{Part, frame::set::Frames};
 //!
-//! let mut frames = Frames::new(&[0x01][..], PhantomData::<List![v1::Part, v1::Part]>);
-//! let _ = frames.next();
+//! let _ = Frames::new(&[] as &[u8], PhantomData::<List![Part, Part]>);
+//! ```
+//!
+//! ```compile_fail,E0080
+//! use sakuya_var_int::VarInt;
+//! use sakuya_wire::parts::List;
+//! use sakuya_wire_v1::{Part, frame::set::FrameSet};
+//!
+//! let _ = <List![Part, Part] as FrameSet>::type_value_of(VarInt::MAX);
+//! ```
+//!
+//! Reading a run from a manually constructed sum checks the same invariant.
+//!
+//! ```compile_fail,E0080
+//! use sakuya_var_int::VarInt;
+//! use sakuya_wire::parts::{List, Sum2};
+//! use sakuya_wire_v1::{Part, frame::{FrameTypeValue, set::FrameSet}};
+//!
+//! let ping = FrameTypeValue::of(VarInt::from_u32(1)).unwrap();
+//! let _ = <List![Part, Part] as FrameSet>::read_run(&mut &b""[..], Sum2::V0(ping));
 //! ```
 //!
 //! # Reading
@@ -102,12 +126,40 @@
 //! [RFC 9000 §12.4]: https://www.rfc-editor.org/rfc/rfc9000.html#section-12.4
 use crate::{encryption_level::EncryptionLevel, role::Role, transport_error::TransportErrorCode};
 use bytes::Buf;
-use core::{iter::FusedIterator, marker::PhantomData, ops::RangeInclusive};
+use core::{iter::FusedIterator, marker::PhantomData};
 use nitori_bytes::SplitTo;
 use sakuya_var_int::VarInt;
 use sakuya_wire::parts::{
     FullList, FullSum, List0, List7, PartsError, Sum0, for_list_sum_shapes, for_sum_shapes,
 };
+
+/// Asserts at compile time that the parts of a frame set claim disjoint
+/// Frame Type values ([`FrameSet::PARTS_DISJOINT`]).
+///
+/// Use this macro with a concrete frame set to report overlapping claims
+/// during `cargo check`.
+///
+/// ```
+/// use sakuya_wire::parts::List;
+/// use sakuya_wire_v1::assert_frame_types_disjoint;
+/// use sakuya_wire_v1 as v1;
+///
+/// assert_frame_types_disjoint!(List![v1::Part]);
+/// ```
+#[macro_export]
+macro_rules! assert_frame_types_disjoint {
+    ($set:ty) => {
+        const _: () = $crate::assert_frame_types_disjoint!($set, inline);
+    };
+    ($set:ty, inline) => {
+        const {
+            ::core::assert!(
+                <$set as $crate::frame::set::FrameSet>::PARTS_DISJOINT,
+                "two parts of the frame set claim the same Frame Type value"
+            );
+        }
+    };
+}
 
 pub mod codec;
 
@@ -222,10 +274,12 @@ pub trait FrameSet {
     /// the transport error it corresponds to ([`FrameFieldsError`]).
     type FieldsError;
 
-    /// The Frame Type values the parts of this set claim.
+    /// The union of the parts' claims. Evaluating it for a list with
+    /// overlapping claims is a compile-time error.
     const FRAME_TYPE_VALUES: &'static FrameTypeValues;
 
     /// Whether the parts of this set claim disjoint Frame Type values.
+    /// Querying this alone permits inspecting a conflict.
     const PARTS_DISJOINT: bool;
 
     /// The Frame Type value `value` in the form of the part of this set that
@@ -255,7 +309,7 @@ impl FrameSet for List0 {
     type TypeValue = Sum0;
     type FieldsError = Sum0;
 
-    const FRAME_TYPE_VALUES: &'static FrameTypeValues = &FrameTypeValues::new(&[]);
+    const FRAME_TYPE_VALUES: &'static FrameTypeValues = &FrameTypeValues::NONE;
 
     const PARTS_DISJOINT: bool = true;
 
@@ -285,6 +339,7 @@ mod frame_sets {
         FullList + FrameSet<Kind: FullSum, TypeValue: FullSum, FieldsError: FullSum>
     {
         type TailRun<D>: FullSum;
+        const UNCHECKED_VALUES: &'static FrameTypeValues;
 
         fn tail_run_kind<D>(run: &Self::TailRun<D>) -> Self::Kind;
 
@@ -297,6 +352,7 @@ mod frame_sets {
 
     impl FrameSetTail for List0 {
         type TailRun<D> = Sum0;
+        const UNCHECKED_VALUES: &'static FrameTypeValues = &FrameTypeValues::NONE;
 
         fn tail_run_kind<D>(run: &Sum0) -> Sum0 {
             Self::run_kind::<D>(run)
@@ -308,7 +364,7 @@ mod frame_sets {
     }
 
     macro_rules! frame_sets {
-    (@values $rest:ident;) => { $rest::FRAME_TYPE_VALUES };
+    (@values $rest:ident;) => { $rest::UNCHECKED_VALUES };
     (@values $rest:ident; $head:ident $(, $part:ident)*) => {
         const {
             &FrameTypeValues::join(
@@ -318,7 +374,7 @@ mod frame_sets {
         }
     };
 
-    (@disjoint $rest:ident;) => { $rest::PARTS_DISJOINT };
+    (@disjoint $rest:ident;) => { true };
     (@disjoint $rest:ident; $head:ident $(, $part:ident)*) => {
         $head::FRAME_TYPE_VALUES.is_disjoint(frame_sets!(@values $rest; $($part),*))
             && frame_sets!(@disjoint $rest; $($part),*)
@@ -335,18 +391,17 @@ mod frame_sets {
             type TypeValue = $ksum::sum::$sum<$($part::TypeValue,)+ $r::TypeValue>;
             type FieldsError = $ksum::sum::$sum<$($part::FieldsError,)+ $r::FieldsError>;
 
-            const FRAME_TYPE_VALUES: &'static FrameTypeValues =
-                frame_sets!(@values $r; $($part),+);
+            const FRAME_TYPE_VALUES: &'static FrameTypeValues = {
+                assert_frame_types_disjoint!(Self, inline);
+                frame_sets!(@values $r; $($part),+)
+            };
 
-            const PARTS_DISJOINT: bool = frame_sets!(@disjoint $r; $($part),+);
+            // Check the tail before referring to its checked union.
+            const PARTS_DISJOINT: bool =
+                $r::PARTS_DISJOINT && frame_sets!(@disjoint $r; $($part),+);
 
             fn type_value_of(value: VarInt) -> Option<Self::TypeValue> {
-                const {
-                    assert!(
-                        Self::PARTS_DISJOINT,
-                        "two parts of the frame set claim the same Frame Type value"
-                    );
-                }
+                assert_frame_types_disjoint!(Self, inline);
                 $(
                     if let Some(kind) = $part::type_value_of(value) {
                         return Some($ksum::sum::$sum::$variant(kind));
@@ -356,6 +411,7 @@ mod frame_sets {
             }
 
             fn kind_of(type_value: Self::TypeValue) -> Self::Kind {
+                assert_frame_types_disjoint!(Self, inline);
                 match type_value {
                     $($ksum::sum::$sum::$variant(value) => $ksum::sum::$sum::$variant($part::kind_of(value)),)+
                     $ksum::sum::$sum::$next(value) => $ksum::sum::$sum::$next($r::kind_of(value)),
@@ -363,6 +419,7 @@ mod frame_sets {
             }
 
             fn run_kind<P>(run: &Self::Run<P>) -> Self::Kind {
+                assert_frame_types_disjoint!(Self, inline);
                 match run {
                     $($ksum::sum::$sum::$variant(run) => $ksum::sum::$sum::$variant($part::run_kind(run)),)+
                     $ksum::sum::$sum::$next(run) => $ksum::sum::$sum::$next($r::tail_run_kind::<P>(run)),
@@ -373,6 +430,7 @@ mod frame_sets {
                 source: &mut S,
                 type_value: Self::TypeValue,
             ) -> Result<Self::Run<S>, Self::FieldsError> {
+                assert_frame_types_disjoint!(Self, inline);
                 match type_value {
                     $(
                         $ksum::sum::$sum::$variant(value) => $part::read_run(source, value)
@@ -402,6 +460,8 @@ mod frame_sets {
         R: FrameSetTail,
     {
         type TailRun<P> = <Self as FrameSet>::Run<P>;
+        const UNCHECKED_VALUES: &'static FrameTypeValues =
+            frame_sets!(@values R; A, B, C, D, E, F, G);
 
         fn tail_run_kind<P>(run: &Self::TailRun<P>) -> Self::Kind {
             Self::run_kind::<P>(run)
@@ -595,100 +655,9 @@ impl<F, Er> OnlyPart for Option<Result<sakuya_wire::parts::Sum1<F>, Er>> {
     }
 }
 
-/// The Frame Type values a part claims: ranges of values, or for a
-/// list of parts those of the parts it holds.
-#[derive(Debug)]
-pub struct FrameTypeValues(Values);
-
-#[derive(Debug)]
-enum Values {
-    Ranges(&'static [RangeInclusive<VarInt>]),
-    Join(&'static FrameTypeValues, &'static FrameTypeValues),
-}
-
-impl FrameTypeValues {
-    /// The values in `ranges`; an empty range claims no value.
-    pub const fn new(ranges: &'static [RangeInclusive<VarInt>]) -> Self {
-        Self(Values::Ranges(ranges))
-    }
-
-    /// The values of `first` and those of `rest`.
-    const fn join(first: &'static Self, rest: &'static Self) -> Self {
-        Self(Values::Join(first, rest))
-    }
-
-    /// Whether no value is in both `self` and `other`.
-    pub const fn is_disjoint(&self, other: &Self) -> bool {
-        match self.0 {
-            Values::Ranges(ranges) => {
-                let mut index = 0;
-                while index < ranges.len() {
-                    if !other.excludes(&ranges[index]) {
-                        return false;
-                    }
-                    index += 1;
-                }
-                true
-            }
-            Values::Join(first, rest) => first.is_disjoint(other) && rest.is_disjoint(other),
-        }
-    }
-
-    /// Whether no value of `range` is in `self`.
-    const fn excludes(&self, range: &RangeInclusive<VarInt>) -> bool {
-        match self.0 {
-            Values::Ranges(ranges) => {
-                let (start, end) = (range.start().get(), range.end().get());
-                let mut index = 0;
-                while index < ranges.len() {
-                    let (other_start, other_end) =
-                        (ranges[index].start().get(), ranges[index].end().get());
-                    if start <= end
-                        && other_start <= other_end
-                        && start <= other_end
-                        && other_start <= end
-                    {
-                        return false;
-                    }
-                    index += 1;
-                }
-                true
-            }
-            Values::Join(first, rest) => first.excludes(range) && rest.excludes(range),
-        }
-    }
-
-    /// Whether `value` is in `self`.
-    ///
-    /// Only for tests: compiled with the feature `test-util`.
-    #[cfg(any(test, feature = "test-util"))]
-    pub const fn contains(&self, value: VarInt) -> bool {
-        !self.excludes(&RangeInclusive::new(value, value))
-    }
-}
-
-/// Asserts at compile time that the parts of a frame set claim disjoint
-/// Frame Type values ([`FrameSet::PARTS_DISJOINT`]).
-///
-/// Whoever composes a frame set writes it for the set's type; `cargo check`
-/// reports a set whose parts overlap.
-///
-/// ```
-/// use sakuya_wire::parts::List;
-/// use sakuya_wire_v1::assert_frame_types_disjoint;
-/// use sakuya_wire_v1 as v1;
-///
-/// assert_frame_types_disjoint!(List![v1::Part]);
-/// ```
-#[macro_export]
-macro_rules! assert_frame_types_disjoint {
-    ($set:ty) => {
-        const _: () = ::core::assert!(
-            <$set as $crate::frame::set::FrameSet>::PARTS_DISJOINT,
-            "two parts of the frame set claim the same Frame Type value"
-        );
-    };
-}
+/// Inclusive ranges of Frame Type values claimed by a part or a list of
+/// parts. A reversed range claims no values.
+pub type FrameTypeValues = sakuya_var_int::ClaimedVarInts;
 
 /// Iterates over the runs of the frame set `S` in a packet payload held by
 /// a memory source such as a byte slice or `Bytes`, reading each when it is
@@ -711,7 +680,13 @@ pub struct Frames<H, S> {
 
 impl<H: Buf, S> Frames<H, S> {
     /// Iterates over the runs of `payload`, of the frame set `S`.
-    pub fn new(payload: H, part: PhantomData<S>) -> Self {
+    ///
+    /// Building the iterator checks that no two parts claim the same Frame Type.
+    pub fn new(payload: H, part: PhantomData<S>) -> Self
+    where
+        S: FrameSet,
+    {
+        assert_frame_types_disjoint!(S, inline);
         Self {
             source: payload,
             consumed: 0,

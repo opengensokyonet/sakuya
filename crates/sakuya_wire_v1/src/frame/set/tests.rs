@@ -52,7 +52,7 @@ fn a_part_overlapping_itself_is_not_disjoint() {
     const { assert!(<List![v1::Part] as FrameSet>::PARTS_DISJOINT) };
     const { assert!(!<List![v1::Part, v1::Part] as FrameSet>::PARTS_DISJOINT) };
     // The values of a list are those of all its parts.
-    let values = <List![v1::Part, v1::Part] as FrameSet>::FRAME_TYPE_VALUES;
+    let values = <List![v1::Part] as FrameSet>::FRAME_TYPE_VALUES;
     assert!(values.contains(vi(0x00)) && values.contains(vi(0x1e)));
     assert!(!values.contains(vi(0x1f)));
 }
@@ -117,6 +117,13 @@ fn a_set_of_version_1_alone_reads_its_frame_by_type() {
     }
 
     type Segmented = List![Empty, Empty, Empty, Empty, Empty, Empty, Empty, v1::Part];
+    type Across = List![v1::Part, Empty, Empty, Empty, Empty, Empty, Empty, v1::Part];
+    type InTail = List![Empty, Empty, Empty, Empty, Empty, Empty, v1::Part, v1::Part];
+    const {
+        assert!(!Across::PARTS_DISJOINT);
+        assert!(!InTail::PARTS_DISJOINT);
+        assert!(Segmented::FRAME_TYPE_VALUES.contains(VarInt::ZERO));
+    }
     let mut frames = Frames::new(&[0x01][..], PhantomData::<Segmented>);
     let run: Sum![Sum0, Sum0, Sum0, Sum0, Sum0, Sum0, Sum0, FrameRun<&[u8]>] =
         frames.next().unwrap().unwrap();

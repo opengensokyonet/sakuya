@@ -220,8 +220,15 @@ struct Interleaved {
     after_unlock: std::cell::Cell<Option<Box<dyn FnOnce()>>>,
 }
 
-impl nitori_sync::SharedState for Interleaved {
+impl nitori_sync::MutState for Interleaved {
     type State = ClientDriver;
+
+    fn with_mut<R>(&mut self, op: impl FnOnce(&mut Self::State) -> R) -> R {
+        nitori_sync::SharedState::with(self, op)
+    }
+}
+
+impl nitori_sync::SharedState for Interleaved {
     fn with<R>(&self, op: impl FnOnce(&mut ClientDriver) -> R) -> R {
         let out = op(&mut self.driver.borrow_mut());
         if let Some(after) = self.after_unlock.take() {

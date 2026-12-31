@@ -139,9 +139,15 @@ fn a_notification_panic_does_not_poison_a_refusing_host_when_dropping_the_ticket
         lock: Rc<Mutex<()>>,
     }
 
-    impl<S: SharedState> SharedState for RefusedPoisoned<S> {
+    impl<S: SharedState> nitori_sync::MutState for RefusedPoisoned<S> {
         type State = S::State;
 
+        fn with_mut<R>(&mut self, op: impl FnOnce(&mut Self::State) -> R) -> R {
+            nitori_sync::SharedState::with(self, op)
+        }
+    }
+
+    impl<S: SharedState> SharedState for RefusedPoisoned<S> {
         fn with<R>(&self, op: impl FnOnce(&mut Self::State) -> R) -> R {
             let _held = self.lock.try_lock().expect("a lock no panic poisoned");
             self.inner.with(op)

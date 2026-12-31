@@ -2,7 +2,7 @@
 //! can still receive or answer a close after the open node has ended.
 
 use nitori_driver::{
-    driver::{AddChildError, Edit, HandlerFor, ReplaceChildError},
+    driver::{Edit, HandlerFor},
     structure::{AtMostOne, KeyAddress, NodeKind},
 };
 use nitori_hetero::{List, list::List0};
@@ -60,16 +60,6 @@ where
     }
 }
 
-fn added(result: Result<(), AddChildError>, occupied: &'static str) {
-    match result {
-        Ok(()) => {}
-        Err(AddChildError::Occupied { .. }) => panic!("{occupied}"),
-        Err(AddChildError::SerialsExhausted { .. }) => {
-            panic!("process-wide node serials exhausted")
-        }
-    }
-}
-
 pub(super) fn start<T, L, P>(
     edit: &mut Edit<'_, Connection<T, L>, P>,
     start: <Open<T, L> as NodeKind>::Start,
@@ -78,24 +68,19 @@ pub(super) fn start<T, L, P>(
     L: LogicalPathKeys + PartStarts<T, L> + 'static,
     P: HandlerFor<Connection<T, L>, Connection<T, L>, ConnectionPriority>,
 {
-    added(
-        edit.add_at::<BeforeDraining<T, L>, _>((), (), ConnectionPriority::Normal),
-        "the phases start once",
-    );
+    edit.add_at::<BeforeDraining<T, L>, _>((), (), ConnectionPriority::Normal)
+        .expect("the phases start once");
     let mut sending = edit
         .child::<BeforeDraining<T, L>, _>(&())
         .expect("the connection just started its first child");
-    added(
-        sending.add_at::<Open<T, L>, _>((), start, ConnectionPriority::Normal),
-        "a new connection has no open node yet",
-    );
+    sending
+        .add_at::<Open<T, L>, _>((), start, ConnectionPriority::Normal)
+        .expect("a new connection has no open node yet");
     let mut open = sending
         .child::<Open<T, L>, _>(&())
         .expect("the open node was just added");
-    added(
-        open.add_at::<Handshake<T, L>, _>((), (), ConnectionPriority::Normal),
-        "a new open node has no handshake yet",
-    );
+    open.add_at::<Handshake<T, L>, _>((), (), ConnectionPriority::Normal)
+        .expect("a new open node has no handshake yet");
 }
 
 pub(super) enum OpenRequest {
@@ -121,28 +106,20 @@ where
     };
     match request {
         OpenRequest::EndHandshake => open.end::<Handshake<T, L>, _>(&(), ()),
-        OpenRequest::AddEstablished => added(
-            open.add_at::<Established<T, L>, _>((), (), ConnectionPriority::Normal),
-            "established layer already exists",
-        ),
+        OpenRequest::AddEstablished => open
+            .add_at::<Established<T, L>, _>((), (), ConnectionPriority::Normal)
+            .expect("established layer already exists"),
         OpenRequest::EndEstablished => {
             open.end::<Established<T, L>, _>(&(), EstablishedEnd::ConnectionClosed);
         }
         OpenRequest::RebuildEstablished => {
-            match open.replace_at::<Established<T, L>, _>(
+            open.replace_at::<Established<T, L>, _>(
                 (),
                 (),
                 EstablishedEnd::ZeroRttRejected,
                 ConnectionPriority::Normal,
-            ) {
-                Ok(()) => {}
-                Err(ReplaceChildError::NoChild { .. }) => {
-                    panic!("a rebuild request needs the established layer it replaces")
-                }
-                Err(ReplaceChildError::SerialsExhausted { .. }) => {
-                    panic!("process-wide node serials exhausted")
-                }
-            }
+            )
+            .expect("a rebuild request needs the established layer it replaces");
         }
     }
 }

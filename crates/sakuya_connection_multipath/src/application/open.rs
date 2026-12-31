@@ -220,18 +220,15 @@ pub enum OpenPathWaitError<C> {
     },
 }
 
-/// What the path capabilities borrow of the connection node to open a
-/// path: the close reason, the handshake's confirmation, the path table and
-/// the permissions of the paths in preparation, what the host's path
-/// capabilities keep with the normal wake capability, and the atomic
-/// add-link-path capability.
-#[doc(hidden)]
-pub type OpenPathNeeds<T, L> = SequentialNeeds<
-    List![
-        List![Ref<CloseReasonRecord<CloseCauseOf<T, L>>>,Ref<sakuya_connection::protocol::QuicBitState<L>>],
-        Cap<HandshakeConfirmation>,
-        LiveLinksNeed<T>,
-        Under<
+crate::branches::path_branches! {
+    OpenBranches<T, L>, branch {
+        Connection: List![
+            Ref<CloseReasonRecord<CloseCauseOf<T, L>>>,
+            Ref<sakuya_connection::protocol::QuicBitState<L>>,
+        ],
+        Confirmation: Cap<HandshakeConfirmation>,
+        LiveLinks: LiveLinksNeed<T>,
+        Admissions: Under<
             DatagramAcceptance,
             List![
                 Mut<PathTableOf<T>>,
@@ -240,10 +237,18 @@ pub type OpenPathNeeds<T, L> = SequentialNeeds<
                 Ref<PreferredAddressesOf<T>>,
             ],
         >,
-        List![Mut<super::states::PathHandleStates>, Cap<WakeNormalCap<T, L>>],
-        Cap<AddLinkPathCap<T, L>>,
-    ],
->;
+        Wake: List![Mut<super::states::PathHandleStates>, Cap<WakeNormalCap<T, L>>],
+        Add: Cap<AddLinkPathCap<T, L>>,
+    }
+}
+
+/// What the path capabilities borrow of the connection node to open a
+/// path: the close reason, the handshake's confirmation, the path table and
+/// the permissions of the paths in preparation, what the host's path
+/// capabilities keep with the normal wake capability, and the atomic
+/// add-link-path capability.
+#[doc(hidden)]
+pub type OpenPathNeeds<T, L> = SequentialNeeds<OpenBranches<T, L>>;
 
 /// Opening paths on the connection handle of a client: each call, and
 /// each poll of a wait, borrows the connection once.

@@ -8,6 +8,10 @@
 //! connection transports CRYPTO data and applies the negotiated results.
 //! [`connection_io`] has the connection as such a function takes it.
 //!
+//! The client can resume without sending early data. To offer 0-RTT,
+//! enable [`early_data`](kasen_handshake::client::handshake::ClientHandshakeSettings::early_data)
+//! for replay-safe data. The ticket must also allow 0-RTT.
+//!
 //! # With a shared connection
 //!
 //! The function takes a

@@ -600,16 +600,15 @@ where
             SendParameters = SendParametersOf<T>,
         >,
 {
-    type Count = usize;
-    fn poll_skip<'v, M: nitori_io::Min<usize, Output = usize> + Clone>(
+    fn poll_skip<'v>(
         host: core::pin::Pin<&mut Self::ReceiverView<'v>>,
         cx: &mut Context<'_>,
-        maximum: M,
+        maximum: usize,
     ) -> Poll<Result<Option<usize>, Self::Error>>
     where
         Self: 'v,
     {
-        let Some(maximum) = NonZeroUsize::new(maximum.min(usize::MAX)) else {
+        let Some(maximum) = NonZeroUsize::new(maximum) else {
             let mut nothing: &mut [u8] = &mut [];
             core::task::ready!(<Self as nitori_io::Read>::poll_read(host, cx, &mut nothing))?;
             return Poll::Ready(Ok(Some(0)));

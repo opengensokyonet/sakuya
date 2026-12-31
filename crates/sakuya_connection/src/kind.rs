@@ -21,10 +21,9 @@
 //! its link paths and moves a recovery layer
 //! between them; a link path adds and ends its recovery layer and path validation. The
 //! handlers ignore requests made obsolete by shutdown or prior edits.
-//! Violations of the connection's structural invariants stop the driver,
-//! as does exhaustion of the process-wide node serials. A new logical
-//! path starts its calls at receive priority; other children start at
-//! normal priority.
+//! Violations of the connection's structural invariants stop the driver.
+//! A new logical path starts its calls at receive priority. Other children
+//! start at normal priority.
 
 use core::marker::PhantomData;
 
@@ -490,16 +489,23 @@ impl<K, Id, Lk, I, S> ConnectionRequest<K, Id, Lk, I, S> {
         Self::EndConnection(CORE_REQUEST_SEAL)
     }
 }
+
+// Repeated requests keep the child and its original start inputs.
+fn added_or_present(result: Result<(), AddChildError>) {
+    match result {
+        Ok(()) | Err(AddChildError::Occupied { .. }) => {}
+    }
+}
+
 // Build a path entry's local abandonment. An earlier abandonment of the
 // same path already supplies the frame.
 macro_rules! add_local_abandon {
     ($entry:ident, $T:ty, $L:ty, $error:expr) => {
-        match $entry.add_at::<LocalAbandon<$T, $L>, _>((), $error, ConnectionPriority::Normal) {
-            Ok(()) | Err(AddChildError::Occupied { .. }) => {}
-            Err(AddChildError::SerialsExhausted { .. }) => {
-                panic!("process-wide node serials exhausted")
-            }
-        }
+        added_or_present($entry.add_at::<LocalAbandon<$T, $L>, _>(
+            (),
+            $error,
+            ConnectionPriority::Normal,
+        ));
     };
 }
 
@@ -628,16 +634,11 @@ impl<T: ConnectionChoices, L: LogicalPathKeys + PartStarts<T, L> + 'static>
                 let Some(mut logical) = entry.child::<LogicalPath<T, L>, _>(&()) else {
                     return;
                 };
-                match logical.add_at::<Retention<T, L>, _>(
+                added_or_present(logical.add_at::<Retention<T, L>, _>(
                     (),
                     RetentionStart { until, error },
                     ConnectionPriority::Normal,
-                ) {
-                    Ok(()) | Err(AddChildError::Occupied { .. }) => {}
-                    Err(AddChildError::SerialsExhausted { .. }) => {
-                        panic!("process-wide node serials exhausted")
-                    }
-                }
+                ));
             }
             ConnectionRequest::EndRetainedPath(key) => {
                 // The retention and the last link path can each queue the
@@ -680,7 +681,7 @@ impl<T: ConnectionChoices, L: LogicalPathKeys + PartStarts<T, L> + 'static>
                 set_path_ping(&mut edit, &key, false);
                 let Some(mut entry) = edit.child::<PathEntry<T, L>, _>(&key) else {
                     edit.add::<PathEntry<T, L>, _>(key.clone(), ())
-                        .expect("a vacant entry is built once, barring node serial exhaustion");
+                        .expect("the entry was vacant in this edit");
                     let mut entry = edit
                         .child::<PathEntry<T, L>, _>(&key)
                         .expect("the path entry was just built in this edit");

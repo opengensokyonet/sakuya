@@ -561,8 +561,9 @@ impl<C: ConnectionComposition> ConnectionDriver<C> {
     }
 
     /// Run `f` on the composition's named operations; see
-    /// [`Driver::operate_named`]. A panic in `f` or in an operation stops
-    /// the driver as in [`operate`](Self::operate).
+    /// [`Driver::with_named_operations`]. A stopped driver returns its
+    /// [`OperateError`] without calling `f`. A panic in `f` or in an
+    /// operation stops the driver as in [`operate`](Self::operate).
     pub fn operate_named<R>(
         &mut self,
         f: impl FnOnce(<C::Driver as OperationSet>::Operations<'_>) -> R,
@@ -570,13 +571,7 @@ impl<C: ConnectionComposition> ConnectionDriver<C> {
     where
         C::Driver: OperationSet,
     {
-        self.enter(|driver| {
-            let _ = driver.lend::<_, StartInitialPath<C::Choices, C::Protocol>, _>(
-                &KeyAddress::here(),
-                |_| (),
-            )?;
-            Ok(driver.with_named_operations(f))
-        })
+        self.enter(|driver| driver.with_named_operations(f))
     }
 }
 

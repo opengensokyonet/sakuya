@@ -32,9 +32,15 @@ pub(super) struct Counted {
     pub(super) borrows: Rc<Cell<usize>>,
 }
 
-impl SharedState for Counted {
+impl nitori_sync::MutState for Counted {
     type State = ConnectionDriver<ClientDriver>;
 
+    fn with_mut<R>(&mut self, op: impl FnOnce(&mut Self::State) -> R) -> R {
+        nitori_sync::SharedState::with(self, op)
+    }
+}
+
+impl SharedState for Counted {
     fn with<R>(&self, op: impl FnOnce(&mut Self::State) -> R) -> R {
         self.borrows.set(self.borrows.get() + 1);
         self.connection.with(op)

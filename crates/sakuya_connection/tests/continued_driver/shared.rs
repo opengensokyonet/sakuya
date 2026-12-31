@@ -25,8 +25,15 @@ struct RefusedPoisoned {
     driver: Rc<RefCell<ConnectionDriver<Client>>>,
     lock: Option<Rc<std::sync::Mutex<()>>>,
 }
-impl nitori_sync::SharedState for RefusedPoisoned {
+impl nitori_sync::MutState for RefusedPoisoned {
     type State = ConnectionDriver<Client>;
+
+    fn with_mut<R>(&mut self, op: impl FnOnce(&mut Self::State) -> R) -> R {
+        nitori_sync::SharedState::with(self, op)
+    }
+}
+
+impl nitori_sync::SharedState for RefusedPoisoned {
     fn with<R>(&self, op: impl FnOnce(&mut Self::State) -> R) -> R {
         let _held = self
             .lock

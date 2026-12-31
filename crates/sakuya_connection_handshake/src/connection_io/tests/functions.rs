@@ -37,8 +37,9 @@ use super::{
         server_tickets, tls_clock,
     },
     host::{
-        ClientCause, ClientEnd, FirstRead, Gate, HostClient, Peer, ServerCause, ServerEnd,
-        ServerStart, Shared, Task, World, at_signature, client_configuration, server_configuration,
+        ClientCause, ClientConfiguration, ClientEnd, FirstRead, Gate, HostClient, Peer,
+        ServerCause, ServerEnd, ServerStart, Shared, Task, World, at_signature,
+        client_configuration, server_configuration,
     },
 };
 use crate::common::{self, AppClose};
@@ -84,10 +85,18 @@ impl Tickets {
         has
     }
 
+    fn client_config(&self, early: Early) -> ClientConfiguration {
+        let mut config = client_configuration(&self.clock, self.client.clone(), 1);
+        if early == Early::Stream {
+            config.settings.early_data = true;
+        }
+        config
+    }
+
     /// Runs a connection to the end of both functions.
     fn run(&self, group: NamedGroup, early: Early, outcome: EarlyDataOutcome, resumed: bool) {
         let mut world = World::connect_with(
-            client_configuration(&self.clock, self.client.clone(), 1),
+            self.client_config(early),
             server_configuration(&self.clock, self.server.clone(), group, Arc::default()),
             self.start,
             |client| {
@@ -204,6 +213,14 @@ fn a_full_handshake_completes_and_the_next_one_resumes_with_early_data() {
 }
 
 #[test]
+fn a_ticket_resumes_without_offering_early_data_by_default() {
+    let tickets = Tickets::new();
+    let group = NamedGroup::X25519;
+    tickets.run(group, Early::Nothing, EarlyDataOutcome::NotOffered, false);
+    tickets.run(group, Early::Nothing, EarlyDataOutcome::NotOffered, true);
+}
+
+#[test]
 fn a_server_without_the_ticket_rejects_early_data() {
     let mut tickets = Tickets::new();
     let group = NamedGroup::X25519;
@@ -236,7 +253,7 @@ fn a_deferred_layer_still_begins_early_for_accepted_early_data() {
     let group = NamedGroup::X25519;
     tickets.run(group, Early::Nothing, EarlyDataOutcome::NotOffered, false);
     let mut world = World::connect_with(
-        client_configuration(&tickets.clock, tickets.client.clone(), 1),
+        tickets.client_config(Early::Stream),
         server_configuration(
             &tickets.clock,
             tickets.server.clone(),
@@ -279,7 +296,7 @@ fn a_rejection_reaches_the_client_before_the_server_has_signed() {
     let gate = Gate::shut();
     let mut early = None;
     let mut world = World::connect_with(
-        client_configuration(&tickets.clock, tickets.client.clone(), 1),
+        tickets.client_config(Early::Stream),
         server_configuration(
             &tickets.clock,
             tickets.server.clone(),

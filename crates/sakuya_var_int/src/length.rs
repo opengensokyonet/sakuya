@@ -32,7 +32,6 @@ impl Min for VarInt {
     }
 }
 
-// Skip deducts the bounded count in the budget's own representation.
 impl core::ops::SubAssign for VarInt {
     fn sub_assign(&mut self, rhs: Self) {
         *self = self.saturating_sub(rhs);

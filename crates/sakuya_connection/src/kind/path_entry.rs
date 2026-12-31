@@ -6,7 +6,7 @@ use core::marker::PhantomData;
 
 use nitori_driver::{
     component::ArgsOf,
-    driver::{AddChildError, Edit, HandlerFor},
+    driver::{Edit, HandlerFor},
     id::Numbered,
     need::{Members, OwnKey, Pos, View},
     structure::{AtMostOne, KeyAddress, NodeKind},
@@ -217,19 +217,13 @@ pub(super) fn ensure_path_entry<T, L, P>(
         return;
     }
     edit.add::<PathEntry<T, L>, _>(key.clone(), ())
-        .expect("a vacant entry is built once, barring node serial exhaustion");
+        .expect("the entry was vacant in this edit");
     let mut entry = edit
         .child::<PathEntry<T, L>, _>(key)
         .expect("the path entry was just built in this edit");
-    match entry.add_at::<SendSide<T, L>, _>((), initial, ConnectionPriority::Normal) {
-        Ok(()) => {}
-        Err(AddChildError::Occupied { .. }) => {
-            unreachable!("a new path entry has no send side")
-        }
-        Err(AddChildError::SerialsExhausted { .. }) => {
-            panic!("process-wide node serials exhausted")
-        }
-    }
+    entry
+        .add_at::<SendSide<T, L>, _>((), initial, ConnectionPriority::Normal)
+        .expect("a new path entry has no send side");
 }
 
 pub(super) fn add_logical_path<T, L, P>(
@@ -270,13 +264,7 @@ pub(super) fn add_logical_path<T, L, P>(
     let mut entry = edit
         .child::<PathEntry<T, L>, _>(&key)
         .expect("the path entry was just ensured in this edit");
-    match entry.add_at::<LogicalPath<T, L>, _>((), path, ConnectionPriority::Receive) {
-        Ok(()) => {}
-        Err(AddChildError::Occupied { .. }) => {
-            panic!("logical path key is already occupied")
-        }
-        Err(AddChildError::SerialsExhausted { .. }) => {
-            panic!("process-wide node serials exhausted")
-        }
-    }
+    entry
+        .add_at::<LogicalPath<T, L>, _>((), path, ConnectionPriority::Receive)
+        .expect("logical path key is already occupied");
 }

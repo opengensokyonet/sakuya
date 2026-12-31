@@ -20,7 +20,7 @@ use core::{future::Future, task::Poll};
 
 use nitori_driver::{
     driver::{ExternalAuthority, Lend},
-    need::{Cap, Keyed, Members, Mut, Pos, Ref, SequentialNeeds, Under, View},
+    need::{Cap, Keyed, Members, Mut, NeedPos, Pos, Ref, SequentialNeeds, Under, View},
     nitori_hetero::{List, list, list_pat},
 };
 use sakuya_connection::{
@@ -36,8 +36,8 @@ use sakuya_connection::{
         application_handles::{
             atomic_caps::{
                 AbandonPath, AbandonPathCap, AbandonPathError, AbandonPathPosition,
-                AddCandidateLinkError, AddLinkPath, AddLinkPathError, AddLinkPathPosition,
-                CandidateLinkOptions,
+                AddCandidateLinkError, AddLinkPath, AddLinkPathCap, AddLinkPathError,
+                AddLinkPathPosition, CandidateLinkOptions,
             },
             capabilities::ConnectionCloseCause,
             connection::{ConnectionAccess, ConnectionHandle},
@@ -213,54 +213,55 @@ pub type PathWaitNeeds<T, L> = List![
     Ref<CloseReasonRecord<CloseCauseOf<T, L>>>
 ];
 
+crate::branches::path_branches! {
+    AbandonBranches<T, L>, abandon {
+        Negotiation: Under<DatagramAcceptance, Ref<PathTableOf<T>>>,
+        CloseReason: Ref<CloseReasonRecord<CloseCauseOf<T, L>>>,
+        Abandon: Cap<AbandonPathCap<T, L>>,
+        Paths: Under<DatagramAcceptance, Mut<PathTableOf<T>>>,
+    }
+}
+
 /// What the path capabilities borrow of the connection node to abandon a
 /// path: the negotiation, close reason, the atomic abandon-path capability,
 /// and the path table, where the path is no longer one to open.
 #[doc(hidden)]
-pub type AbandonPathNeeds<T, L> = SequentialNeeds<
-    List![
-        Under<DatagramAcceptance, Ref<PathTableOf<T>>>,
-        Ref<CloseReasonRecord<CloseCauseOf<T, L>>>,
-        Cap<AbandonPathCap<T, L>>,
-        Under<DatagramAcceptance, Mut<PathTableOf<T>>>,
-    ],
->;
+pub type AbandonPathNeeds<T, L> = SequentialNeeds<AbandonBranches<T, L>>;
 
 type ChoicesOf<S> = <<S as SharedConnection>::Composition as ConnectionComposition>::Choices;
 type ProtocolOf<S> = <<S as SharedConnection>::Composition as ConnectionComposition>::Protocol;
 type DriverOf<S> = <<S as SharedConnection>::Composition as ConnectionComposition>::Driver;
 
-type Head<Q> = <Q as Pos>::Head;
-type Tail<Q> = <Q as Pos>::Tail;
 type Inner<Q> = <Q as Pos>::Inner;
-
+type LoanBranches<Q, T, L, N> = Inner<<Q as Lend<kind::Connection<T, L>, N>>::Position>;
 type OpenAddPos<Q, T, L> = Inner<
-    Head<
-        Tail<
-            Tail<
-                Tail<
-                    Tail<
-                        Tail<
-                            Inner<
-                                <Q as Lend<kind::Connection<T, L>, OpenPathNeeds<T, L>>>::Position,
-                            >,
-                        >,
-                    >,
-                >,
-            >,
-        >,
+    NeedPos<
+        LoanBranches<Q, T, L, OpenPathNeeds<T, L>>,
+        open::OpenBranches<T, L>,
+        Cap<AddLinkPathCap<T, L>>,
+        open::branch::Index<open::branch::Add>,
     >,
 >;
-type OpenInitialPos<Q, T, L> =
-    Head<Tail<Tail<Inner<<Q as Lend<kind::Connection<T, L>, OpenPathNeeds<T, L>>>::Position>>>>;
+type OpenInitialPos<Q, T, L> = NeedPos<
+    LoanBranches<Q, T, L, OpenPathNeeds<T, L>>,
+    open::OpenBranches<T, L>,
+    LiveLinksNeed<T>,
+    open::branch::Index<open::branch::LiveLinks>,
+>;
 type StatusSetPos<Q, T, L> =
     <Q as Lend<kind::Connection<T, L>, SetPathStatusCapNeeds<T, L>>>::Position;
 type AbandonCapPos<Q, T, L> = Inner<
-    Head<Tail<Tail<Inner<<Q as Lend<kind::Connection<T, L>, AbandonPathNeeds<T, L>>>::Position>>>>,
+    NeedPos<
+        LoanBranches<Q, T, L, AbandonPathNeeds<T, L>>,
+        AbandonBranches<T, L>,
+        Cap<AbandonPathCap<T, L>>,
+        abandon::Index<abandon::Abandon>,
+    >,
 >;
 
-/// Hides the nested [`Pos`] key-shape constraints of [`AddLinkPathCap`] and
-/// [`AbandonPathCap`] behind a blanket impl so callers only require [`PathAccess`].
+/// Projects named branches of the open and abandon loans with [`NeedPos`].
+/// The blanket implementation checks the key shapes for [`AddLinkPathCap`]
+/// and [`AbandonPathCap`] so handle users only require [`PathAccess`].
 #[doc(hidden)]
 pub trait PathOperations<T, L>:
     Lend<kind::Connection<T, L>, OpenPathNeeds<T, L>>

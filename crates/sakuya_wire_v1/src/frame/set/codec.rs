@@ -65,6 +65,7 @@ pub fn read_frame_type<S: FrameSet>(
     set: PhantomData<S>,
 ) -> Result<S::TypeValue, ReadFrameError<S::FieldsError>> {
     use read_frame_error::*;
+    assert_frame_types_disjoint!(S, inline);
     let PhantomData = set;
     let field = read_var_int_field::<VarInt>(src)
         .map_err(IncompleteError::from)

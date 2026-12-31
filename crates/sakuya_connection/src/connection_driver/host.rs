@@ -261,6 +261,7 @@ macro_rules! __native_composition {
                     /// The connection's protocol parts.
                     pub type Protocol =
                         $crate::composition::__private::nitori_driver::nitori_hetero::List![$($base_path)+ $(, $($apath)+)*];
+                    $crate::composition::__private::assert_frame_types_disjoint!(Protocol);
                     /// The host's named composition type.
                     type Target = super::__SakuyaHostTarget;
                     type CompositionClock = <Choices as $crate::clock::ConnectionChoices>::Clock;
@@ -464,6 +465,7 @@ macro_rules! __native_composition {
 
     // Bind a concrete host and choices to an already-checked generic family.
     (@bind [[$($send:tt)?] [$c:ty] [$t:ty] [$($family:tt)+]]) => {
+        $crate::composition::__private::assert_frame_types_disjoint!($($family)+::Protocol);
         impl $crate::connection_driver::ConnectionComposition for $c {
             type Choices = $t;
             type Protocol = $($family)+::Protocol;

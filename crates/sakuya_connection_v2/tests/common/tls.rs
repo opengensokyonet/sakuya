@@ -157,7 +157,10 @@ fn client_configuration_with_protocols(
         target: ServerTarget::from_host_name("example.com").unwrap(),
         application_protocols: Some(ProtocolNameList::new(protocols).unwrap()),
         protocol_configuration: (),
-        settings: ClientHandshakeSettings::default(),
+        settings: ClientHandshakeSettings {
+            early_data: true,
+            ..ClientHandshakeSettings::default()
+        },
     }
 }
 

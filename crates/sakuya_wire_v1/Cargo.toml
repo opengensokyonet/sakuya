@@ -21,7 +21,5 @@ subtle.workspace = true
 nitori_io = { workspace = true, features = ["std"] }
 
 [features]
-# What only tests use: taking the run of the only part out of what a frame
-# set of one part reads, and asking whether a Frame Type value is among a
-# part's.
+# Extract the run from a single-part frame set in tests.
 test-util = []

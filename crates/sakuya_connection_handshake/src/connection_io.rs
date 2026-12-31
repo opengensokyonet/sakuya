@@ -69,10 +69,6 @@ mod closing;
 mod direct;
 mod error;
 /// The handshake functions of kasen as operations for a [`DirectHandshake`].
-#[expect(
-    missing_docs,
-    reason = "the call macro generates fields, constructors and helper traits from the documented operations"
-)]
 pub mod operations;
 mod server;
 mod shared;

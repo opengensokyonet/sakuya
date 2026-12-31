@@ -22,6 +22,7 @@ use sakuya_datagram_routing_v1::{
 };
 use sakuya_recovery_v1::{loss::LossThresholds, receive_journals::MaxAckRanges};
 use sakuya_test_support::common::{self, Mine, TestReceiver};
+use sakuya_wire::parts::{In, Lookup};
 use sakuya_wire_v1::{
     connection_id::ConnectionId,
     header::{V1, VERSION},
@@ -155,6 +156,17 @@ fn server_splits_initial_versions_from_handshake_and_path_receiver() {
         &mut parameters.known,
     );
     assert!(parameters.get::<VersionInformation, _>().is_none());
+}
+
+#[test]
+fn version_slot_selects_the_appended_parameter() {
+    type Root = Part<OnlyV1>;
+    type Slot = <Root as ParameterOffset<TransportParameterSpace, VersionInformation>>::LocalIndex;
+    let mut parameters = TransportParameters::<Vec<u8>, List![Root]>::new();
+    let value = VersionInformation::new(VERSION, vec![VERSION]).unwrap();
+    *Lookup::<Option<VersionInformation>, Slot>::get_mut(&mut parameters.known) =
+        Some(value.clone());
+    assert_eq!(parameters.get::<VersionInformation, _>(), Some(&value));
 }
 
 #[test]

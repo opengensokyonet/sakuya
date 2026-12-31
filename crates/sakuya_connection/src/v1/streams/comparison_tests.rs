@@ -199,7 +199,7 @@ impl<W> ComparedWriter for W where
 /// What the steps do with a reader.
 trait ComparedReader:
     Read<Error: Debug>
-    + nitori_io::Skip<Count = usize>
+    + nitori_io::Skip
     + Receiver<Family = Self>
     + StopStream<CloseCause = ()>
     + AbortReading
@@ -214,7 +214,7 @@ trait ComparedReader:
 
 impl<R> ComparedReader for R where
     R: Read<Error: Debug>
-        + nitori_io::Skip<Count = usize>
+        + nitori_io::Skip
         + Receiver<Family = R>
         + StopStream<CloseCause = ()>
         + AbortReading

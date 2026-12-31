@@ -522,8 +522,8 @@ pub(crate) struct ClientStarts {
 }
 
 impl ClientStarts {
-    /// The configurations offering `cipher_suites`, and 0-RTT when a ticket
-    /// allows it, with `key_log`.
+    /// Configurations offering `cipher_suites` with `key_log`. The client
+    /// enables early data only for the `zerortt` test case.
     pub(crate) fn new(cipher_suites: Vec<CipherSuite>, key_log: OptionalKeyLog) -> Self {
         Self {
             verifier: LeafKeyVerifier::new(),

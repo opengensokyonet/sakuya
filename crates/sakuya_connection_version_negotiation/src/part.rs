@@ -25,6 +25,7 @@ use sakuya_connection::{
     },
     frame_source::{FrameSourceItemsOf, FrameSourcePart, PacketKind},
     kind,
+    part::TransportParameterPosition,
     protocol::{
         Empty, InitialKeysOf, PacketVersionSpec, Protocol, ProtocolList, ProtocolOf, ProtocolStep,
         StreamResetsOf,
@@ -53,7 +54,7 @@ use sakuya_packet_protection_v1::{backend::CryptoBackend, version::VersionProtec
 use sakuya_stream_sets::resets::Rfc9000StreamResets;
 use sakuya_var_int::VarInt;
 use sakuya_wire::{
-    parts::{In, Next, PartsError, Sum, Uninject},
+    parts::{List, PartsError, Sum, Uninject},
     version::Version,
 };
 use sakuya_wire_v1::{
@@ -183,9 +184,11 @@ impl<VS> BaseParametersPart for Part<VS> {
     }
 }
 
+/// The version information follows the base parameters. Its local slot is
+/// the transport parameter position in a composition of this part alone.
 impl<VS> ParameterOffset<TransportParameterSpace, VersionInformation> for Part<VS> {
     type Offset = V1Parameters;
-    type LocalIndex = Next<Next<In<6>>>;
+    type LocalIndex = <List![Self] as TransportParameterPosition<Self, VersionInformation>>::Index;
 }
 
 /// Two-slot error prepending placing `Own` (`V1ConnectionErrorOf<L>`) at index 0
@@ -294,7 +297,10 @@ where
             >,
         >,
     ) -> nitori_hetero::Sum![V1ConnectionErrorOf<L>, VS::Error] {
-        match Uninject::<ReadValueError<ReadVersionInformationError>, Next<Next<In<6>>>>::uninject(
+        // Value errors and parameter slots have the same canonical order.
+        type VersionSlot<VS> =
+            <Part<VS> as ParameterOffset<TransportParameterSpace, VersionInformation>>::LocalIndex;
+        match Uninject::<ReadValueError<ReadVersionInformationError>, VersionSlot<VS>>::uninject(
             source.0,
         ) {
             Err(v1_err) => {

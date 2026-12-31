@@ -448,8 +448,15 @@ fn a_waiting_handle_cannot_keep_the_previous_borrows_notifications() {
         worker: usize,
         round: Arc<AtomicUsize>,
     }
-    impl SharedState for Storage {
+    impl nitori_sync::MutState for Storage {
         type State = ApplicationSlot<Owner>;
+
+        fn with_mut<R>(&mut self, op: impl FnOnce(&mut Self::State) -> R) -> R {
+            nitori_sync::SharedState::with(self, op)
+        }
+    }
+
+    impl SharedState for Storage {
         fn with<R>(&self, op: impl FnOnce(&mut Self::State) -> R) -> R {
             let round = self.round.load(Ordering::Relaxed);
             let _ = self.step.send(Step::Waiting);

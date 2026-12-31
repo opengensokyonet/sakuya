@@ -63,6 +63,7 @@ use sakuya_wire_v1::{
 mod abandonment;
 pub mod application;
 pub mod blocked;
+mod branches;
 mod dispatch;
 mod driver_part;
 mod feedback;

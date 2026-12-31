@@ -298,7 +298,8 @@ async fn $run(
                 break;
             }
         };
-        let configuration = starts.start(&target);
+        let mut configuration = starts.start(&target);
+        configuration.settings.early_data = test_case == ClientTestCase::ZeroRtt;
         let outgoing = match tokio::time::timeout(STEP, binding.connect_link(server)).await {
             Ok(Ok(link)) => link.configure::<protocol::Client>(config.clone(), target),
             Ok(Err(error)) => {

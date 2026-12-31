@@ -4,7 +4,7 @@
 use core::{marker::PhantomData, time::Duration};
 
 use nitori_driver::{
-    driver::{AddChildError, Edit, HandlerFor},
+    driver::{Edit, HandlerFor},
     need::{At, Members, Mut, OwnKey, Pos, Ref, Requests, Under, View},
     react::{NodeEnding, Reaction},
     request::{HandleRequest, NodeRequest, UndeliveredReason},
@@ -13,7 +13,8 @@ use nitori_driver::{
 
 use super::{
     Connection, ConnectionPriority, ConnectionRequest, LinkEntry, LinkPath, LogicalPath,
-    LogicalPathAdmissions, PathEntry, PathEntryKey, PathValidation, Recovery, SendSide, entry_key,
+    LogicalPathAdmissions, PathEntry, PathEntryKey, PathValidation, Recovery, SendSide,
+    added_or_present, entry_key,
 };
 use crate::{
     clock::{ConnectionChoices, LinkIdOf},
@@ -218,19 +219,8 @@ pub(super) fn add_link_path<T, L, P>(
             amplification_prepayment: start.amplification_prepayment,
             validation: start.validation,
         };
-        match edit.add_at::<LinkEntry<T, L>, _>(
-            link.clone(),
-            entry_start,
-            ConnectionPriority::Normal,
-        ) {
-            Ok(()) => {}
-            Err(AddChildError::Occupied { .. }) => {
-                panic!("link entry key must remain vacant until the entry is added")
-            }
-            Err(AddChildError::SerialsExhausted { .. }) => {
-                panic!("process-wide node serials exhausted")
-            }
-        }
+        edit.add_at::<LinkEntry<T, L>, _>(link.clone(), entry_start, ConnectionPriority::Normal)
+            .expect("link entry key must remain vacant until the entry is added");
     }
     if start.role.is_active() {
         edit.lend(|steps| {
@@ -251,25 +241,21 @@ pub(super) fn add_link_path<T, L, P>(
     let mut parent = entry
         .child::<LogicalPath<T, L>, _>(&())
         .expect("the logical path must remain present while adding its link entry");
-    match parent.add_at::<LinkPath<T, L>, _>(
-        link,
-        LinkPathBuildStart {
-            path,
-            prepayment_for_existing_entry: if entry_exists {
-                start.amplification_prepayment
-            } else {
-                0
+    parent
+        .add_at::<LinkPath<T, L>, _>(
+            link,
+            LinkPathBuildStart {
+                path,
+                prepayment_for_existing_entry: if entry_exists {
+                    start.amplification_prepayment
+                } else {
+                    0
+                },
+                initial: start,
             },
-            initial: start,
-        },
-        ConnectionPriority::Normal,
-    ) {
-        Ok(()) => {}
-        Err(AddChildError::Occupied { .. }) => panic!("link path key is already occupied"),
-        Err(AddChildError::SerialsExhausted { .. }) => {
-            panic!("process-wide node serials exhausted")
-        }
-    }
+            ConnectionPriority::Normal,
+        )
+        .expect("link path key is already occupied");
 }
 
 /// The connection's reaction to a link path ending. Clears any active link
@@ -345,12 +331,11 @@ impl<T: ConnectionChoices, L: LogicalPathKeys + 'static> HandleRequest<Self, Con
                     link,
                     initial_rtt: start.initial_rtt,
                 };
-                match edit.add_at::<Recovery<T, L>, _>((), start, ConnectionPriority::Normal) {
-                    Ok(()) | Err(AddChildError::Occupied { .. }) => {}
-                    Err(AddChildError::SerialsExhausted { .. }) => {
-                        panic!("process-wide node serials exhausted")
-                    }
-                }
+                added_or_present(edit.add_at::<Recovery<T, L>, _>(
+                    (),
+                    start,
+                    ConnectionPriority::Normal,
+                ));
             }
             LinkPathRequest::EndRecovery => {
                 // An earlier recovery move can already have removed the
@@ -364,12 +349,11 @@ impl<T: ConnectionChoices, L: LogicalPathKeys + 'static> HandleRequest<Self, Con
                 if !open {
                     return;
                 }
-                match edit.add_at::<PathValidation<T, L>, _>((), (), ConnectionPriority::Normal) {
-                    Ok(()) | Err(AddChildError::Occupied { .. }) => {}
-                    Err(AddChildError::SerialsExhausted { .. }) => {
-                        panic!("process-wide node serials exhausted")
-                    }
-                }
+                added_or_present(edit.add_at::<PathValidation<T, L>, _>(
+                    (),
+                    (),
+                    ConnectionPriority::Normal,
+                ));
             }
             LinkPathRequest::EndPathValidation => {
                 edit.end::<PathValidation<T, L>, _>(&(), ());

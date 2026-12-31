@@ -69,9 +69,15 @@ impl Clone for Host {
     }
 }
 
-impl SharedState for Host {
+impl nitori_sync::MutState for Host {
     type State = ConnectionDriver<ClientDriver>;
 
+    fn with_mut<R>(&mut self, op: impl FnOnce(&mut Self::State) -> R) -> R {
+        nitori_sync::SharedState::with(self, op)
+    }
+}
+
+impl SharedState for Host {
     /// Where a lock would never be taken, as this thread holds it, it panics.
     fn with<R>(&self, op: impl FnOnce(&mut Self::State) -> R) -> R {
         let _held = match &self.lock {

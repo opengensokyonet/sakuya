@@ -256,6 +256,7 @@ pub fn client_tickets(clock: &TlsClock) -> ClientTickets {
 }
 
 /// A client using the supplied tickets and trusting only the selected test root.
+/// It offers 0-RTT when a ticket permits it so tests can exercise early streams.
 pub fn client_configuration_with_tickets(
     clock: &TlsClock,
     root_seed: u8,
@@ -279,6 +280,9 @@ pub fn client_configuration_with_tickets(
         protocol_configuration: (),
         target: ServerTarget::from_host_name("example.com").unwrap(),
         application_protocols: Some(ProtocolNameList::new(vec![h3()]).unwrap()),
-        settings: ClientHandshakeSettings::default(),
+        settings: ClientHandshakeSettings {
+            early_data: true,
+            ..ClientHandshakeSettings::default()
+        },
     })
 }

@@ -645,9 +645,15 @@ impl<Q: HandshakeConnection> Clone for SharedEndpoint<Q> {
     }
 }
 
-impl<Q: HandshakeConnection> nitori_sync::SharedState for SharedEndpoint<Q> {
+impl<Q: HandshakeConnection> nitori_sync::MutState for SharedEndpoint<Q> {
     type State = ConnectionDriver<Q>;
 
+    fn with_mut<R>(&mut self, op: impl FnOnce(&mut Self::State) -> R) -> R {
+        nitori_sync::SharedState::with(self, op)
+    }
+}
+
+impl<Q: HandshakeConnection> nitori_sync::SharedState for SharedEndpoint<Q> {
     fn with<R>(&self, op: impl FnOnce(&mut Self::State) -> R) -> R {
         op(&mut self.0.borrow_mut().driver)
     }

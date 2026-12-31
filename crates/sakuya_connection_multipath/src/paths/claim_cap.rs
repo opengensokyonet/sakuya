@@ -6,7 +6,9 @@ use core::marker::PhantomData;
 use nitori_driver::{
     capability::Capability,
     driver::{AuthorizedCapability, AuthorizedNeed, ExternalAuthority},
-    need::{Cap, Members as _, Mut, Pos, Ref, SequentialNeeds, Under, View},
+    need::{
+        Cap, Keyed, Members as _, Mut, NeedPos, Pos, ProjectPos, Ref, SequentialNeeds, Under, View,
+    },
     nitori_hetero::{List, list, list_pat},
 };
 use sakuya_connection::{
@@ -135,86 +137,26 @@ mod claim_cap_error {
 pub use claim_cap_error::{ClaimAndAddError, ClaimNextAndAddError};
 use claim_cap_error::{claim_and_add_error, claim_next_and_add_error};
 
-/// Position bounds required by [`ClaimPath`].
-#[doc(hidden)]
-pub trait ClaimPathPosition<T, P>:
-    Pos<
-    Inner: Pos<
-        Tail: Pos<
-            Tail: Pos<
-                Head: Pos<Shape = nitori_driver::need::Keyed<PathId>>,
-                Tail: Pos<
-                    Tail: Pos<
-                        Head: Pos<Shape = nitori_driver::need::Keyed<PathId>>,
-                        Tail: Pos<
-                            Head: Pos<Shape = nitori_driver::need::Keyed<PathId>>,
-                            Tail: Pos<
-                                Head: Pos<
-                                    Shape = nitori_driver::need::Keyed<List![PathId, LinkIdOf<T>]>,
-                                >,
-                                Tail: Pos<
-                                    Tail: Pos<
-                                        Tail: Pos<Head: Pos<Inner: AddLinkPathPosition<T, P>>>,
-                                    >,
-                                >,
-                            >,
-                        >,
-                    >,
-                >,
-            >,
-        >,
-    >,
->
-where
-    T: Choices,
-    P: LogicalPathKeys<Key = PathId> + 'static,
-{
-}
-
-impl<I, T, P> ClaimPathPosition<T, P> for I
-where
-    T: Choices,
-    P: LogicalPathKeys<Key = PathId> + 'static,
-    I: Pos<
-        Inner: Pos<
-            Tail: Pos<
-                Tail: Pos<
-                    Head: Pos<Shape = nitori_driver::need::Keyed<PathId>>,
-                    Tail: Pos<
-                        Tail: Pos<
-                            Head: Pos<Shape = nitori_driver::need::Keyed<PathId>>,
-                            Tail: Pos<
-                                Head: Pos<Shape = nitori_driver::need::Keyed<PathId>>,
-                                Tail: Pos<
-                                    Head: Pos<
-                                        Shape = nitori_driver::need::Keyed<
-                                            List![PathId, LinkIdOf<T>],
-                                        >,
-                                    >,
-                                    Tail: Pos<
-                                        Tail: Pos<
-                                            Tail: Pos<Head: Pos<Inner: AddLinkPathPosition<T, P>>>,
-                                        >,
-                                    >,
-                                >,
-                            >,
-                        >,
-                    >,
-                >,
-            >,
-        >,
-    >,
-{
-}
-
-/// Needs borrowed by [`ClaimPathCap`].
-#[doc(hidden)]
-pub type ClaimPathCapNeeds<T, P> = SequentialNeeds<
+type LogicalNeed = Under<DatagramAcceptance, Ref<PacketNumbers>>;
+type SendSideNeed<T> = Under<
+    DatagramAcceptance,
     List![
-        List![Ref<CloseReasonRecord<CloseCauseOf<T, P>>>,Ref<sakuya_connection::protocol::QuicBitState<P>>],
-        Cap<HandshakeConfirmation>,
-        LiveLinksNeed<T>,
-        Under<
+        Ref<PathDestinationConnectionIdsOf<T>>,
+        Ref<ConnectionMigrationOf<T>>
+    ],
+>;
+type LinkNeed = Under<DatagramAcceptance, Ref<PendingProbePings>>;
+type AddNeed<T, P> = Cap<AddLinkPathCap<T, P>>;
+
+crate::branches::path_branches! {
+    ClaimBranches<T, P>, branch => Labels {
+        Connection: List![
+            Ref<CloseReasonRecord<CloseCauseOf<T, P>>>,
+            Ref<sakuya_connection::protocol::QuicBitState<P>>,
+        ],
+        Confirmation: Cap<HandshakeConfirmation>,
+        LiveLinks: LiveLinksNeed<T>,
+        Open: Under<
             DatagramAcceptance,
             List![
                 Ref<HandshakeCancellation>,
@@ -224,20 +166,121 @@ pub type ClaimPathCapNeeds<T, P> = SequentialNeeds<
                 Ref<LogicalPathAdmissions<P>>,
             ],
         >,
-        Under<DatagramAcceptance, Ref<PacketNumbers>>,
-        Under<
-            DatagramAcceptance,
-            List![
-                Ref<PathDestinationConnectionIdsOf<T>>,
-                Ref<ConnectionMigrationOf<T>>,
-            ],
-        >,
-        Under<DatagramAcceptance, Ref<PendingProbePings>>,
-        Under<DatagramAcceptance, List![Mut<PathTableOf<T>>, Ref<LogicalPathAdmissions<P>>]>,
-        List![Mut<PathHandleStates>, Cap<WakeNormalCap<T, P>>],
-        Cap<AddLinkPathCap<T, P>>,
-    ],
->;
+        Logical: LogicalNeed,
+        SendSide: SendSideNeed<T>,
+        Link: LinkNeed,
+        Paths: Under<DatagramAcceptance, List![Mut<PathTableOf<T>>, Ref<LogicalPathAdmissions<P>>]>,
+        Wake: List![Mut<PathHandleStates>, Cap<WakeNormalCap<T, P>>],
+        Add: AddNeed<T, P>,
+    }
+}
+
+/// Needs borrowed by [`ClaimPathCap`].
+#[doc(hidden)]
+pub type ClaimPathCapNeeds<T, P> = SequentialNeeds<ClaimBranches<T, P>>;
+
+// The key constraints only depend on the shape of the branch list. Use
+// the names to project that shape even before T and P can supply a loan.
+// Each call also checks that the actual need occupies that same position.
+type ClaimPos<I, B> = NeedPos<<I as Pos>::Inner, branch::Labels, Ref<B>, branch::Index<B>>;
+
+type BranchView<'a, I, T, P, N, B> =
+    View<'a, N, <ClaimBranches<T, P> as ProjectPos<N, branch::Index<B>>>::At<<I as Pos>::Inner>>;
+
+// Each short loan keeps its original lifetime. Its view is unchanged, but
+// the named associated position carries the key shape into generic code.
+macro_rules! claim_views {
+    ($t:ident, $p:ident; $($name:ident $method:ident: $need:ty => $bound:path;)+) => {
+        #[doc(hidden)]
+        pub trait ClaimViews<$t, $p>: Pos
+        where
+            $t: Choices,
+            $p: LogicalPathKeys<Key = PathId> + 'static,
+        {
+            $(
+                type $name: $bound;
+
+                fn $method<'a>(
+                    view: BranchView<'a, Self, $t, $p, $need, branch::$name>,
+                ) -> View<'a, $need, Self::$name>
+                where
+                    $t: Choices<Host: MultipathChoices>,
+                    $p: PartStarts<$t, $p> + ConnectionErrorsOf;
+            )+
+        }
+
+        impl<I: Pos, $t, $p> ClaimViews<$t, $p> for I
+        where
+            $t: Choices,
+            $p: LogicalPathKeys<Key = PathId> + 'static,
+            $(ClaimPos<I, branch::$name>: $bound,)+
+        {
+            $(
+                type $name = ClaimPos<I, branch::$name>;
+
+                fn $method<'a>(
+                    view: BranchView<'a, Self, $t, $p, $need, branch::$name>,
+                ) -> View<'a, $need, Self::$name>
+                where
+                    $t: Choices<Host: MultipathChoices>,
+                    $p: PartStarts<$t, $p> + ConnectionErrorsOf,
+                {
+                    view
+                }
+            )+
+        }
+    };
+}
+
+claim_views! {
+    T, P;
+    LiveLinks live_links: LiveLinksNeed<T> => Pos<Shape = Keyed<PathId>>;
+    Logical logical: LogicalNeed => Pos<Shape = Keyed<PathId>>;
+    SendSide send_side: SendSideNeed<T> => Pos<Shape = Keyed<PathId>>;
+    Link link: LinkNeed => Pos<Shape = Keyed<List![PathId, LinkIdOf<T>]>>;
+}
+
+/// Checks the keys of the short loans and the nested add-link capability
+/// by branch name. A caller of [`ClaimPath`] only needs this bound.
+#[doc(hidden)]
+pub trait ClaimPathPosition<T, P>: ClaimViews<T, P>
+where
+    T: Choices,
+    P: LogicalPathKeys<Key = PathId> + 'static,
+{
+    fn add_candidate(
+        guard: BranchView<'_, Self, T, P, AddNeed<T, P>, branch::Add>,
+        proof: crate::MultipathAuth,
+        path: PathId,
+        candidate: sakuya_connection::protocol::QuicBitLink<T::Link>,
+        options: CandidateLinkOptions,
+    ) -> Result<(), AddCandidateLinkError>
+    where
+        T: Choices<Host: MultipathChoices>,
+        P: LogicalPathKeys<Admission = PathAdmissions> + PartStarts<T, P> + ConnectionErrorsOf;
+}
+
+impl<I: ClaimViews<T, P>, T, P> ClaimPathPosition<T, P> for I
+where
+    T: Choices,
+    P: LogicalPathKeys<Key = PathId> + 'static,
+    // Cap lends the guard at the inner position of its branch.
+    <ClaimPos<I, branch::Add> as Pos>::Inner: AddLinkPathPosition<T, P>,
+{
+    fn add_candidate(
+        guard: BranchView<'_, Self, T, P, AddNeed<T, P>, branch::Add>,
+        proof: crate::MultipathAuth,
+        path: PathId,
+        candidate: sakuya_connection::protocol::QuicBitLink<T::Link>,
+        options: CandidateLinkOptions,
+    ) -> Result<(), AddCandidateLinkError>
+    where
+        T: Choices<Host: MultipathChoices>,
+        P: LogicalPathKeys<Admission = PathAdmissions> + PartStarts<T, P> + ConnectionErrorsOf,
+    {
+        guard.add_candidate_prepared(proof, path, candidate, options)
+    }
+}
 
 /// Capability to atomically claim a prepared multipath ID and queue its first
 /// candidate link path in a single connection borrow.
@@ -397,6 +440,7 @@ where
         }
         let (confirmation, next) = next.next(|confirmation| confirmation);
         let (initial, next) = next.next(|sides| {
+            let sides = <I as ClaimViews<T, P>>::live_links(sides);
             let list_pat![migration, active] = sides.get(&PathId::ZERO)?;
             live_link::<T>(migration, active)
         });
@@ -427,14 +471,17 @@ where
             Ok(check)
         });
         let check_path = check_path?;
-        let (has_logical, next) =
-            next.next(|logicals| check_path.is_none_or(|path| logicals.get(&path).is_some()));
+        let (has_logical, next) = next.next(|logicals| {
+            let logicals = <I as ClaimViews<T, P>>::logical(logicals);
+            check_path.is_none_or(|path| logicals.get(&path).is_some())
+        });
         if !has_logical {
             return Err(ClaimNextAndAddError::AddLink {
                 source: AddCandidateLinkError::PathMissing,
             });
         }
         let (side_live, next) = next.next(|sides| {
+            let sides = <I as ClaimViews<T, P>>::send_side(sides);
             check_path.is_none_or(|path| match sides.get(&path) {
                 Some(list_pat![_, migration]) => !migration.is_abandoned(),
                 None => false,
@@ -446,6 +493,7 @@ where
             });
         }
         let (occupied, next) = next.next(|links| {
+            let links = <I as ClaimViews<T, P>>::link(links);
             check_path.is_some_and(|path| links.get(&list![path, link_id.clone()]).is_some())
         });
         if occupied {
@@ -470,7 +518,7 @@ where
             }
         });
         let path = claimed?;
-        next.next(|add| add.add_candidate_prepared(MULTIPATH_AUTH, path, candidate, options))
+        next.next(|add| I::add_candidate(add, MULTIPATH_AUTH, path, candidate, options))
             .0
             .context(claim_next_and_add_error::AddLinkSnafu)?;
         Ok(path)
@@ -560,6 +608,7 @@ where
         }
         let next = next.skip();
         let (initial, next) = next.next(|sides| {
+            let sides = <I as ClaimViews<T, P>>::live_links(sides);
             let list_pat![migration, active] = sides.get(&PathId::ZERO)?;
             live_link::<T>(migration, active)
         });
@@ -582,13 +631,17 @@ where
             Ok(table.can_claim(path, &admissions.paths))
         });
         let can_claim = can_claim?;
-        let (has_logical, next) = next.next(|logicals| !can_claim || logicals.get(&path).is_some());
+        let (has_logical, next) = next.next(|logicals| {
+            let logicals = <I as ClaimViews<T, P>>::logical(logicals);
+            !can_claim || logicals.get(&path).is_some()
+        });
         if !has_logical {
             return Err(ClaimAndAddError::AddLink {
                 source: AddCandidateLinkError::PathMissing,
             });
         }
         let (side_live, next) = next.next(|sides| {
+            let sides = <I as ClaimViews<T, P>>::send_side(sides);
             !can_claim
                 || match sides.get(&path) {
                     Some(list_pat![_, migration]) => !migration.is_abandoned(),
@@ -600,8 +653,10 @@ where
                 source: AddCandidateLinkError::SendSideEnded,
             });
         }
-        let (occupied, next) =
-            next.next(|links| can_claim && links.get(&list![path, link_id.clone()]).is_some());
+        let (occupied, next) = next.next(|links| {
+            let links = <I as ClaimViews<T, P>>::link(links);
+            can_claim && links.get(&list![path, link_id.clone()]).is_some()
+        });
         if occupied {
             return Err(ClaimAndAddError::AddLink {
                 source: AddCandidateLinkError::LinkPathOccupied,
@@ -621,7 +676,7 @@ where
         // A claim by ID can take the smallest prepared path even while
         // opens are waiting for its first peer ID.
         let (_, next) = next.next(|list_pat![states, _]| states.wake_openers());
-        next.next(|add| add.add_candidate_prepared(MULTIPATH_AUTH, path, candidate, options))
+        next.next(|add| I::add_candidate(add, MULTIPATH_AUTH, path, candidate, options))
             .0
             .context(claim_and_add_error::AddLinkSnafu)
     }

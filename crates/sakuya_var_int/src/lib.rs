@@ -22,7 +22,9 @@
 //! In a `nitori_tlv::TlvHeader`, the `nitori_tlv::TypeField` implementation
 //! keeps the width and rejects any conversion that changes the number.
 //! For `VarIntField<VarInt>`, `nitori_tlv::PayloadLen` supplies a `VarInt`
-//! byte budget implementing `nitori_io::ByteLength`.
+//! byte budget implementing [`nitori_io::ByteLength`]. A single
+//! [`nitori_io::Skip`] step reports a `usize` count. The remaining
+//! budget stays a [`VarInt`] even on a narrower platform.
 //!
 //! [RFC 9000 §16]: https://www.rfc-editor.org/rfc/rfc9000.html#section-16
 
@@ -48,6 +50,10 @@ pub mod stream;
 mod tlv;
 
 pub use tlv::TypeFieldError;
+
+/// Inclusive ranges of QUIC type numbers, independent of their encoded widths.
+/// Registries can combine these claims and check for overlaps at compile time.
+pub type ClaimedVarInts = nitori_tlv::ClaimedValues<VarInt>;
 
 /// A QUIC variable-length integer: an unsigned value of at most 62 bits.
 ///

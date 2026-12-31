@@ -46,9 +46,15 @@ impl<'a, S> Hooked<'a, S> {
     }
 }
 
-impl<S: SharedState> SharedState for Hooked<'_, S> {
+impl<S: SharedState> nitori_sync::MutState for Hooked<'_, S> {
     type State = S::State;
 
+    fn with_mut<R>(&mut self, op: impl FnOnce(&mut Self::State) -> R) -> R {
+        nitori_sync::SharedState::with(self, op)
+    }
+}
+
+impl<S: SharedState> SharedState for Hooked<'_, S> {
     fn with<R>(&self, op: impl FnOnce(&mut S::State) -> R) -> R {
         let out = self.connection.with(op);
         let hook = self.hook.take();

@@ -3,6 +3,7 @@
 // Dependencies used by exported driver declarations.
 #[doc(hidden)]
 pub mod __private {
+    pub use sakuya_wire_v1::assert_frame_types_disjoint;
     pub use {nitori_driver, nitori_driver_timer, sakuya_link};
 }
 
@@ -12,6 +13,8 @@ pub mod __private {
 /// and `client` for a client's choices. It implements
 /// [`ConnectionComposition`](crate::connection_driver::ConnectionComposition); see
 /// the [host module](crate::connection_driver) for what it writes.
+/// The declaration checks at compile time that the protocol parts claim
+/// disjoint Frame Type ranges.
 #[macro_export]
 #[allow_internal_unstable(impl_trait_in_assoc_type)]
 macro_rules! composition {

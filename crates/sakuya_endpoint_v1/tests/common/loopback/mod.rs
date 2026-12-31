@@ -382,7 +382,10 @@ impl ClientHandshakeConfig for ClientStarts {
             target: server_name.clone(),
             application_protocols: Some(ProtocolNameList::new(vec![h3()]).unwrap()),
             protocol_configuration: (),
-            settings: ClientHandshakeSettings::default(),
+            settings: ClientHandshakeSettings {
+                early_data: true,
+                ..ClientHandshakeSettings::default()
+            },
         }
     }
 }

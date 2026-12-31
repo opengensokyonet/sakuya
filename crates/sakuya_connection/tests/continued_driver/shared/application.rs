@@ -932,7 +932,7 @@ fn writer_notifications_leave_the_application_slot_and_connection_first() {
     }
 }
 
-fn skip_one<R: nitori_io::Skip<Count = usize> + nitori_call::Receiver<Family = R> + Unpin>(
+fn skip_one<R: nitori_io::Skip + nitori_call::Receiver<Family = R> + Unpin>(
     reader: &mut R,
     cx: &mut Context<'_>,
 ) {

@@ -1,7 +1,7 @@
 //! Downstream TLV use, including const claims without feature gates.
 use core::{
     error::Error,
-    pin::{Pin, pin},
+    pin::pin,
     task::{Context, Poll, Waker},
 };
 use nitori_call::DirectAccess;
@@ -13,15 +13,15 @@ use nitori_codec::{
 };
 use nitori_hetero::List;
 use nitori_io::{
-    ByteLength, ExactLenExt, Infinite, KnownLen, Min, PollReadExt as _, Read, ReadSegment, Skip,
-    SkipHostExt as _, Value, adapters::ReadLimit,
+    ByteLength, ExactLenExt, Infinite, KnownLen, SkipHostExt as _, Value, adapters::ReadLimit,
 };
 use nitori_tlv::{
-    ClaimedValues, DecodeTlvError, EncodeTlvError, PayloadLen, ReadHeaderError, Tlv, TlvHeader,
-    TypeField, TypePart, TypeSet, UnclaimedTypeError,
+    DecodeTlvError, EncodeTlvError, PayloadLen, ReadHeaderError, Tlv, TlvHeader, TypeField,
+    TypePart, TypeSet, UnclaimedTypeError,
 };
 use sakuya_var_int::{
-    OutOfRangeError, TypeFieldError, VarInt, VarIntField, VarIntWidth, codec::read_var_int_field,
+    ClaimedVarInts, OutOfRangeError, TypeFieldError, VarInt, VarIntField, VarIntWidth,
+    codec::read_var_int_field,
 };
 
 type Raw = VarIntField<VarInt>;
@@ -61,8 +61,8 @@ impl<const N: u32> TypeField for Tag<N> {
 
 impl<const N: u32> TypePart<VarInt> for Tag<N> {
     type Type = Self;
-    const CLAIMED: ClaimedValues<VarInt> =
-        ClaimedValues::new(&[VarInt::from_u32(N)..=VarInt::from_u32(N)]);
+    const CLAIMED: ClaimedVarInts =
+        ClaimedVarInts::new(&[VarInt::from_u32(N)..=VarInt::from_u32(N)]);
 }
 
 type Tags = List![
@@ -375,65 +375,33 @@ fn byte_budget_bounds_memory_operations_and_preserves_wide_counts() {
     );
 }
 
-struct VarIntSource(&'static [u8]);
-nitori_call::family_receiver!(impl [] for VarIntSource);
-
-impl Read for VarIntSource {
-    type Error = !;
-    type Metadata = ();
-    fn poll_read<'v, O: bytes::BufMut + ?Sized>(
-        host: Pin<&mut Self::ReceiverView<'v>>,
-        cx: &mut Context<'_>,
-        out: &mut O,
-    ) -> Poll<Result<Option<ReadSegment<()>>, !>>
-    where
-        Self: 'v,
-    {
-        Pin::new(&mut host.get_pin_mut().get_mut().0).poll_read(cx, out)
-    }
-}
-
-impl Skip for VarIntSource {
-    type Count = VarInt;
-    fn poll_skip<'v, M: Min<VarInt, Output = VarInt> + Clone>(
-        host: Pin<&mut Self::ReceiverView<'v>>,
-        _: &mut Context<'_>,
-        maximum: M,
-    ) -> Poll<Result<Option<VarInt>, !>>
-    where
-        Self: 'v,
-    {
-        let bytes = &mut host.get_pin_mut().get_mut().0;
-        if bytes.is_empty() {
-            return Poll::Ready(Ok(None));
-        }
-        let count = maximum.min(VarInt::try_from(bytes.len()).unwrap());
-        *bytes = &bytes[count.get() as usize..];
-        Poll::Ready(Ok(Some(count)))
-    }
+#[test]
+fn usize_skips_respect_var_int_budgets() {
+    let mut limited = ReadLimit::new(&b"abcde"[..], VarInt::from(4u8));
+    assert_eq!(limited.sync_skip_unpin(0), Ok(Some(0)));
+    assert_eq!(limited.quota(), &VarInt::from(4u8));
+    assert_eq!(limited.sync_skip_unpin(2), Ok(Some(2)));
+    assert_eq!(limited.quota(), &VarInt::from(2u8));
+    assert_eq!(limited.sync_skip_unpin(usize::MAX), Ok(Some(2)));
+    assert_eq!(limited.quota(), &VarInt::ZERO);
+    assert_eq!(limited.sync_skip_unpin(1), Ok(None));
+    assert_eq!(*limited.get_ref(), b"e");
 }
 
 #[test]
-fn infinite_budgets_accept_var_int_skips() {
-    fn assert_count<S: nitori_call::Receiver<Family: Skip<Count = VarInt>>>() {}
-    assert_count::<ReadLimit<VarIntSource, Infinite>>();
-    assert_count::<BoundedPayload<VarIntSource, Infinite>>();
-
-    let mut limited = ReadLimit::new(VarIntSource(b"abcde"), Infinite);
-    assert_eq!(limited.sync_skip_unpin(2usize), Ok(Some(VarInt::from(2u8))));
+fn usize_skips_preserve_infinite_budgets() {
+    let mut limited = ReadLimit::new(&b"abcde"[..], Infinite);
+    assert_eq!(limited.sync_skip_unpin(2), Ok(Some(2)));
     assert_eq!(limited.quota(), &Infinite);
-    assert_eq!(limited.get_ref().0, b"cde");
+    assert_eq!(*limited.get_ref(), b"cde");
 
     let mut payload = BoundedPayload::new(limited, Infinite);
-    assert_eq!(payload.sync_skip_unpin(1u8), Ok(Some(VarInt::from(1u8))));
+    assert_eq!(payload.sync_skip_unpin(1), Ok(Some(1)));
     assert_eq!(payload.remaining(), Infinite);
-    assert_eq!(
-        payload.sync_skip_unpin(Infinite),
-        Ok(Some(VarInt::from(2u8)))
-    );
+    assert_eq!(payload.sync_skip_unpin(usize::MAX), Ok(Some(2)));
     // A finite source ends before an infinite declared payload can end.
     assert!(
-        matches!(payload.sync_skip_unpin(Infinite), Err(PayloadError::Truncated { missing }) if missing.get() == Infinite)
+        matches!(payload.sync_skip_unpin(usize::MAX), Err(PayloadError::Truncated { missing }) if missing.get() == Infinite)
     );
     assert!(payload.truncated());
 }

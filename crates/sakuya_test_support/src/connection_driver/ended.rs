@@ -24,9 +24,15 @@ impl<D> Clone for BorrowedConnection<'_, '_, D> {
     }
 }
 
-impl<D> nitori_sync::SharedState for BorrowedConnection<'_, '_, D> {
+impl<D> nitori_sync::MutState for BorrowedConnection<'_, '_, D> {
     type State = D;
 
+    fn with_mut<R>(&mut self, op: impl FnOnce(&mut Self::State) -> R) -> R {
+        nitori_sync::SharedState::with(self, op)
+    }
+}
+
+impl<D> nitori_sync::SharedState for BorrowedConnection<'_, '_, D> {
     fn with<R>(&self, op: impl FnOnce(&mut D) -> R) -> R {
         op(&mut self.0.borrow_mut())
     }
