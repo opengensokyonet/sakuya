@@ -66,7 +66,7 @@ fn run(test: impl Future<Output = ()>) {
 }
 
 fn bind() -> UdpBinding<TokioClock> {
-    bind_with(UdpBindingConfig::default())
+    bind_with(UdpBindingConfig::server())
 }
 
 fn bind_with(config: UdpBindingConfig) -> UdpBinding<TokioClock> {
@@ -87,7 +87,7 @@ fn bind_interface() -> UdpBinding<TokioClock> {
         .expect("the interfaces are read")
         .bind(
             &UdpBindingRequest::interface(interface, IpVersions::V4, 0),
-            UdpBindingConfig::default(),
+            UdpBindingConfig::server(),
         )
         .expect("the loopback interface has a socket")
 }
@@ -180,7 +180,7 @@ fn a_binding_with_zero_max_queued_datagrams_makes_no_unaccepted_link() {
     run(async {
         let config = UdpBindingConfig {
             max_queued_datagrams: 0,
-            ..UdpBindingConfig::default()
+            ..UdpBindingConfig::server()
         };
         let server = bind_with(config);
 
@@ -710,7 +710,7 @@ fn a_socket_rests_twice_as_long_after_each_failure_until_a_receive_works() {
 
         let to_server = client.connect(server.local_address()).await.unwrap();
         send(&to_server, b"one").await;
-        within(server.accept()).await.unwrap();
+        drop(within(server.accept()).await.unwrap());
         rests_anew();
     });
 }
@@ -736,6 +736,42 @@ fn a_link_that_no_longer_marks_sends_what_is_to_be_marked_without_it() {
         within(to_server.send(&batch)).await.unwrap();
         let ecn = within(link.recv()).await.unwrap().arrival().ecn();
         assert_eq!(ecn, Some(EcnCodepoint::NotEct));
+    });
+}
+
+#[test]
+fn dropping_the_binding_releases_only_the_backlog() {
+    run(async {
+        let server = bind();
+        let shared = Arc::clone(server.shared());
+        let known = bind_with(UdpBindingConfig::client());
+        let stranger = bind_with(UdpBindingConfig::client());
+        let link = link_to(&server, known.local_address());
+        let from_known = known.connect(server.local_address()).await.unwrap();
+        let from_stranger = stranger.connect(server.local_address()).await.unwrap();
+        {
+            let _permit = shared.reader.acquire().await.unwrap();
+            send(&from_stranger, b"queued").await;
+            within(shared.read(None)).await;
+            assert_eq!(shared.demux().unaccepted_datagrams, 1);
+        }
+
+        drop(server);
+        {
+            let demux = shared.demux();
+            assert!(!demux.accepting);
+            assert!(demux.unaccepted.is_empty());
+            assert_eq!(demux.unaccepted_datagrams, 0);
+            assert_eq!(demux.unaccepted_bytes, 0);
+        }
+        send(&from_stranger, b"late-stranger").await;
+        send(&from_known, b"live").await;
+        assert_eq!(&within(link.recv()).await.unwrap().payload()[..], b"live");
+        {
+            let demux = shared.demux();
+            assert!(demux.unaccepted.is_empty());
+            assert_eq!(demux.unaccepted_datagrams, 0);
+        }
     });
 }
 

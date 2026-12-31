@@ -93,8 +93,8 @@ pub(crate) fn read_var_int_with_width(
 /// If `dst` has no room for the encoding, as [`BufMut::put_slice`] does;
 /// a `Vec` or `BytesMut` grows instead.
 pub fn write_var_int(dst: &mut impl BufMut, value: VarInt) {
-    let (encoding, encoded_len) = value.to_encoding();
-    dst.put_slice(&encoding[..encoded_len]);
+    let encoding = value.to_encoding();
+    dst.put_slice(encoding.as_bytes());
 }
 
 /// Reads one variable-length integer field: its value as a `T`, and the
@@ -166,8 +166,8 @@ pub fn write_var_int_field<T>(dst: &mut impl BufMut, field: VarIntField<T>)
 where
     T: Copy + Into<VarInt> + TryFrom<VarInt>,
 {
-    let (encoding, encoded_len) = field.to_encoding();
-    dst.put_slice(&encoding[..encoded_len]);
+    let encoding = field.to_encoding();
+    dst.put_slice(encoding.as_bytes());
 }
 
 /// The error of a source that ends after `offset` of the `expected` bytes of

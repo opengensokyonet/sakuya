@@ -27,7 +27,7 @@ use snafu::Snafu;
 
 /// Why a client dropped a Version Negotiation packet.
 #[derive(Debug, Snafu)]
-pub enum VersionNegotiationDropReason {
+pub enum VersionNegotiationDropError {
     /// The client has already processed a packet from the server (RFC 9000
     /// §6.2).
     #[snafu(display("a packet from the server was already processed"))]
@@ -53,19 +53,19 @@ pub enum VersionNegotiationDropReason {
 ///
 /// # Errors
 ///
-/// The [`VersionNegotiationDropReason`] the packet is dropped for.
+/// The [`VersionNegotiationDropError`] the packet is dropped for.
 pub fn check_version_negotiation_for(
     expected: Version,
     packet: &VersionNegotiation<Range<usize>>,
     packet_bytes: &[u8],
     first_destination: &ConnectionId,
     answered: bool,
-) -> Result<Arc<[Version]>, VersionNegotiationDropReason> {
+) -> Result<Arc<[Version]>, VersionNegotiationDropError> {
     if answered {
-        return Err(VersionNegotiationDropReason::AfterServerPacket);
+        return Err(VersionNegotiationDropError::AfterServerPacket);
     }
     if packet.scid().as_bytes() != first_destination.as_bytes() {
-        return Err(VersionNegotiationDropReason::OtherSourceConnectionId);
+        return Err(VersionNegotiationDropError::OtherSourceConnectionId);
     }
     // the packet was read once when the datagram was cut; reading it again
     // from its own bytes gives the list as a chunk to read versions from
@@ -78,10 +78,10 @@ pub fn check_version_negotiation_for(
     };
     let versions: Arc<[Version]> = read.supported_versions().collect();
     if versions.is_empty() {
-        return Err(VersionNegotiationDropReason::NoVersions);
+        return Err(VersionNegotiationDropError::NoVersions);
     }
     if versions.contains(&expected) {
-        return Err(VersionNegotiationDropReason::ListsOwnVersion);
+        return Err(VersionNegotiationDropError::ListsOwnVersion);
     }
     Ok(versions)
 }
@@ -95,13 +95,13 @@ pub fn check_version_negotiation_for(
 ///
 /// # Errors
 ///
-/// The [`VersionNegotiationDropReason`] the packet is dropped for.
+/// The [`VersionNegotiationDropError`] the packet is dropped for.
 pub fn check_version_negotiation(
     packet: &VersionNegotiation<Range<usize>>,
     packet_bytes: &[u8],
     first_destination: &ConnectionId,
     answered: bool,
-) -> Result<Arc<[Version]>, VersionNegotiationDropReason> {
+) -> Result<Arc<[Version]>, VersionNegotiationDropError> {
     check_version_negotiation_for(VERSION, packet, packet_bytes, first_destination, answered)
 }
 

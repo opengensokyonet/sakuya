@@ -24,9 +24,22 @@ pub(crate) enum OpenBindingError {
     },
 }
 
+/// Bind the outbound client socket.
+pub(crate) fn bind_client(address: SocketAddr) -> Result<UdpBinding<TokioClock>, OpenBindingError> {
+    bind(address, UdpBindingConfig::client())
+}
+
+/// Bind a listening socket, including a server's preferred address.
+pub(crate) fn bind_server(address: SocketAddr) -> Result<UdpBinding<TokioClock>, OpenBindingError> {
+    bind(address, UdpBindingConfig::server())
+}
+
 /// A UDP binding on `address`: on every address of the host for the
 /// unspecified one, IPv4 too for that of IPv6.
-pub(crate) fn bind(address: SocketAddr) -> Result<UdpBinding<TokioClock>, OpenBindingError> {
+fn bind(
+    address: SocketAddr,
+    config: UdpBindingConfig,
+) -> Result<UdpBinding<TokioClock>, OpenBindingError> {
     let request = match address.ip() {
         IpAddr::V4(ip) if ip.is_unspecified() => {
             UdpBindingRequest::host(IpVersions::V4, address.port())
@@ -37,5 +50,5 @@ pub(crate) fn bind(address: SocketAddr) -> Result<UdpBinding<TokioClock>, OpenBi
         ip => UdpBindingRequest::address(ip, address.port()),
     };
     let driver = UdpLinkDriver::new(TokioClock)?;
-    Ok(driver.bind(&request, UdpBindingConfig::default())?)
+    Ok(driver.bind(&request, config)?)
 }

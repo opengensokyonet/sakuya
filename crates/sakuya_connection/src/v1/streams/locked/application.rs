@@ -272,6 +272,7 @@ where
 /// up.
 ///
 /// [`LockedStreamSet`]: super::LockedStreamSet
+#[must_use = "dropping the last share gives up the sending half"]
 pub struct LockedStreamSendShare<
     Lc,
     K,
@@ -307,6 +308,7 @@ pub struct LockedStreamSendShare<
 /// packets ([`received_zero_rtt`](Self::received_zero_rtt)).
 ///
 /// [`LockedStreamSet`]: super::LockedStreamSet
+#[must_use = "dropping the last share gives up the receiving half"]
 pub struct LockedStreamReceiveShare<
     Lc,
     K,

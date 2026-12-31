@@ -254,6 +254,7 @@ pub(crate) fn receive_area_capacity(bytes: usize) -> usize {
 
 /// What the endpoint gives for each binding the host adds: where
 /// connections on the binding are started.
+#[must_use = "keep the handle to initiate connections on this binding"]
 pub struct BindingHandle<B: LinkBinding, E: EndpointChoices> {
     shared: Arc<BindingSharedOf<B, E>>,
     domain: Arc<Domain<E>>,

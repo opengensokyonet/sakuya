@@ -258,7 +258,7 @@ fn a_woken_receive_given_up_leaves_its_datagram_to_another() {
 fn a_wait_given_up_drops_its_waker_outside_the_borrow() {
     let entry = Entry::new(sending(1200, DatagramQueueBounds::default()));
     let mut reader = entry.reader();
-    let mut ticket = entry
+    let ticket = entry
         .writer()
         .sync_send_unpin(Bytes::from_static(b"waiting"), ())
         .expect("taken");
@@ -313,11 +313,20 @@ fn a_datagram_dropped_for_a_new_one_wakes_its_ticket_outside_the_borrow() {
         ),
     ));
     let mut writer = entry.writer();
-    let mut oldest = writer
+    let oldest = writer
         .sync_send_unpin(Bytes::from_static(b"oldest"), ())
         .expect("taken");
     let (seen, waker) = probe(&entry);
-    let mut settled = pin!(oldest.settled());
+    let shared = &oldest;
+    let mut settled = pin!(shared.settled());
+    let (other, other_waker) = probe(&entry);
+    let mut second = pin!(shared.settled());
+    assert!(
+        second
+            .as_mut()
+            .poll(&mut Context::from_waker(&other_waker))
+            .is_pending()
+    );
     let mut cx = Context::from_waker(&waker);
     assert!(settled.as_mut().poll(&mut cx).is_pending());
     entry.take_borrows();
@@ -327,6 +336,13 @@ fn a_datagram_dropped_for_a_new_one_wakes_its_ticket_outside_the_borrow() {
     // the send, and the drop of its ticket
     assert_eq!(entry.take_borrows(), 2);
     assert_eq!(seen.outside().0, 1);
+    assert_eq!(other.outside().0, 1);
+    assert_eq!(
+        second.as_mut().poll(&mut Context::from_waker(&other_waker)),
+        Poll::Ready(DatagramSettlement::Withdrawn(
+            DatagramWithdrawCause::DroppedOldest
+        ))
+    );
     assert_eq!(
         settled.as_mut().poll(&mut cx),
         Poll::Ready(DatagramSettlement::Withdrawn(
@@ -451,7 +467,7 @@ fn what_the_queues_left_is_read_once_the_layer_ended() {
     let entry = Entry::new(sending(1200, DatagramQueueBounds::default()));
     let mut reader = entry.reader();
     let mut writer = entry.writer();
-    let [mut waits, sent, released] = [&b"waits"[..], b"sent", b"released"].map(|payload| {
+    let [waits, sent, released] = [&b"waits"[..], b"sent", b"released"].map(|payload| {
         writer
             .sync_send_unpin(Bytes::from_static(payload), ())
             .expect("taken")
@@ -505,7 +521,7 @@ fn what_the_queues_left_is_read_once_the_layer_ended() {
 fn a_ticket_borrows_the_layer_once_for_each_operation() {
     let entry = Entry::new(sending(1200, DatagramQueueBounds::default()));
     let mut writer = entry.writer();
-    let mut ticket = writer
+    let ticket = writer
         .sync_send_unpin(Bytes::from_static(b"one"), ())
         .expect("taken");
     assert_eq!(entry.take_borrows(), 1);

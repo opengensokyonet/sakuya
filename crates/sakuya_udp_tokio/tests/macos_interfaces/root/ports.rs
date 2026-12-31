@@ -49,7 +49,7 @@ fn a_given_port_that_is_taken_at_one_address_is_refused() {
                 );
             }
             drop(taken);
-            bind(&driver, &UdpBindingRequest::host(versions, at.port()));
+            drop(bind(&driver, &UdpBindingRequest::host(versions, at.port())));
         }
     });
 }

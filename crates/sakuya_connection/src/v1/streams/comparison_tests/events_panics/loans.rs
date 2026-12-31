@@ -369,7 +369,7 @@ pub(super) fn a_stream_is_reclaimed_as_the_publisher_panics() {
     publisher_panics(|| drop(reader));
     assert!(harness.published().is_empty());
 
-    harness.open_uni();
+    drop(harness.open_uni());
     let published = harness.published();
     assert!(
         published

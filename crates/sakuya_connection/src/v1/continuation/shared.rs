@@ -143,6 +143,7 @@ where
 }
 
 /// An application handle and its unique driving task.
+#[must_use = "dropping the application also drops its connection driver"]
 pub struct SharedApplication<H, D: ApplicationOwner>
 where
     H: SharedState<State = ApplicationSlot<D>>,

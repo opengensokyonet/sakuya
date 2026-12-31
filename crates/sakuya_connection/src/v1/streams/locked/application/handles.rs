@@ -1,4 +1,5 @@
 use super::*;
+use crate::v1::streams::held_ends::ReadWait;
 
 impl<Lc, K, Rs: StreamResets, P, H, E, C> LockedStreamSendShare<Lc, K, Rs, P, H, E, C>
 where
@@ -127,6 +128,28 @@ where
     /// and it is done at once.
     fn flush(&mut self) -> Self::Flush<'_> {
         future::ready(self.access().flush())
+    }
+}
+
+impl<Lc, K, Rs: StreamResets, P, H, E, C> nitori_io::Flush
+    for LockedStreamSendShare<Lc, K, Rs, P, H, E, C>
+where
+    P: Clone + PartialEq + Default + SendUrgency,
+    H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K> + HoldWakes + Clone,
+    E: SharedEvents,
+    C: StreamHolder,
+{
+    type Error = FlushError<Lc>;
+
+    fn poll_flush<'v>(
+        host: core::pin::Pin<&mut Self::ReceiverView<'v>>,
+        _: &mut Context<'_>,
+    ) -> Poll<Result<(), Self::Error>>
+    where
+        Self: 'v,
+    {
+        let writer = host.get_mut().release_for_flush();
+        Poll::Ready(writer.access().flush())
     }
 }
 
@@ -566,6 +589,56 @@ where
                     count,
                     metadata: (),
                 })
+            })
+    }
+}
+
+impl<Lc, K, Rs: StreamResets, P, H, Ro, E, C> nitori_io::AtEnd
+    for LockedStreamReceiveShare<Lc, K, Rs, P, H, Ro, E, C>
+where
+    P: Clone + PartialEq + Default + SendUrgency,
+    H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K> + HoldWakes + Clone,
+    E: SharedEvents,
+    C: StreamHolder,
+{
+    type RemainderError = ReadErrorOf<Lc, Rs>;
+    fn poll_at_end<'v>(
+        host: core::pin::Pin<&mut Self::ReceiverView<'v>>,
+        cx: &mut Context<'_>,
+    ) -> Poll<Result<bool, Self::RemainderError>>
+    where
+        Self: 'v,
+    {
+        let this = host.get_pin_mut().get_mut();
+        let mut wait = ReadWait::new(this.shared.writers.terminal_task(cx.waker()));
+        this.shared
+            .receiving_access(&this.part, this.stream_id)
+            .poll_remainder(&mut this.read_slot, &mut wait, |receiver| receiver.at_end())
+    }
+}
+
+impl<Lc, K, Rs: StreamResets, P, H, Ro, E, C> nitori_io::ExactLen
+    for LockedStreamReceiveShare<Lc, K, Rs, P, H, Ro, E, C>
+where
+    P: Clone + PartialEq + Default + SendUrgency,
+    H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K> + HoldWakes + Clone,
+    E: SharedEvents,
+    C: StreamHolder,
+{
+    type Length = u64;
+    fn poll_remaining_len<'v>(
+        host: core::pin::Pin<&mut Self::ReceiverView<'v>>,
+        cx: &mut Context<'_>,
+    ) -> Poll<Result<u64, Self::RemainderError>>
+    where
+        Self: 'v,
+    {
+        let this = host.get_pin_mut().get_mut();
+        let mut wait = ReadWait::new(this.shared.writers.terminal_task(cx.waker()));
+        this.shared
+            .receiving_access(&this.part, this.stream_id)
+            .poll_remainder(&mut this.read_slot, &mut wait, |receiver| {
+                receiver.remaining_len()
             })
     }
 }

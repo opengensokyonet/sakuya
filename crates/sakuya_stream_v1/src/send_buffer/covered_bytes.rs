@@ -7,6 +7,18 @@ use nitori_bytes::{SplitTo, SplitToError};
 use sakuya_var_int::VarInt;
 use snafu::{Snafu, ensure};
 
+/// Inputs recovered from [`CoveredBytes`] or [`CoveredBytesError`].
+/// Only a successful construction guarantees that the reservation matches.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CoveredBytesParts<B, R, M> {
+    /// The supplied data.
+    pub bytes: B,
+    /// The supplied connection credit reservation.
+    pub reservation: R,
+    /// The write marker associated with the data.
+    pub marker: M,
+}
+
 /// Stream data `B`, the connection credit reservation `R` that covers
 /// exactly its length, and the marker `M` the data was written with.
 ///
@@ -91,8 +103,12 @@ impl<B, R, M> CoveredBytes<B, R, M> {
     }
 
     /// Splits the value into the data, its reservation and its marker.
-    pub fn into_parts(self) -> (B, R, M) {
-        (self.bytes, self.reservation, self.marker)
+    pub fn into_parts(self) -> CoveredBytesParts<B, R, M> {
+        CoveredBytesParts {
+            bytes: self.bytes,
+            reservation: self.reservation,
+            marker: self.marker,
+        }
     }
 }
 
@@ -167,7 +183,7 @@ pub enum CoveredBytesError<B, R, M> {
 
 impl<B, R, M> CoveredBytesError<B, R, M> {
     /// The rejected data, reservation and marker, unchanged.
-    pub fn into_parts(self) -> (B, R, M) {
+    pub fn into_parts(self) -> CoveredBytesParts<B, R, M> {
         match self {
             Self::LengthOverflow {
                 bytes,
@@ -179,7 +195,11 @@ impl<B, R, M> CoveredBytesError<B, R, M> {
                 reservation,
                 marker,
                 ..
-            } => (bytes, reservation, marker),
+            } => CoveredBytesParts {
+                bytes,
+                reservation,
+                marker,
+            },
         }
     }
 }

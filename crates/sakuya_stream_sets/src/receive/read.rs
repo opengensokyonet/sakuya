@@ -35,7 +35,7 @@
 //! [`read_into`]: StreamReceiver::read_into
 use super::{Boundary, BufferPhase, Committed, Destruction, Reading, StreamReceiver};
 use bytes::BufMut;
-use core::num::NonZeroUsize;
+use core::{num::NonZeroUsize, task::Poll};
 use sakuya_stream_v1::receive::flow_control::ReceiveFlowControlPolicy;
 use sakuya_stream_v1::receive::flow_control::ReceiveFlowEvent;
 use sakuya_stream_v1::receive::read::{ReadError, ReadOutcome, ReaderDroppedError};
@@ -43,6 +43,9 @@ use sakuya_stream_v1::receive::remote_reset::RemoteResetFacts;
 use sakuya_stream_v1::receive::termination::ReceiveTerminationPolicy;
 use sakuya_stream_v1::receive::termination::ResetPresentation;
 use sakuya_stream_v1::receive::termination::TerminationEvent;
+use sakuya_stream_v1::receive::{
+    composition::ReceiveComposition, termination::FollowingTermination,
+};
 use sakuya_stream_v1::receive_buffer::{StreamReceiveBuffer, offset_add};
 use sakuya_var_int::VarInt;
 
@@ -71,6 +74,9 @@ type SettledRead<R, Lc, F> = Option<Result<Settled, ReadError<R, Lc, F>>>;
 /// How reading ends at a read position without data: with the normal end of
 /// the stream or a terminal error. `None` while more may come.
 type ReadingEnd<R, Lc, F> = Option<Result<(), ReadError<R, Lc, F>>>;
+
+/// Poll result of [`StreamReceiver::at_end`].
+pub type ReadAtEndPoll<R, Lc, F> = Poll<Result<bool, ReadError<R, Lc, F>>>;
 
 impl<C, Lc, F> StreamReceiver<C, Lc, F>
 where
@@ -134,6 +140,33 @@ where
                 Ok(ReadOutcome::Data(copied))
             }
             None => self.end_or_wait(),
+        }
+    }
+
+    /// Preview a nonempty read without consuming bytes or committing its result.
+    /// Returns `false` for contiguous readable data and `true` for normal EOF.
+    /// A gap or a pending layer failure leaves the answer pending. The caller
+    /// arranges notification when the receiver changes.
+    ///
+    /// # Errors
+    ///
+    /// Returns the error a nonempty read would report at this cursor.
+    pub fn at_end(&self) -> ReadAtEndPoll<C::Reason, Lc, F> {
+        if let Some(settled) = self.settled() {
+            return match settled? {
+                Settled::End => Poll::Ready(Ok(true)),
+                Settled::Wait => Poll::Pending,
+            };
+        }
+        if let Some(error) = self.policy_destruction() {
+            return Poll::Ready(Err(error));
+        }
+        if self.parts.delivered_end() < self.parts.contiguous_end().min(self.delivery.limit()) {
+            return Poll::Ready(Ok(false));
+        }
+        match self.judge_end() {
+            Some(end) => Poll::Ready(end.map(|()| true)),
+            None => Poll::Pending,
         }
     }
 
@@ -301,5 +334,42 @@ where
         self.destroy_buffer(Destruction::Forced);
         self.notify_termination(TerminationEvent::ReadResultCommitted);
         error
+    }
+}
+
+impl<B, A, Lc, F> StreamReceiver<ReceiveComposition<B, A, FollowingTermination>, Lc, F>
+where
+    B: StreamReceiveBuffer,
+    A: ReceiveFlowControlPolicy,
+    F: RemoteResetFacts,
+{
+    /// Bytes from the read cursor to normal EOF, including gaps. This policy
+    /// never truncates delivery and always reports resets. The answer stays
+    /// pending until the final size is known or a failure intervenes. The
+    /// caller arranges notification when the receiver changes.
+    ///
+    /// # Errors
+    ///
+    /// Reports a reset even if a prefix can still be read, or the failure
+    /// that prevents further reads. An already committed EOF stays at zero.
+    pub fn remaining_len(&self) -> Poll<Result<u64, ReadError<!, Lc, F>>> {
+        if let Some(settled) = self.settled() {
+            return match settled? {
+                Settled::End => Poll::Ready(Ok(0)),
+                Settled::Wait => Poll::Pending,
+            };
+        }
+        let delivered = self.parts.delivered_end();
+        if let Some(reset) = self.remote_reset() {
+            return Poll::Ready(Err(ReadError::Reset {
+                reset,
+                complete: delivered == reset.final_size(),
+            }));
+        }
+        let Some(size) = self.parts.final_size() else {
+            return Poll::Pending;
+        };
+        // The validated final size covers every delivered byte.
+        Poll::Ready(Ok(size.get() - delivered.get()))
     }
 }

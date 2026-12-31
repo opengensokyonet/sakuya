@@ -29,5 +29,13 @@ fn input_rejects_inconsistent_shapes() {
     ));
     let trimmed = StreamDataInput::new(v(0), v(10), true, b"abc").unwrap();
     assert_eq!(trimmed.payload_end(), v(3));
-    assert_eq!(trimmed.into_parts().1, v(10));
+    assert_eq!(
+        trimmed.into_parts(),
+        super::StreamDataInputParts {
+            offset: v(0),
+            end: v(10),
+            fin: true,
+            payload: b"abc"
+        }
+    );
 }

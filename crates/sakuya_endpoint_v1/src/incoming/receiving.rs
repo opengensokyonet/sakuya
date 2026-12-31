@@ -17,7 +17,7 @@ use core::{
 use kasen_handshake::message::MessageLimits;
 use sakuya_connection::v1::{
     crypto::{CryptoReceiveCapacities, CryptoWindowError, InitialWindow},
-    first_flight::{InitialReader, read_initial_with_for},
+    first_flight::{FirstFlightReadParts, InitialReader, read_initial_with_for},
 };
 use sakuya_datagram_routing_v1::claim::queue::QueueByteCapacityError;
 use sakuya_link::LinkId;
@@ -495,7 +495,12 @@ fn handoff<E: EndpointChoices, S: AcceptingServerRole<E>>(
     let IncomingFlight::Read(state) = flight else {
         unreachable!("the first flight was read")
     };
-    let (Some(client_hello), held, Some(layout)) = state.into_parts() else {
+    let FirstFlightReadParts {
+        first_client_hello: Some(client_hello),
+        held,
+        layout: Some(layout),
+    } = state.into_parts()
+    else {
         unreachable!("the first ClientHello was read with a layout kept")
     };
     let client = link.id().clone();

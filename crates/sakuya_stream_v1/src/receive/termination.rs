@@ -234,12 +234,14 @@ impl<R> TerminationDecision<R> {
     }
 
     /// Also installs a STOP request with `code`.
+    #[must_use = "use the returned value to apply the configuration"]
     pub fn with_stop(mut self, code: ApplicationErrorCode) -> Self {
         self.stop = Some(code);
         self
     }
 
     /// Also sets the reset presentation.
+    #[must_use = "use the returned value to apply the configuration"]
     pub fn with_reset_presentation(mut self, presentation: ResetPresentation) -> Self {
         self.reset_presentation = Some(presentation);
         self

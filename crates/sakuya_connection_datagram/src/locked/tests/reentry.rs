@@ -109,7 +109,7 @@ fn pair(trigger: Trigger) -> (Arc<Queue>, Other) {
 
 #[test]
 fn withdrawing_an_evicted_intent_can_withdraw_a_second_ticket() {
-    let (queue, mut a) = pair(Trigger::Withdraw);
+    let (queue, a) = pair(Trigger::Withdraw);
     let c = queue
         .send(
             Bytes::from_static(b"c"),
@@ -132,7 +132,7 @@ fn withdrawing_an_evicted_intent_can_withdraw_a_second_ticket() {
 #[test]
 fn a_fallback_can_withdraw_another_ticket_even_when_it_panics() {
     for trigger in [Trigger::Fallback, Trigger::PanicDuringFallback] {
-        let (queue, mut a) = pair(trigger);
+        let (queue, a) = pair(trigger);
         let outcome = catch_unwind(AssertUnwindSafe(|| {
             queue.unfulfilled(DatagramKey::FIRST, Unfulfilled::Ended)
         }));

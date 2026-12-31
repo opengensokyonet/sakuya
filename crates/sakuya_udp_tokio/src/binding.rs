@@ -23,19 +23,16 @@ use crate::{
 
 /// Whether a [`UdpBinding`] takes new peers, and what it keeps.
 ///
-/// It is made with [`default`](Self::default), and its fields are changed
-/// from there.
+/// The default is [`client`](Self::client). Use [`server`](Self::server)
+/// to accept links from previously unknown peers.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct UdpBindingConfig {
     /// Whether datagrams from a peer with no link make a new link for
     /// [`accept`](AcceptingLinkBinding::accept). Without it, the binding
     /// only reaches the peers it is asked to connect to and drops the
-    /// datagrams of any other. Default: `true`.
-    ///
-    /// A binding that is only used to connect, on which nobody accepts,
-    /// should turn it off: its new links would wait to be accepted for as
-    /// long as the binding lives, holding the datagrams in them.
+    /// datagrams of any other. Disabled by default. Enable it only when
+    /// someone will accept the queued links.
     pub accept_new_peers: bool,
     /// How many new links may wait to be accepted; datagrams from further
     /// new peers are dropped meanwhile. Default: 1024.
@@ -67,14 +64,39 @@ pub struct UdpBindingConfig {
 
 impl Default for UdpBindingConfig {
     fn default() -> Self {
+        Self::client()
+    }
+}
+
+impl UdpBindingConfig {
+    /// Connect to known peers and discard datagrams from unknown peers.
+    #[must_use = "pass the configuration to the UDP link driver"]
+    pub fn client() -> Self {
         Self {
-            accept_new_peers: true,
+            accept_new_peers: false,
             max_unaccepted_links: 1024,
             max_unaccepted_datagrams: 1024,
             max_unaccepted_datagram_bytes: 2 * 1024 * 1024,
             max_queued_datagrams: 256,
         }
     }
+
+    /// Accept new peers as well as connecting to peers on request.
+    #[must_use = "pass the configuration to the UDP link driver"]
+    pub fn server() -> Self {
+        Self {
+            accept_new_peers: true,
+            ..Self::client()
+        }
+    }
+}
+
+#[test]
+fn accepting_new_peers_requires_opt_in() {
+    let config = UdpBindingConfig::default();
+    assert!(!config.accept_new_peers);
+    assert_eq!(config, UdpBindingConfig::client());
+    assert!(UdpBindingConfig::server().accept_new_peers);
 }
 
 /// Why a [`UdpBinding`] ended: its
@@ -176,6 +198,11 @@ pub enum ConnectError {
 /// fell back from GSO probes it again after a cooldown and enough successful
 /// single-datagram sends. macOS has neither GSO nor
 /// GRO, and on Windows there is no GRO.
+///
+/// Dropping the binding stops accepting new peers and releases queued
+/// links locally. Links already handed out keep working until they or
+/// the binding end.
+#[must_use = "dropping the binding stops acceptance and releases queued links"]
 pub struct UdpBinding<C: MonotonicClock + 'static> {
     shared: Arc<Shared<C>>,
     interface: Option<BoundInterface>,
@@ -267,7 +294,8 @@ impl<C: MonotonicClock + 'static> UdpBinding<C> {
 }
 
 impl<C: MonotonicClock + 'static> Drop for UdpBinding<C> {
-    /// Takes no more new peers, and closes the links not yet accepted.
+    /// Takes no more new peers and releases links not yet accepted; links
+    /// already delivered stay live.
     fn drop(&mut self) {
         let unaccepted = self.shared.demux().stop_accepting();
         // Outside the lock: dropping the last clone of a link takes it.

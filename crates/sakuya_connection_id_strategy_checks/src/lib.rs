@@ -228,6 +228,7 @@ impl ResetTokenRegistrar for RecordingResetTokenRegistrar {
 /// One token registered through a [`RecordingResetTokenRegistrar`];
 /// dropping it revokes that registration.
 #[derive(Debug)]
+#[must_use = "dropping the registration revokes the reset token"]
 pub struct RecordedResetTokenRegistration {
     live: Arc<Mutex<Vec<StatelessResetToken>>>,
     token: StatelessResetToken,

@@ -147,7 +147,7 @@ trait ComparedQueues: DatagramQueues<(), TestTypes, Metadata = ()> + 'static {
 /// What the steps do with the ticket of a datagram.
 trait ComparedTicket: 'static {
     fn state(&self) -> DatagramState;
-    fn settled(&mut self) -> impl Future<Output = DatagramSettlement>;
+    fn settled(&self) -> impl Future<Output = DatagramSettlement>;
     fn withdraw(self) -> WithdrawReport;
 }
 
@@ -213,7 +213,7 @@ macro_rules! compared_ticket {
                 self.state()
             }
 
-            fn settled(&mut self) -> impl Future<Output = DatagramSettlement> {
+            fn settled(&self) -> impl Future<Output = DatagramSettlement> {
                 self.settled()
             }
 
@@ -431,7 +431,7 @@ impl<Q: ComparedQueues> Run<Q> {
         match self.random.below(8) {
             0..3 => format!("state of {place}: {:?}", self.tickets[place].state()),
             3 | 4 => {
-                let mut ticket = self.tickets.remove(place);
+                let ticket = self.tickets.remove(place);
                 let wait = Box::pin(async move {
                     let settlement = ticket.settled().await;
                     Given::Settled(settlement, ticket)

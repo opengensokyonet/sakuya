@@ -3,6 +3,7 @@
 use crate::v1::application_handles::stream::{
     PeerReceiveResult, PeerReceiveTarget, SendProgress, SendTarget,
 };
+use crate::v1::streams::held_ends::ReadWait;
 use core::{
     fmt,
     future::{Future, poll_fn},
@@ -204,6 +205,35 @@ where
 
     fn flush(&mut self) -> Self::Flush<'_> {
         poll_fn(move |_| Poll::Ready(self.streams.flush(self.id)))
+    }
+}
+
+impl<T, P, F> nitori_io::Flush for SelectedWriter<'_, T, P, F>
+where
+    T: Choices,
+    P: ConnectionErrorsOf + StreamSetPositions,
+    SendTypes<T, P>: HostSendStrategyTypes,
+    F: StreamSetFamily<SendParameters = SendParametersOf<T>>
+        + ComponentPublishing<SendTypes<T, P>, StreamIntent<SendParametersOf<T>>>,
+    PublisherOf<T, P>: StrategyPublisherFor<StreamIntent<SendParametersOf<T>>, P::Intent> + 'static,
+    SelectedSetOf<T, P, F>: HeldEnds<
+            CloseCauseOf<T, P>,
+            SendTypes<T, P>,
+            StreamResetsOfParts<P>,
+            SendParameters = SendParametersOf<T>,
+        >,
+{
+    type Error = FlushError<CloseCauseOf<T, P>>;
+
+    fn poll_flush<'v>(
+        host: core::pin::Pin<&mut Self::ReceiverView<'v>>,
+        _: &mut Context<'_>,
+    ) -> Poll<Result<(), Self::Error>>
+    where
+        Self: 'v,
+    {
+        let writer = host.get_mut().release_for_flush();
+        Poll::Ready(writer.streams.flush(writer.id))
     }
 }
 
@@ -546,6 +576,64 @@ where
                     metadata: (),
                 })
             })
+    }
+}
+
+impl<T, P, F> nitori_io::AtEnd for SelectedReader<'_, T, P, F>
+where
+    T: Choices,
+    P: ConnectionErrorsOf + StreamSetPositions,
+    SendTypes<T, P>: HostSendStrategyTypes,
+    F: StreamSetFamily<SendParameters = SendParametersOf<T>>
+        + ComponentPublishing<SendTypes<T, P>, StreamIntent<SendParametersOf<T>>>,
+    PublisherOf<T, P>: StrategyPublisherFor<StreamIntent<SendParametersOf<T>>, P::Intent> + 'static,
+    SelectedSetOf<T, P, F>: HeldEnds<
+            CloseCauseOf<T, P>,
+            SendTypes<T, P>,
+            StreamResetsOfParts<P>,
+            SendParameters = SendParametersOf<T>,
+        >,
+{
+    type RemainderError = ReadErrorOf<T, P, F>;
+    fn poll_at_end<'v>(
+        host: core::pin::Pin<&mut Self::ReceiverView<'v>>,
+        cx: &mut Context<'_>,
+    ) -> Poll<Result<bool, Self::RemainderError>>
+    where
+        Self: 'v,
+    {
+        let this = host.get_pin_mut().get_mut();
+        let mut wait = ReadWait::new(this.tasks.io.prepare(cx.waker(), this.queue));
+        this.streams.poll_at_end(this.id, &mut wait)
+    }
+}
+
+impl<T, P, F> nitori_io::ExactLen for SelectedReader<'_, T, P, F>
+where
+    T: Choices,
+    P: ConnectionErrorsOf + StreamSetPositions,
+    SendTypes<T, P>: HostSendStrategyTypes,
+    F: StreamSetFamily<SendParameters = SendParametersOf<T>>
+        + ComponentPublishing<SendTypes<T, P>, StreamIntent<SendParametersOf<T>>>,
+    PublisherOf<T, P>: StrategyPublisherFor<StreamIntent<SendParametersOf<T>>, P::Intent> + 'static,
+    SelectedSetOf<T, P, F>: HeldEnds<
+            CloseCauseOf<T, P>,
+            SendTypes<T, P>,
+            StreamResetsOfParts<P>,
+            SendParameters = SendParametersOf<T>,
+        >,
+{
+    type Length = u64;
+    fn poll_remaining_len<'v>(
+        host: core::pin::Pin<&mut Self::ReceiverView<'v>>,
+        cx: &mut Context<'_>,
+    ) -> Poll<Result<u64, Self::RemainderError>>
+    where
+        Self: 'v,
+    {
+        let this = host.get_pin_mut().get_mut();
+        let mut wait = ReadWait::new(this.tasks.io.prepare(cx.waker(), this.queue));
+        this.streams.poll_remaining_len(this.id, &mut wait)
     }
 }
 impl<T, P, F> nitori_io::ReadChunk for SelectedReader<'_, T, P, F>

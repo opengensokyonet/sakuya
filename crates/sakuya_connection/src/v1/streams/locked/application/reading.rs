@@ -1,4 +1,8 @@
 use super::*;
+use crate::v1::streams::{
+    held_ends::ReadWait,
+    set_state::{ReceiverOf, RemainderPoll},
+};
 
 impl<Lc, K, Rs: StreamResets, P, H, E> ReceivingAccess<'_, Lc, K, Rs, P, H, E>
 where
@@ -114,10 +118,15 @@ where
             && !std::thread::panicking()
             && !E::ENABLED
             && shared.layer_end().is_none()
-            // What gives no data gives the same again below. What does finds
-            // the slot empty: whoever waited was taken out as the data came.
+            // What gives no data gives the same again below.
             && let Ok(data @ ReadOutcome::Data(_)) = read(&mut end)
         {
+            // A length query may wait even when data is already readable.
+            let old = end.reader_stops_waiting(slot);
+            drop(end);
+            if let Some(old) = old {
+                shared.writers.release(old);
+            }
             return Poll::Ready(Ok(data));
         }
         let result =
@@ -126,6 +135,20 @@ where
                 end.poll_read_with(stream_id, events, slot, task, readers, read)
             });
         result.unwrap_or_else(|ended| Poll::Ready(Err(ended.into())))
+    }
+
+    pub(in crate::v1::streams) fn poll_remainder<R>(
+        &mut self,
+        slot: &mut Option<WaitSlot>,
+        wait: &mut ReadWait,
+        query: impl FnOnce(&ReceiverOf<Lc, Rs>) -> RemainderPoll<R, Lc, Rs>,
+    ) -> Poll<Result<R, ReadErrorOf<Lc, Rs>>> {
+        let mut end = self.part.lock();
+        if let Some(marked) = self.shared.layer_end() {
+            wait.retired = end.reader_stops_waiting(slot);
+            return Poll::Ready(Err(LayerEndedError::new(marked.clone()).into()));
+        }
+        end.poll_remainder(slot, wait, query)
     }
 
     pub(in crate::v1::streams::locked) fn poll_peer(

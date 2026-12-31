@@ -1,6 +1,7 @@
 //! The receiving part of a stream in the application's hands
 //! ([`LentStreamReceive`]), and what the set does for it.
 
+use crate::v1::streams::held_ends::ReadWait;
 use core::{
     fmt,
     marker::PhantomData,
@@ -446,6 +447,66 @@ where
                     metadata: (),
                 })
             })
+    }
+}
+
+impl<A, Lc, K, Rs, P, E, Ij, Ro, H: StreamHolder> nitori_io::AtEnd
+    for LentStreamReceive<A, Ij, Ro, H>
+where
+    A: LayerLender<Set = OwnedStreamSet<Lc, K, Rs, P, E>, CloseCause = Lc>,
+    A::Publisher: StrategyPublisherForTicket<StreamIntent<P>, Ij, K>,
+    Rs: StreamResets,
+    P: Clone + PartialEq + Default + SendUrgency,
+    E: SharedEvents,
+{
+    type RemainderError = ReadErrorOf<Lc, Rs>;
+    fn poll_at_end<'v>(
+        host: core::pin::Pin<&mut Self::ReceiverView<'v>>,
+        cx: &mut Context<'_>,
+    ) -> Poll<Result<bool, Self::RemainderError>>
+    where
+        Self: 'v,
+    {
+        let this = host.get_pin_mut().get_mut();
+        let mut wait = ReadWait::new(crate::v1::streams::credit::independent(cx.waker()));
+        this.lender.with(|set, _| {
+            note_zero_rtt(&this.holder, set, this.stream_id);
+            set.held_receiving(this.stream_id)?.poll_remainder(
+                &mut this.read_slot,
+                &mut wait,
+                |receiver| receiver.at_end(),
+            )
+        })?
+    }
+}
+
+impl<A, Lc, K, Rs, P, E, Ij, Ro, H: StreamHolder> nitori_io::ExactLen
+    for LentStreamReceive<A, Ij, Ro, H>
+where
+    A: LayerLender<Set = OwnedStreamSet<Lc, K, Rs, P, E>, CloseCause = Lc>,
+    A::Publisher: StrategyPublisherForTicket<StreamIntent<P>, Ij, K>,
+    Rs: StreamResets,
+    P: Clone + PartialEq + Default + SendUrgency,
+    E: SharedEvents,
+{
+    type Length = u64;
+    fn poll_remaining_len<'v>(
+        host: core::pin::Pin<&mut Self::ReceiverView<'v>>,
+        cx: &mut Context<'_>,
+    ) -> Poll<Result<u64, Self::RemainderError>>
+    where
+        Self: 'v,
+    {
+        let this = host.get_pin_mut().get_mut();
+        let mut wait = ReadWait::new(crate::v1::streams::credit::independent(cx.waker()));
+        this.lender.with(|set, _| {
+            note_zero_rtt(&this.holder, set, this.stream_id);
+            set.held_receiving(this.stream_id)?.poll_remainder(
+                &mut this.read_slot,
+                &mut wait,
+                |receiver| receiver.remaining_len(),
+            )
+        })?
     }
 }
 

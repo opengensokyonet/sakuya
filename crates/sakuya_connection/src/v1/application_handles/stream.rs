@@ -6,12 +6,20 @@
 //! ([`StreamIdAccess`]). The share a writer holds takes the bytes
 //! through nitori_io and can lend storage for filling in place.
 //!
-//! The bytes go through nitori_io only: a writer is a `Write` host, the
-//! reader of a stream set a `Read` and `ReadChunk` host, and operations such
-//! as `write_all` or `read_exact` come from nitori_io's `calls`. What a stream
-//! does on close, reset, stop, flush and acknowledgment is the contract of
-//! the stream's sending and receiving parts in `sakuya_stream_v1`; the traits
-//! here state no other. A handle has the traits its stream set supports.
+//! Built-in writers implement [`nitori_io::Write`] and [`nitori_io::Flush`].
+//! Flushing hands all accepted bytes to the transport, including bytes
+//! written through the current view. It does not wait for transmission
+//! or acknowledgment. Readers implement [`nitori_io::Read`] and
+//! [`nitori_io::ReadChunk`] and support non-consuming queries through
+//! [`nitori_io::AtEnd`] and [`nitori_io::ExactLen`].
+//! Both queries share the handle's byte read wait.
+//! A FIN beyond a gap fixes the remaining length but leaves the next byte
+//! pending. A reset fails a length query even if bytes are still readable.
+//! Reading may be necessary to grant enough credit for the peer to send FIN.
+//!
+//! The contracts for close, reset, stop, flush and acknowledgment come
+//! from the sending and receiving parts in `sakuya_stream_v1`. A handle
+//! has the traits its stream set supports.
 //!
 //! A writer always has send parameters and a destination, which its writes
 //! copy onto their data: as opened or accepted, the default parameters, to any
@@ -211,6 +219,7 @@ impl<E: AbortReading + ?Sized> AbortReading for &mut E {
 /// what follows is the sending part's termination policy's.
 ///
 /// [`borrow_with_send_options`]: Self::borrow_with_send_options
+#[must_use = "dropping the last writer gives up the sending half"]
 pub struct StreamWriter<E: StreamSendOptions> {
     /// The share of the stream's sending part that the writer acts on.
     pub share: E,
@@ -251,6 +260,7 @@ impl<E: StreamSendOptions> StreamWriter<E> {
 
     /// This writer with `parameters` and `destination` for its writes from
     /// now on.
+    #[must_use = "use the returned value to apply the configuration"]
     pub fn with_send_options(self, parameters: E::Parameters, destination: E::Destination) -> Self {
         Self {
             share: self.share,

@@ -115,7 +115,7 @@ fn seen_as_the_tree_is_dropped(ending: Ending) -> Vec<(bool, Seen)> {
             sent = true;
         }
         if !settled
-            && let Some(ticket) = &mut acknowledged
+            && let Some(ticket) = &acknowledged
             && let Poll::Ready(settlement) = poll_now(ticket.settled())
         {
             assert_eq!(settlement, DatagramSettlement::Acknowledged);
@@ -126,7 +126,7 @@ fn seen_as_the_tree_is_dropped(ending: Ending) -> Vec<(bool, Seen)> {
         }
 
         let acknowledged = acknowledged.take().expect("sent above");
-        let [waits, mut wakes] = [&b"waits"[..], b"wakes"].map(|payload| {
+        let [waits, wakes] = [&b"waits"[..], b"wakes"].map(|payload| {
             client
                 .datagram_writer()
                 .sync_send_unpin(Bytes::from_static(payload), ())

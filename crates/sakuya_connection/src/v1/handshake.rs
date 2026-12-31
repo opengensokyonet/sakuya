@@ -57,7 +57,7 @@ use super::{
 /// What the host receives when opening a connection. Either part may move
 /// to another task independently. Driving just the packet and timer work
 /// cannot advance the external handshake.
-#[must_use]
+#[must_use = "drive the connection and its handshake to keep them alive"]
 pub struct Started<C: ConnectionComposition> {
     /// The transport state. Claim its driver before constructing handles.
     pub connection: Connection<C>,

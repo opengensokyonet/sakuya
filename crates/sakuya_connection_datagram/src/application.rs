@@ -212,6 +212,7 @@ impl<E: DatagramSend> DatagramWriter<E> {
 
     /// This writer with `parameters` and `destination` for its datagrams
     /// from now on.
+    #[must_use = "use the returned value to apply the configuration"]
     pub fn with_send_options(self, parameters: E::Parameters, destination: E::Destination) -> Self {
         Self {
             share: self.share,

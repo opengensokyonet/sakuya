@@ -293,7 +293,7 @@ fn a_datagram_received_wakes_its_receiver_outside_the_locks() {
 fn writing_and_settling_a_datagram_wake_its_ticket_outside_the_locks() {
     for delivered in [true, false] {
         let queues = shared(Strategy::default());
-        let (written, mut ticket, key) = waiting_ticket(&queues);
+        let (written, ticket, key) = waiting_ticket(&queues);
         supply(&queues, key);
         written.assert_woken_outside();
 
@@ -308,7 +308,7 @@ fn writing_and_settling_a_datagram_wake_its_ticket_outside_the_locks() {
 #[test]
 fn a_datagram_dropped_for_a_new_one_wakes_its_ticket_outside_the_locks() {
     let queues = shared(Strategy::default());
-    let (seen, mut ticket, _) = waiting_ticket(&queues);
+    let (seen, ticket, _) = waiting_ticket(&queues);
     let new = queues
         .send(Bytes::from_static(b"new"), Urgency::default(), Nowhere)
         .expect("the oldest makes room");
@@ -328,7 +328,7 @@ fn a_datagram_dropped_for_a_new_one_wakes_its_ticket_outside_the_locks() {
 fn a_datagram_dropped_for_one_the_strategy_panics_for_wakes_its_ticket() {
     let strategy = Strategy::default();
     let queues = shared(strategy.clone());
-    let (seen, mut ticket, _) = waiting_ticket(&queues);
+    let (seen, ticket, _) = waiting_ticket(&queues);
     strategy.publishing_panics.store(true, Ordering::SeqCst);
     let sent = catch_unwind(AssertUnwindSafe(|| {
         queues.send(Bytes::from_static(b"new"), Urgency::default(), Nowhere)
@@ -379,7 +379,7 @@ fn a_destination_is_asked_outside_the_locks() {
 #[test]
 fn an_intent_with_nothing_to_fall_back_to_wakes_its_ticket_outside_the_locks() {
     let queues = shared(Strategy::default());
-    let (seen, mut ticket, key) = waiting_ticket(&queues);
+    let (seen, ticket, key) = waiting_ticket(&queues);
     queues.unfulfilled(key, Unfulfilled::Ended);
     seen.assert_woken_outside();
     assert_eq!(
@@ -396,11 +396,11 @@ fn an_intent_with_nothing_to_fall_back_to_wakes_its_ticket_outside_the_locks() {
 fn the_end_of_the_layer_wakes_everyone_outside_the_locks() {
     for end in [Shared::end, Shared::driver_panicked] {
         let queues = shared(Strategy::default());
-        let (_, mut in_flight, key) = waiting_ticket(&queues);
+        let (_, in_flight, key) = waiting_ticket(&queues);
         supply(&queues, key);
         let cell = lock(&queues.state).in_flight[&key].clone();
         let lost = settle_again(&queues, cell);
-        let (withdrawn, mut waiting, _) = waiting_ticket(&queues);
+        let (withdrawn, waiting, _) = waiting_ticket(&queues);
         let receiver = waiting_receiver(&queues);
 
         end(&queues, idle());
@@ -434,7 +434,7 @@ fn a_panic_withdrawing_from_the_strategy_leaves_the_waiter_to_the_panic_notifica
     for withdraw in [ending, unfulfilled, sending] {
         let strategy = Strategy::default();
         let queues = shared(strategy.clone());
-        let (wait, mut ticket, _) = waiting_ticket(&queues);
+        let (wait, ticket, _) = waiting_ticket(&queues);
         strategy.withdrawing_panics.store(true, Ordering::SeqCst);
         catch_unwind(AssertUnwindSafe(|| withdraw(&queues)))
             .expect_err("the strategy's panic unwinds");
@@ -454,7 +454,7 @@ fn a_panic_withdrawing_from_the_strategy_leaves_the_waiter_to_the_panic_notifica
 fn a_wait_given_up_drops_its_waker_outside_the_locks() {
     let queues = shared(Strategy::default());
     let mut reader = LockedDatagramReader::new(Arc::clone(&queues));
-    let mut ticket = queues
+    let ticket = queues
         .send(Bytes::from_static(b"waiting"), Urgency::default(), Nowhere)
         .expect("taken");
     let cell = {

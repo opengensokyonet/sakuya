@@ -74,7 +74,7 @@ fn requests_are_refused_with_what_is_wrong() {
         let again = refused(&driver, &whole("first"));
         assert!(matches!(again, BindError::Overlap { .. }));
         drop(link);
-        bind(&driver, &whole("first"));
+        drop(bind(&driver, &whole("first")));
 
         // A socket that is not of this driver.
         let taken = std::net::UdpSocket::bind("192.0.2.5:0").unwrap();

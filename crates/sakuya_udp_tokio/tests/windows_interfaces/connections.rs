@@ -210,14 +210,14 @@ fn an_interface_is_found_by_the_name_it_has_now() {
         };
         let new = "sakuya-test-c";
         changed.while_called(new, || {
-            bind(&driver, &called(new));
+            drop(bind(&driver, &called(new)));
             let error = refused(&driver, &called(changed.name));
             assert!(
                 matches!(error, BindError::InterfaceNotFound { .. }),
                 "{error:?}"
             );
         });
-        bind(&driver, &called(changed.name));
+        drop(bind(&driver, &called(changed.name)));
     });
 }
 

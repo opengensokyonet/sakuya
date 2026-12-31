@@ -80,6 +80,7 @@ impl<Local: Eq + Hash> fmt::Debug for DashSetZeroLengthLocals<Local> {
 
 /// One connection's hold on a local end of a [`DashSetZeroLengthLocals`];
 /// it keeps the table, and dropping it frees the local end.
+#[must_use = "dropping the guard releases the local address"]
 pub struct DashSetZeroLengthLocalOccupancy<Local: Eq + Hash> {
     locals: Arc<ZeroLengthLocalsShared<Local>>,
     local: Local,

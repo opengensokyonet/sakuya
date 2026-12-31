@@ -357,6 +357,13 @@ impl<'v, L: StorageLender> LentStorageView<'v, L> {
         )
     }
 
+    // A flush can happen in the very visit that filled this loan.
+    // Publish those bytes with their original marker before checking the end.
+    pub(in crate::v1::streams) fn release_for_flush(&mut self) -> &mut L {
+        self.release();
+        self.lender
+    }
+
     fn release(&mut self) {
         if self.pending.is_some() {
             self.handover(StorageLender::give_back);

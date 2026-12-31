@@ -9,7 +9,8 @@
 //! A [`UdpBinding`] is one UDP socket, or, for the whole host, one on each
 //! interface, all on the same port, which it opens and closes as interfaces
 //! come and go; on macOS and Windows it has one for each address
-//! ([`UdpLinkDriver::bind`]). It takes new links as datagrams from new peers
+//! ([`UdpLinkDriver::bind`]). By default it only connects to specified peers.
+//! With [`UdpBindingConfig::server`] it takes new links as datagrams from new peers
 //! arrive ([`AcceptingLinkBinding`](sakuya_link::AcceptingLinkBinding))
 //! and sets up links to the peers it is asked to reach
 //! ([`ConnectingLinkBinding`](sakuya_link::ConnectingLinkBinding)); each

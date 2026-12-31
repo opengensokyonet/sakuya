@@ -383,6 +383,7 @@ impl SharedSendBufferBudget {
 ///   [`sync_retained_bytes_without_wake`](Self::sync_retained_bytes_without_wake)),
 ///   and releases any remaining budget on [`Drop`] so no budget can leak.
 #[derive(Debug)]
+#[must_use = "dropping the policy releases its remaining buffer budget"]
 pub struct BudgetedSendAdmission {
     inner: FullCeilingAdmission,
     budget: SharedSendBufferBudget,

@@ -21,7 +21,7 @@ fn packet(scid: &[u8], versions: &[u32]) -> Vec<u8> {
     bytes
 }
 
-fn check(datagram: &[u8], answered: bool) -> Result<Arc<[Version]>, VersionNegotiationDropReason> {
+fn check(datagram: &[u8], answered: bool) -> Result<Arc<[Version]>, VersionNegotiationDropError> {
     let mut packets = into_packets(
         Bytes::copy_from_slice(datagram),
         ConnectionIdLength::new(CLIENT_SOURCE.len()).unwrap(),
@@ -54,7 +54,7 @@ fn a_valid_packet_gives_the_versions_in_order() {
 fn a_packet_listing_version_1_is_dropped() {
     assert!(matches!(
         check(&packet(&FIRST_DESTINATION, &[0x6b33_43cf, 1]), false),
-        Err(VersionNegotiationDropReason::ListsOwnVersion)
+        Err(VersionNegotiationDropError::ListsOwnVersion)
     ));
 }
 
@@ -62,7 +62,7 @@ fn a_packet_listing_version_1_is_dropped() {
 fn an_empty_list_is_dropped() {
     assert!(matches!(
         check(&packet(&FIRST_DESTINATION, &[]), false),
-        Err(VersionNegotiationDropReason::NoVersions)
+        Err(VersionNegotiationDropError::NoVersions)
     ));
 }
 
@@ -70,7 +70,7 @@ fn an_empty_list_is_dropped() {
 fn a_packet_after_one_from_the_server_is_dropped() {
     assert!(matches!(
         check(&packet(&FIRST_DESTINATION, &[0x6b33_43cf]), true),
-        Err(VersionNegotiationDropReason::AfterServerPacket)
+        Err(VersionNegotiationDropError::AfterServerPacket)
     ));
 }
 
@@ -78,6 +78,6 @@ fn a_packet_after_one_from_the_server_is_dropped() {
 fn a_packet_that_does_not_echo_the_first_destination_is_dropped() {
     assert!(matches!(
         check(&packet(&[8, 7, 6, 5, 4, 3, 2, 1], &[0x6b33_43cf]), false),
-        Err(VersionNegotiationDropReason::OtherSourceConnectionId)
+        Err(VersionNegotiationDropError::OtherSourceConnectionId)
     ));
 }

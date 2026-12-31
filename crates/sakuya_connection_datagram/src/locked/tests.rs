@@ -373,7 +373,7 @@ fn a_full_send_queue_refuses_or_drops_the_oldest() {
             DatagramOverflow::DropOldest,
         ),
     );
-    let mut first = writer
+    let first = writer
         .sync_send_unpin(Bytes::from_static(b"one"), ())
         .unwrap();
     let second = writer
@@ -577,7 +577,7 @@ fn a_datagram_sent_through_the_strategy_is_written_and_acknowledged() {
         ),
     );
     let mut planner = planner(&mut core);
-    let mut ticket = writer
+    let ticket = writer
         .borrow_with_send_options(Urgency::default(), AnyActiveLinkPath)
         .sync_send_unpin(Bytes::from_static(b"ping"), ())
         .expect("taken");
@@ -758,7 +758,7 @@ fn the_drivers_panic_ends_the_waits_and_withdraws_nothing() {
             .poll(&mut Context::from_waker(&receive_waker))
             .is_pending()
     );
-    let mut ticket = writer
+    let ticket = writer
         .sync_send_unpin(Bytes::from_static(b"waiting"), ())
         .expect("taken");
     let settle_wakes = Arc::new(CountingWake::default());
@@ -890,7 +890,7 @@ fn a_panic_withdrawing_a_ticket_at_layer_end_wakes_the_remaining_waiters() {
             .expect("taken")
     };
     let _first = send(b"first");
-    let mut waiting = send(b"waiting");
+    let waiting = send(b"waiting");
     let wakes = Arc::new(CountingWake::default());
     let waker = Waker::from(Arc::clone(&wakes));
     let mut settled = pin!(waiting.settled());
@@ -1283,7 +1283,7 @@ fn the_drivers_panic_leaves_what_was_received_and_the_peers_limit() {
 fn the_layers_end_loses_what_is_in_flight_and_leaves_the_held_tickets() {
     let (mut queues, mut core, _handle, mut writer) = sending(1200, DatagramQueueBounds::default());
     let mut publisher = Publisher::default();
-    let mut apart = writer
+    let apart = writer
         .sync_send_unpin(Bytes::from_static(b"apart"), ())
         .expect("taken");
     let key = lent(&mut queues)
@@ -1380,7 +1380,7 @@ fn a_datagram_too_large_for_every_active_link_path_waits_as_too_large() {
     let (_queues, mut core, _handle, mut writer) = sending(65535, DatagramQueueBounds::default());
     let mut first = active(&mut core, 1);
     let mut second = active(&mut core, 2);
-    let mut ticket = writer
+    let ticket = writer
         .sync_send_unpin(Bytes::from(vec![0; 1200]), ())
         .expect("within the peer's limit");
     plan_once(&mut first, &mut core);

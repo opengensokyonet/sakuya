@@ -140,8 +140,8 @@ fn wait_for<F: Future>(future: F) -> F::Output {
     }
 }
 
-/// The readers, a writer and the clones of a ticket work on other threads
-/// than the connection's: each reader gets one datagram, and each clone hears
+/// The readers, a writer and a shared ticket work on other threads
+/// than the connection's: each reader gets one datagram, and each observer hears
 /// of the acknowledgment.
 #[test]
 fn the_handles_work_on_other_threads() {
@@ -165,20 +165,17 @@ fn the_handles_work_on_other_threads() {
                 bytes_of(wait_for(reader.receive_item_unpin()).expect("the layer goes on"))
             })
         });
-        let settled = [ticket.clone(), ticket].map(|mut ticket| {
-            scope.spawn(move || {
-                let settlement = wait_for(ticket.settled());
-                drop(ticket);
-                settlement
-            })
-        });
+        let copy = ticket.clone();
+        let clone_wait = scope.spawn(move || wait_for(copy.settled()));
+        let [first, second] =
+            [&ticket, &ticket].map(|shared| scope.spawn(move || wait_for(shared.settled())));
         for data in [&b"one"[..], b"two"] {
             lent(&mut queues).on_datagram_frame(EncryptionLevel::OneRtt, frame(data));
         }
         let mut written =
             supply_next(&mut queues, &mut planner, &mut core, || {}).expect("planned");
         lent(&mut queues).on_frame_delivered(datagram_summary(written.summaries.remove(0)));
-        for settled in settled {
+        for settled in [first, second, clone_wait] {
             assert_eq!(
                 settled.join().expect("a ticket's thread"),
                 DatagramSettlement::Acknowledged

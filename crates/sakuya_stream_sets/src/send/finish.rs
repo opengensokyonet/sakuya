@@ -98,7 +98,7 @@ enum PolicyPlan<R, T> {
 /// failure of a policy's decision, whose cause the failure does not keep.
 #[derive(Debug, Snafu)]
 #[snafu(display("the connection is closed"))]
-struct ConnectionIsClosed;
+struct ConnectionClosedError;
 
 /// A termination policy result that violates the
 /// [policy contract](crate::send::termination#contract).
@@ -108,7 +108,7 @@ enum PolicyViolationError<T: LocalResetTarget> {
     #[snafu(display("termination policy closed a stream that was reset"))]
     CloseAfterReset { source: StreamResetError },
     #[snafu(display("termination policy closed a stream after the connection closed"))]
-    CloseAfterConnectionClosed { source: ConnectionIsClosed },
+    CloseAfterConnectionClosed { source: ConnectionClosedError },
     #[snafu(display("termination policy narrowed the write limit of a finished stream"))]
     NarrowFinished,
     #[snafu(display("termination policy narrowed the write limit after input was closed"))]
@@ -129,7 +129,7 @@ enum PolicyViolationError<T: LocalResetTarget> {
     #[snafu(display("termination policy decided an illegal reset {target:?}"))]
     ResetAfterConnectionClosed {
         target: T,
-        source: ConnectionIsClosed,
+        source: ConnectionClosedError,
     },
     #[snafu(display("termination policy chose a final size the reset cannot end at"))]
     ChosenFinalSizeUnfit { source: T::Unfit },
@@ -504,7 +504,7 @@ where
                 }
                 None => {
                     if self.is_connection_closed() {
-                        return Err(ConnectionIsClosed)
+                        return Err(ConnectionClosedError)
                             .context(policy_violation::CloseAfterConnectionClosedSnafu);
                     }
                     Ok(PolicyPlan::Close)
@@ -569,7 +569,7 @@ where
                             },
                             Err(_closed) => PolicyViolationError::ResetAfterConnectionClosed {
                                 target,
-                                source: ConnectionIsClosed,
+                                source: ConnectionClosedError,
                             },
                         });
                     }

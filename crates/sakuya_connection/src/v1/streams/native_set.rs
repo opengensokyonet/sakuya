@@ -65,6 +65,7 @@ pub(in crate::v1) use send::supply_stream_frame;
 /// operation, a question to the set or an incoming stream or flow-control
 /// frame needs the set.
 /// Handshake and congestion updates alone only revise those inputs.
+#[must_use = "keep the stream set with the driver for the lifetime of the layer"]
 pub struct DriverStreamSet<T, P, Peer, Intent>
 where
     T: Choices,

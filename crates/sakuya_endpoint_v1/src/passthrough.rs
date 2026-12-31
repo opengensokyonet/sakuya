@@ -84,6 +84,7 @@ impl<E: EndpointChoices> fmt::Debug for PassthroughHandoff<E> {
 /// It keeps the registration under the client's first destination
 /// connection ID, and those its [`PassthroughRegistrar`] adds; dropping it
 /// revokes them all.
+#[must_use = "dropping the receiver releases its routing registrations"]
 pub struct PassthroughReceiver<E: EndpointChoices> {
     receiver: ConnectionDatagramReceiver<E>,
     /// The registration under the client's first destination connection ID,

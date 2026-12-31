@@ -167,6 +167,7 @@ where
 }
 
 /// Opening a bidirectional stream (`OpenBi`).
+#[must_use = "the stream operation does nothing unless polled"]
 pub struct OpenBi<Ij, Ro> {
     places: PhantomData<fn() -> (Ij, Ro)>,
 }
@@ -213,6 +214,7 @@ where
 }
 
 /// Opening a unidirectional stream (`OpenUni`).
+#[must_use = "the stream operation does nothing unless polled"]
 pub struct OpenUni<Ij> {
     places: PhantomData<fn() -> Ij>,
 }
@@ -261,6 +263,7 @@ where
 }
 
 /// Accepting the next bidirectional stream the peer opened (`AcceptBi`).
+#[must_use = "the stream operation does nothing unless polled"]
 pub struct AcceptBi<Ij, Ro> {
     places: PhantomData<fn() -> (Ij, Ro)>,
 }
@@ -310,6 +313,7 @@ where
 }
 
 /// Accepting the next unidirectional stream the peer opened (`AcceptUni`).
+#[must_use = "the stream operation does nothing unless polled"]
 pub struct AcceptUni<Ij, Ro> {
     places: PhantomData<fn() -> (Ij, Ro)>,
 }

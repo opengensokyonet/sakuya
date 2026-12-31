@@ -2,6 +2,7 @@ use super::*;
 
 #[test]
 fn the_borrowed_halves_reset_stop_and_abandon_a_stream() {
+    use nitori_io::{PollAtEndExt as _, PollFlushExt as _};
     use sakuya_connection::v1::application_handles::stream::LocalSend as _;
     use sakuya_stream_v1::{receive::read::ReadError, send::write::WriteError};
     use sakuya_var_int::VarInt;
@@ -29,8 +30,16 @@ fn the_borrowed_halves_reset_stop_and_abandon_a_stream() {
                 pin!(write.flush()).poll(&mut cx),
                 Poll::Ready(Ok(()))
             ));
+            assert!(matches!(
+                Pin::new(&mut write).poll_flush(&mut cx),
+                Poll::Ready(Ok(()))
+            ));
             assert!(pin!(write.confirmation()).poll(&mut cx).is_pending());
             write.reset(code(5)).unwrap();
+            assert!(matches!(
+                Pin::new(&mut write).poll_flush(&mut cx),
+                Poll::Ready(Err(sakuya_stream_v1::send::write::FlushError::Reset { .. }))
+            ));
             assert!(matches!(
                 pin!(write.confirmation()).poll(&mut cx),
                 Poll::Pending
@@ -45,8 +54,18 @@ fn the_borrowed_halves_reset_stop_and_abandon_a_stream() {
                 nitori_io::PollReadExt::poll_read(Pin::new(&mut read), &mut cx, &mut Vec::new())
                     .is_pending()
             );
+            assert!(Pin::new(&mut read).poll_at_end(&mut cx).is_pending());
+            assert!(Pin::new(&mut read).poll_remaining_len(&mut cx).is_pending());
             read.stop(code(6)).unwrap();
             read.abort_reading(code(7));
+            assert!(matches!(
+                Pin::new(&mut read).poll_at_end(&mut cx),
+                Poll::Ready(Err(ReadError::Abandoned { .. }))
+            ));
+            assert!(matches!(
+                Pin::new(&mut read).poll_remaining_len(&mut cx),
+                Poll::Ready(Err(ReadError::Abandoned { .. }))
+            ));
             let Poll::Ready(Err(error)) =
                 nitori_io::PollReadExt::poll_read(Pin::new(&mut read), &mut cx, &mut Vec::new())
             else {

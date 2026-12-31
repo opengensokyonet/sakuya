@@ -8,13 +8,13 @@ use core::{
     fmt::Debug,
     future::Future as _,
     num::NonZeroUsize,
-    pin::pin,
+    pin::{Pin, pin},
     task::{Context, Poll, Waker},
 };
 
 use bytes::{BufMut as _, Bytes};
 use nitori_call::Receiver;
-use nitori_io::{Read, ReadHostExt as _};
+use nitori_io::{ExactLen, PollAtEndExt as _, PollReadExt as _, Read, ReadHostExt as _};
 use nitori_sync::{IntoShared, LocalShare};
 use sakuya_stream_v1::send_options::{
     SendOptions, destination::AnyActiveLinkPath, urgency::Urgency,
@@ -28,10 +28,16 @@ use super::{
         test_resets::ExtensionTestResets,
     },
     ComparedSet, ComparedWriter, Locked, Owned,
-    final_size::{Harness, PEER_UNI, Receiving, Sending, Task, Writer, on_both_sets, read, v},
+    final_size::{
+        Harness, PEER_UNI, Reader, Receiving, Sending, Task, Writer, on_both_sets, read, v,
+    },
 };
 
 on_both_sets!(
+    remainder_queries_wait_without_reading,
+    dropping_a_reader_withdraws_only_its_remainder_wait,
+    a_read_replaces_a_length_wait_even_with_buffered_bytes,
+    a_reset_fails_length_before_the_buffered_prefix_runs_out,
     a_reader_keeps_the_waker_it_was_polled_with_last,
     each_reader_of_a_stream_keeps_a_wait_of_its_own,
     the_waker_of_a_read_that_moved_to_another_executor_is_replaced,
@@ -116,6 +122,142 @@ fn wanted<S: ComparedSet>() -> [Wanted<S>; 3] {
 }
 
 // ---- reading ----
+
+fn remainder_queries_wait_without_reading<S: ComparedSet>()
+where
+    Reader<S>: ExactLen<Length = u64>,
+{
+    let harness = Harness::<S>::new();
+    let mut reader = harness.reader(10);
+    let task = Task::new();
+    assert!(
+        Pin::new(&mut reader)
+            .poll_remaining_len(&mut task.cx())
+            .is_pending()
+    );
+    harness.data(PEER_UNI, 20, 0, true);
+    assert_eq!(task.woken(), 1);
+    assert!(matches!(
+        Pin::new(&mut reader).poll_remaining_len(&mut task.cx()),
+        Poll::Ready(Ok(20))
+    ));
+    assert!(
+        Pin::new(&mut reader)
+            .poll_at_end(&mut task.cx())
+            .is_pending()
+    );
+    harness.data(PEER_UNI, 0, 10, false);
+    assert_eq!(task.woken(), 2);
+    assert!(matches!(
+        Pin::new(&mut reader).poll_at_end(&mut task.cx()),
+        Poll::Ready(Ok(false))
+    ));
+    assert_eq!(read(&mut reader, &task), Some(20));
+    assert!(matches!(
+        Pin::new(&mut reader).poll_remaining_len(&mut task.cx()),
+        Poll::Ready(Ok(0))
+    ));
+    assert!(matches!(
+        Pin::new(&mut reader).poll_at_end(&mut task.cx()),
+        Poll::Ready(Ok(true))
+    ));
+    assert_eq!(read(&mut reader, &task), Some(0));
+    harness.end(false);
+    assert!(matches!(
+        Pin::new(&mut reader).poll_at_end(&mut task.cx()),
+        Poll::Ready(Err(_))
+    ));
+    assert!(matches!(
+        Pin::new(&mut reader).poll_remaining_len(&mut task.cx()),
+        Poll::Ready(Err(_))
+    ));
+}
+
+fn dropping_a_reader_withdraws_only_its_remainder_wait<S: ComparedSet>()
+where
+    Reader<S>: ExactLen<Length = u64>,
+{
+    let harness = Harness::<S>::new();
+    let mut reader = harness.reader(10);
+    let mut other = reader.clone();
+    let tasks = tasks::<2>();
+    assert!(
+        Pin::new(&mut reader)
+            .poll_at_end(&mut tasks[0].cx())
+            .is_pending()
+    );
+    assert!(
+        Pin::new(&mut other)
+            .poll_remaining_len(&mut tasks[1].cx())
+            .is_pending()
+    );
+    assert_eq!(kept(&tasks), [0, 1]);
+    drop(reader);
+    assert_eq!(kept(&tasks), [1]);
+    harness.end(true);
+    assert_eq!(woken(&tasks), [0, 1]);
+    assert!(matches!(
+        Pin::new(&mut other).poll_remaining_len(&mut tasks[1].cx()),
+        Poll::Ready(Err(_))
+    ));
+}
+
+fn a_read_replaces_a_length_wait_even_with_buffered_bytes<S: ComparedSet>()
+where
+    Reader<S>: ExactLen<Length = u64>,
+{
+    let harness = Harness::<S>::new();
+    let mut reader = harness.reader(0);
+    let task = Task::new();
+    assert!(
+        Pin::new(&mut reader)
+            .poll_remaining_len(&mut task.cx())
+            .is_pending()
+    );
+    assert!(task.kept());
+    let mut byte = [0];
+    assert!(matches!(
+        Pin::new(&mut reader).poll_read(&mut task.cx(), &mut &mut byte[..]),
+        Poll::Ready(Ok(Some(_)))
+    ));
+    assert_eq!(byte, [7]);
+    assert!(!task.kept());
+    harness.data(PEER_UNI, 10, 0, true);
+    assert_eq!(task.woken(), 0);
+    assert!(matches!(
+        Pin::new(&mut reader).poll_remaining_len(&mut task.cx()),
+        Poll::Ready(Ok(9))
+    ));
+}
+
+fn a_reset_fails_length_before_the_buffered_prefix_runs_out<S: ComparedSet>()
+where
+    Reader<S>: ExactLen<Length = u64>,
+{
+    let harness = Harness::<S>::new();
+    let mut reader = harness.reader(0);
+    let task = Task::new();
+    assert!(
+        Pin::new(&mut reader)
+            .poll_remaining_len(&mut task.cx())
+            .is_pending()
+    );
+    harness.reset(PEER_UNI, 20);
+    assert_eq!(task.woken(), 1);
+    assert!(matches!(
+        Pin::new(&mut reader).poll_remaining_len(&mut task.cx()),
+        Poll::Ready(Err(_))
+    ));
+    assert!(matches!(
+        Pin::new(&mut reader).poll_at_end(&mut task.cx()),
+        Poll::Ready(Ok(false))
+    ));
+    assert_eq!(read(&mut reader, &task), Some(10));
+    assert!(matches!(
+        Pin::new(&mut reader).poll_at_end(&mut task.cx()),
+        Poll::Ready(Err(_))
+    ));
+}
 
 fn a_reader_keeps_the_waker_it_was_polled_with_last<S: ComparedSet>() {
     let harness = Harness::<S>::new();

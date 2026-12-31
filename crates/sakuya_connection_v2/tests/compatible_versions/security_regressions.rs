@@ -11,7 +11,7 @@ use sakuya_connection::{
     share::SoleLogicalPath,
     v1::{
         crypto::CryptoReceiveCapacities,
-        first_flight::{FirstFlightReadState, PacketLayout},
+        first_flight::{FirstFlightReadParts, FirstFlightReadState, PacketLayout},
         input::HeldInput,
         keys::{DirectionKeys, InitialKeySlot, InitialKeyStore as _},
     },
@@ -461,7 +461,11 @@ fn first_flight_discards_coalesced_zero_rtt_of_another_version() {
     ));
     assert!(matches!(poll, Poll::Ready(Ok(()))));
 
-    let (hello, held, layout) = state.into_parts();
+    let FirstFlightReadParts {
+        first_client_hello: hello,
+        held,
+        layout,
+    } = state.into_parts();
     assert!(hello.is_some());
     assert_eq!(held.len(), 1, "only the V1 0-RTT packet should be held");
     let HeldInput::Packet(held_packet) = &held[0] else {

@@ -176,6 +176,7 @@ impl<C: MonotonicClock + 'static> MemoryNetwork<C> {
             }),
             state: Mutex::new(BindingState {
                 links: HashMap::new(),
+                accepting: true,
                 unaccepted: VecDeque::new(),
                 acceptors: Waiters::default(),
             }),
@@ -185,8 +186,10 @@ impl<C: MonotonicClock + 'static> MemoryNetwork<C> {
             .insert(local, Arc::clone(&shared));
         assert!(previous.is_none(), "one binding at {local}");
         MemoryBinding {
-            network: Arc::clone(&self.shared),
-            shared,
+            listener: Arc::new(Listener {
+                network: Arc::clone(&self.shared),
+                shared,
+            }),
         }
     }
 
@@ -360,17 +363,34 @@ impl<C: MonotonicClock + 'static> NetworkShared<C> {
     }
 }
 
-/// A binding of a [`MemoryNetwork`] at one address; its clones share it.
+/// A binding of a [`MemoryNetwork`] at one address. Dropping its last
+/// clone stops acceptance and releases queued links without ending live links.
+#[must_use = "keep the binding to continue accepting new peers"]
 pub struct MemoryBinding<C: MonotonicClock + 'static> {
+    listener: Arc<Listener<C>>,
+}
+
+// The network retains the binding state to route traffic to live links.
+// Only the binding handles own the listener.
+struct Listener<C: MonotonicClock + 'static> {
     network: Arc<NetworkShared<C>>,
     shared: Arc<BindingShared<C>>,
+}
+
+impl<C: MonotonicClock + 'static> Drop for Listener<C> {
+    fn drop(&mut self) {
+        let mut state = lock(&self.shared.state);
+        state.accepting = false;
+        let backlog = core::mem::take(&mut state.unaccepted);
+        drop(state);
+        drop(backlog);
+    }
 }
 
 impl<C: MonotonicClock + 'static> Clone for MemoryBinding<C> {
     fn clone(&self) -> Self {
         Self {
-            network: Arc::clone(&self.network),
-            shared: Arc::clone(&self.shared),
+            listener: Arc::clone(&self.listener),
         }
     }
 }
@@ -378,7 +398,7 @@ impl<C: MonotonicClock + 'static> Clone for MemoryBinding<C> {
 impl<C: MonotonicClock + 'static> MemoryBinding<C> {
     /// The address of the binding.
     pub fn local_address(&self) -> SocketAddr {
-        self.shared.local
+        self.listener.shared.local
     }
 }
 
@@ -392,6 +412,7 @@ struct BindingShared<C: MonotonicClock + 'static> {
 struct BindingState<C: MonotonicClock + 'static> {
     /// The live links, by their peers.
     links: HashMap<SocketAddr, Weak<LinkShared<C>>>,
+    accepting: bool,
     // Holding a MemoryLink here would keep the network that owns us alive.
     unaccepted: VecDeque<Arc<LinkShared<C>>>,
     acceptors: Waiters,
@@ -509,6 +530,9 @@ impl<C: MonotonicClock + 'static> BindingShared<C> {
         let (link, acceptors) = match existing {
             Some(link) => (link, Waiters::default()),
             None => {
+                if !state.accepting {
+                    return true;
+                }
                 if state.unaccepted.len() >= ACCEPT_BACKLOG {
                     return false;
                 }
@@ -542,18 +566,18 @@ impl<C: MonotonicClock + 'static> LinkBinding for MemoryBinding<C> {
     type Ended = BindingEnded<C>;
 
     fn id(&self) -> &BindingId {
-        &self.shared.id
+        &self.listener.shared.id
     }
 
     fn ended(&self) -> BindingEnded<C> {
-        BindingEnded::new(&self.shared.observations)
+        BindingEnded::new(&self.listener.shared.observations)
     }
 
     /// Ends the binding and all its links, the ones not yet accepted
     /// included, with [`BindingEndedError::Requested`]. The address stays
     /// taken: the network binds an address once.
     fn end(&self) {
-        self.shared.end(BindingEndedError::Requested);
+        self.listener.shared.end(BindingEndedError::Requested);
     }
 }
 
@@ -573,6 +597,7 @@ impl<C: MonotonicClock + 'static> AcceptingLinkBinding for MemoryBinding<C> {
 }
 
 /// The future of [`MemoryBinding::accept`].
+#[must_use = "futures do nothing unless polled"]
 pub struct MemoryAccept<'a, C: MonotonicClock + 'static> {
     binding: &'a MemoryBinding<C>,
     waiter: Waiter,
@@ -584,13 +609,13 @@ impl<C: MonotonicClock + 'static> Future for MemoryAccept<'_, C> {
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         let this = self.get_mut();
         let waker = cx.waker().clone();
-        let mut state = lock(&this.binding.shared.state);
-        if let Some(end) = this.binding.shared.observations.end.get() {
+        let mut state = lock(&this.binding.listener.shared.state);
+        if let Some(end) = this.binding.listener.shared.observations.end.get() {
             return Poll::Ready(Err(end.clone()));
         }
         match state.unaccepted.pop_front() {
             Some(shared) => Poll::Ready(Ok(MemoryLink {
-                network: Arc::clone(&this.binding.network),
+                network: Arc::clone(&this.binding.listener.network),
                 shared,
             })),
             None => {
@@ -606,7 +631,7 @@ impl<C: MonotonicClock + 'static> Future for MemoryAccept<'_, C> {
 impl<C: MonotonicClock + 'static> Drop for MemoryAccept<'_, C> {
     fn drop(&mut self) {
         if self.waiter.registered() {
-            let old = lock(&self.binding.shared.state)
+            let old = lock(&self.binding.listener.shared.state)
                 .acceptors
                 .remove(&mut self.waiter);
             drop(old);
@@ -626,18 +651,21 @@ impl<C: MonotonicClock + 'static> ConnectingLinkBinding for MemoryBinding<C> {
     /// version, which a binding at an address of one does not reach, and
     /// none once the binding has ended.
     fn connect(&self, remote: SocketAddr) -> Self::Connect<'_> {
-        let mut state = lock(&self.shared.state);
-        if let Some(end) = self.shared.observations.end.get() {
+        let mut state = lock(&self.listener.shared.state);
+        if let Some(end) = self.listener.shared.observations.end.get() {
             return core::future::ready(Err(ConnectError::Ended {
                 source: end.clone(),
             }));
         }
-        if remote.is_ipv4() != self.shared.local.is_ipv4() {
+        if remote.is_ipv4() != self.listener.shared.local.is_ipv4() {
             return core::future::ready(Err(ConnectError::Unreachable {
                 source: UnreachablePeerError { peer: remote },
             }));
         }
-        let link = self.shared.link_to(&self.network, &mut state, remote);
+        let link = self
+            .listener
+            .shared
+            .link_to(&self.listener.network, &mut state, remote);
         core::future::ready(Ok(link))
     }
 }

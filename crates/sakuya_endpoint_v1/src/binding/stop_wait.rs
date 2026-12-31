@@ -21,6 +21,7 @@ use crate::domain::BindingRegistration;
 /// already, which `Waker::will_wake` may fail to do however often it is asked.
 ///
 /// Dropping it lets go of the task, also where the notice is still kept.
+#[must_use = "dropping this wait releases the binding driver task"]
 pub struct StopWait {
     notice: Arc<StopNotice>,
 }

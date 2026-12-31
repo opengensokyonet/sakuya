@@ -197,6 +197,7 @@ impl BindError {
 ///
 /// Its bindings report instants on `C`, the clock the endpoint composed with
 /// them uses as well.
+#[must_use = "use the driver to bind UDP sockets"]
 pub struct UdpLinkDriver<C: MonotonicClock + 'static> {
     clock: C,
     network: Arc<Network<Shared<C>>>,

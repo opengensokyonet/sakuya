@@ -7,6 +7,19 @@ use core::{
 };
 use nitori_io::{Filled, LentBuffer, Write, WriteLent, WriteLentResult, WriteResult};
 
+nitori_io::declare_capabilities!(for [E: StreamSendOptions] StreamWriter<E>, inner E {
+    Write: own,
+    WriteLent: own,
+    Flush: pass,
+    Read: none,
+    ReadChunk: none,
+    Skip: none,
+    AtEnd: none,
+    ExactLen: none,
+    ReceiveItem: none,
+    SendItem: none,
+});
+
 impl<E> Write<()> for StreamWriter<E>
 where
     E: StreamSendOptions + Write<Options<E>, Report = ()>,
@@ -106,6 +119,12 @@ where
 }
 
 impl<'v, E: StreamSendOptions + nitori_call::ReceiverFamily> super::StreamWriterView<'v, E> {
+    fn get_pin_mut(self: Pin<&mut Self>) -> Pin<&mut E::ReceiverView<'v>> {
+        let (inner, _, defaults) = self.project();
+        *defaults = false;
+        inner
+    }
+
     fn project(self: Pin<&mut Self>) -> (Pin<&mut E::ReceiverView<'v>>, &'v Options<E>, &mut bool) {
         // SAFETY: inner is structurally pinned. All fields are private, the
         // view has no Drop implementation and is Unpin only if inner is.

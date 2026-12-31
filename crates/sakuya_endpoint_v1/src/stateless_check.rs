@@ -140,7 +140,7 @@ where
     }
 
     /// Select the receive rule of the binding for first and late packets.
-    #[must_use]
+    #[must_use = "use the returned value to apply the configuration"]
     pub fn with_quic_bit_reception(
         mut self,
         reception: sakuya_wire_v1::header::QuicBitReception,

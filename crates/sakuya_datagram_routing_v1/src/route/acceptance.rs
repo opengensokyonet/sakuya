@@ -399,7 +399,7 @@ impl<Target: ?Sized, Receiver> PreparedReceiver<Target, Receiver> {
 
     /// Allow both values during preread. Set the flag once to narrow
     /// the registration when a strict connection takes over.
-    #[must_use]
+    #[must_use = "use the returned value to apply the configuration"]
     pub fn with_clear_quic_bit_until(mut self, revoked: Arc<AtomicBool>) -> Self {
         self.clear_until = Some(revoked);
         self
@@ -416,6 +416,7 @@ impl<Target: ?Sized, Receiver> PreparedReceiver<Target, Receiver> {
     /// ordered there. A concurrent stop may finish before the index counts
     /// or inserts the entry. Keep any post-registration check required by
     /// the shutdown protocol. Stopping never revokes an existing registration.
+    #[must_use = "use the returned value to apply the configuration"]
     pub fn with_publication_stop(mut self, stopped: Arc<AtomicBool>) -> Self {
         self.publication_stops.push(stopped);
         self
@@ -429,6 +430,7 @@ impl<Target: ?Sized, Receiver> PreparedReceiver<Target, Receiver> {
 
     /// Sets the long-header wire versions that the published Initial entry
     /// accepts.
+    #[must_use = "use the returned value to apply the configuration"]
     pub fn with_versions(mut self, versions: impl IntoIterator<Item = Version>) -> Self {
         let mut deduped = SmallVec::<[Version; 2]>::new();
         for version in versions {

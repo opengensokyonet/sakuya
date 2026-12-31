@@ -53,7 +53,7 @@ fn run(test: impl Future<Output = ()>) {
 }
 
 fn bind(address: SocketAddr) -> Binding {
-    bind_with(address, UdpBindingConfig::default())
+    bind_with(address, UdpBindingConfig::server())
 }
 
 fn bind_with(address: SocketAddr, config: UdpBindingConfig) -> Binding {
@@ -68,7 +68,7 @@ fn bind_host() -> Binding {
     driver()
         .bind(
             &UdpBindingRequest::host(IpVersions::Both, 0),
-            UdpBindingConfig::default(),
+            UdpBindingConfig::server(),
         )
         .expect("a socket for the host binds")
 }
@@ -122,7 +122,7 @@ fn poll_once<F: Future>(future: Pin<&mut F>) -> Poll<F::Output> {
 fn a_new_peer_makes_a_link_whose_first_receive_delivers_its_datagram() {
     run(async {
         let server = bind(v4());
-        let client = bind(v4());
+        let client = bind_with(v4(), UdpBindingConfig::client());
         let to_server = within(client.connect(reach(&server))).await.unwrap();
         send_all(&to_server, &[datagram(b"hello", EcnMarking::Ect0)]).await;
 
@@ -150,7 +150,7 @@ fn a_new_peer_makes_a_link_whose_first_receive_delivers_its_datagram() {
 fn connect_gives_the_live_link_of_the_peer() {
     run(async {
         let server = bind(v4());
-        let client = bind(v4());
+        let client = bind_with(v4(), UdpBindingConfig::client());
         let to_server = within(client.connect(reach(&server))).await.unwrap();
         send_all(&to_server, &[datagram(b"a", EcnMarking::NotEct)]).await;
         let accepted = within(server.accept()).await.unwrap();
@@ -169,8 +169,8 @@ fn connect_gives_the_live_link_of_the_peer() {
 fn each_peer_receives_its_own_datagrams_whoever_reads_the_socket() {
     run(async {
         let server = bind(v4());
-        let first = bind(v4());
-        let second = bind(v4());
+        let first = bind_with(v4(), UdpBindingConfig::client());
+        let second = bind_with(v4(), UdpBindingConfig::client());
         let from_first = within(first.connect(reach(&server))).await.unwrap();
         let from_second = within(second.connect(reach(&server))).await.unwrap();
         send_all(&from_first, &[datagram(b"1a", EcnMarking::NotEct)]).await;
@@ -193,7 +193,7 @@ fn each_peer_receives_its_own_datagrams_whoever_reads_the_socket() {
 fn a_dropped_receive_loses_no_datagram() {
     run(async {
         let server = bind(v4());
-        let client = bind(v4());
+        let client = bind_with(v4(), UdpBindingConfig::client());
         let to_server = within(client.connect(reach(&server))).await.unwrap();
         let to_client = within(server.connect(client.local_address()))
             .await
@@ -211,8 +211,8 @@ fn a_dropped_receive_loses_no_datagram() {
 fn a_dropped_reader_hands_the_socket_over() {
     run(async {
         let server = bind(v4());
-        let first = bind(v4());
-        let second = bind(v4());
+        let first = bind_with(v4(), UdpBindingConfig::client());
+        let second = bind_with(v4(), UdpBindingConfig::client());
         let to_first = within(server.connect(first.local_address())).await.unwrap();
         let to_second = within(server.connect(second.local_address()))
             .await
@@ -241,7 +241,7 @@ fn a_dropped_reader_hands_the_socket_over() {
 fn a_batch_of_equal_datagrams_arrives_as_its_datagrams() {
     run(async {
         let server = bind(v4());
-        let client = bind(v4());
+        let client = bind_with(v4(), UdpBindingConfig::client());
         let to_server = within(client.connect(reach(&server))).await.unwrap();
         let to_client = within(server.connect(client.local_address()))
             .await
@@ -270,7 +270,7 @@ fn a_batch_of_equal_datagrams_arrives_as_its_datagrams() {
 fn a_link_whose_clones_are_all_dropped_is_closed() {
     run(async {
         let server = bind(v4());
-        let client = bind(v4());
+        let client = bind_with(v4(), UdpBindingConfig::client());
         let to_server = within(client.connect(reach(&server))).await.unwrap();
         send_all(&to_server, &[datagram(b"one", EcnMarking::NotEct)]).await;
         let first = within(server.accept()).await.unwrap();
@@ -288,11 +288,9 @@ fn a_link_whose_clones_are_all_dropped_is_closed() {
 #[test]
 fn a_binding_that_takes_no_new_peers_reaches_only_those_it_connects_to() {
     run(async {
-        let mut config = UdpBindingConfig::default();
-        config.accept_new_peers = false;
-        let server = bind_with(v4(), config);
-        let stranger = bind(v4());
-        let known = bind(v4());
+        let server = bind_with(v4(), UdpBindingConfig::default());
+        let stranger = bind_with(v4(), UdpBindingConfig::client());
+        let known = bind_with(v4(), UdpBindingConfig::client());
         let from_stranger = within(stranger.connect(reach(&server))).await.unwrap();
         let from_known = within(known.connect(reach(&server))).await.unwrap();
         let to_known = within(server.connect(known.local_address())).await.unwrap();
@@ -308,7 +306,7 @@ fn a_binding_that_takes_no_new_peers_reaches_only_those_it_connects_to() {
 fn a_dual_stack_socket_gives_ipv4_peers_as_ipv4() {
     run(async {
         let server = bind_host();
-        let client = bind(v4());
+        let client = bind_with(v4(), UdpBindingConfig::client());
         let port = server.local_address().port();
         let to_server = within(client.connect(SocketAddr::from((Ipv4Addr::LOCALHOST, port))))
             .await
@@ -335,7 +333,7 @@ fn ipv6_links_carry_datagrams_and_their_ecn() {
     run(async {
         let loopback = SocketAddr::from((Ipv6Addr::LOCALHOST, 0));
         let server = bind(loopback);
-        let client = bind(loopback);
+        let client = bind_with(loopback, UdpBindingConfig::client());
         let to_server = within(client.connect(reach(&server))).await.unwrap();
         send_all(&to_server, &[datagram(b"v6", EcnMarking::Ect1)]).await;
         let to_client = within(server.accept()).await.unwrap();
@@ -352,7 +350,7 @@ fn ipv6_links_carry_datagrams_and_their_ecn() {
 fn a_datagram_of_the_size_limit_arrives_and_no_limit_is_past_what_udp_carries() {
     run(async {
         let server = bind(v4());
-        let client = bind(v4());
+        let client = bind_with(v4(), UdpBindingConfig::client());
         let link = within(client.connect(reach(&server))).await.unwrap();
         let limit = link.max_datagram_size().unwrap();
         assert_eq!(limit, LARGEST_V4);
@@ -477,12 +475,12 @@ fn a_binding_on_the_unspecified_address_is_the_local_end_of_none_of_its_links() 
 #[test]
 fn the_links_not_yet_accepted_hold_no_more_datagrams_than_their_budget() {
     run(async {
-        let mut config = UdpBindingConfig::default();
+        let mut config = UdpBindingConfig::server();
         config.max_unaccepted_datagrams = 2;
         let server = bind_with(v4(), config);
-        let first = bind(v4());
-        let second = bind(v4());
-        let known = bind(v4());
+        let first = bind_with(v4(), UdpBindingConfig::client());
+        let second = bind_with(v4(), UdpBindingConfig::client());
+        let known = bind_with(v4(), UdpBindingConfig::client());
         let from_first = within(first.connect(reach(&server))).await.unwrap();
         let from_second = within(second.connect(reach(&server))).await.unwrap();
         let from_known = within(known.connect(reach(&server))).await.unwrap();
@@ -514,12 +512,12 @@ fn the_links_not_yet_accepted_hold_no_more_datagrams_than_their_budget() {
 #[test]
 fn the_links_not_yet_accepted_hold_no_more_bytes_than_their_budget() {
     run(async {
-        let mut config = UdpBindingConfig::default();
+        let mut config = UdpBindingConfig::server();
         config.max_unaccepted_datagram_bytes = 8;
         let server = bind_with(v4(), config);
-        let first = bind(v4());
-        let second = bind(v4());
-        let known = bind(v4());
+        let first = bind_with(v4(), UdpBindingConfig::client());
+        let second = bind_with(v4(), UdpBindingConfig::client());
+        let known = bind_with(v4(), UdpBindingConfig::client());
         let from_first = within(first.connect(reach(&server))).await.unwrap();
         let from_second = within(second.connect(reach(&server))).await.unwrap();
         let from_known = within(known.connect(reach(&server))).await.unwrap();
@@ -552,7 +550,7 @@ fn the_links_not_yet_accepted_hold_no_more_bytes_than_their_budget() {
 fn a_datagram_the_kernel_refuses_for_its_peer_leaves_gso_and_ecn_on() {
     run(async {
         let server = bind(v4());
-        let client = bind(v4());
+        let client = bind_with(v4(), UdpBindingConfig::client());
         let batch = [
             datagram(b"same", EcnMarking::Ect0),
             datagram(b"size", EcnMarking::Ect0),

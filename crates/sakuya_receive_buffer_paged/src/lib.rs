@@ -33,7 +33,9 @@
 
 use bytes::BufMut;
 use nitori_buffer::reassembly::{ReassemblyBuffer, paged::PagedReassemblyBuffer};
-use sakuya_stream_v1::receive_buffer::{StreamDataInput, StreamReceiveBuffer};
+use sakuya_stream_v1::receive_buffer::{
+    StreamDataInput, StreamDataInputParts, StreamReceiveBuffer,
+};
 use sakuya_var_int::VarInt;
 
 /// A [`StreamReceiveBuffer`] that keeps the received data in a
@@ -175,7 +177,12 @@ impl<R: ReassemblyBuffer<VarInt>> StreamReceiveBuffer for ReassemblyReceiveBuffe
     type Chunk = R::Chunk;
 
     fn receive_data(&mut self, input: StreamDataInput<'_>) {
-        let (offset, end, fin, payload) = input.into_parts();
+        let StreamDataInputParts {
+            offset,
+            end,
+            fin,
+            payload,
+        } = input.into_parts();
         self.accounted_end = self.accounted_end.max(end);
         if fin && self.final_size.is_none() {
             self.final_size = Some(end);

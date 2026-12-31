@@ -15,6 +15,7 @@ use super::{BindingEndedError, MemoryLink, Waiter, lock};
 /// The future of a [`MemoryLink`]'s [`recv`](sakuya_link::Link::recv): ready
 /// with the first datagram due, sleeping on the network's clock until the
 /// first one on its way is.
+#[must_use = "futures do nothing unless polled"]
 pub struct MemoryRecv<'a, C: MonotonicClock + 'static> {
     pub(super) link: &'a MemoryLink<C>,
     pub(super) waiter: Waiter,

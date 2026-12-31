@@ -150,8 +150,8 @@ where
     type EncodingOn = impl Future<Output = Result<Self::Output, Self::Error>>;
     fn encode_on(self, sink: &'x mut S) -> Self::EncodingOn {
         async move {
-            let (encoding, encoded_len) = self.to_encoding();
-            Ok(sink.write_all(&encoding[..encoded_len], ()).await?)
+            let encoding = self.to_encoding();
+            Ok(sink.write_all(encoding.as_bytes(), ()).await?)
         }
     }
 }
@@ -172,8 +172,8 @@ where
     type EncodingOn = impl Future<Output = Result<Self::Output, Self::Error>>;
     fn encode_on(self, sink: &'x mut S) -> Self::EncodingOn {
         async move {
-            let (encoding, encoded_len) = self.to_encoding();
-            Ok(sink.write_all(&encoding[..encoded_len], ()).await?)
+            let encoding = self.to_encoding();
+            Ok(sink.write_all(encoding.as_bytes(), ()).await?)
         }
     }
 }

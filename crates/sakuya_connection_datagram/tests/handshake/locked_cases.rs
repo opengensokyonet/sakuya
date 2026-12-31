@@ -62,7 +62,7 @@ fn a_datagram_intent_the_strategy_ends_is_published_again_at_once() {
                 let datagram = datagram.expect("the layer goes on");
                 received = Some(datagram.value);
             }
-            if let Some(ticket) = &mut ticket
+            if let Some(ticket) = &ticket
                 && settled.is_none()
                 && let Poll::Ready(settlement) = poll_now(ticket.settled())
             {
@@ -124,13 +124,13 @@ fn a_shared_ticket_and_a_writer_on_another_thread_settle_their_datagrams() {
                 let datagram = datagram.expect("the layer goes on");
                 received.push(datagram.value);
             }
-            if let Some(ticket) = &mut tickets
+            if let Some(ticket) = &tickets
                 && settled.0.is_none()
                 && let Poll::Ready(settlement) = poll_now(ticket.settled())
             {
                 settled.0 = Some(settlement);
             }
-            if let Some(ticket) = &mut apart
+            if let Some(ticket) = &apart
                 && settled.1.is_none()
                 && let Poll::Ready(settlement) = poll_now(ticket.settled())
             {

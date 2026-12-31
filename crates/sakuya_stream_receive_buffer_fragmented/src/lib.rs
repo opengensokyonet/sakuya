@@ -6,7 +6,9 @@
 #![warn(missing_docs)]
 
 use bytes::{BufMut, Bytes};
-use sakuya_stream_v1::receive_buffer::{StreamDataInput, StreamReceiveBuffer, offset_add, span};
+use sakuya_stream_v1::receive_buffer::{
+    StreamDataInput, StreamDataInputParts, StreamReceiveBuffer, offset_add, span,
+};
 use sakuya_var_int::VarInt;
 use smallvec::SmallVec;
 use std::collections::BTreeMap;
@@ -129,7 +131,12 @@ impl StreamReceiveBuffer for FragmentedStreamReceiveBuffer {
 
     fn receive_data(&mut self, input: StreamDataInput<'_>) {
         let payload_end = input.payload_end();
-        let (offset, end, fin, payload) = input.into_parts();
+        let StreamDataInputParts {
+            offset,
+            end,
+            fin,
+            payload,
+        } = input.into_parts();
         self.accounted_end = self.accounted_end.max(end);
         if fin && self.final_size.is_none() {
             self.final_size = Some(end);

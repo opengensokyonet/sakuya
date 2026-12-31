@@ -160,7 +160,7 @@ impl<Local> RouteMatcher<Local> {
     }
 
     /// Allow clear packets on this entry, independently of other entries.
-    #[must_use]
+    #[must_use = "use the returned value to apply the configuration"]
     pub fn with_clear_quic_bit(mut self, accept: bool) -> Self {
         self.accepts_clear_quic_bit = accept;
         self

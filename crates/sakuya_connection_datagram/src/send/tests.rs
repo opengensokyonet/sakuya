@@ -415,7 +415,7 @@ fn dropping_the_ticket_leaves_the_datagram_to_be_sent() {
 /// once.
 #[test]
 fn settled_waits_for_the_acknowledgment() {
-    let (mut ticket, cell, _) = ticket_of(b"waited");
+    let (ticket, cell, _) = ticket_of(b"waited");
     assert!(poll_now(ticket.settled()).is_pending());
     assert!(cell.start_writing());
     assert!(
@@ -436,7 +436,7 @@ fn settled_waits_for_the_acknowledgment() {
 /// once a link path can carry it.
 #[test]
 fn a_ticket_reads_a_datagram_too_large_for_now() {
-    let (mut ticket, cell, _) = ticket_of(b"large");
+    let (ticket, cell, _) = ticket_of(b"large");
     let too_large = Arc::clone(&lock(&cell.route).ticket.as_ref().unwrap().too_large);
     *lock(&too_large) = true;
     assert_eq!(ticket.state(), DatagramState::WaitingTooLarge);
@@ -519,7 +519,7 @@ fn an_unfulfilled_datagram_falls_back_as_its_destination_says() {
     assert_eq!(*lock(&publish.0), 1, "nothing for a datagram written");
     drop(ticket);
 
-    let (mut ticket, cell, strategy) = ticket_to(b"exhausted", Nowhere);
+    let (ticket, cell, strategy) = ticket_to(b"exhausted", Nowhere);
     cell.resolve_unfulfilled(Unfulfilled::Rejected, &publish);
     assert_eq!(*lock(&publish.0), 1, "not published again");
     assert!(*lock(&strategy));

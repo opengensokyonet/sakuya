@@ -156,7 +156,7 @@ fn a_wait_given_up_keeps_no_waker_past_its_reader_or_the_next_poll() {
                 return false;
             };
             let mut reader = client.datagram_reader();
-            let mut ticket = client
+            let ticket = client
                 .datagram_writer()
                 .sync_send_unpin(Bytes::from_static(b"waits"), ())
                 .expect("the server announced support");
@@ -270,7 +270,7 @@ fn a_datagram_dropped_for_a_new_one_wakes_its_ticket_with_the_connection_free() 
                 return false;
             };
             let mut writer = client.datagram_writer();
-            let mut oldest = writer
+            let oldest = writer
                 .sync_send_unpin(Bytes::from_static(b"oldest"), ())
                 .expect("the server announced support");
             let mut settled = pin!(oldest.settled());
@@ -353,7 +353,7 @@ fn reader_and_ticket_clone_and_release_the_executor_after_unlock() {
                 return false;
             };
             let mut reader = client.datagram_reader();
-            let mut ticket = client
+            let ticket = client
                 .datagram_writer()
                 .sync_send_unpin(Bytes::from_static(b"pending"), ())
                 .expect("the server announced support");

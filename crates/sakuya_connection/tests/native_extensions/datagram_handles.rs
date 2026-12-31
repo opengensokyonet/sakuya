@@ -75,7 +75,7 @@ fn a_datagram_sent_through_the_handle_goes_out_and_is_acknowledged() {
     let Poll::Ready(Ok(layer)) = poll_now(handle.established()) else {
         panic!("the handshake completed");
     };
-    let mut ticket = layer
+    let ticket = layer
         .datagram_writer()
         .sync_send_unpin(Bytes::from_static(b"through the handle"), ())
         .expect("the client accepts DATAGRAM");
@@ -155,7 +155,7 @@ fn what_the_queues_left_is_read_after_a_panic() {
         panic!("the handshake completed");
     };
     two_unread_at_server(&mut pair);
-    let mut unsettled = layer
+    let unsettled = layer
         .datagram_writer()
         .sync_send_unpin(Bytes::from_static(b"written, never acknowledged"), ())
         .expect("the client accepts DATAGRAM");
@@ -207,7 +207,7 @@ fn assert_pending_datagram_waits_end<R>(
     let Poll::Ready(Ok(layer)) = poll_now(handle.established()) else {
         panic!("the handshake completed");
     };
-    let mut ticket = layer
+    let ticket = layer
         .datagram_writer()
         .sync_send_unpin(Bytes::from_static(b"queued before the end"), ())
         .expect("the client accepts DATAGRAM");

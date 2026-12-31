@@ -31,7 +31,7 @@ fn cut(datagram: &[u8]) -> (LongPacket<Range<usize>>, Bytes) {
     }
 }
 
-fn check(datagram: &[u8], first: &[u8], answered: bool) -> Result<ValidRetry, RetryDropReason> {
+fn check(datagram: &[u8], first: &[u8], answered: bool) -> Result<ValidRetry, RetryDropError> {
     let (packet, bytes) = cut(datagram);
     check_retry(&AwsLcBackend, &packet, &bytes, &id(first), answered)
 }
@@ -57,7 +57,7 @@ fn a_valid_retry_gives_its_source_and_token() {
 fn a_retry_after_a_packet_from_the_server_is_dropped() {
     assert!(matches!(
         check(&RETRY, &FIRST_DESTINATION, true),
-        Err(RetryDropReason::AfterServerPacket)
+        Err(RetryDropError::AfterServerPacket)
     ));
 }
 
@@ -67,13 +67,13 @@ fn a_retry_whose_tag_does_not_verify_is_dropped() {
     // fails it
     assert!(matches!(
         check(&RETRY, &[0; 8], false),
-        Err(RetryDropReason::IntegrityTag { .. })
+        Err(RetryDropError::IntegrityTag { .. })
     ));
     let mut corrupted = RETRY;
     corrupted[16] ^= 1;
     assert!(matches!(
         check(&corrupted, &FIRST_DESTINATION, false),
-        Err(RetryDropReason::IntegrityTag { .. })
+        Err(RetryDropError::IntegrityTag { .. })
     ));
 }
 
@@ -82,7 +82,7 @@ fn a_retry_from_the_first_destination_is_dropped() {
     let source = [0xf0, 0x67, 0xa5, 0x50, 0x2a, 0x42, 0x62, 0xb5];
     assert!(matches!(
         check(&RETRY, &source, false),
-        Err(RetryDropReason::SourceIsFirstDestination)
+        Err(RetryDropError::SourceIsFirstDestination)
     ));
 }
 
@@ -93,7 +93,7 @@ fn a_retry_without_a_token_is_dropped() {
     empty.extend_from_slice(&RETRY[RETRY.len() - 16..]);
     assert!(matches!(
         check(&empty, &FIRST_DESTINATION, false),
-        Err(RetryDropReason::EmptyToken)
+        Err(RetryDropError::EmptyToken)
     ));
 }
 
@@ -325,7 +325,7 @@ fn a_retry_for_another_version_is_dropped_even_with_valid_tag_for_expected_versi
     .unwrap_err();
     assert!(matches!(
         err,
-        RetryDropReason::VersionMismatch {
+        RetryDropError::VersionMismatch {
             expected,
             actual,
         } if expected == V1.version() && actual == V2_WIRE

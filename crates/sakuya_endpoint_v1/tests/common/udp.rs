@@ -110,7 +110,7 @@ pub fn bind() -> UdpBinding<TokioClock> {
         .expect("the interfaces are read")
         .bind(
             &UdpBindingRequest::address(Ipv4Addr::LOCALHOST.into(), 0),
-            UdpBindingConfig::default(),
+            UdpBindingConfig::server(),
         )
         .expect("loopback socket binds")
 }

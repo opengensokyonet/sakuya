@@ -38,7 +38,7 @@ use crate::{
         send_planning::{HostSendStrategyTypes, StrategyPublisherOf},
         streams::{
             StreamWaiter, StreamWaiterToken,
-            held_ends::HeldEnds,
+            held_ends::{HeldEnds, ReadWait},
             held_part_gone,
             lending::{LoanExchange, LoanOf},
             send::StreamIntent,
@@ -317,6 +317,38 @@ where
             .held_receiving(id)
             .ok_or_else(|| held_part_gone(id))?;
         self.shared.receiving_access(&part, id).reading_ended()
+    }
+
+    fn poll_at_end(
+        &mut self,
+        id: StreamId,
+        wait: &mut ReadWait,
+    ) -> Poll<Result<bool, ReadErrorOf<Lc, Rs>>> {
+        let part = self
+            .shared
+            .held_receiving(id)
+            .ok_or_else(|| held_part_gone(id))?;
+        self.shared.receiving_access(&part, id).poll_remainder(
+            &mut Some(WaitSlot::BORROWED),
+            wait,
+            |receiver| receiver.at_end(),
+        )
+    }
+
+    fn poll_remaining_len(
+        &mut self,
+        id: StreamId,
+        wait: &mut ReadWait,
+    ) -> Poll<Result<u64, ReadErrorOf<Lc, Rs>>> {
+        let part = self
+            .shared
+            .held_receiving(id)
+            .ok_or_else(|| held_part_gone(id))?;
+        self.shared.receiving_access(&part, id).poll_remainder(
+            &mut Some(WaitSlot::BORROWED),
+            wait,
+            |receiver| receiver.remaining_len(),
+        )
     }
 
     fn poll_read_into<Ij, Kp, O: BufMut + ?Sized>(

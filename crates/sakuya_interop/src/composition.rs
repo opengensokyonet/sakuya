@@ -23,7 +23,7 @@ use std::{
 };
 
 #[cfg(test)]
-pub(crate) use crate::loopback::bind;
+pub(crate) use crate::loopback::{bind as bind_client, bind as bind_server};
 use bytes::Bytes;
 use kasen_handshake::{
     cipher_suite::CipherSuite,
@@ -195,17 +195,20 @@ impl ConnectionIdGenerator for RandomConnectionIds {
 /// The application's reason for closing a connection: an application error
 /// code.
 #[derive(Debug, PartialEq, Eq)]
-pub(crate) struct HqClose(pub(crate) u32);
+pub(crate) struct HqCloseError(
+    /// HQ application error code sent to the peer.
+    pub(crate) u32,
+);
 
-impl fmt::Display for HqClose {
+impl fmt::Display for HqCloseError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "the application closed with {}", self.0)
     }
 }
 
-impl std::error::Error for HqClose {}
+impl std::error::Error for HqCloseError {}
 
-impl v1::close::ApplicationClose for HqClose {
+impl v1::close::ApplicationClose for HqCloseError {
     fn code(&self) -> ApplicationErrorCode {
         ApplicationErrorCode::new(VarInt::from_u32(self.0))
     }
@@ -225,7 +228,7 @@ macro_rules! hq_composition {
 
         sakuya_connection_defaults::host_choices!(impl for InteropChoices {
             common {
-                type ApplicationError = HqClose;
+                type ApplicationError = HqCloseError;
                 type Events<L> = QlogWriter<QlogWriterParts, TokioClock>;
             }
         });
@@ -779,7 +782,7 @@ connection_configs!(
 #[cfg(not(test))]
 mod udp;
 #[cfg(not(test))]
-pub(crate) use udp::bind;
+pub(crate) use udp::{bind_client, bind_server};
 
 pub(crate) mod grease;
 pub(crate) fn routing() -> sakuya_endpoint_v1::unmatched::RoutingConfig {

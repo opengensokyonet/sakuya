@@ -204,19 +204,16 @@ impl VarInt {
         Self(value)
     }
 
-    /// The shortest encoding, left-aligned in an array, and its length.
-    pub(crate) const fn to_encoding(self) -> ([u8; Self::MAX_ENCODED_LEN], usize) {
+    /// The shortest wire encoding of this value.
+    pub const fn to_encoding(self) -> EncodedVarInt {
         self.to_encoding_of(VarIntWidth::shortest(self))
     }
 
-    /// The encoding of `width`, left-aligned in an array, and its length.
+    /// The wire encoding of the requested width.
     ///
     /// The value must fit `width`; callers check it with
     /// [`VarIntWidth::fits`] first.
-    pub(crate) const fn to_encoding_of(
-        self,
-        width: VarIntWidth,
-    ) -> ([u8; Self::MAX_ENCODED_LEN], usize) {
+    pub(crate) const fn to_encoding_of(self, width: VarIntWidth) -> EncodedVarInt {
         assert!(
             width.fits(self),
             "variable-length integer exceeds its field width"
@@ -226,7 +223,58 @@ impl VarInt {
         // the top bits of the encoding, which then moves to the array's start.
         let prefix = (width as u64) << (8 * encoded_len - 2);
         let shift = 8 * (Self::MAX_ENCODED_LEN - encoded_len);
-        (((prefix | self.0) << shift).to_be_bytes(), encoded_len)
+        EncodedVarInt {
+            bytes: ((prefix | self.0) << shift).to_be_bytes(),
+        }
+    }
+}
+
+/// A QUIC variable-length integer in network byte order.
+///
+/// The first byte determines the width, including for non-minimal encodings.
+/// Use [`Self::as_bytes`] to omit the unused suffix.
+///
+/// ```
+/// use sakuya_var_int::{VarInt, VarIntField, VarIntWidth};
+/// let value = VarInt::from_u32(37);
+/// assert_eq!(value.to_encoding().as_bytes(), &[37]);
+/// let field = VarIntField::new(value, VarIntWidth::Two).unwrap();
+/// assert_eq!(field.to_encoding().as_bytes(), &[0x40, 37]);
+/// assert_eq!(VarInt::MAX.to_encoding().as_bytes(), &[0xff; 8]);
+/// ```
+/// The fixed-size byte buffer keeps the unused suffix zero-filled so two
+/// encodings of the same wire bytes compare equal.
+///
+/// ```compile_fail,E0616
+/// use sakuya_var_int::VarInt;
+/// let mut encoded = VarInt::from_u32(37).to_encoding();
+/// encoded.bytes[1] = 0xff;
+/// ```
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct EncodedVarInt {
+    bytes: [u8; VarInt::MAX_ENCODED_LEN],
+}
+
+impl EncodedVarInt {
+    /// The number of bytes indicated by the length prefix.
+    pub const fn encoded_len(&self) -> usize {
+        VarInt::encoded_len_of(self.bytes[0])
+    }
+
+    /// The complete wire encoding without padding.
+    pub fn as_bytes(&self) -> &[u8] {
+        &self.bytes[..self.encoded_len()]
+    }
+
+    /// The left-aligned fixed buffer with zero-filled unused suffix bytes.
+    pub const fn raw_bytes(&self) -> &[u8; VarInt::MAX_ENCODED_LEN] {
+        &self.bytes
+    }
+}
+
+impl AsRef<[u8]> for EncodedVarInt {
+    fn as_ref(&self) -> &[u8] {
+        self.as_bytes()
     }
 }
 
@@ -398,8 +446,7 @@ impl<T: Copy + Into<VarInt> + TryFrom<VarInt>> VarIntField<T> {
         self.value.into()
     }
 
-    /// The encoding of the value at the field's width, left-aligned in an
-    /// array, and its length.
+    /// The wire encoding of the value at the field's width.
     ///
     /// This is what [`codec::write_var_int_field`] writes, for callers that
     /// place the bytes themselves.
@@ -407,7 +454,7 @@ impl<T: Copy + Into<VarInt> + TryFrom<VarInt>> VarIntField<T> {
     /// # Panics
     ///
     /// If the conversion of `T` has changed and no longer fits the field.
-    pub fn to_encoding(&self) -> ([u8; VarInt::MAX_ENCODED_LEN], usize) {
+    pub fn to_encoding(&self) -> EncodedVarInt {
         self.to_var_int().to_encoding_of(self.width)
     }
 }

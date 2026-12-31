@@ -575,7 +575,7 @@ pub struct ShortPacketHeader {
 
 impl ShortPacketHeader {
     /// Choose the QUIC Bit before protecting this packet. Defaults to one.
-    #[must_use]
+    #[must_use = "use the returned value to apply the configuration"]
     pub const fn with_fixed_bit(mut self, fixed_bit: bool) -> Self {
         self.fixed_bit = fixed_bit;
         self

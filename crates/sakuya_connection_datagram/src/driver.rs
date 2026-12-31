@@ -143,6 +143,7 @@ pub fn test_queue_constructions() -> usize {
 /// from then on. If the tree is dropped after a panic, only queues
 /// already built are told how their layer ended. `R` is the connection
 /// handle's records outside the tree, and `Y` what one layer's queues leave.
+#[must_use = "keep the datagram queues with the driver for the lifetime of the layer"]
 pub struct DriverDatagramQueues<X, R, Y, D = ()>(
     QueueState<X, D>,
     Option<OutsideTree<X, R, Y>>,

@@ -147,6 +147,11 @@ pub(super) type ReceiverOf<Lc, Rs> = StreamReceiver<
     <Rs as StreamResets>::Remote,
 >;
 
+/// A non-consuming observation before narrowing the error to a live reader.
+pub(super) type RemainderPoll<R, Lc, Rs> = Poll<
+    Result<R, sakuya_stream_v1::receive::read::ReadError<!, Lc, <Rs as StreamResets>::Remote>>,
+>;
+
 /// The composition of a new sending part of the default set: an empty
 /// buffer, the shared send buffer budget, and the codes of the resets its
 /// policies send by themselves.

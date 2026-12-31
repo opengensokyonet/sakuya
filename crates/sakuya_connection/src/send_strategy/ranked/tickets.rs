@@ -89,6 +89,7 @@ impl IntentCell {
 /// application's threads (`CellIntentTicket`): it shares the intent's
 /// state with the strategy, and dropping it withdraws the intent. `C` is
 /// what this endpoint's reason to close holds.
+#[must_use = "dropping the ticket withdraws a waiting intent"]
 pub struct CellIntentTicket<C> {
     /// `None` only once it was let go without withdrawing.
     pub(super) cell: Option<Arc<IntentCell>>,

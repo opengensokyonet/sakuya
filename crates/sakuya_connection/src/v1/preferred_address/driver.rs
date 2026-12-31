@@ -56,6 +56,7 @@ struct Change {
 }
 
 /// A single subscription. Dropping it releases the task even if nothing changes.
+#[must_use = "poll the future to observe a migration change"]
 pub struct MigrationChanged(Option<Arc<Change>>);
 
 impl MigrationChanged {

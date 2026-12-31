@@ -1,4 +1,4 @@
-use super::covered_bytes::{CoveredBytes, CoveredBytesError};
+use super::covered_bytes::{CoveredBytes, CoveredBytesError, CoveredBytesParts};
 use super::offset_map::OffsetMapStreamSendBuffer;
 use super::visibility::{
     CoverError, FinalSizeBelowExposureError, FixFinalSizeError, UsageBeyondCoverageError,
@@ -180,7 +180,11 @@ fn covered_bytes_reject_a_mismatched_reservation_and_return_both() {
     let data = Bytes::from_static(b"ten bytes!");
     let error = CoveredBytes::new(data.clone(), reservation, any()).unwrap_err();
     assert!(matches!(error, CoveredBytesError::AmountMismatch { len, .. } if len == v(10)));
-    let (bytes, reservation, marker) = error.into_parts();
+    let CoveredBytesParts {
+        bytes,
+        reservation,
+        marker,
+    } = error.into_parts();
     assert_eq!((bytes, marker), (data, any()));
     assert_eq!(reservation.amount(), v(9));
     assert_eq!(connection.reserved(), v(9));
@@ -195,8 +199,9 @@ fn covered_bytes_report_their_parts() {
     assert_eq!(data.bytes()[..], b"abc"[..]);
     assert_eq!(data.reservation().amount(), v(3));
     assert_eq!(data.marker(), &any());
-    let (bytes, reservation, _): (Bytes, AtomicConnectionCreditReservation, Options) =
-        data.into_parts();
+    let CoveredBytesParts {
+        bytes, reservation, ..
+    } = data.into_parts();
     assert_eq!((bytes.len(), reservation.amount()), (3, v(3)));
 }
 

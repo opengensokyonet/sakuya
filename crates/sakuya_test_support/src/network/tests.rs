@@ -13,13 +13,23 @@ fn dropping_the_network_and_binding_releases_even_unaccepted_links() {
     let binding = network.bind(server);
     network.inject(peer, server, b"queued");
     let network_ref = Arc::downgrade(&network.shared);
-    let binding_ref = Arc::downgrade(&binding.shared);
+    let binding_ref = Arc::downgrade(&binding.listener.shared);
     let link_ref = {
-        let state = lock(&binding.shared.state);
+        let state = lock(&binding.listener.shared.state);
         Arc::downgrade(state.unaccepted.front().unwrap())
     };
 
+    let last = binding.clone();
     drop(binding);
+    assert!(link_ref.upgrade().is_some());
+    drop(last);
+    assert!(link_ref.upgrade().is_none());
+    network.inject(peer, server, b"ignored");
+    assert!(
+        lock(&binding_ref.upgrade().unwrap().state)
+            .unaccepted
+            .is_empty()
+    );
     drop(network);
 
     assert!(network_ref.upgrade().is_none());

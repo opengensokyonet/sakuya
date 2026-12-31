@@ -41,7 +41,9 @@ use sakuya_stream_v1::receive::read::ReadError;
 use crate::{
     HANDSHAKE,
     binding::{Port, drive},
-    composition::{ClientStarts, Extensions, HqClose, OptionalKeyLog, bind, cipher_suites},
+    composition::{
+        ClientStarts, Extensions, HqCloseError, OptionalKeyLog, bind_client, cipher_suites,
+    },
     environment::{ClientTestCase, Environment, UNSUPPORTED},
     hq::Url,
 };
@@ -257,7 +259,7 @@ async fn $run(
                 return ExitCode::FAILURE;
             }
         };
-    let socket = match bind(local) {
+    let socket = match bind_client(local) {
         Ok(socket) => socket,
         Err(error) => {
             eprintln!(
@@ -513,7 +515,7 @@ async fn $run(
                             source.reason()
                         );
                     }
-                    crate::requests::EstablishError::TimedOut => handle.close(HqClose(0)),
+                    crate::requests::EstablishError::TimedOut => handle.close(HqCloseError(0)),
                 }
                 outcome = ExitCode::FAILURE;
                 break;
@@ -529,13 +531,13 @@ async fn $run(
         {
             if !crate::requests::wait_for_ticket(&mut tickets_stored, STEP).await {
                 eprintln!("sakuya client: connection {number} keeps no ticket within {STEP:?}");
-                handle.close(HqClose(0));
+                handle.close(HqCloseError(0));
                 outcome = ExitCode::FAILURE;
                 break;
             }
             eprintln!("sakuya client: connection {number} kept a ticket");
         }
-        handle.close(HqClose(0));
+        handle.close(HqCloseError(0));
         if !all_fetched {
             outcome = ExitCode::FAILURE;
             break;

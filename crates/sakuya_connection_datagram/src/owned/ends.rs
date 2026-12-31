@@ -427,18 +427,19 @@ where
     /// is; a datagram that waits as too large for now goes on waiting. Once
     /// the layer ended, as its queues left it. Dropping the future withdraws
     /// the wait: nothing keeps the task's waker.
-    pub fn settled(&mut self) -> impl Future<Output = DatagramSettlement> + '_ {
-        let this = &*self;
+    ///
+    /// Each call registers an independent wait, even on the same ticket.
+    pub fn settled(&self) -> impl Future<Output = DatagramSettlement> + '_ {
         let mut registration = None;
         poll_fn(move |cx| {
             // dropped once the layer is let go
             let earlier = registration.take();
             let mut task = Some(cx.waker().clone());
-            let polled = this
+            let polled = self
                 .lender
-                .with(|queues, _| queues.poll_held_settled(this.key, &mut registration, &mut task));
+                .with(|queues, _| queues.poll_held_settled(self.key, &mut registration, &mut task));
             drop(earlier);
-            polled.unwrap_or_else(|_| Poll::Ready(settlement_after_end(this.state_after_end())))
+            polled.unwrap_or_else(|_| Poll::Ready(settlement_after_end(self.state_after_end())))
         })
     }
 

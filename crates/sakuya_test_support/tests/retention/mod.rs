@@ -153,7 +153,7 @@ impl Wire {
             .expect("the interfaces are read")
             .bind(
                 &UdpBindingRequest::address(Ipv4Addr::LOCALHOST.into(), 0),
-                UdpBindingConfig::default(),
+                UdpBindingConfig::server(),
             )
             .expect("a loopback socket binds");
         let to = server.local_address();

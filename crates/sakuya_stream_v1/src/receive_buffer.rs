@@ -57,6 +57,19 @@ pub struct StreamDataInput<'f> {
     payload_end: VarInt,
 }
 
+/// The original frame boundaries and the prefix accepted for reassembly.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StreamDataInputParts<'f> {
+    /// Offset of the first byte of the frame.
+    pub offset: VarInt,
+    /// Exclusive end of the original frame, before trimming.
+    pub end: VarInt,
+    /// Whether the frame declares `end` as the final size.
+    pub fin: bool,
+    /// Accepted prefix of the frame payload.
+    pub payload: &'f [u8],
+}
+
 impl<'f> StreamDataInput<'f> {
     /// Describes a frame covering `[offset, end)` whose accepted prefix is
     /// `payload`.
@@ -121,8 +134,13 @@ impl<'f> StreamDataInput<'f> {
     }
 
     /// Splits the input into offset, end, FIN and accepted payload.
-    pub fn into_parts(self) -> (VarInt, VarInt, bool, &'f [u8]) {
-        (self.offset, self.end, self.fin, self.payload)
+    pub fn into_parts(self) -> StreamDataInputParts<'f> {
+        StreamDataInputParts {
+            offset: self.offset,
+            end: self.end,
+            fin: self.fin,
+            payload: self.payload,
+        }
     }
 }
 

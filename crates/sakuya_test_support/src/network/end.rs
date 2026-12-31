@@ -25,6 +25,7 @@ pub enum BindingEndedError {
 }
 
 /// The future of [`ended`](sakuya_link::LinkBinding::ended).
+#[must_use = "futures do nothing unless polled"]
 pub struct BindingEnded<C: MonotonicClock + 'static> {
     waiter: Waiter,
     observations: Arc<Observations<C>>,
@@ -84,6 +85,7 @@ pub enum SendDatagramError {
 
 /// The future of [`MemoryLink::ended`](super::MemoryLink): ready with the end of
 /// the link's binding, which is the only way a link ends.
+#[must_use = "futures do nothing unless polled"]
 pub struct MemoryLinkEnded<C: MonotonicClock + 'static> {
     pub(super) ended: BindingEnded<C>,
 }

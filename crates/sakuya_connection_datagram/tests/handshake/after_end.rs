@@ -154,7 +154,7 @@ fn end_as(ending: Ending, server_takes: bool) {
             receiving = Some(receive);
             // one sent before the peer closes would leave before the end
             if server_takes && ending != Ending::ClosedByPeer {
-                let mut ticket = writer
+                let ticket = writer
                     .sync_send_unpin(Bytes::from_static(b"waits"), ())
                     .expect("the server takes it");
                 let mut settle = Waiting::new(async move {

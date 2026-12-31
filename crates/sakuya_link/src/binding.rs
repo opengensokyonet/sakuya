@@ -18,9 +18,12 @@ use crate::{BindingId, Link};
 /// recognizes them as the same link by [`LinkId`](crate::LinkId).
 ///
 /// A binding, its links and the driver that bound it have lifetimes of
-/// their own. Dropping the binding does not close the links it gave, which
-/// keep receiving whether or not anyone still takes new links from it; a
-/// transport implementation keeps whatever they need to make progress.
+/// their own. Dropping the last binding handle must stop accepting new
+/// peers and release the backlog locally, without waiting for I/O or a
+/// peer response. It leaves all links already handed out alive, including
+/// links also present in the backlog. The transport must keep everything
+/// those links need to send and receive. Use [`end`](Self::end) to end them
+/// along with the binding.
 ///
 /// # The end of a binding
 ///

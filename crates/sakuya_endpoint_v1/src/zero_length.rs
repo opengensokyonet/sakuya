@@ -136,6 +136,7 @@ pub struct ZeroLengthLocalCidInUseError;
 
 /// One connection's hold on a local end of a [`HashSetZeroLengthLocals`]; it
 /// keeps the table, and dropping it frees the local end.
+#[must_use = "dropping the guard releases the local address"]
 pub struct HashSetZeroLengthLocalOccupancy<Local: Eq + Hash, S: BuildHasher> {
     occupied: Rc<RefCell<HashSet<Local, S>>>,
     local: Local,
@@ -171,6 +172,7 @@ impl<Local: Eq + Hash + fmt::Debug, S: BuildHasher> fmt::Debug
 /// Dropping it revokes the entry first and then frees the local end, so no
 /// moment has two connections taking zero-length packets on one local end.
 #[derive(Debug)]
+#[must_use = "dropping the registration releases its route and local address"]
 pub struct ZeroLengthRegistration<R, O> {
     // Fields drop in this order.
     registration: R,
@@ -180,7 +182,6 @@ pub struct ZeroLengthRegistration<R, O> {
 impl<R, O> ZeroLengthRegistration<R, O> {
     /// Holds `registration`, the route entry registered for zero-length
     /// connection IDs on the local end of `occupancy`.
-    #[must_use]
     pub fn new(registration: R, occupancy: O) -> Self {
         Self {
             registration,

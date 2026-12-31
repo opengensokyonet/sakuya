@@ -210,12 +210,12 @@ pub(crate) fn driver() -> Driver {
 
 pub(crate) fn bind(driver: &Driver, request: &UdpBindingRequest) -> Binding {
     driver
-        .bind(request, UdpBindingConfig::default())
+        .bind(request, UdpBindingConfig::server())
         .unwrap_or_else(|error| panic!("{request:?}: {error}"))
 }
 
 pub(crate) fn refused(driver: &Driver, request: &UdpBindingRequest) -> BindError {
-    match driver.bind(request, UdpBindingConfig::default()) {
+    match driver.bind(request, UdpBindingConfig::server()) {
         Ok(_) => panic!("{request:?} is not refused"),
         Err(error) => error,
     }

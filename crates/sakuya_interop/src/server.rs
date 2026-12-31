@@ -51,7 +51,7 @@ use crate::environment::RESET_AT_CODE;
 use crate::{
     HANDSHAKE,
     binding::{Port, drive},
-    composition::{Extensions, OptionalKeyLog, ServerStarts, bind, cipher_suites},
+    composition::{Extensions, OptionalKeyLog, ServerStarts, bind_server, cipher_suites},
     environment::{Environment, PREFERRED_PORT, ServerTestCase, UNSUPPORTED},
     hq,
 };
@@ -170,7 +170,7 @@ async fn $run(
     // A stopped service returns its binding's reason, if it runs a binding.
     let mut services = JoinSet::new();
     let address = SocketAddr::from((Ipv6Addr::UNSPECIFIED, PORT));
-    let socket = match bind(address) {
+    let socket = match bind_server(address) {
         Ok(socket) => socket,
         Err(error) => {
             eprintln!(
@@ -198,7 +198,7 @@ async fn $run(
         // the preferred address needs a binding of its own; what arrives
         // there reaches the connections by their connection IDs
         let preferred = SocketAddr::from((Ipv6Addr::UNSPECIFIED, PREFERRED_PORT));
-        let socket = match bind(preferred) {
+        let socket = match bind_server(preferred) {
             Ok(socket) => socket,
             Err(error) => {
                 eprintln!(

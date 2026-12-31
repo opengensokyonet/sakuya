@@ -41,7 +41,7 @@ use crate::{
         },
         streams::{
             StreamWaiter, StreamWaiterToken,
-            held_ends::HeldEnds,
+            held_ends::{HeldEnds, ReadWait},
             lending::{LoanExchange, LoanOf},
             send::StreamIntent,
             set_state::{
@@ -284,6 +284,28 @@ where
     }
     fn reading_ended(&self, id: StreamId) -> Result<bool, LayerEndedError<Lc>> {
         self.held_receiver_ref(id)?.reading_ended()
+    }
+
+    fn poll_at_end(
+        &mut self,
+        id: StreamId,
+        wait: &mut ReadWait,
+    ) -> Poll<Result<bool, ReadErrorOf<Lc, Rs>>> {
+        self.held_receiving(id)?
+            .poll_remainder(&mut Some(WaitSlot::BORROWED), wait, |receiver| {
+                receiver.at_end()
+            })
+    }
+
+    fn poll_remaining_len(
+        &mut self,
+        id: StreamId,
+        wait: &mut ReadWait,
+    ) -> Poll<Result<u64, ReadErrorOf<Lc, Rs>>> {
+        self.held_receiving(id)?
+            .poll_remainder(&mut Some(WaitSlot::BORROWED), wait, |receiver| {
+                receiver.remaining_len()
+            })
     }
 
     fn poll_read_into<Ij, Kp, O: BufMut + ?Sized>(

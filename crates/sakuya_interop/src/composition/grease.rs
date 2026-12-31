@@ -5,10 +5,10 @@ use sakuya_connection_grease_quic_bit as bit;
 pub(crate) struct ServerHost;
 pub(crate) struct ClientHost;
 sakuya_connection_defaults::host_choices!(impl for ServerHost {
- common {type ApplicationError=HqClose; type Events<L> = QlogWriter<QlogWriterParts<ServerChoices>,TokioClock>;}
+ common {type ApplicationError=HqCloseError; type Events<L> = QlogWriter<QlogWriterParts<ServerChoices>,TokioClock>;}
 });
 sakuya_connection_defaults::host_choices!(impl for ClientHost {
- common {type ApplicationError=HqClose; type Events<L> = QlogWriter<QlogWriterParts<ClientChoices>,TokioClock>;}
+ common {type ApplicationError=HqCloseError; type Events<L> = QlogWriter<QlogWriterParts<ClientChoices>,TokioClock>;}
 });
 impl v1::common_choices::ServerHandshakeTypes for ServerHost {
     type Exporter = Exporter<AwsLcBackend>;

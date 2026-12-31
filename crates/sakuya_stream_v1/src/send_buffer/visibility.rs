@@ -1,5 +1,5 @@
 //! The per-stream visibility settlement ([`VisibilitySettlement`]).
-use super::covered_bytes::CoveredBytes;
+use super::covered_bytes::{CoveredBytes, CoveredBytesParts};
 use super::{
     ExposeUsageError, ExposedContent, UsageBeyondWrittenEndError, expose_usage_error,
     give_back_room,
@@ -151,7 +151,11 @@ impl<R: ConnectionCreditReservation> VisibilitySettlement<R> {
         }
         // CoveredBytes already checked the amount against this length.
         let empty = data.is_empty();
-        let (bytes, reservation, marker) = data.into_parts();
+        let CoveredBytesParts {
+            bytes,
+            reservation,
+            marker,
+        } = data.into_parts();
         if !empty {
             self.coverage.push_back(reservation);
         }

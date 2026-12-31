@@ -498,14 +498,32 @@ impl<T: Choices, V: VersionProtection<T::Crypto>> FirstFlightReadState<T, V> {
     /// It takes the state by value: a connection made from what is left
     /// would read the first ClientHello again from CRYPTO data already
     /// read.
-    pub fn into_parts(
-        self,
-    ) -> (
-        Option<FirstClientHello>,
-        Vec<HeldInputOf<T, V>>,
-        Option<FirstFlightLayout>,
-    ) {
-        (self.initial.first, self.start.held, self.initial.layout)
+    pub fn into_parts(self) -> FirstFlightReadParts<T, V> {
+        FirstFlightReadParts {
+            first_client_hello: self.initial.first,
+            held: self.start.held,
+            layout: self.initial.layout,
+        }
+    }
+}
+
+/// The handoff data extracted by [`FirstFlightReadState::into_parts`].
+pub struct FirstFlightReadParts<T: Choices, V: VersionProtection<T::Crypto> = V1> {
+    /// The first ClientHello, if reading it completed.
+    pub first_client_hello: Option<FirstClientHello>,
+    /// Held 0-RTT inputs in arrival order.
+    pub held: Vec<HeldInputOf<T, V>>,
+    /// The recorded packet layout, if requested.
+    pub layout: Option<FirstFlightLayout>,
+}
+
+impl<T: Choices, V: VersionProtection<T::Crypto>> fmt::Debug for FirstFlightReadParts<T, V> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("FirstFlightReadParts")
+            .field("first_client_hello", &self.first_client_hello.is_some())
+            .field("held", &self.held.len())
+            .field("layout", &self.layout.is_some())
+            .finish()
     }
 }
 

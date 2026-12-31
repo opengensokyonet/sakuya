@@ -35,6 +35,7 @@ type Accepted<T, P> = Result<HeldStream<T, P>, LayerEndedError<CloseCauseOf<T, P
 /// handed to its own task. Dropping a half cancels its waits immediately.
 /// Tasks are released outside any enclosing application or connection
 /// loan. The driver processes the returned half in protocol order.
+#[must_use = "dropping the stream returns its halves to the driver"]
 pub enum HeldStream<T: Choices, P: ConnectionErrorsOf> {
     /// A bidirectional stream opened by either side.
     Bidirectional {
@@ -66,6 +67,7 @@ impl<T: Choices, P: ConnectionErrorsOf> fmt::Debug for HeldStream<T, P> {
 macro_rules! held_half {
     ($name:ident, $tasks:ident, $notice:ident, $doc:literal) => {
         #[doc = $doc]
+        #[must_use = "dropping a held half cancels its waits and returns it to the driver"]
         pub struct $name<T: Choices, P: ConnectionErrorsOf> {
             notices: NoticesOf<T, P>,
             tasks: super::tasks::$tasks,

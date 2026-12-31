@@ -45,6 +45,25 @@ use crate::v1::{
     send_planning::{HostSendStrategyTypes, StrategyPublisherForTicket, StrategyPublisherOf},
 };
 
+/// Carries the new and displaced byte I/O tasks across a single query.
+/// Construct and drop it outside the receiver lock or layer borrow.
+pub struct ReadWait {
+    /// Prepared before the query and taken only for a pending answer.
+    pub(super) next: Option<Waker>,
+    /// Previous registration to release after leaving the critical section.
+    pub(super) retired: Option<Waker>,
+}
+
+impl ReadWait {
+    /// Prepare a single query with its own task.
+    pub(super) fn new(task: Waker) -> Self {
+        Self {
+            next: Some(task),
+            retired: None,
+        }
+    }
+}
+
 /// The operations of a [`StreamSet`] on the parts it keeps for their
 /// holders, each named by the ID of its stream.
 ///
@@ -275,6 +294,22 @@ pub trait HeldEnds<Lc, I: HostSendStrategyTypes, X: StreamResets>: StreamSet<Lc,
     fn delivered_end(&self, id: StreamId) -> Result<VarInt, LayerEndedError<Lc>>;
     /// The borrowed handle’s `reading_ended` operation.
     fn reading_ended(&self, id: StreamId) -> Result<bool, LayerEndedError<Lc>>;
+
+    /// Preview normal EOF without consuming data, using the byte read slot.
+    #[allow(clippy::type_complexity)]
+    fn poll_at_end(
+        &mut self,
+        id: StreamId,
+        wait: &mut ReadWait,
+    ) -> Poll<Result<bool, ReadError<Self::ReceiveTerminationReason, Lc, X::Remote>>>;
+
+    /// Wait for the remaining length to normal EOF using the byte read slot.
+    #[allow(clippy::type_complexity)]
+    fn poll_remaining_len(
+        &mut self,
+        id: StreamId,
+        wait: &mut ReadWait,
+    ) -> Poll<Result<u64, ReadError<Self::ReceiveTerminationReason, Lc, X::Remote>>>;
 
     /// Reads from the receiving part of `id` into `destination`; `Ok(0)`
     /// at the end of the stream or for no room, as nitori_io's `Read` has

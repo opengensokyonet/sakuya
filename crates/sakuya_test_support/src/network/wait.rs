@@ -51,6 +51,7 @@ impl Waiters {
 
 /// The future of [`max_datagram_size_changed`](sakuya_link::Link::max_datagram_size_changed)
 /// on a [`MemoryLink`](super::MemoryLink).
+#[must_use = "futures do nothing unless polled"]
 pub struct MemoryLimitChanged<C: MonotonicClock + 'static> {
     pub(super) observations: Arc<Observations<C>>,
     pub(super) generation: u64,

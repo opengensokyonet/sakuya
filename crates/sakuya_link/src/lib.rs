@@ -2,8 +2,8 @@
 //!
 //! A link driver binds a local address and produces a link binding; a link
 //! binding produces links, channels that send and receive whole messages
-//! between this side and one peer. Dropping a binding handle leaves
-//! existing links alive. Ending the binding with [`LinkBinding::end`] or
+//! between this side and one peer. Dropping the last binding handle stops
+//! acceptance and leaves existing links alive. Ending the binding with [`LinkBinding::end`] or
 //! losing the transport ends its links. [`Link::ended`] reports that end.
 //! A new binding at the same address has its own identity.
 //!

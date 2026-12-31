@@ -222,7 +222,7 @@ fn a_panic_in_the_clients_poll_ends_the_waits_on_its_datagrams() {
             let mut reader = reader;
             reader.receive_item_unpin().await
         });
-        let mut ticket = client
+        let ticket = client
             .datagram_writer()
             .sync_send_unpin(Bytes::from_static(b"ping"), ())
             .expect("the server announced support");
@@ -326,7 +326,7 @@ fn a_panic_in_the_clients_poll_settles_a_datagram_in_flight_as_lost() {
         if ticket.state() != DatagramState::Sent {
             return false;
         }
-        let mut ticket = core::mem::replace(
+        let ticket = core::mem::replace(
             ticket,
             client
                 .datagram_writer()
@@ -473,7 +473,7 @@ fn a_shared_ticket_settles_its_datagram_and_dropping_tickets_withdraws_nothing()
             let datagram = datagram.expect("the layer goes on");
             received.push(datagram.value);
         }
-        if let Some(ticket) = &mut tickets
+        if let Some(ticket) = &tickets
             && settled.is_none()
             && let Poll::Ready(settlement) = poll_now(ticket.settled())
         {
@@ -530,7 +530,7 @@ fn a_client_and_a_server_exchange_datagrams() {
         {
             answer = Some(received.expect("the layer goes on").value);
         }
-        if let Some(ticket) = &mut ticket
+        if let Some(ticket) = &ticket
             && settled.is_none()
             && let Poll::Ready(settlement) = poll_now(ticket.settled())
         {

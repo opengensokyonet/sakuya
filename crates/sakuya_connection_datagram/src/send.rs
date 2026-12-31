@@ -1143,7 +1143,9 @@ impl<K: IntentTicketWithdraw, D, P, C: TicketHolder> DatagramTicket<K, D, P, C> 
     /// sent is settled as withdrawn as the layer ended
     /// ([`DatagramWithdrawCause::LayerEnded`]), one in flight as
     /// [`Lost`](DatagramSettlement::Lost), and the wait ends.
-    pub fn settled(&mut self) -> impl Future<Output = DatagramSettlement> + '_ {
+    ///
+    /// Each call registers an independent wait, even on the same ticket.
+    pub fn settled(&self) -> impl Future<Output = DatagramSettlement> + '_ {
         let cell = &self.cell;
         let mut registration = None;
         poll_fn(move |cx| {

@@ -383,7 +383,7 @@ fn resumed_client_adds_datagrams_after_the_early_stream_selection() {
     // ACK before borrowing the selected queues for the first time.
     let mut writer = layer.datagram_writer();
     assert_eq!(writer.datagram_limits().unwrap().unwrap().peer, 1197);
-    let mut ticket = writer
+    let ticket = writer
         .sync_send_unpin(Bytes::from_static(b"request"), ())
         .unwrap();
     assert_eq!(test_queue_constructions(), before + 1);

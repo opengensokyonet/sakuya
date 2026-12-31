@@ -52,8 +52,8 @@ use sakuya_connection::{
         amplification::{AddressValidation, AntiAmplification},
         events::{ConnectionEvents, NoEvents},
         first_flight::{
-            DatagramLayout, FirstFlight, FirstFlightLayout, FirstFlightReadState, PacketLayout,
-            ReadFirstFlightError, read_initial_with_for,
+            DatagramLayout, FirstFlight, FirstFlightLayout, FirstFlightReadParts,
+            FirstFlightReadState, PacketLayout, ReadFirstFlightError, read_initial_with_for,
         },
         input::{HeldInput, driver::PathInput},
         link::LinkFacts,
@@ -1295,7 +1295,11 @@ where
         ..
     } = outcome;
     let received = state.received_bytes();
-    let (first_hello, held, kept) = state.into_parts();
+    let FirstFlightReadParts {
+        first_client_hello: first_hello,
+        held,
+        layout: kept,
+    } = state.into_parts();
     assert_eq!(
         first_hello.is_some(),
         client_hello_recorded,

@@ -1,4 +1,5 @@
 use super::*;
+use crate::v1::streams::held_ends::ReadWait;
 
 /// Reads of fewer bytes are small, as long as fewer were read since the
 /// connection last heard of it.
@@ -8,6 +9,27 @@ impl<Lc, K, Rs: StreamResets, P> ReceivingEnd<Lc, K, Rs, P>
 where
     P: Clone + PartialEq,
 {
+    // Both observations use the byte I/O slot. Neither produces a data
+    // movement event or commits a terminal read result.
+    pub(in crate::v1::streams) fn poll_remainder<R>(
+        &mut self,
+        slot: &mut Option<WaitSlot>,
+        wait: &mut ReadWait,
+        query: impl FnOnce(&ReceiverOf<Lc, Rs>) -> RemainderPoll<R, Lc, Rs>,
+    ) -> Poll<Result<R, ReadErrorOf<Lc, Rs>>> {
+        let answer = query(&self.receiver).map_err(|error| {
+            ReadErrorOf::<Lc, Rs>::try_from(error).expect("a live holder owns the reader")
+        });
+        wait.retired = if answer.is_pending() {
+            let key = self.readers.reserve(slot);
+            self.readers
+                .keep(key, wait.next.take().expect("one task per query"))
+        } else {
+            self.reader_stops_waiting(slot)
+        };
+        answer
+    }
+
     pub(in crate::v1::streams) fn read_into<O: bytes::BufMut + ?Sized>(
         &mut self,
         destination: &mut O,

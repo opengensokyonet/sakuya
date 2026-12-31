@@ -320,6 +320,7 @@ impl<
     /// Checks datagrams with `reset` before ordinary routing, except those
     /// with a short header that an entry applies to, which their receivers
     /// check ([`route`](DatagramRouter::route)).
+    #[must_use = "use the returned value to apply the configuration"]
     pub fn with_stateless_reset<Detector>(
         self,
         reset: Detector,
@@ -348,6 +349,7 @@ impl<
 
     /// Sets the [`VersionService`] for [`route`](Self::route).
     /// [`route_with`](Self::route_with) bypasses it.
+    #[must_use = "use the returned value to apply the configuration"]
     pub fn with_version_service<Service>(
         self,
         versions: Service,
@@ -366,6 +368,7 @@ impl<
     }
 
     /// Accepts new Initial receivers with `acceptance`.
+    #[must_use = "use the returned value to apply the configuration"]
     pub fn with_initial_acceptance<Factory, Provider>(
         self,
         acceptance: InitialAcceptance<Factory, Provider>,
@@ -394,6 +397,7 @@ impl<
 
     /// Sets the [`StatelessResetService`] for [`route`](Self::route).
     /// [`route_with`](Self::route_with) bypasses it.
+    #[must_use = "use the returned value to apply the configuration"]
     pub fn with_stateless_reset_service<Service>(
         self,
         service: Service,

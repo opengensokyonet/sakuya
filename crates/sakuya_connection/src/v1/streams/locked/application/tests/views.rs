@@ -922,3 +922,21 @@ fn explicit_fill_then_default_fill_keeps_options_separate() {
         );
     }
 }
+
+#[test]
+fn flush_returns_the_loan_before_the_visit_ends() {
+    let (_set, layer, _intake, _publish) = client(100_000, 100_000);
+    let mut writer = open_shared(&layer);
+    let other = writer.clone();
+    let mut view = view(&mut writer);
+    write(&mut view, 1, 3);
+    assert!(pieces(&other).is_empty());
+    let cx = &mut Context::from_waker(Waker::noop());
+    assert!(matches!(
+        <SharedWriter as nitori_io::Flush>::poll_flush(Pin::new(&mut view), cx),
+        Poll::Ready(Ok(()))
+    ));
+    assert_eq!(pieces(&other), [[1; 3]]);
+    drop(view);
+    assert_eq!(pieces(&other), [[1; 3]]);
+}

@@ -289,7 +289,7 @@ impl PacketCursor<V1> {
 
 impl<P, R> IntoPackets<P, R> {
     /// Set the receive rule for each subsequent packet independently.
-    #[must_use]
+    #[must_use = "use the returned value to apply the configuration"]
     pub fn with_quic_bit_reception(mut self, reception: crate::header::QuicBitReception) -> Self {
         self.cut.reception = reception;
         self
@@ -297,7 +297,7 @@ impl<P, R> IntoPackets<P, R> {
 }
 impl<R: VersionRecognizer> PacketCursor<R> {
     /// Set the receive rule for each subsequent packet independently.
-    #[must_use]
+    #[must_use = "use the returned value to apply the configuration"]
     pub fn with_quic_bit_reception(mut self, reception: crate::header::QuicBitReception) -> Self {
         self.cut.reception = reception;
         self

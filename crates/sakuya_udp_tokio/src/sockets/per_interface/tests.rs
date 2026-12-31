@@ -85,7 +85,7 @@ fn shared_with<C: MonotonicClock>(all: Vec<sys::Opened>, clock: C) -> Arc<Shared
     };
     Arc::new(Shared::new(
         sockets,
-        UdpBindingConfig::default(),
+        UdpBindingConfig::server(),
         clock,
         Arc::new(Network::open().unwrap()),
         coverage,

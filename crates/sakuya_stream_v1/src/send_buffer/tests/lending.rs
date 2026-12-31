@@ -229,7 +229,11 @@ fn a_reset_refuses_what_is_lent_and_returns_it() {
         .append_lent(CoveredBytes::new(storage, reservation, any()).unwrap())
         .unwrap_err();
     assert!(matches!(error, AppendError::AfterReset { .. }));
-    let (storage, reservation, _) = error.into_data().into_parts();
+    let CoveredBytesParts {
+        bytes: storage,
+        reservation,
+        ..
+    } = error.into_data().into_parts();
     assert_eq!((storage.remaining(), reservation.amount()), (10, v(10)));
     assert_eq!(retained_ranges(&buffer), [(0, 4)]);
 }

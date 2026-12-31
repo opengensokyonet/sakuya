@@ -154,6 +154,7 @@ pub enum LinkEndedError {
 /// eligible multi-datagram batch probes GSO again. ECN is per link too, but for
 /// good: once a marked send is refused and an unmarked one succeeds, that link
 /// marks no more.
+#[must_use = "dropping the last link handle releases its receive queue"]
 pub struct UdpLink<C: MonotonicClock + 'static> {
     entry: Arc<LinkEntry<C::Instant>>,
     shared: Arc<Shared<C>>,

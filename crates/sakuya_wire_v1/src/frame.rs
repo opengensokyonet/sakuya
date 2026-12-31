@@ -1006,8 +1006,8 @@ impl<const N: usize> Head<N> {
     where
         T: Copy + Into<VarInt> + TryFrom<VarInt>,
     {
-        let (encoding, encoded_len) = field.to_encoding();
-        self.bytes(&encoding[..encoded_len])
+        let encoding = field.to_encoding();
+        self.bytes(encoding.as_bytes())
     }
 
     /// Appends `bytes`.

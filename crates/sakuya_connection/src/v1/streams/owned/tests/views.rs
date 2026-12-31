@@ -231,3 +231,23 @@ fn what_a_view_holds_is_dropped_with_the_stream_and_kept_by_a_panic() {
     assert!(unwound.is_err());
     assert_eq!(layer.sent(writer.stream_id()).len, 3);
 }
+
+#[test]
+fn flush_publishes_a_short_write_before_the_visit_ends() {
+    let layer = Layer::new();
+    let mut writer = open_shared(&layer);
+    let id = writer.stream_id();
+    layer.seen();
+    let mut view = view(&mut writer);
+    write(&mut view, 3);
+    assert!(layer.seen().is_empty());
+    let cx = &mut Context::from_waker(Waker::noop());
+    assert!(matches!(
+        <SharedWriter as nitori_io::Flush>::poll_flush(Pin::new(&mut view), cx),
+        Poll::Ready(Ok(()))
+    ));
+    assert_eq!(layer.sent(id).len, 3);
+    write(&mut view, 2);
+    drop(view);
+    assert_eq!(layer.sent(id).offset, v(3));
+}

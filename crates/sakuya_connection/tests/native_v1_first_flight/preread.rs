@@ -11,7 +11,8 @@ use sakuya_connection::v1::{
     dispatch::FrameNotPermittedError,
     error::{ConnectionError, V1ConnectionErrorOf},
     first_flight::{
-        FirstFlightReadState, PacketLayout, ReadFirstFlightError, read_initial_with_for,
+        FirstFlightReadParts, FirstFlightReadState, PacketLayout, ReadFirstFlightError,
+        read_initial_with_for,
     },
     input::HeldInput,
 };
@@ -129,7 +130,11 @@ fn reading_the_first_flight_starts_with_taken_datagrams_and_keeps_the_layout() {
         std::slice::from_ref(&(20..hello.len() as u64))
     );
     assert!(second.ping());
-    let (first, held, kept) = state.into_parts();
+    let FirstFlightReadParts {
+        first_client_hello: first,
+        held,
+        layout: kept,
+    } = state.into_parts();
     assert_eq!(first.unwrap().encoded().encoded(), hello.as_slice());
     assert_eq!(held.len(), 1);
     assert_eq!(kept, Some(layout));
@@ -154,7 +159,7 @@ fn held_zero_rtt_sizes(mut state: FirstFlightReadState<ServerChoices>) -> (usize
         MessageLimits::default(),
     )));
     assert!(matches!(result, Poll::Ready(Ok(()))));
-    let (_, held, _) = state.into_parts();
+    let held = state.into_parts().held;
     let sizes = held
         .iter()
         .map(|input| match input {
@@ -814,7 +819,7 @@ fn tightened_read_can_resume_and_reindex_held_packets() {
         &mut state,
         vec![padded_initial(0, &[1], keys), early.clone()],
     );
-    let (_, held, layout) = state.into_parts();
+    let FirstFlightReadParts { held, layout, .. } = state.into_parts();
     assert_eq!(held.len(), 2);
     let layout = layout.unwrap();
     let packets = layout

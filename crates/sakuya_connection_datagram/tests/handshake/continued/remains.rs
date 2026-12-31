@@ -19,7 +19,7 @@ fn pair() -> SelectedPair {
 fn fill(layer: &ServerLayer, mut exchange: impl FnMut()) {
     let mut writer = layer.datagram_writer();
     for payload in [&b"first"[..], b"second", b"overflow"] {
-        let mut ticket = writer
+        let ticket = writer
             .sync_send_unpin(Bytes::from_static(payload), ())
             .unwrap();
         let settlement = until("DATAGRAM acknowledgment", || {

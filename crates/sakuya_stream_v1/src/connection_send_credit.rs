@@ -450,6 +450,7 @@ impl fmt::Debug for AtomicConnectionSendFlowController {
 /// [`AtomicConnectionSendFlowController`].
 ///
 /// Dropping it without committing releases the amount it still owns.
+#[must_use = "dropping the reservation releases unused connection credit"]
 pub struct AtomicConnectionCreditReservation {
     stream_id: StreamId,
     amount: VarInt,

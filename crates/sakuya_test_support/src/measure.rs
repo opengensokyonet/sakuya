@@ -188,6 +188,7 @@ impl WakeCountReader {
 
 /// A future whose polls and wakes are counted.
 #[derive(Debug)]
+#[must_use = "futures do nothing unless polled"]
 pub struct Counted<F> {
     future: Pin<Box<F>>,
     counter: Arc<WakeCounter>,

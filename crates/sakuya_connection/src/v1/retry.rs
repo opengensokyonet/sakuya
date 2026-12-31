@@ -145,7 +145,7 @@ impl ValidRetry {
 
 /// Why a client dropped a Retry packet.
 #[derive(Debug, Snafu)]
-pub enum RetryDropReason {
+pub enum RetryDropError {
     /// The client has already processed a packet from the server, an
     /// Initial or a Retry (RFC 9000 §17.2.5.2).
     #[snafu(display("a packet from the server was already processed"))]
@@ -183,7 +183,7 @@ pub enum RetryDropReason {
 ///
 /// # Errors
 ///
-/// The [`RetryDropReason`] the Retry is dropped for.
+/// The [`RetryDropError`] the Retry is dropped for.
 ///
 /// # Panics
 ///
@@ -195,7 +195,7 @@ pub fn check_retry<B: CryptoBackend>(
     packet_bytes: &[u8],
     first_destination: &ConnectionId,
     answered: bool,
-) -> Result<ValidRetry, RetryDropReason> {
+) -> Result<ValidRetry, RetryDropError> {
     check_retry_for(
         V1,
         backend,
@@ -210,7 +210,7 @@ pub fn check_retry<B: CryptoBackend>(
 ///
 /// # Errors
 ///
-/// The [`RetryDropReason`] the Retry is dropped for.
+/// The [`RetryDropError`] the Retry is dropped for.
 ///
 /// # Panics
 ///
@@ -223,28 +223,28 @@ pub fn check_retry_for<B: CryptoBackend, V: VersionProtection<B>>(
     packet_bytes: &[u8],
     first_destination: &ConnectionId,
     answered: bool,
-) -> Result<ValidRetry, RetryDropReason> {
+) -> Result<ValidRetry, RetryDropError> {
     if answered {
-        return Err(RetryDropReason::AfterServerPacket);
+        return Err(RetryDropError::AfterServerPacket);
     }
     let TypeFields::Retry { token, .. } = packet.fields() else {
         unreachable!("a Retry packet has the fields of one")
     };
     if token.is_empty() {
-        return Err(RetryDropReason::EmptyToken);
+        return Err(RetryDropError::EmptyToken);
     }
     if packet.scid() == first_destination {
-        return Err(RetryDropReason::SourceIsFirstDestination);
+        return Err(RetryDropError::SourceIsFirstDestination);
     }
     if packet.version_tag() != version {
-        return Err(RetryDropReason::VersionMismatch {
+        return Err(RetryDropError::VersionMismatch {
             expected: version.version(),
             actual: packet.version(),
         });
     }
     version
         .verify_retry_integrity_tag(backend, first_destination, packet_bytes)
-        .map_err(|source| RetryDropReason::IntegrityTag { source })?;
+        .map_err(|source| RetryDropError::IntegrityTag { source })?;
     Ok(ValidRetry {
         source: *packet.scid(),
         // invariant: `packet` was read from `packet_bytes`, so its token lies

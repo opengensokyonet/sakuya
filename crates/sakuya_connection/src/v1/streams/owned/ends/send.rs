@@ -417,6 +417,33 @@ where
     }
 }
 
+impl<A, Lc, K, Rs, P, E, Ij, H: StreamHolder> nitori_io::Flush for LentStreamSend<A, Ij, H>
+where
+    A: LayerLender<Set = OwnedStreamSet<Lc, K, Rs, P, E>, CloseCause = Lc>,
+    A::Publisher: StrategyPublisherForTicket<StreamIntent<P>, Ij, K>,
+    Rs: StreamResets,
+    P: Clone + PartialEq + Default + SendUrgency + 'static,
+    E: SharedEvents,
+{
+    type Error = FlushError<Lc>;
+
+    fn poll_flush<'v>(
+        host: core::pin::Pin<&mut Self::ReceiverView<'v>>,
+        _: &mut Context<'_>,
+    ) -> Poll<Result<(), Self::Error>>
+    where
+        Self: 'v,
+    {
+        let writer = host.get_mut().release_for_flush();
+        Poll::Ready(
+            writer
+                .lender
+                .with(|set, _| set.flush_held(writer.stream_id))
+                .unwrap_or_else(|ended| Err(ended.into())),
+        )
+    }
+}
+
 impl<A, Lc, K, Rs, P, E, Ij, H: StreamHolder> StreamSendOptions for LentStreamSend<A, Ij, H>
 where
     A: LayerLender<Set = OwnedStreamSet<Lc, K, Rs, P, E>, CloseCause = Lc>,

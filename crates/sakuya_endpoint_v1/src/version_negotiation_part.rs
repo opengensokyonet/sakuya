@@ -113,6 +113,7 @@ impl<T: connection::Choices, L: LogicalPathKeys, VS: VersionSuite>
     }
 
     /// Sets the `route_versions` registered for local connection IDs.
+    #[must_use = "use the returned value to apply the configuration"]
     pub fn with_route_versions(mut self, versions: impl IntoIterator<Item = Version>) -> Self {
         self.route_versions = versions.into_iter().collect();
         self
@@ -430,6 +431,7 @@ where
     }
 
     /// Builder-style helper replacing the client's version negotiation arguments.
+    #[must_use = "use the returned value to apply the configuration"]
     pub fn with_version_negotiation_args(mut self, args: VS::ClientArgs) -> Self {
         self.set_client_version_args(args);
         self

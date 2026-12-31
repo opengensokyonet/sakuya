@@ -49,6 +49,7 @@ use sakuya_connection::v1::send_planning::{
 /// needs_datagrams::<List![v1::Part]>();
 /// ```
 #[allow(clippy::type_complexity)]
+#[must_use = "install the receiver to process DATAGRAM frames"]
 pub struct ReceiveDatagram<T, P, I>(PhantomData<fn() -> (T, P, I)>);
 
 /// Infer the error position of the DATAGRAM frame receiver in a composition.

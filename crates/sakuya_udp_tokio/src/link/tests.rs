@@ -100,7 +100,7 @@ fn bind(clock: ManualClock) -> UdpBinding<ManualClock> {
         .expect("the interfaces are read")
         .bind(
             &UdpBindingRequest::address(Ipv4Addr::LOCALHOST.into(), 0),
-            UdpBindingConfig::default(),
+            UdpBindingConfig::server(),
         )
         .expect("a loopback socket binds")
 }
