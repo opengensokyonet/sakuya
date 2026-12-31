@@ -249,9 +249,10 @@ where
         && active_link.note_minimum(limits.supports_minimum())
     {
         // An ACK may already be due, with no further timer to wake a carrier.
+        let mut batch = crate::shared::writer_wakes::WakeBatch::default();
         for (_, list_pat![_, _, _, _, _, links]) in others.iter_mut() {
             for (_, list_pat![planner, _, _, _, _, _, _, _]) in links.iter_mut() {
-                planner.wake();
+                batch.run(|| planner.wake());
             }
         }
     }

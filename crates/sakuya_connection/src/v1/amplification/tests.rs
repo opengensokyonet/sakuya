@@ -83,3 +83,26 @@ fn pending_prepayment_is_taken_once() {
     assert_eq!(pending.take(), 700);
     assert_eq!(pending.take(), 0);
 }
+
+struct PanickingWaker;
+
+impl std::task::Wake for PanickingWaker {
+    fn wake(self: Arc<Self>) {
+        panic!("waiter wake failed");
+    }
+}
+
+#[test]
+fn panicking_waiter_does_not_starve_later_waiters() {
+    let mut limit = AntiAmplification::new(AntiAmplificationFactor::MAX);
+    let first = Waker::from(Arc::new(PanickingWaker));
+    let (wakes, second) = counting_waker();
+    limit.wait(&first);
+    limit.wait(&second);
+
+    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        limit.received(100);
+    }));
+    assert!(outcome.is_err());
+    assert_eq!(wakes.0.load(Ordering::Relaxed), 1);
+}

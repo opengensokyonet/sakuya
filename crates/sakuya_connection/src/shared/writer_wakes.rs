@@ -104,9 +104,15 @@ impl Proxy {
     }
 
     pub(crate) fn release(&self, task: Waker) {
-        if let Some(queue) = self.selected_queue() {
-            Notification::Release(task).deliver(queue);
-        }
+        // The enclosing delivery owns a normal release failure. A wake
+        // already unwinding through this proxy must keep its original panic.
+        isolate(|| {
+            if let Some(queue) = self.selected_queue() {
+                Notification::Release(task).deliver(queue);
+            } else {
+                drop(task);
+            }
+        });
     }
 }
 
@@ -147,27 +153,53 @@ fn discard(payload: Box<dyn core::any::Any + Send>) {
     }
 }
 
-pub(crate) fn wake_each(tasks: impl IntoIterator<Item = Waker>) {
-    deliver(core::ptr::null(), tasks.into_iter().map(Notification::Wake));
+/// Each notification runs even if an earlier one failed. A guard dropped
+/// normally still owes the caller the first panic. Only an unwind already
+/// in progress takes precedence over it.
+#[derive(Default)]
+pub(crate) struct WakeBatch {
+    first: Option<Box<dyn core::any::Any + Send>>,
 }
 
-fn deliver(queue: *const (), batch: impl IntoIterator<Item = Notification>) {
-    let mut first = None;
-    for item in batch {
-        if let Err(payload) =
-            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| item.deliver(queue)))
-        {
-            if first.is_none() && !std::thread::panicking() {
-                first = Some(payload);
+impl WakeBatch {
+    pub(crate) fn run(&mut self, notify: impl FnOnce()) {
+        if let Err(payload) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(notify)) {
+            if self.first.is_none() && !std::thread::panicking() {
+                self.first = Some(payload);
             } else {
                 discard(payload);
             }
         }
     }
-    if !std::thread::panicking()
-        && let Some(payload) = first
-    {
-        std::panic::resume_unwind(payload);
+
+    pub(crate) fn wake(&mut self, task: Waker) {
+        self.run(|| Notification::Wake(task).deliver(core::ptr::null()));
+    }
+}
+
+impl Drop for WakeBatch {
+    fn drop(&mut self) {
+        if let Some(payload) = self.first.take() {
+            if std::thread::panicking() {
+                discard(payload);
+            } else {
+                std::panic::resume_unwind(payload);
+            }
+        }
+    }
+}
+
+pub(crate) fn wake_each(tasks: impl IntoIterator<Item = Waker>) {
+    let mut batch = WakeBatch::default();
+    for task in tasks {
+        batch.wake(task);
+    }
+}
+
+fn deliver(queue: *const (), batch: impl IntoIterator<Item = Notification>) {
+    let mut wakes = WakeBatch::default();
+    for item in batch {
+        wakes.run(|| item.deliver(queue));
     }
 }
 
@@ -255,11 +287,23 @@ impl Queue {
     }
 
     pub(crate) fn forward_release(&self, proxy: &Proxy, task: Waker) {
-        self.forward(proxy, Notification::Release(task));
+        isolate(|| self.forward(proxy, Notification::Release(task)));
     }
 
     pub(crate) fn wake(&self, task: Waker) {
         self.submit(Notification::Wake(task));
+    }
+
+    /// Select every task before running any callback, including without a lender.
+    pub(crate) fn wake_batch(&self, mut tasks: impl Iterator<Item = Waker>) {
+        let Some(first) = tasks.next() else {
+            return;
+        };
+        let _batch = self.hold();
+        self.wake(first);
+        for task in tasks {
+            self.wake(task);
+        }
     }
 
     pub(crate) fn release(&self, task: Waker) {
@@ -463,6 +507,9 @@ impl Drop for Registration {
         }
     }
 }
+
+#[cfg(test)]
+mod panic_tests;
 
 #[cfg(test)]
 mod tests {

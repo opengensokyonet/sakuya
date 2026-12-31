@@ -126,13 +126,15 @@ impl AntiAmplification {
         }
     }
 
+    fn wake_waiters(&mut self) {
+        crate::shared::writer_wakes::wake_each(self.waiters.drain(..));
+    }
+
     /// A datagram of `bytes` bytes arrived over the logical link: the
     /// credit grows, and what waits on it is woken.
     pub fn received(&mut self, bytes: usize) {
         self.received = self.received.saturating_add(bytes as u64);
-        for waker in self.waiters.drain(..) {
-            waker.wake();
-        }
+        self.wake_waiters();
     }
 
     /// `bytes` more were prepaid to the address, which this side may send
@@ -143,17 +145,13 @@ impl AntiAmplification {
             return;
         }
         self.prepayment = self.prepayment.saturating_add(bytes);
-        for waker in self.waiters.drain(..) {
-            waker.wake();
-        }
+        self.wake_waiters();
     }
 
     /// The address was validated: nothing limits what is sent any more, and
     /// what waits on the limit is woken.
     pub fn validated(&mut self) {
-        for waker in self.waiters.drain(..) {
-            waker.wake();
-        }
+        self.wake_waiters();
     }
 
     /// Datagrams of `bytes` bytes in all were sent over the logical link.

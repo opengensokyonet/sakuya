@@ -206,8 +206,13 @@ impl Drop for LinkLoan {
                 LoanEnd { tasks, releases }
             }
         };
-        crate::shared::writer_wakes::wake_each(end.tasks);
-        drop(end.releases);
+        let mut batch = crate::shared::writer_wakes::WakeBatch::default();
+        for task in end.tasks {
+            batch.wake(task);
+        }
+        for release in end.releases {
+            batch.run(|| drop(release));
+        }
     }
 }
 

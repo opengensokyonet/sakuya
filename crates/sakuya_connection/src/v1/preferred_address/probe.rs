@@ -6,6 +6,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use sakuya_stream_v1::connection::CloseReason;
 
 use super::driver::Subscriptions;
+use crate::shared::writer_wakes::Queue;
 
 /// The first terminal result of one accepted probe. Times are readings of
 /// the connection clock at the corresponding notifications.
@@ -86,10 +87,10 @@ impl<Id: Clone, I, C, R> Clone for PreferredAddressProbe<Id, I, C, R> {
 }
 
 impl<Id, I, C, R> PreferredAddressProbe<Id, I, C, R> {
-    pub(super) fn new(link: Id) -> Self {
+    pub(super) fn new(link: Id, queue: Queue) -> Self {
         Self {
             link,
-            record: Arc::new(Mutex::new(Record::Waiting(Subscriptions::default()))),
+            record: Arc::new(Mutex::new(Record::Waiting(Subscriptions::new(queue)))),
         }
     }
 
@@ -126,17 +127,21 @@ impl<Id, I, C, R> PreferredAddressProbe<Id, I, C, R> {
         }
     }
 
-    pub(super) fn finish(&self, outcome: PreferredAddressOutcome<I, C, R>) {
-        let mut subscriptions = {
-            let mut record = self.record.lock().unwrap_or_else(PoisonError::into_inner);
-            let Record::Waiting(waiting) = &mut *record else {
-                return;
-            };
-            let subscriptions = mem::take(waiting);
-            *record = Record::Finished(Arc::new(outcome));
-            subscriptions
+    /// Publish under the record lock and return the detached waiters to the driver.
+    pub(super) fn finish(
+        &self,
+        outcome: PreferredAddressOutcome<I, C, R>,
+    ) -> Option<Subscriptions> {
+        let mut record = self.record.lock().unwrap_or_else(PoisonError::into_inner);
+        if matches!(*record, Record::Finished(_)) {
+            return None;
+        }
+        let Record::Waiting(waiting) =
+            mem::replace(&mut *record, Record::Finished(Arc::new(outcome)))
+        else {
+            unreachable!("the pending record is locked")
         };
-        subscriptions.notify();
+        Some(waiting)
     }
 }
 
@@ -156,7 +161,8 @@ mod tests {
 
     #[test]
     fn cancelling_releases_only_that_waiter_and_the_first_result_survives() {
-        let probe = PreferredAddressProbe::<_, _, (), ()>::new(7);
+        let queue = Queue::default();
+        let probe = PreferredAddressProbe::<_, _, (), ()>::new(7, queue.clone());
         let other = probe.clone();
         let cancelled = Arc::new(AtomicUsize::new(0));
         let task = Arc::new(Task(Arc::clone(&cancelled)));
@@ -179,8 +185,17 @@ mod tests {
         let waker = Waker::from(Arc::new(Task(Arc::clone(&active))));
         let mut cx = Context::from_waker(&waker);
         assert!(waiting.as_mut().poll(&mut cx).is_pending());
-        probe.finish(PreferredAddressOutcome::AddressFailed { at: 42 });
-        probe.finish(PreferredAddressOutcome::Dropped);
+        let outer = queue.hold();
+        let inner = queue.hold();
+        probe
+            .finish(PreferredAddressOutcome::AddressFailed { at: 42 })
+            .unwrap()
+            .notify();
+        drop(inner);
+        assert!(probe.outcome().is_some());
+        assert_eq!(active.load(Ordering::Relaxed), 0);
+        drop(outer);
+        assert!(probe.finish(PreferredAddressOutcome::Dropped).is_none());
         assert_eq!(cancelled.load(Ordering::Relaxed), 0);
         assert_eq!(active.load(Ordering::Relaxed), 1);
         let Poll::Ready(result) = waiting.as_mut().poll(&mut cx) else {
@@ -191,6 +206,6 @@ mod tests {
             PreferredAddressOutcome::AddressFailed { at: 42 }
         ));
         assert!(Arc::ptr_eq(&result, &other.outcome().unwrap()));
-        assert!(!probe.same_attempt(&PreferredAddressProbe::new(7)));
+        assert!(!probe.same_attempt(&PreferredAddressProbe::new(7, Queue::default())));
     }
 }

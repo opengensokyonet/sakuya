@@ -27,6 +27,7 @@ use crate::{
     role::{ActiveLinkPath, ActiveLinkPathChanged},
     share::InitialLogicalPathKey,
     share::LogicalPathKeys,
+    shared::writer_wakes::Queue,
     start::{ConnectionStartOf, PartStarts},
     v1::{
         Choices, CloseCauseOf,
@@ -48,21 +49,18 @@ mod learning;
 #[nitori_driver::reexport_declarations(Reaction)]
 pub use learning::{LearnPeerIdsOnPathStart, LearnPreferredAddressIdWithNeeds};
 
-#[derive(Default)]
 struct Change {
     changed: AtomicBool,
     waker: AtomicWaker,
+    queue: Queue,
 }
 
 /// A single subscription. Dropping it releases the task even if nothing changes.
-pub struct MigrationChanged(Arc<Change>);
+pub struct MigrationChanged(Option<Arc<Change>>);
 
 impl MigrationChanged {
     pub(super) fn ready() -> Self {
-        Self(Arc::new(Change {
-            changed: AtomicBool::new(true),
-            ..Change::default()
-        }))
+        Self(None)
     }
 }
 
@@ -70,9 +68,17 @@ impl Future for MigrationChanged {
     type Output = ();
 
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
-        self.0.waker.register(cx.waker());
-        if self.0.changed.load(Ordering::Acquire) {
-            let _ = self.0.waker.take();
+        let Some(change) = &self.0 else {
+            return Poll::Ready(());
+        };
+        if change.changed.load(Ordering::Acquire) {
+            return Poll::Ready(());
+        }
+        change.waker.register(cx.waker());
+        if change.changed.load(Ordering::Acquire) {
+            if let Some(task) = change.waker.take() {
+                change.queue.release(task);
+            }
             Poll::Ready(())
         } else {
             Poll::Pending
@@ -82,28 +88,48 @@ impl Future for MigrationChanged {
 
 impl Drop for MigrationChanged {
     fn drop(&mut self) {
-        // A notifier may have upgraded the weak reference but not yet
-        // taken this task.
-        let _ = self.0.waker.take();
+        // Cancellation can itself happen inside an outer connection loan.
+        if let Some(change) = &self.0
+            && let Some(task) = change.waker.take()
+        {
+            change.queue.release(task);
+        }
     }
 }
 
-#[derive(Default)]
-pub(super) struct Subscriptions(Vec<Weak<Change>>);
+pub(super) struct Subscriptions {
+    queue: Queue,
+    waiting: Vec<Weak<Change>>,
+}
 
 impl Subscriptions {
-    pub(super) fn subscribe(&mut self) -> MigrationChanged {
-        let change = Arc::new(Change::default());
-        self.0.retain(|waiter| waiter.strong_count() != 0);
-        self.0.push(Arc::downgrade(&change));
-        MigrationChanged(change)
+    pub(super) fn new(queue: Queue) -> Self {
+        Self {
+            queue,
+            waiting: Vec::new(),
+        }
     }
 
+    pub(super) fn subscribe(&mut self) -> MigrationChanged {
+        let change = Arc::new(Change {
+            changed: AtomicBool::new(false),
+            waker: AtomicWaker::new(),
+            queue: self.queue.clone(),
+        });
+        self.waiting.retain(|waiter| waiter.strong_count() != 0);
+        self.waiting.push(Arc::downgrade(&change));
+        MigrationChanged(Some(change))
+    }
+
+    // Only move tasks here. The connection's outer hold outlives the tree
+    // loan and any enclosing shared driver or application slot borrow.
     pub(super) fn notify(&mut self) {
-        for waiter in self.0.drain(..).filter_map(|weak| weak.upgrade()) {
+        let tasks = self.waiting.drain(..).filter_map(|weak| {
+            let waiter = weak.upgrade()?;
             waiter.changed.store(true, Ordering::Release);
-            crate::shared::writer_wakes::isolate(|| waiter.waker.wake());
-        }
+            waiter.waker.take()
+        });
+        self.queue.wake_batch(tasks);
     }
 }
 
@@ -139,7 +165,7 @@ pub struct MigrationObservers<T: Choices, P: ConnectionErrorsOf> {
     /// The link of the connection's first link path, which is the
     /// handshake's.
     handshake_link: Option<LinkIdOf<T>>,
-    subscriptions: Subscriptions,
+    subscriptions: Option<Subscriptions>,
     attempt: Attempt<T, P>,
 }
 
@@ -162,8 +188,16 @@ impl<T: Choices, P: ConnectionErrorsOf> MigrationObservers<T, P> {
         self.handshake_link.as_ref()
     }
 
-    pub(super) fn subscribe(&mut self) -> MigrationChanged {
-        self.subscriptions.subscribe()
+    pub(super) fn subscribe(&mut self, queue: Queue) -> MigrationChanged {
+        self.subscriptions
+            .get_or_insert_with(|| Subscriptions::new(queue))
+            .subscribe()
+    }
+
+    fn notify(&mut self) {
+        if let Some(subscriptions) = &mut self.subscriptions {
+            subscriptions.notify();
+        }
     }
 
     pub(super) fn pending(&self) -> Option<&ProbeOf<T, P>> {
@@ -177,16 +211,16 @@ impl<T: Choices, P: ConnectionErrorsOf> MigrationObservers<T, P> {
         matches!(self.attempt, Attempt::Idle)
     }
 
-    pub(super) fn start(&mut self, link: LinkIdOf<T>) -> Option<ProbeOf<T, P>> {
+    pub(super) fn start(&mut self, link: LinkIdOf<T>, queue: Queue) -> Option<ProbeOf<T, P>> {
         if !self.available() {
             return None;
         }
-        let probe = PreferredAddressProbe::new(link);
+        let probe = PreferredAddressProbe::new(link, queue);
         self.attempt = Attempt::Pending(Pending {
             probe: probe.clone(),
             stage: Stage::Queued,
         });
-        self.subscriptions.notify();
+        self.notify();
         Some(probe)
     }
 
@@ -215,9 +249,16 @@ impl<T: Choices, P: ConnectionErrorsOf> MigrationObservers<T, P> {
             ) {
                 self.attempt = Attempt::Retiring(pending.probe.link().clone());
             }
-            pending.probe.finish(outcome);
+            if let Some(mut waits) = pending.probe.finish(outcome) {
+                // Select both groups before either can run, even for a bare tree.
+                if let Some(observers) = &mut self.subscriptions {
+                    waits.waiting.append(&mut observers.waiting);
+                }
+                waits.notify();
+                return;
+            }
         }
-        self.subscriptions.notify();
+        self.notify();
     }
 
     fn validation(&mut self, link: &LinkIdOf<T>, at: InstantOf<T>, outcome: PathValidationOutcome) {
@@ -305,7 +346,7 @@ where
     ) -> Self {
         Self {
             handshake_link: None,
-            subscriptions: Subscriptions::default(),
+            subscriptions: None,
             attempt: Attempt::Idle,
         }
     }
@@ -332,7 +373,7 @@ impl<T: Choices, P: ConnectionErrorsOf + 'static> Reaction<HandshakeConfirmed>
     type Needs = Mut<MigrationObservers<T, P>>;
 
     fn run<I: Pos>(observers: View<'_, Self::Needs, I>, _: ()) {
-        observers.subscriptions.notify();
+        observers.notify();
     }
 }
 
@@ -380,10 +421,10 @@ impl<T: Choices<Clock: 'static>, P: ConnectionErrorsOf + InitialLogicalPathKey +
         if key.0 != P::initial_key() {
             return;
         }
-        state.subscriptions.notify();
         if sides.iter().any(|(_, active)| active.is_active(&link)) {
             state.activated(&link, clock.now());
         }
+        state.notify();
     }
 }
 
@@ -477,7 +518,7 @@ impl<T: Choices<Clock: 'static>, P: ConnectionErrorsOf + InitialLogicalPathKey +
             if state.pending().is_some_and(|probe| probe.link() == &link) {
                 state.finish(Outcome::LinkPathEnded { at: clock.now() });
             } else {
-                state.subscriptions.notify();
+                state.notify();
             }
         }
     }

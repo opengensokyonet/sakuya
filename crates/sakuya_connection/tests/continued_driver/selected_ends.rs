@@ -577,3 +577,38 @@ fn a_selected_read_is_delivered_before_a_later_connection_loan_ends() {
         assert_eq!(observed, (1, 1));
     });
 }
+
+#[test]
+fn migration_waiters_reenter_the_connection_after_close_and_cancellation() {
+    use sakuya_connection::{shared::SharedConnection, v1::preferred_address::ClientMigration};
+
+    let (mut client, _observer, network, _server) = at_selection();
+    let root = network.connection.upgrade().unwrap();
+    let mut handle = ConnectionHandle::new(root.clone());
+    let calls = Rc::new(RefCell::new(Vec::new()));
+    let seen = calls.clone();
+    let connection = root.clone();
+    let probe = TaskProbe::new(move |event| {
+        connection.with(|_| seen.borrow_mut().push(event));
+    });
+    let mut cx = Context::from_waker(&probe.0);
+    let mut cancelled = handle.migration_changed().unwrap();
+    let mut changed = handle.migration_changed().unwrap();
+    assert!(Pin::new(&mut cancelled).poll(&mut cx).is_pending());
+    assert!(Pin::new(&mut changed).poll(&mut cx).is_pending());
+    assert_eq!(calls.take(), ["clone", "clone"]);
+    root.with(|_| {
+        drop(cancelled);
+        assert!(calls.borrow().is_empty());
+    });
+    assert_eq!(calls.take(), ["drop"]);
+    handle.close(common::AppClose(42));
+    // The next transport poll applies the close request and fires the reaction.
+    let mut driver_cx = Context::from_waker(network.client_outer.waker());
+    assert!(!matches!(
+        client.poll_step(&mut driver_cx),
+        Poll::Ready(Ok(_))
+    ));
+    assert_eq!(calls.take(), ["wake"]);
+    assert!(Pin::new(&mut changed).poll(&mut cx).is_ready());
+}

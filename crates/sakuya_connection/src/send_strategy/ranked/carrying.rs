@@ -134,11 +134,7 @@ impl<I: SendStrategyTypes> RankedSendStrategy<I> {
             }
         }
         if changed {
-            self.room_watch.changed();
-        }
-        // woken after the zone is let go
-        for waker in woken {
-            waker.wake();
+            self.room_watch.changed_with(woken);
         }
     }
 }

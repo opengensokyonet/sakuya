@@ -591,7 +591,12 @@ fn a_driving_future_whose_waker_panics_as_it_is_dropped_ends_the_waits() {
 
     PANICS.set(true);
     let dropped = catch_unwind(AssertUnwindSafe(|| drop(driving)));
-    assert!(dropped.is_err(), "the waker panicked");
+    let failure = dropped.expect_err("the waker panicked");
+    assert_eq!(
+        failure.downcast_ref::<&str>(),
+        Some(&"the waker is dropped")
+    );
+    assert!(!PANICS.get(), "the failing waker was released");
     assert!(woken.0.load(Ordering::Relaxed), "the wait is woken");
     assert!(matches!(
         closed.poll(&mut cx),

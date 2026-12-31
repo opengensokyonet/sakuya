@@ -43,7 +43,7 @@ use crate::{
     start::PartStarts,
     v1::{
         Choices, ClientSide, CloseCauseOf, EventsOf,
-        application_handles::connection::ConnectionHandle,
+        application_handles::connection::{ConnectionHandle, ConnectionHandleStateOf},
         close::CloseReasonRecord,
         close_request::DatagramAcceptance,
         connection_ids::{
@@ -131,7 +131,7 @@ type Needs<T, P> = SequentialNeeds<
         Cap<HandshakeConfirmation>,
         Under<DatagramAcceptance, Ref<PeerTransportParameters<TransportParameterSlots<P>>>>,
         Ref<LocalHandshakeConnectionId>,
-        Mut<MigrationObservers<T, P>>,
+        List![Mut<MigrationObservers<T, P>>, Ref<ConnectionHandleStateOf<T, P>>],
         Requests<NodeRequest<Root<T, P>, Root<T, P>>>,
         List![Mut<ConnectionEventSink<EventsOf<T, P>>>, Clock<<T as ConnectionChoices>::Clock>],
     ],
@@ -194,7 +194,12 @@ where
             if closing {
                 return MigrationChanged::ready();
             }
-            steps.skip().skip().skip().next(|state| state.subscribe()).0
+            steps
+                .skip()
+                .skip()
+                .skip()
+                .next(|list_pat![state, handle]| state.subscribe(handle.deferred_wakes().0))
+                .0
         }))?
         .unwrap_or_else(MigrationChanged::ready))
     }
@@ -271,7 +276,7 @@ where
                 && phase == HandshakeConfirmation::Confirmed
                 && addresses.is_some()
                 && local != ConnectionId::EMPTY
-                && steps.next(|state| state.available()).0
+                && steps.next(|list_pat![state, _]| state.available()).0
         }))?
         .unwrap_or(false))
     }
@@ -350,7 +355,9 @@ where
             {
                 return None;
             }
-            let (accepted, steps) = steps.next(|state| state.start(id.clone()));
+            let (accepted, steps) = steps.next(|list_pat![state, handle]| {
+                state.start(id.clone(), handle.deferred_wakes().0)
+            });
             let probe = accepted?;
             let id = id.clone();
             steps.next(|requests| {
@@ -410,7 +417,7 @@ where
             let (addresses, steps) =
                 steps.next(|peers| offered::<P>(peers.iter().next()?.1.known()?));
             let (local, steps) = steps.next(|local| local.get());
-            let (submitted, steps) = steps.next(|state| !state.available());
+            let (submitted, steps) = steps.next(|list_pat![state, _]| !state.available());
             if current
                 && reachable
                 && !submitted

@@ -373,11 +373,11 @@ where
     >;
 
     fn run<I: Pos>(mut inputs: View<'_, Self::Needs, I>, _: ()) {
-        for (_, input) in inputs.iter_mut() {
-            if let Some(waiting) = input.waiting_for_keys.take() {
-                waiting.wake();
-            }
-        }
+        let waiting: smallvec::SmallVec<[_; 1]> = inputs
+            .iter_mut()
+            .filter_map(|(_, input)| input.waiting_for_keys.take())
+            .collect();
+        crate::shared::writer_wakes::wake_each(waiting);
     }
 }
 

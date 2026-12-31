@@ -173,9 +173,10 @@ where
     ];
 
     fn run<I: Pos>(list_pat![key, mut planners]: View<'_, Self::Needs, I>, _: ()) {
+        let mut batch = crate::shared::writer_wakes::WakeBatch::default();
         for (_, list_pat![link, planner]) in planners.iter_mut() {
             if *link == key {
-                planner.wake();
+                batch.run(|| planner.wake());
             }
         }
     }
@@ -202,9 +203,10 @@ where
     ];
 
     fn run<I: Pos>(list_pat![key, mut planners]: View<'_, Self::Needs, I>, _: ()) {
+        let mut batch = crate::shared::writer_wakes::WakeBatch::default();
         for (_, list_pat![link, planner]) in planners.iter_mut() {
             if *link != key {
-                planner.wake();
+                batch.run(|| planner.wake());
             }
         }
     }
@@ -238,8 +240,9 @@ where
     where
         Planner<T, P>: 'a,
     {
+        let mut batch = crate::shared::writer_wakes::WakeBatch::default();
         for planner in planners {
-            planner.wake();
+            batch.run(|| planner.wake());
         }
     }
 }
@@ -351,8 +354,9 @@ where
                     list![*core, initial, handshake, early, one, record],
                     confirmed,
                 ) {
+                    let mut batch = crate::shared::writer_wakes::WakeBatch::default();
                     for (_, planner) in planners.iter_mut() {
-                        planner.wake();
+                        batch.run(|| planner.wake());
                     }
                 }
             },
