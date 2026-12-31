@@ -3,12 +3,11 @@
 use super::{
     registered::ReadyInput,
     reply::{self, ReplySource},
-    start::LocalIdChoices,
     *,
 };
 use crate::{
     address_token::AddressTokens,
-    choices::{LocalOf, PeerOf, ReaderKind},
+    choices::{LocalOf, PeerOf, ReaderKind, ZeroLengthOccupancyOf},
 };
 use core::{
     marker::PhantomData,
@@ -80,7 +79,7 @@ pub enum MessageRead {}
 pub struct PrereadInput<E: EndpointChoices, S: AcceptingServerRole<E>, Phase = Reading> {
     pub(super) route: RegisteredRoute<E, S::Tokens>,
     pub(super) flight: IncomingFlight<E, S>,
-    pub(super) local_ids: LocalIdChoices<E>,
+    pub(super) zero_length: Option<ZeroLengthOccupancyOf<E>>,
     settings: InitialReceiveSettings,
     phase: PhantomData<fn() -> Phase>,
 }
@@ -105,7 +104,7 @@ impl<E: EndpointChoices, Tk: AddressTokens<PeerOf<E>>> ReadyInput<E, Tk> {
         PrereadInput {
             route: self.route,
             flight: IncomingFlight::Taken(self.datagrams),
-            local_ids: self.local_ids,
+            zero_length: self.zero_length,
             settings,
             phase: PhantomData,
         }
@@ -325,7 +324,7 @@ impl<E: EndpointChoices, S: AcceptingServerRole<E>> PrereadInput<E, S, Reading> 
                 input: PrereadInput {
                     route: self.route,
                     flight: self.flight,
-                    local_ids: self.local_ids,
+                    zero_length: self.zero_length,
                     settings,
                     phase: PhantomData,
                 },

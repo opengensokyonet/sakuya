@@ -94,7 +94,7 @@ fn an_outgoing_keeps_its_input_when_the_binding_driver_stops_before_start() {
         drop(reserved);
         input.use_zero_length_local_cid().unwrap();
         assert_eq!(generated.load(Ordering::Relaxed), initial);
-        #[cfg(feature = "passthrough_experiment")]
+        #[cfg(feature = "test-util")]
         assert_eq!(client.registration_count(), 0);
         client.close();
         let Err(StartOutgoingError::EndpointClosed { input, .. }) = input.start() else {

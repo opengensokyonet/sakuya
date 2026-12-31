@@ -59,8 +59,7 @@
     allow_internal_unstable,
     associated_type_defaults,
     impl_trait_in_assoc_type,
-    min_specialization,
-    iter_array_chunks
+    min_specialization
 )]
 #![expect(
     internal_features,

@@ -454,6 +454,8 @@ where
 {
     type Parameters = P;
     type Destination = AnyActiveLinkPath;
+
+    crate::v1::application_handles::stream::reuse_default_markers!();
 }
 impl<A, Lc, K, Rs, P, E, Ij, H: StreamHolder> nitori_call::ReceiverFamily
     for LentStreamSend<A, Ij, H>

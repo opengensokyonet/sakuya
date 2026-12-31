@@ -7,13 +7,8 @@ license.workspace = true
 description = "QUIC endpoints for sakuya: address validation tokens, Retry and version negotiation responses"
 
 [features]
-# What only tests use: replacing the destination connection ID of a
-# client's first Initial.
+# Test hooks for Initial destination IDs, quota usage and route counts.
 test-util = []
-# An experiment for the proof of concept of passthrough forwarding: an
-# incoming connection may be given the connection ID generator it is made
-# with.
-passthrough_experiment = []
 
 [dependencies]
 bytes.workspace = true
@@ -61,7 +56,3 @@ sakuya_v1_test_server = { workspace = true, features = ["active"] }
 sakuya_wire_multipath.workspace = true
 sakuya_wire_v2.workspace = true
 tokio = { workspace = true, features = ["io-util", "net", "rt", "sync", "time"] }
-
-[[test]]
-name = "forwarding"
-required-features = ["passthrough_experiment"]

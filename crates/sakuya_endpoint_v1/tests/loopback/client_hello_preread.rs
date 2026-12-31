@@ -512,7 +512,7 @@ fn closing_returns_an_incoming_connection_with_a_partial_client_hello() {
             }
         })
         .await;
-        #[cfg(feature = "passthrough_experiment")]
+        #[cfg(feature = "test-util")]
         assert_eq!(server.endpoint.registration_count(), 1);
         #[cfg(feature = "test-util")]
         assert!(server.endpoint.quota_used_bytes().incoming >= MIN_DATAGRAM_SIZE);
@@ -526,7 +526,7 @@ fn closing_returns_an_incoming_connection_with_a_partial_client_hello() {
         };
         assert_eq!(input.facts(), &facts);
         assert_refused(input.refuse(not_now())).await;
-        #[cfg(feature = "passthrough_experiment")]
+        #[cfg(feature = "test-util")]
         assert_eq!(server.endpoint.registration_count(), 0);
         #[cfg(feature = "test-util")]
         assert_eq!(server.endpoint.quota_used_bytes().incoming, 0);

@@ -1,6 +1,6 @@
 //! A real NEW_TOKEN and a ticket, then early data before the next Initial.
 use super::*;
-#[cfg(all(feature = "test-util", feature = "passthrough_experiment"))]
+#[cfg(feature = "test-util")]
 const TAKEN: usize = sakuya_endpoint_v1::incoming::taken_datagram_overhead::<Udp>();
 
 use sakuya_connection::{
@@ -61,7 +61,7 @@ impl TokenAddressPolicy<PeerOf<Udp>> for AddressChecks {
     }
 }
 
-#[cfg(all(feature = "test-util", feature = "passthrough_experiment"))]
+#[cfg(feature = "test-util")]
 #[path = "host_admission.rs"]
 mod host_admission;
 
@@ -72,7 +72,7 @@ fn waiting_for_the_initial_validates_the_address_with_a_new_token_before_handsha
     resume(false);
 }
 
-#[cfg(all(feature = "test-util", feature = "passthrough_experiment"))]
+#[cfg(feature = "test-util")]
 #[test]
 fn queued_zero_rtt_and_initial_resume_through_one_registration_after_preread() {
     resume(true);
@@ -192,14 +192,14 @@ fn resume(queued: bool) {
                 .unwrap();
             assert_eq!(sent, packet.len());
         };
-        #[cfg(all(feature = "test-util", feature = "passthrough_experiment"))]
+        #[cfg(feature = "test-util")]
         if queued {
             assert_eq!(server.registration_count(), 0);
             assert_eq!(server.quota_used_bytes().unclaimed, 0);
             assert_eq!(server.quota_used_bytes().incoming, 0);
         }
         send(&data).await;
-        #[cfg(all(feature = "test-util", feature = "passthrough_experiment"))]
+        #[cfg(feature = "test-util")]
         if queued {
             let wait_for_bytes = async |expected: usize| {
                 within("bytes awaiting admission", async {
@@ -226,7 +226,7 @@ fn resume(queued: bool) {
         assert!(checks.0.lock().unwrap().is_empty());
         let mut waiting = pin!(input.initial_arrived());
         let checked = if queued {
-            #[cfg(feature = "passthrough_experiment")]
+            #[cfg(feature = "test-util")]
             assert_eq!(server.registration_count(), 1);
             // Admission handled the whole batch before yielding. The second
             // datagram should already be waiting in the first receiver.
@@ -253,7 +253,7 @@ fn resume(queued: bool) {
             ReturnedToken::NewToken(NewTokenAddress::Validated)
         );
         let tls = server_tls!(connection);
-        #[cfg(all(feature = "test-util", feature = "passthrough_experiment"))]
+        #[cfg(feature = "test-util")]
         let started = if queued {
             let bytes = server.quota_used_bytes();
             assert_eq!(bytes.unclaimed, 0);
@@ -279,7 +279,7 @@ fn resume(queued: bool) {
         } else {
             checked.start::<ObservedServer>(connection.config).unwrap()
         };
-        #[cfg(not(all(feature = "test-util", feature = "passthrough_experiment")))]
+        #[cfg(not(feature = "test-util"))]
         let started = checked.start::<ObservedServer>(connection.config).unwrap();
         finish_resumption(started, tls, client_conn, client_task, front, back, queued).await;
         assert_eq!(checks.0.lock().unwrap().as_slice(), &[TokenKind::NewToken]);
@@ -292,7 +292,7 @@ fn resume(queued: bool) {
                 "the attempt produced another connection"
             );
         }
-        #[cfg(all(feature = "test-util", feature = "passthrough_experiment"))]
+        #[cfg(feature = "test-util")]
         if queued {
             assert_eq!(server.quota_used_bytes().incoming, 0);
             assert_eq!(server.quota_used_bytes().unclaimed, 0);

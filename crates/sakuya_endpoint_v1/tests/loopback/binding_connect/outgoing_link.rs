@@ -111,7 +111,7 @@ fn a_link_configured_after_its_driver_stops_keeps_the_input_and_token() {
             Some(saved)
         );
         assert_eq!(generated.load(Ordering::Relaxed), 0);
-        #[cfg(feature = "passthrough_experiment")]
+        #[cfg(feature = "test-util")]
         assert_eq!(client.registration_count(), 0);
 
         client.close();
@@ -162,7 +162,7 @@ fn a_late_configuration_is_checked_against_the_clock_before_the_first_exchange()
         assert_eq!(source.clock_granularity(), Duration::from_millis(1));
         assert_eq!(input.link().id(), &id);
         assert_eq!(generated.load(Ordering::Relaxed), 0);
-        #[cfg(feature = "passthrough_experiment")]
+        #[cfg(feature = "test-util")]
         assert_eq!(client.registration_count(), 0);
         let selected = selected_config(thresholds());
         let tls = client_tls!(selected);

@@ -73,7 +73,7 @@ impl FrameWriteEvents {
 /// The open packet in the position the filling code chose for an item.
 /// Giving it to a source sets that source's class and keeps its position.
 ///
-/// ```compile_fail
+/// ```compile_fail,E0599
 /// use sakuya_connection::{
 ///     frame_source::driver::PacketForFrameSource,
 ///     write::{NotLast, PacketWriting},

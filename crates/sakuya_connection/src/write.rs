@@ -318,7 +318,7 @@ impl<W: PacketWriting, C, P> OpenPacket<W, C, P> {
     ///
     /// A frame source can only use the position it was given.
     ///
-    /// ```compile_fail
+    /// ```compile_fail,E0061
     /// use sakuya_connection::write::{NotLast, OpenPacket, PacketWriting};
     ///
     /// fn supply<W: PacketWriting, C>(packet: OpenPacket<W, C, NotLast>) {

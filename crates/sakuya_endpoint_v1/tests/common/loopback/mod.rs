@@ -146,12 +146,12 @@ pub struct Udp;
 pub mod host;
 pub use host::{Attempts, HostPlan, Listening, client_endpoint, listen, server, server_on};
 
-#[cfg(all(feature = "test-util", feature = "passthrough_experiment"))]
+#[cfg(feature = "test-util")]
 #[path = "../../loopback/host_queue.rs"]
 pub mod host_queue;
 
 impl EndpointChoices for Udp {
-    #[cfg(all(feature = "test-util", feature = "passthrough_experiment"))]
+    #[cfg(feature = "test-util")]
     type Unmatched = host_queue::Receiver;
     type Links = Links;
     type Clock = TokioClock;

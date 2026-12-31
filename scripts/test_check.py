@@ -49,6 +49,9 @@ def fake_cargo():
     jobs = env["CARGO_BUILD_JOBS"]
     threads = env["RUST_TEST_THREADS"]
     if args[0] != "clippy" or "--target" in args:
+        if "--target" in args or "--doc" in args:
+            with open("checks", "a") as log:
+                print(*args, file=log)
         assert (jobs, threads, str(target)) == (env["TOTAL"], "7", env["PRIMARY"])
         return
 
@@ -254,8 +257,26 @@ class CheckScript(unittest.TestCase):
             lines = result.stdout.splitlines()
             return result.returncode, [line for line in lines if line.startswith("== ")], lines
 
+        for directory, name, source in [
+            ("first", "one", "#![no_std]"),
+            ("second", "two", '#![cfg_attr(\n    not(feature = "std"), no_std\n)]'),
+            ("third", "three", "//! #![no_std]"),
+        ]:
+            package = root / "crates" / directory
+            (package / "src").mkdir(parents=True)
+            (package / "src/lib.rs").write_text(source)
+            (package / "Cargo.toml").write_text(f'[package]\nname = "{name}"\n')
         status, everything, _ = items()
         self.assertEqual(status, 0)
+        checks = []
+        for name in ("one", "two"):
+            scope = f"--locked -p {name} --target x86_64-unknown-none --no-default-features"
+            checks.extend([f"build {scope}", f"clippy {scope} -- -D warnings"])
+        checks.extend([
+            "test --locked --no-fail-fast --workspace --doc",
+            "test --locked -p sakuya_connection_defaults --no-default-features --doc",
+        ])
+        self.assertEqual((root / "checks").read_text().splitlines(), checks)
         parts = [items(group) for group in ("lint", "tests", "tests-all-features")]
         self.assertEqual([status for status, _, _ in parts], [0, 0, 0])
         self.assertEqual(sorted(item for _, part, _ in parts for item in part), sorted(everything))
@@ -274,6 +295,14 @@ class CheckScript(unittest.TestCase):
         self.assertEqual(status, 0)
         self.assertEqual(set(per_package) - set(common),
                          {"== clippy per package", "== clippy workspace, all features"})
+
+        manifest = root / "crates/first/Cargo.toml"
+        saved = manifest.read_text()
+        manifest.unlink()
+        status, _, lines = items("lint-common")
+        self.assertEqual(status, 1)
+        self.assertEqual(lines[-1], "  no_std package discovery")
+        manifest.write_text(saved)
 
         # A workflow that leaves a group out fails every lint group.
         workflow = root / ".github/workflows/ci.yml"

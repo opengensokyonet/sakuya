@@ -5,18 +5,12 @@
 //! and any enabled official extension traits) or [`extension_choices!`] (for
 //! enabled official extensions only), independently of the protocol lists and
 //! roles that use them.
-#![no_std]
 #![forbid(unsafe_code)]
-#![feature(decl_macro)]
 #![warn(missing_docs)]
-#![expect(unused_macros, reason = "private helpers expand in the host crate")]
 
-#[doc(hidden)]
-pub mod core_groups;
-#[doc(hidden)]
-pub mod extension_groups;
-#[doc(hidden)]
-pub mod parse;
+mod core_groups;
+mod extension_groups;
+mod parse;
 
 use sakuya_connection::{
     clock::ConnectionChoices,
@@ -230,10 +224,11 @@ host_choices!(impl for Host { multipath {} });
 ```
 "#
 )]
-pub macro host_choices {
+#[macro_export]
+macro_rules! host_choices {
     (impl for $host:ty { $($groups:tt)* }) => {
-        parse::parse_host_groups!($host, [[none], [none], [none], [none], [none], [none]], $($groups)*);
-    },
+        $crate::__sakuya_parse_host_groups!($host, [[none], [none], [none], [none], [none], [none]], $($groups)*);
+    };
 }
 
 /// Implement the choices of every enabled official extension on a concrete
@@ -330,8 +325,9 @@ extension_choices!(impl for Host { multipath {} });
 ```
 "#
 )]
-pub macro extension_choices {
+#[macro_export]
+macro_rules! extension_choices {
     (impl for $host:ty { $($groups:tt)* }) => {
-        parse::parse_extension_groups!($host, [[none], [none], [none], [none]], $($groups)*);
-    },
+        $crate::__sakuya_parse_extension_groups!($host, [[none], [none], [none], [none]], $($groups)*);
+    };
 }

@@ -9,11 +9,11 @@ use sakuya_wire::version::Version;
 
 use super::{
     AdmittedVersion, IncomingFacts, InitialArrivedError, RegisteredRoute, TakenDatagram,
-    initial_arrival::InitialArrival, start::LocalIdChoices,
+    initial_arrival::InitialArrival,
 };
 use crate::{
     address_token::{AddressTokens, UsedNewTokens},
-    choices::{EndpointChoices, LinkOf, LocalOf, PeerOf, SharedStateOf},
+    choices::{EndpointChoices, LinkOf, LocalOf, PeerOf, SharedStateOf, ZeroLengthOccupancyOf},
     domain::{Born, Domain},
     stateless_check::AdmittedDatagram,
 };
@@ -34,7 +34,7 @@ pub struct RegisteredInput<E: EndpointChoices, Tk: AddressTokens<PeerOf<E>>> {
 pub struct ReadyInput<E: EndpointChoices, Tk: AddressTokens<PeerOf<E>>> {
     pub(super) route: RegisteredRoute<E, Tk>,
     pub(super) datagrams: Vec<TakenDatagram<E>>,
-    pub(super) local_ids: LocalIdChoices<E>,
+    pub(super) zero_length: Option<ZeroLengthOccupancyOf<E>>,
 }
 
 impl<E: EndpointChoices, Tk: AddressTokens<PeerOf<E>>> RegisteredInput<E, Tk> {
@@ -135,7 +135,7 @@ impl<E: EndpointChoices, Tk: AddressTokens<PeerOf<E>>> RegisteredInput<E, Tk> {
         Ok(ReadyInput {
             route: self.route,
             datagrams: self.datagrams,
-            local_ids: LocalIdChoices::new(),
+            zero_length: None,
         })
     }
 }

@@ -39,10 +39,7 @@
 //! - [`passthrough`]: what an incoming connection hands off when the server
 //!   forwards its datagrams instead of starting local I/O: what
 //!   it takes to build the first flight again for the other server, and a
-//!   receiver of the client's later datagrams. The proof of concept, a Relay
-//!   that serves one name and forwards another from the same socket, is the
-//!   test `forwarding`, which needs the package's feature
-//!   `passthrough_experiment`.
+//!   receiver of the client's later datagrams.
 //! - [`domain`]: what bindings and connections of one endpoint share.
 //! - [`address_token`]: address validation tokens, issued in Retry packets and
 //!   NEW_TOKEN frames and validated when a client returns them

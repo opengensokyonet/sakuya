@@ -163,6 +163,8 @@ where
 {
     type Parameters = P;
     type Destination = AnyActiveLinkPath;
+
+    crate::v1::application_handles::stream::reuse_default_markers!();
 }
 
 impl<Lc, K, Rs: StreamResets, P, H, E, C> nitori_call::ReceiverFamily

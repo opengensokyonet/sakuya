@@ -145,7 +145,7 @@ impl<R: ReassemblyBuffer<VarInt> + Default> Default for ReassemblyReceiveBuffer<
 /// `PAGE_SIZE` must be a power of two; any other value fails to compile when
 /// the buffer is made:
 ///
-/// ```compile_fail
+/// ```compile_fail,E0080
 /// let buffer = sakuya_receive_buffer_paged::PagedReceiveBuffer::<3000>::new();
 /// ```
 pub type PagedReceiveBuffer<const PAGE_SIZE: usize = 16384> =

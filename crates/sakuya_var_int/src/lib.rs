@@ -28,7 +28,7 @@
 //!
 //! [RFC 9000 §16]: https://www.rfc-editor.org/rfc/rfc9000.html#section-16
 
-#![cfg_attr(not(test), no_std)]
+#![no_std]
 #![feature(
     impl_trait_in_assoc_type,
     const_trait_impl,
@@ -40,6 +40,11 @@
     clippy::std_instead_of_alloc,
     clippy::alloc_instead_of_core
 )]
+
+#[cfg(test)]
+extern crate alloc;
+#[cfg(test)]
+extern crate std;
 
 use core::{cmp::Ordering, fmt, hash::Hash};
 use snafu::Snafu;

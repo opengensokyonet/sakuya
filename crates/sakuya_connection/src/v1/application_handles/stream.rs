@@ -39,6 +39,7 @@ pub mod holder;
 mod lending;
 
 pub use final_size::*;
+pub(crate) use lending::reuse_default_markers;
 
 use core::{fmt, future::Future, pin::Pin};
 
@@ -95,6 +96,33 @@ pub trait StreamSendOptions {
     type Parameters;
     /// Where the bytes are sent.
     type Destination;
+
+    // External writers only need WriteLent. Built-in writers can also share
+    // the prepared marker across default writes in the same visit.
+    #[doc(hidden)]
+    fn poll_fill_defaults<'v, Value, Abort, Fill>(
+        host: Pin<&mut StreamWriterView<'v, Self>>,
+        cx: &mut core::task::Context<'_>,
+        wanted: core::num::NonZeroUsize,
+        fill: Fill,
+    ) -> core::task::Poll<nitori_io::WriteLentResult<Self, Options<Self>, Value, Abort>>
+    where
+        Self: Sized + nitori_io::WriteLent<Options<Self>, Report = ()> + 'v,
+        Options<Self>: Clone,
+        Fill: for<'l> FnOnce(
+            &mut nitori_io::LentBuffer<Self::Buffer<'l>>,
+        ) -> Result<nitori_io::Filled<Value, ()>, Abort>,
+    {
+        let view = host.project();
+        *view.defaults = false;
+        Self::poll_write_lent(view.inner, cx, wanted, |buffer| {
+            let options = view.options.clone();
+            fill(buffer).map(|f| nitori_io::Filled {
+                value: f.value,
+                options,
+            })
+        })
+    }
 }
 
 /// What can reset a stream's sending part (`ResetStream`).
@@ -381,7 +409,7 @@ where
     }
 }
 
-type Options<E> =
+pub(in crate::v1) type Options<E> =
     SendOptions<<E as StreamSendOptions>::Parameters, <E as StreamSendOptions>::Destination>;
 
 /// A single visit to the sending part with the writer's default options.

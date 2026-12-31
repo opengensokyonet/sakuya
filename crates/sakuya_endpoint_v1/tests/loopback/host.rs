@@ -48,12 +48,12 @@ pub struct Listening<C, Tk: AddressTokens<PeerOf<Udp>>, F> {
     pub service: F,
 }
 
-fn receiver(queued: QueuedReceiver<Udp>) -> <Udp as EndpointChoices>::Unmatched {
-    #[cfg(all(feature = "test-util", feature = "passthrough_experiment"))]
+pub(crate) fn receiver(queued: QueuedReceiver<Udp>) -> <Udp as EndpointChoices>::Unmatched {
+    #[cfg(feature = "test-util")]
     {
         host_queue::unobserved(queued)
     }
-    #[cfg(not(all(feature = "test-util", feature = "passthrough_experiment")))]
+    #[cfg(not(feature = "test-util"))]
     {
         queued
     }

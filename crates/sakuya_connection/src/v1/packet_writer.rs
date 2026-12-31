@@ -192,31 +192,20 @@ impl AttemptRoom {
     }
 
     fn store<A>(&mut self, attempt: A) -> Box<[A; 1]> {
-        if !Self::fits::<A>() || self.0.capacity() != size_of::<A>() / size_of::<usize>() {
+        if !self.0.is_empty()
+            || !Self::fits::<A>()
+            || self.0.capacity().checked_mul(size_of::<usize>()) != Some(size_of::<A>())
+        {
             return Box::new([attempt]);
         }
-        // Group enough words to let collect reuse the allocation even for
-        // a large A. Neither conversion reads an element or constructs an A.
-        debug_assert!(self.0.is_empty());
-        let values = core::mem::take(&mut self.0)
-            .into_iter()
-            .array_chunks::<MAX_ATTEMPT_WORDS>()
-            .map_while(|_| None)
-            .collect();
-        Self::store_in(values, attempt)
-    }
-
-    fn store_in<A>(mut values: Vec<A>, attempt: A) -> Box<[A; 1]> {
-        // Reuse by collect is optional. Fall back to one fresh allocation.
-        if values.capacity() != 1 {
-            return Box::new([attempt]);
-        }
-        values.push(attempt);
-        // The vector was empty and we pushed exactly one attempt.
-        values
-            .into_boxed_slice()
-            .try_into()
-            .unwrap_or_else(|_| unreachable!())
+        // The room owns no values, only the allocation from a previous attempt.
+        let (words, _, _) = core::mem::take(&mut self.0).into_raw_parts();
+        // SAFETY: `self.0.is_empty()`, `fits`, and the capacity check establish
+        // an empty live allocation with the exact nonzero size and alignment of
+        // `[A; 1]`. `Vec` and `Box` both use the global allocator, ownership
+        // passes once, and `Box::write` initializes before any `A` is read.
+        let slot = unsafe { Box::from_raw(words.cast::<core::mem::MaybeUninit<[A; 1]>>()) };
+        Box::write(slot, [attempt])
     }
 
     fn take<A>(&mut self, one: Box<[A; 1]>) -> A {

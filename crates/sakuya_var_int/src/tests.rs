@@ -4,6 +4,7 @@ use super::{
         ReadVarIntFieldError, read_var_int, read_var_int_field, write_var_int, write_var_int_field,
     },
 };
+use alloc::{format, string::ToString, vec::Vec};
 use bytes::Bytes;
 use core::fmt::Debug;
 use nitori_io::error::IncompleteError;

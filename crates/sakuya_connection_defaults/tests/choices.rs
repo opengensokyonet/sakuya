@@ -297,6 +297,41 @@ struct CustomMigrationPolicy;
 
 // ---- Hosts ----
 
+#[test]
+fn macro_paths_and_parameters_do_not_capture_host_names() {
+    use sakuya_connection_defaults as choices;
+
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    struct I;
+    impl ApplicationClose for I {
+        fn code(&self) -> ApplicationErrorCode {
+            ApplicationErrorCode::default()
+        }
+    }
+
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    struct L;
+    impl ApplicationClose for L {
+        fn code(&self) -> ApplicationErrorCode {
+            ApplicationErrorCode::default()
+        }
+    }
+
+    struct T;
+    choices::host_choices!(impl for T {
+        common {
+            type ApplicationError = I;
+        }
+    });
+    struct U;
+    choices::host_choices!(impl for U {
+        common {
+            type ApplicationError = L;
+        }
+    });
+    let _ = (T, U);
+}
+
 struct Host;
 extension_choices!(impl for Host {});
 

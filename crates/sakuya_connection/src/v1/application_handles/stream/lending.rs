@@ -35,10 +35,10 @@ where
     where
         Self: 'v,
     {
-        let (inner, options_default, defaults) = host.project();
-        *defaults = false;
-        let result = E::poll_write(inner, cx, input, options_default);
-        *defaults = matches!(result, Poll::Ready(Ok(Some(_))));
+        let view = host.project();
+        *view.defaults = false;
+        let result = E::poll_write(view.inner, cx, input, view.options);
+        *view.defaults = matches!(result, Poll::Ready(Ok(Some(_))));
         result
     }
 }
@@ -59,20 +59,7 @@ where
         Self: 'v,
         Fill: for<'l> FnOnce(&mut LentBuffer<Self::Buffer<'l>>) -> Result<Filled<T, ()>, A>,
     {
-        let (inner, options, defaults) = host.project();
-        let result = <E::ReceiverView<'v> as FillDefaults<E>>::fill_defaults(
-            inner,
-            cx,
-            wanted,
-            options,
-            core::mem::take(defaults),
-            fill,
-        );
-        *defaults = matches!(
-            result,
-            Poll::Ready(Ok(Some(nitori_io::LentOutcome::Kept(_))))
-        );
-        result
+        E::poll_fill_defaults(host, cx, wanted, fill)
     }
 }
 
@@ -91,9 +78,7 @@ where
     where
         Self: 'v,
     {
-        let (inner, _, defaults) = host.project();
-        *defaults = false;
-        E::poll_write(inner, cx, input, options)
+        E::poll_write(host.get_pin_mut(), cx, input, options)
     }
 }
 
@@ -112,93 +97,82 @@ where
         Self: 'v,
         Fill: for<'l> FnOnce(&mut LentBuffer<Self::Buffer<'l>>) -> Result<Filled<T, Options<E>>, A>,
     {
-        let (inner, _, defaults) = host.project();
-        *defaults = false;
-        E::poll_write_lent(inner, cx, wanted, fill)
+        E::poll_write_lent(host.get_pin_mut(), cx, wanted, fill)
     }
+}
+
+pub(in crate::v1) struct ProjectedWriter<
+    'a,
+    'v,
+    E: StreamSendOptions + nitori_call::ReceiverFamily + 'v,
+> {
+    pub(in crate::v1) inner: Pin<&'a mut E::ReceiverView<'v>>,
+    pub(in crate::v1) options: &'v Options<E>,
+    pub(in crate::v1) defaults: &'a mut bool,
 }
 
 impl<'v, E: StreamSendOptions + nitori_call::ReceiverFamily> super::StreamWriterView<'v, E> {
     fn get_pin_mut(self: Pin<&mut Self>) -> Pin<&mut E::ReceiverView<'v>> {
-        let (inner, _, defaults) = self.project();
-        *defaults = false;
-        inner
+        let view = self.project();
+        *view.defaults = false;
+        view.inner
     }
 
-    fn project(self: Pin<&mut Self>) -> (Pin<&mut E::ReceiverView<'v>>, &'v Options<E>, &mut bool) {
+    pub(in crate::v1) fn project(self: Pin<&mut Self>) -> ProjectedWriter<'_, 'v, E> {
         // SAFETY: inner is structurally pinned. All fields are private, the
         // view has no Drop implementation and is Unpin only if inner is.
         let this = unsafe { self.get_unchecked_mut() };
-        (
-            unsafe { Pin::new_unchecked(&mut this.inner) },
-            this.options,
-            &mut this.defaults,
-        )
+        ProjectedWriter {
+            inner: unsafe { Pin::new_unchecked(&mut this.inner) },
+            options: this.options,
+            defaults: &mut this.defaults,
+        }
     }
 }
 
-// Dispatch by view. External families need only the public WriteLent
-// contract. Only the built-in view can reuse its prepared default markers.
-trait FillDefaults<'v, E: StreamSendOptions + WriteLent<Options<E>, Report = ()> + 'v> {
-    fn fill_defaults<T, A, Fill>(
-        self: Pin<&mut Self>,
-        cx: &mut Context<'_>,
-        wanted: NonZeroUsize,
-        options: &Options<E>,
-        same: bool,
-        fill: Fill,
-    ) -> Poll<WriteLentResult<E, Options<E>, T, A>>
-    where
-        Fill: for<'l> FnOnce(&mut LentBuffer<E::Buffer<'l>>) -> Result<Filled<T, ()>, A>;
+// All three built-in families lend the same storage. Keep the marker
+// bookkeeping here so they cannot disagree on when reuse is valid.
+macro_rules! reuse_default_markers {
+    () => {
+        fn poll_fill_defaults<'v, Value, Abort, Fill>(
+            host: core::pin::Pin<
+                &mut $crate::v1::application_handles::stream::StreamWriterView<'v, Self>,
+            >,
+            cx: &mut core::task::Context<'_>,
+            wanted: core::num::NonZeroUsize,
+            fill: Fill,
+        ) -> core::task::Poll<
+            nitori_io::WriteLentResult<
+                Self,
+                $crate::v1::application_handles::stream::Options<Self>,
+                Value,
+                Abort,
+            >,
+        >
+        where
+            Self: 'v,
+            Fill: for<'l> FnOnce(
+                &mut nitori_io::LentBuffer<&'l mut bytes::BytesMut>,
+            ) -> Result<nitori_io::Filled<Value, ()>, Abort>,
+        {
+            let view = host.project();
+            let result = view
+                .inner
+                .get_mut()
+                .fill_default(
+                    cx,
+                    wanted,
+                    view.options,
+                    core::mem::take(view.defaults),
+                    fill,
+                )
+                .map_ok(Some);
+            *view.defaults = matches!(
+                result,
+                core::task::Poll::Ready(Ok(Some(nitori_io::LentOutcome::Kept(_))))
+            );
+            result
+        }
+    };
 }
-
-impl<'v, E, V> FillDefaults<'v, E> for V
-where
-    E: StreamSendOptions
-        + WriteLent<Options<E>, Report = ()>
-        + nitori_call::ReceiverFamily<ReceiverView<'v> = V>
-        + 'v,
-    Options<E>: Clone,
-{
-    default fn fill_defaults<T, A, Fill>(
-        self: Pin<&mut Self>,
-        cx: &mut Context<'_>,
-        wanted: NonZeroUsize,
-        options: &Options<E>,
-        _: bool,
-        fill: Fill,
-    ) -> Poll<WriteLentResult<E, Options<E>, T, A>>
-    where
-        Fill: for<'l> FnOnce(&mut LentBuffer<E::Buffer<'l>>) -> Result<Filled<T, ()>, A>,
-    {
-        E::poll_write_lent(self, cx, wanted, |buffer| {
-            let options = options.clone();
-            fill(buffer).map(|f| Filled {
-                value: f.value,
-                options,
-            })
-        })
-    }
-}
-
-use crate::v1::streams::lending::{LentStorageView, StorageLender};
-impl<'v, E> FillDefaults<'v, E> for LentStorageView<'v, E>
-where
-    E: StorageLender + nitori_call::ReceiverFamily<ReceiverView<'v> = Self> + 'v,
-{
-    fn fill_defaults<T, A, Fill>(
-        self: Pin<&mut Self>,
-        cx: &mut Context<'_>,
-        wanted: NonZeroUsize,
-        options: &Options<E>,
-        same: bool,
-        fill: Fill,
-    ) -> Poll<WriteLentResult<E, Options<E>, T, A>>
-    where
-        Fill: for<'l> FnOnce(&mut LentBuffer<E::Buffer<'l>>) -> Result<Filled<T, ()>, A>,
-    {
-        self.get_mut()
-            .fill_default(cx, wanted, options, same, fill)
-            .map_ok(Some)
-    }
-}
+pub(crate) use reuse_default_markers;

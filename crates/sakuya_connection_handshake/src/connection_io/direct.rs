@@ -1,6 +1,5 @@
 //! A handshake function on a connection whose host holds the driver.
 
-use alloc::boxed::Box;
 use core::{
     pin::{Pin, pin},
     task::{Context, Poll, ready},

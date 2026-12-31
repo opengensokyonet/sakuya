@@ -246,7 +246,6 @@ impl<E: EndpointChoices, C: ConnectingClientRole<E>> Outgoing<E, C> {
             &mut receiver,
             &self.link,
             &mut self.zero_length,
-            &mut None,
             route_versions,
         ) {
             Ok(first_local) => first_local,

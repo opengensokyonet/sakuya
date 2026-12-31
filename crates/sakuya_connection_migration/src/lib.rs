@@ -10,13 +10,9 @@
 //! yourself. [`MigrationStatus::Submitted`] gives the
 //! caller a probe to observe while the connection validates the path.
 
-#![no_std]
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
-extern crate alloc;
-
-use alloc::vec::Vec;
 use core::{fmt, future::poll_fn, net::SocketAddr, pin::pin, task::Poll};
 
 use sakuya_connection::v1::preferred_address::{

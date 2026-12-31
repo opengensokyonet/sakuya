@@ -1,7 +1,7 @@
 //! The tasks that wait for the connection to close.
 
-use alloc::{sync::Arc, task::Wake};
 use core::task::Waker;
+use std::{sync::Arc, task::Wake};
 
 /// The tasks a close wakes.
 ///

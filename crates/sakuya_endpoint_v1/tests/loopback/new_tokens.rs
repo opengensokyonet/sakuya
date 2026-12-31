@@ -15,9 +15,7 @@ use sakuya_endpoint_v1::unmatched::{
 // These cases must inspect the admission decision before registering.
 pub(super) fn manual_input() -> (Endpoint<Udp>, InitialQueue<Udp>) {
     let queues = queued::<Udp>(NonZeroUsize::MIN);
-    let receiver = queues.receiver;
-    #[cfg(all(feature = "test-util", feature = "passthrough_experiment"))]
-    let receiver = host_queue::unobserved(receiver);
+    let receiver = host::receiver(queues.receiver);
     let endpoint = Endpoint::new(endpoint_config(), Default::default(), receiver).unwrap();
     (endpoint, queues.initials)
 }
@@ -462,12 +460,12 @@ fn process_reapplies_the_load_policy_when_registration_loses_the_new_token() {
             assert_eq!(endpoint.quota_used_bytes().unclaimed, 0);
             assert_eq!(endpoint.quota_used_bytes().incoming, INITIAL + TAKEN);
         }
-        #[cfg(feature = "passthrough_experiment")]
+        #[cfg(feature = "test-util")]
         assert_eq!(endpoint.registration_count(), 1);
         drop((registered, retry));
         #[cfg(feature = "test-util")]
         assert_eq!(endpoint.quota_used_bytes().incoming, 0);
-        #[cfg(feature = "passthrough_experiment")]
+        #[cfg(feature = "test-util")]
         assert_eq!(endpoint.registration_count(), 0);
         endpoint.close();
         within("binding ends", task).await.unwrap();
@@ -656,7 +654,7 @@ fn registration_rechecks_a_new_token_without_bypassing_the_receiver_or_policy() 
             assert_eq!(endpoint.quota_used_bytes().unclaimed, 3 * INITIAL);
             assert_eq!(endpoint.quota_used_bytes().incoming, INITIAL + TAKEN);
         }
-        #[cfg(feature = "passthrough_experiment")]
+        #[cfg(feature = "test-util")]
         assert_eq!(endpoint.registration_count(), 1);
 
         let InitialDisposition::Reply(retry) = admission.process(input, &policy, busy).unwrap()
@@ -705,7 +703,7 @@ fn registration_rechecks_a_new_token_without_bypassing_the_receiver_or_policy() 
             assert_eq!(endpoint.quota_used_bytes().unclaimed, 0);
             assert_eq!(endpoint.quota_used_bytes().incoming, 0);
         }
-        #[cfg(feature = "passthrough_experiment")]
+        #[cfg(feature = "test-util")]
         assert_eq!(endpoint.registration_count(), 0);
         assert_eq!(endpoint.dropped_input_counts(), Default::default());
         endpoint.close();

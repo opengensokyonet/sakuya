@@ -217,20 +217,17 @@ fn an_old_link_cannot_take_the_replacement_binding_or_unregister_it() {
     assert_eq!(held.link_clones(), 0, "neither driver retained the link");
     // Nor can the new driver authorize a first local ID on the old link.
     let mut receiver = ConnectionDatagramReceiver::<TestChoices>::new(64 << 10).unwrap();
-    let mut generator = Some(domain.connection_ids.clone());
     let result = crate::connection::register_first_local(
         domain,
         &mut receiver,
         &link,
         &mut None,
-        &mut generator,
         smallvec::smallvec![VERSION],
     );
     assert!(matches!(
         result,
         Err(crate::connection::RegisterFirstLocalError::BindingStopped { .. })
     ));
-    assert!(generator.is_some());
     assert_eq!(domain.router.index().registration_count(), 0);
     // The same peer can still be reached through the new registration.
     let (new_link, _far) = link_on_handle(&second, &binding);
@@ -330,7 +327,6 @@ fn first_generation_failure_never_registers_a_route() {
         &mut receiver,
         &link,
         &mut None,
-        &mut None,
         smallvec::smallvec![VERSION],
     );
     assert!(matches!(
@@ -387,7 +383,6 @@ fn connection_ids_share_a_generator_and_route_to_the_selected_receivers() {
         domain,
         &mut initial,
         &link,
-        &mut None,
         &mut None,
         smallvec::smallvec![VERSION],
     )

@@ -50,17 +50,18 @@
 #   7. clippy per package       cargo clippy --locked -p <package> -- -D warnings, each workspace package, and
 #                               again with --all-targets
 #   8. clippy, all features     cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
-#   9. no_std build             cargo build --locked -p sakuya_var_int --target x86_64-unknown-none
-#  10. no_std clippy            cargo clippy --locked -p sakuya_var_int --target x86_64-unknown-none --no-default-features -- -D warnings
+#   9. no_std build             cargo build --locked -p <package> --target x86_64-unknown-none --no-default-features
+#  10. no_std clippy            cargo clippy --locked -p <package> --target x86_64-unknown-none --no-default-features -- -D warnings
 #  11. tests                    cargo test --locked --no-fail-fast --workspace --all-targets
 #  12. tests, all features      cargo test --locked --no-fail-fast --workspace --all-targets --all-features
 #  13. doctests                 cargo test --locked --no-fail-fast --workspace --doc
+#                               and sakuya_connection_defaults alone with --no-default-features --doc
 #  14. documentation            RUSTDOCFLAGS="-D warnings" cargo doc --locked --workspace --all-features --no-deps
 #
 # Environment variables such as CARGO_NET_OFFLINE, CARGO_BUILD_JOBS,
 # RUST_TEST_THREADS, CARGO_TARGET_DIR and RUSTFLAGS are read by cargo itself.
-# The no_std packages are the ones with `no_std` in crates/*/src/lib.rs
-# (only sakuya_var_int); rust-toolchain.toml installs the target x86_64-unknown-none.
+# scripts/no_std_packages.py finds the packages for items 9 and 10.
+# rust-toolchain.toml installs the target x86_64-unknown-none.
 
 set -u
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
@@ -360,6 +361,11 @@ tests_all_features_part() {
   select_part tests-all-features "$@" && cargo_part test --no-fail-fast --all-targets --all-features
 }
 
+# Run independently of workspace feature unification, including in split CI.
+defaults_doctests() {
+  run "doctests, defaults without features" cargo test --locked -p sakuya_connection_defaults --no-default-features --doc
+}
+
 documentation() {
   RUSTDOCFLAGS="-D warnings" cargo doc --locked --workspace --all-features --no-deps
 }
@@ -381,8 +387,16 @@ if wants lint || wants lint-per-package; then
   run "clippy workspace, all features" workspace_result
 fi
 if wants lint || wants lint-per-package || wants lint-common; then
-  run "no_std build: sakuya_var_int" cargo build --locked -p sakuya_var_int --target x86_64-unknown-none
-  run "no_std clippy: sakuya_var_int" cargo clippy --locked -p sakuya_var_int --target x86_64-unknown-none --no-default-features -- -D warnings
+  if packages=$(python3 -I scripts/no_std_packages.py); then
+    while IFS= read -r package; do
+      [[ -n $package ]] || continue
+      scope=(-p "$package" --target x86_64-unknown-none --no-default-features)
+      run "no_std build: $package" cargo build --locked "${scope[@]}"
+      run "no_std clippy: $package" cargo clippy --locked "${scope[@]}" -- -D warnings
+    done <<<"$packages"
+  else
+    failed+=("no_std package discovery")
+  fi
 fi
 if wants tests; then
   run "tests" cargo test --locked --no-fail-fast --workspace --all-targets
@@ -392,6 +406,7 @@ if wants tests-all-features; then
 fi
 if wants tests; then
   run "doctests" cargo test --locked --no-fail-fast --workspace --doc
+  defaults_doctests
 fi
 if wants lint || wants lint-per-package || wants lint-common; then
   run "documentation" documentation
@@ -405,6 +420,9 @@ for group in "${groups[@]}"; do
     tests)
       run "tests, part ${part[0]} of ${part[1]}" tests_part "${part[@]}"
       run "doctests, part ${part[0]} of ${part[1]}" doctests_part "${part[@]}"
+      if ! wants tests && [[ " ${part_packages[*]} " == *" sakuya_connection_defaults "* ]]; then
+        defaults_doctests
+      fi
       ;;
     tests-all-features) run "tests, all features, part ${part[0]} of ${part[1]}" tests_all_features_part "${part[@]}" ;;
   esac

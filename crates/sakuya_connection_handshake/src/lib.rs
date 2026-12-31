@@ -151,13 +151,10 @@
 //! processing incoming post-handshake messages for the life of the open
 //! connection, including when it chooses not to store tickets.
 
-#![cfg_attr(not(test), no_std)]
 #![cfg_attr(test, recursion_limit = "1024")]
 #![feature(impl_trait_in_assoc_type)]
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
-
-extern crate alloc;
 
 pub mod connection_io;
 pub mod first_flight;

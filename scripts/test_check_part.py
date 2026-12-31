@@ -14,8 +14,9 @@ from pathlib import Path
 SCRIPTS = Path(__file__).parent
 # sakuya_new is a package that check_part.py does not know. All features change
 # sakuya_qlog itself and sakuya_endpoint_v1 through its dependency on it.
-PACKAGES = ["sakuya_connection", "sakuya_endpoint_v1", "sakuya_new", "sakuya_qlog", "sakuya_tool",
-            "sakuya_wire"]
+DEFAULTS = "sakuya_connection_defaults"
+PACKAGES = ["sakuya_connection", DEFAULTS, "sakuya_endpoint_v1", "sakuya_new", "sakuya_qlog",
+            "sakuya_tool", "sakuya_wire"]
 # It has only a program.
 TOOL = "sakuya_tool"
 DEPENDENCIES = {"sakuya_endpoint_v1": ["sakuya_qlog", "sakuya_wire"], "sakuya_new": ["sakuya_wire"]}
@@ -80,13 +81,21 @@ class CheckParts(unittest.TestCase):
     def packages(self, kind, parts, tail, unified="workspace"):
         """The packages of each part, from the Cargo commands that end in tail."""
         result = []
+        isolated = 0
         for part in range(1, parts + 1):
             status, calls, out = self.run_group(f"{kind}-{part}-of-{parts}")
             self.assertEqual(status, 0, out)
             for args, setting in calls:
+                if "--no-default-features" in args:
+                    self.assertEqual(args, ["test", "--locked", "-p", DEFAULTS,
+                                            "--no-default-features", "--doc"])
+                    self.assertIsNone(setting)
+                    isolated += 1
+                    continue
                 self.assertEqual(setting, unified, args)
                 if args[-len(tail):] == tail:
                     result += [args[i + 1] for i, arg in enumerate(args) if arg == "-p"]
+        self.assertEqual(isolated, int(kind == "tests"))
         return sorted(result)
 
     def test_every_package_is_in_one_part(self):
@@ -122,6 +131,12 @@ class CheckParts(unittest.TestCase):
         self.assertEqual(status, 1, out)
         self.assertEqual(re.findall("^  (.*)", out.split("Failed items:")[-1], re.M),
                          ["tests, part 1 of 1", "doctests, part 1 of 1"])
+
+    def test_isolated_doctest_failure_is_reported(self):
+        status, _, out = self.run_group("tests-1-of-1", FAIL=DEFAULTS)
+        self.assertEqual(status, 1, out)
+        self.assertEqual(out.split("Failed items:")[-1].splitlines()[-1],
+                         "  doctests, defaults without features")
 
     def test_unknown_parts(self):
         for group in ("tests-0-of-3", "tests-4-of-3", "lint-1-of-2", "tests-1-of-3x"):

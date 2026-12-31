@@ -5,6 +5,7 @@
 use super::{BOUNDARIES, RFC_EXAMPLES, var_int};
 use crate::stream::{ReadVarIntError, VarIntCompleted, WriteVarIntError};
 use crate::{VarInt, VarIntField, VarIntWidth};
+use alloc::{string::ToString, vec, vec::Vec};
 use core::{
     future::Future,
     num::NonZeroUsize,

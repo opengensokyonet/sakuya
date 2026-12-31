@@ -1,6 +1,3 @@
-extern crate alloc;
-
-use alloc::{sync::Arc, task::Wake};
 use core::{
     cell::Cell,
     future::{pending, poll_fn, ready},
@@ -9,6 +6,7 @@ use core::{
     sync::atomic::{AtomicBool, Ordering},
     task::{Context, Poll, Waker},
 };
+use std::{sync::Arc, task::Wake};
 
 use nitori_hetero::sum::Sum3;
 

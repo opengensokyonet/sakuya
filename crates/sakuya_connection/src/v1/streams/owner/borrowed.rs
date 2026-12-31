@@ -254,6 +254,8 @@ where
 {
     type Parameters = SendParametersOf<T>;
     type Destination = AnyActiveLinkPath;
+
+    crate::v1::application_handles::stream::reuse_default_markers!();
 }
 
 impl<T, P, F> nitori_call::ReceiverFamily for SelectedWriter<'_, T, P, F>

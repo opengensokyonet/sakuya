@@ -76,7 +76,7 @@
 //! a reserved ID of the space, is rejected at compile time
 //! ([`crate::assert_parameters_distinct`]):
 //!
-//! ```compile_fail
+//! ```compile_fail,E0080
 //! use sakuya_wire::parts::List;
 //! use sakuya_wire_v1::assert_parameters_distinct;
 //! use sakuya_wire_v1::{
@@ -91,7 +91,7 @@
 //! );
 //! ```
 //!
-//! ```compile_fail
+//! ```compile_fail,E0080
 //! use sakuya_wire::parts::List;
 //! use sakuya_wire_v1::transport_parameters::TransportParameters;
 //! use sakuya_wire_v1 as v1;
@@ -99,7 +99,7 @@
 //! let _ = TransportParameters::<&[u8], List![v1::Part, v1::Part]>::new();
 //! ```
 //!
-//! ```compile_fail
+//! ```compile_fail,E0080
 //! use bytes::{Buf, BufMut};
 //! use sakuya_wire::parts::List;
 //! use sakuya_wire_v1::{

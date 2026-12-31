@@ -25,7 +25,7 @@
 //! Listing [`sakuya_connection::v1::Part`] before [`Part<OnlyV1>`] fails at
 //! compile time:
 //!
-//! ```compile_fail
+//! ```compile_fail,E0277
 //! use sakuya_connection::{protocol::ProtocolList, v1};
 //! use sakuya_connection_version_negotiation::{OnlyV1, Part};
 //! use sakuya_wire::parts::List;
@@ -37,7 +37,7 @@
 //! Listing [`sakuya_connection::v1::Part`] after [`Part<OnlyV1>`] fails at
 //! compile time:
 //!
-//! ```compile_fail
+//! ```compile_fail,E0277
 //! use sakuya_connection::{protocol::ProtocolList, v1};
 //! use sakuya_connection_version_negotiation::{OnlyV1, Part};
 //! use sakuya_wire::parts::List;
@@ -48,7 +48,7 @@
 //!
 //! Placing an extension before [`Part<OnlyV1>`] fails at compile time:
 //!
-//! ```compile_fail
+//! ```compile_fail,E0277
 //! use sakuya_connection::protocol::{Protocol, ProtocolList, ProtocolStep};
 //! use sakuya_connection_version_negotiation::{OnlyV1, Part};
 //! use sakuya_wire::parts::List;

@@ -111,7 +111,6 @@ impl<F: Future<Output = ()>> Receiving<F> {
     async fn finish(self) {
         assert!(self.driver.is_none());
         assert_eq!(self.endpoint.quota_used_bytes().incoming, 0);
-        #[cfg(feature = "passthrough_experiment")]
         assert_eq!(self.endpoint.registration_count(), 0);
         drop(self.incoming);
         self.endpoint.close();
@@ -295,7 +294,6 @@ fn stopped_driver_refuses_first_local_ids_before_and_after_preread() {
         };
         assert_eq!(server.generated.load(Ordering::Relaxed), generated);
         assert_eq!(server.endpoint.quota_used_bytes(), before);
-        #[cfg(feature = "passthrough_experiment")]
         assert_eq!(server.endpoint.registration_count(), 3);
         assert!(matches!(
             direct.use_zero_length_local_cid(),

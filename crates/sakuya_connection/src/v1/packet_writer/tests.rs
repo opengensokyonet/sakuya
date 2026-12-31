@@ -11,7 +11,9 @@ fn only_an_empty_allocation_within_the_limit_is_kept() {
     assert_eq!(room.0.capacity(), MAX_ATTEMPT_WORDS);
     assert!(room.0.is_empty());
 
+    let allocation = room.0.as_ptr();
     let stored = room.store([7usize; MAX_ATTEMPT_WORDS]);
+    assert_eq!(stored.as_ptr().cast::<usize>(), allocation);
     assert_eq!(room.take(stored), [7; MAX_ATTEMPT_WORDS]);
     assert!(room.0.is_empty());
     assert!(room.0.capacity() <= MAX_ATTEMPT_WORDS);
@@ -42,9 +44,9 @@ impl Drop for Counted<'_> {
 #[test]
 fn losing_the_allocation_does_not_lose_the_attempt() {
     let drops = Cell::new(0);
-    // Model collect returning no allocation, even on an exact layout match.
-    let stored = AttemptRoom::store_in(Vec::new(), Counted(&drops));
+    // Model collect returning no allocation after the previous attempt.
     let mut room = AttemptRoom::default();
+    let stored = room.store(Counted(&drops));
     let attempt = room.take(stored);
     assert_eq!(drops.get(), 0);
     drop(attempt);

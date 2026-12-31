@@ -6,7 +6,7 @@ use core::fmt;
 use nitori_hetero::sum::Alternative;
 use sakuya_connection_version_negotiation::FullyDeployedVersionsError;
 use sakuya_datagram_routing_v1::claim::queue::MAX_QUEUE_BYTE_CAPACITY;
-#[cfg(feature = "passthrough_experiment")]
+#[cfg(feature = "test-util")]
 use sakuya_datagram_routing_v1::route::index::RouteIndex as _;
 use sakuya_link::{AcceptingLinkBinding, ConnectingLinkBinding, Link, LinkBinding};
 use snafu::{ResultExt as _, Snafu};
@@ -115,13 +115,9 @@ impl<E: EndpointChoices> Endpoint<E> {
         }
     }
 
-    /// How many registrations the endpoint's routing holds now: the
-    /// connection IDs of its connections, and of the incoming connections
-    /// and those handed off for passthrough forwarding.
-    ///
-    /// It is an observation, for the experiment of passthrough forwarding:
-    /// registrations can be made or revoked right after it is read.
-    #[cfg(feature = "passthrough_experiment")]
+    /// Current route registrations, for tests of registration and release.
+    #[cfg(feature = "test-util")]
+    #[doc(hidden)]
     pub fn registration_count(&self) -> usize {
         self.domain.router.index().registration_count()
     }

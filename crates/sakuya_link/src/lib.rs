@@ -241,7 +241,7 @@ impl<Local, Peer> fmt::Debug for LinkId<Local, Peer> {
 ///
 /// The identity is not `Copy`, so that its representation can grow:
 ///
-/// ```compile_fail
+/// ```compile_fail,E0277
 /// fn copy<T: Copy>() {}
 /// copy::<sakuya_link::LinkId<u16, u16>>();
 /// ```
@@ -249,26 +249,27 @@ impl<Local, Peer> fmt::Debug for LinkId<Local, Peer> {
 /// No identity can be built from its ends alone, from a number or by
 /// default:
 ///
-/// ```compile_fail
+/// ```compile_fail,E0451
 /// let binding = sakuya_link::BindingId::new();
-/// let _ = sakuya_link::LinkId { local: 1u16, peer: 2u16, binding };
+/// let other = sakuya_link::LinkId::new::<()>(0u16, 0u16, &binding);
+/// let _ = sakuya_link::LinkId { local: 1u16, peer: 2u16, binding, ..other };
 /// ```
 ///
 /// Nor the identity of a binding:
 ///
-/// ```compile_fail
+/// ```compile_fail,E0277
 /// let _: sakuya_link::BindingId = 0u64.into();
 /// ```
 ///
-/// ```compile_fail
+/// ```compile_fail,E0277
 /// let _: sakuya_link::BindingId = Default::default();
 /// ```
 ///
-/// ```compile_fail
+/// ```compile_fail,E0277
 /// let _: sakuya_link::LinkId<u16, u16> = 0u64.into();
 /// ```
 ///
-/// ```compile_fail
+/// ```compile_fail,E0277
 /// let _: sakuya_link::LinkId<u16, u16> = Default::default();
 /// ```
 #[cfg(doctest)]

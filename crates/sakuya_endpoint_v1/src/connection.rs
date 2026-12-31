@@ -76,9 +76,8 @@ enum Registered<E: EndpointChoices> {
 /// Generates and registers the first local connection ID of a connection
 /// over `link`, whose datagram receiver is `receiver`; with `zero_length`,
 /// the connection uses zero-length local connection IDs on that local end.
-/// The connection's generator, `generator` when given and otherwise one made
-/// from the endpoint's configuration, generates it and goes into the issuer
-/// of the later ones, which registers them for the same receiver.
+/// The endpoint configuration supplies the generator for the first and
+/// subsequent connection IDs. The issuer registers them for the same receiver.
 ///
 /// The entry is registered before the connection ID is disclosed. The entry
 /// of a connection ID that is not empty goes with the issuer, for the
@@ -96,10 +95,9 @@ pub(crate) fn register_first_local<E: EndpointChoices>(
     receiver: &mut ConnectionDatagramReceiver<E>,
     link: &LinkOf<E>,
     zero_length: &mut Option<ZeroLengthOccupancyOf<E>>,
-    generator: &mut Option<E::ConnectionIds>,
     versions: SmallVec<[Version; 2]>,
 ) -> Result<RegisteredFirstLocal<E>, RegisterFirstLocalError> {
-    // Check before taking the caller's generator, after generation, and
+    // Check before creating the generator, after generation, and
     // after publication. Never hold the binding registry while running
     // the generator or the route index.
     let check = || -> Result<(), RegisterFirstLocalError> {
@@ -113,10 +111,7 @@ pub(crate) fn register_first_local<E: EndpointChoices>(
         Ok(())
     };
     check()?;
-    let mut generator = generator
-        .take()
-        .unwrap_or_else(|| E::ConnectionIds::new(&domain.connection_ids))
-        .into_sequence();
+    let mut generator = E::ConnectionIds::new(&domain.connection_ids).into_sequence();
     let register = |association| -> Result<_, RegisterFirstLocalError> {
         check()?;
         Ok(domain.register(association, receiver, versions.iter().copied()))

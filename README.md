@@ -45,7 +45,7 @@ Each package has its own documentation in its `src/lib.rs`; `cargo doc --workspa
 
 ### Endpoints
 
-- `crates/sakuya_endpoint_v1` shares a routing domain across bindings. Give `Endpoint::new` a receiver for unmatched datagrams and run one driver per binding. Choose the role and configuration for each outgoing link or registered incoming attempt. It uses `sakuya_datagram_routing_v1` for routing, `nitori_sync` for shared state, `sakuya_connection_handshake` for optional ClientHello reading and `sakuya_connection` for transport.
+- `crates/sakuya_endpoint_v1` shares a routing domain across bindings. Give `Endpoint::new` a receiver for unmatched datagrams and run one driver per binding. Choose the role and configuration for each outgoing link or registered incoming attempt. After reading the ClientHello, the host can hand off the first flight and receive subsequent datagrams for forwarding with `into_passthrough_handoff`. It uses `sakuya_datagram_routing_v1` for routing, `nitori_sync` for shared state, `sakuya_connection_handshake` for optional ClientHello reading and `sakuya_connection` for transport.
 - `crates/sakuya_datagram_routing_v1`: the routing of received UDP datagrams to registered deliverers, and the claim mechanism by which several candidates compete for one datagram; it depends on `sakuya_link`, `sakuya_wire`, `sakuya_wire_v1` and `sakuya_var_int`.
 
 ### Host adapters
@@ -120,7 +120,7 @@ From the repository root:
 scripts/check.sh
 ```
 
-It checks formatting, the sources of the Git dependencies, the package list of the README Layout, Clippy, the `no_std` build and Clippy of `sakuya_var_int` for `x86_64-unknown-none`, the tests, the doctests, and the documentation with warnings denied. A failed item does not stop the others; the script lists them at the end. The script works in groups; `scripts/check.sh tests`, for example, runs one of them. Environment variables that Cargo reads, such as `CARGO_NET_OFFLINE`, `CARGO_BUILD_JOBS`, `RUST_TEST_THREADS` and `CARGO_TARGET_DIR`, apply to it.
+It checks formatting, the sources of the Git dependencies, the package list of the README Layout, Clippy, the tests, doctests and documentation with warnings denied. For each package that declares `no_std`, it runs the build and Clippy for `x86_64-unknown-none` without default features. It also runs the doctests of `sakuya_connection_defaults` separately without default features to check disabled extension groups. A failed item does not stop the others; the script lists them at the end. The script works in groups; `scripts/check.sh tests`, for example, runs one of them. Environment variables that Cargo reads, such as `CARGO_NET_OFFLINE`, `CARGO_BUILD_JOBS`, `RUST_TEST_THREADS` and `CARGO_TARGET_DIR`, apply to it.
 
 There are two groups for Clippy. Both check the whole workspace with all features, and they differ in what else they check:
 

@@ -139,7 +139,7 @@ fn closing_returns_incoming_connections_waiting_for_their_initial() {
         let second = unpolled.facts().clone();
         assert!(first.born_from_zero_rtt && second.born_from_zero_rtt);
         assert_ne!(first.peer, second.peer);
-        #[cfg(feature = "passthrough_experiment")]
+        #[cfg(feature = "test-util")]
         assert_eq!(server.endpoint.registration_count(), 2);
 
         let error =
@@ -181,7 +181,7 @@ fn closing_returns_incoming_connections_waiting_for_their_initial() {
         #[cfg(feature = "test-util")]
         assert_eq!(server.endpoint.quota_used_bytes().incoming, 120 + TAKEN);
         drop(error.input);
-        #[cfg(feature = "passthrough_experiment")]
+        #[cfg(feature = "test-util")]
         assert_eq!(server.endpoint.registration_count(), 0);
         #[cfg(feature = "test-util")]
         assert_eq!(server.endpoint.quota_used_bytes().incoming, 0);
@@ -470,7 +470,7 @@ fn releasing_the_host_backlog_frees_registrations_before_the_next_attempt() {
         assert!(incoming.try_recv().unwrap().facts().born_from_zero_rtt);
         #[cfg(feature = "test-util")]
         assert_eq!(server.endpoint.quota_used_bytes().incoming, 0);
-        #[cfg(feature = "passthrough_experiment")]
+        #[cfg(feature = "test-util")]
         assert_eq!(server.endpoint.registration_count(), 0);
         quiet("no stale queued attempt is delivered", incoming.recv()).await;
         send_on(&link, long_packet(false, &[0x33; 8], &scid, 100)).await;

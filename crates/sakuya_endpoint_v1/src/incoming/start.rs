@@ -24,27 +24,6 @@ use sakuya_connection::{
 use sakuya_recovery_v1::loss::GranularityBelowClockError;
 use sakuya_wire_v1::header::VersionRecognizer as _;
 
-/// What the host chose about the connection's own connection IDs. It goes
-/// with the attempt until the attempt starts.
-pub(super) struct LocalIdChoices<E: EndpointChoices> {
-    /// The hold on the link's local end for zero-length connection IDs.
-    zero_length: Option<ZeroLengthOccupancyOf<E>>,
-    /// The connection ID generator the connection is made with, instead of
-    /// one made from the endpoint's configuration.
-    generator: Option<E::ConnectionIds>,
-}
-
-impl<E: EndpointChoices> LocalIdChoices<E> {
-    /// Nothing chosen: the connection generates its IDs by the endpoint's
-    /// configuration.
-    pub(super) fn new() -> Self {
-        Self {
-            zero_length: None,
-            generator: None,
-        }
-    }
-}
-
 /// An attempt that can start: it has an Initial, and no reader is in the
 /// middle of its first message.
 pub(super) trait StartSource<E: EndpointChoices, S: AcceptingServerRole<E>>: Sized {
@@ -55,7 +34,8 @@ pub(super) trait StartSource<E: EndpointChoices, S: AcceptingServerRole<E>>: Siz
 /// The parts of an attempt that a failed start leaves as they were.
 pub(super) struct Registered<'a, E: EndpointChoices, Tk> {
     pub(super) route: &'a mut RegisteredRoute<E, Tk>,
-    pub(super) local_ids: &'a mut LocalIdChoices<E>,
+    /// The local end stays occupied through prereading and failed starts.
+    pub(super) zero_length: &'a mut Option<ZeroLengthOccupancyOf<E>>,
 }
 
 /// What a started attempt gives to its connection.
@@ -76,7 +56,7 @@ impl<E: EndpointChoices, S: AcceptingServerRole<E>> StartSource<E, S> for ReadyI
     fn registered(&mut self) -> Registered<'_, E, S::Tokens> {
         Registered {
             route: &mut self.route,
-            local_ids: &mut self.local_ids,
+            zero_length: &mut self.zero_length,
         }
     }
 
@@ -94,7 +74,7 @@ impl<E: EndpointChoices, S: AcceptingServerRole<E>> StartSource<E, S>
     fn registered(&mut self) -> Registered<'_, E, S::Tokens> {
         Registered {
             route: &mut self.route,
-            local_ids: &mut self.local_ids,
+            zero_length: &mut self.zero_length,
         }
     }
 
@@ -111,9 +91,9 @@ impl<E: EndpointChoices, S: AcceptingServerRole<E>> StartSource<E, S>
 
 impl<E: EndpointChoices, Tk> Registered<'_, E, Tk> {
     fn use_zero_length_local_cid(self) -> Result<(), ZeroLengthLocalCidInUseError> {
-        if self.local_ids.zero_length.is_none() {
+        if self.zero_length.is_none() {
             let local = self.route.link.id().local.clone();
-            self.local_ids.zero_length = Some(self.route.domain.zero_length.occupy(local)?);
+            *self.zero_length = Some(self.route.domain.zero_length.occupy(local)?);
         }
         Ok(())
     }
@@ -131,21 +111,9 @@ impl<E: EndpointChoices, Tk: AddressTokens<PeerOf<E>>> ReadyInput<E, Tk> {
     pub fn use_zero_length_local_cid(&mut self) -> Result<(), ZeroLengthLocalCidInUseError> {
         Registered {
             route: &mut self.route,
-            local_ids: &mut self.local_ids,
+            zero_length: &mut self.zero_length,
         }
         .use_zero_length_local_cid()
-    }
-
-    /// Makes the connection generate its connection IDs with `generator`
-    /// instead of one made from the endpoint's configuration: its first
-    /// local connection ID at startup, and those it issues later.
-    ///
-    /// It is an experiment, for a server behind a Relay that forwards
-    /// without encapsulation: the Relay must know each connection ID before
-    /// the server issues it.
-    #[cfg(feature = "passthrough_experiment")]
-    pub fn use_connection_ids(&mut self, generator: E::ConnectionIds) {
-        self.local_ids.generator = Some(generator);
     }
 
     /// Enable ordinary I/O by registering the server's first local
@@ -195,21 +163,9 @@ impl<E: EndpointChoices, S: AcceptingServerRole<E>> PrereadInput<E, S, MessageRe
     pub fn use_zero_length_local_cid(&mut self) -> Result<(), ZeroLengthLocalCidInUseError> {
         Registered {
             route: &mut self.route,
-            local_ids: &mut self.local_ids,
+            zero_length: &mut self.zero_length,
         }
         .use_zero_length_local_cid()
-    }
-
-    /// Makes the connection generate its connection IDs with `generator`
-    /// instead of one made from the endpoint's configuration: its first
-    /// local connection ID at startup, and those it issues later.
-    ///
-    /// It is an experiment, for a server behind a Relay that forwards
-    /// without encapsulation: the Relay must know each connection ID before
-    /// the server issues it.
-    #[cfg(feature = "passthrough_experiment")]
-    pub fn use_connection_ids(&mut self, generator: E::ConnectionIds) {
-        self.local_ids.generator = Some(generator);
     }
 
     /// Enable ordinary I/O by registering the server's first local
@@ -259,7 +215,7 @@ fn start<E: EndpointChoices, S: AcceptingServerRole<E>, H: StartSource<E, S>>(
     mut input: H,
     config: ServerConfigOf<E, S>,
 ) -> Result<Started<S::Composition>, StartIncomingError<H, ServerConfigOf<E, S>>> {
-    let Registered { route, local_ids } = input.registered();
+    let Registered { route, zero_length } = input.registered();
     let stopped = route.link.binding_stopped();
     if route.domain.is_closed() {
         return Err(StartIncomingError::EndpointClosed {
@@ -315,7 +271,7 @@ fn start<E: EndpointChoices, S: AcceptingServerRole<E>, H: StartSource<E, S>>(
             push_version(version);
         }
     }
-    let preferred = match (local_ids.zero_length.is_some(), config.preferred_address) {
+    let preferred = match (zero_length.is_some(), config.preferred_address) {
         (true, Some(PreferredAddressConfig::Required(_))) => {
             return Err(StartIncomingError::RequiredAddressWithZeroLength { input, config });
         }
@@ -337,8 +293,7 @@ fn start<E: EndpointChoices, S: AcceptingServerRole<E>, H: StartSource<E, S>>(
         &route.domain,
         &mut route.receiver,
         &link,
-        &mut local_ids.zero_length,
-        &mut local_ids.generator,
+        zero_length,
         route_versions,
     ) {
         Ok(first_local) => first_local,

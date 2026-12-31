@@ -30,7 +30,7 @@
 //!
 //! An empty list (missing base) fails [`ProtocolList`]:
 //!
-//! ```compile_fail
+//! ```compile_fail,E0277
 //! use nitori_hetero::list::List0;
 //! use sakuya_connection::protocol::ProtocolList;
 //!
@@ -40,7 +40,7 @@
 //!
 //! An extension placed before [`v1::Part`](crate::v1::Part) fails [`ProtocolList`]:
 //!
-//! ```compile_fail
+//! ```compile_fail,E0277
 //! use sakuya_connection::{
 //!     protocol::{Protocol, ProtocolList, ProtocolStep},
 //!     v1,
@@ -58,7 +58,7 @@
 //!
 //! Listing [`v1::Part`](crate::v1::Part) twice fails [`ProtocolList`]:
 //!
-//! ```compile_fail
+//! ```compile_fail,E0277
 //! use sakuya_connection::{protocol::ProtocolList, v1};
 //! use sakuya_wire::parts::List;
 //!
@@ -70,7 +70,7 @@
 //! key with [`SingleSpaceOneRttSpec`](crate::v1::keys::SingleSpaceOneRttSpec)
 //! fails [`Protocol`] at compile time:
 //!
-//! ```compile_fail
+//! ```compile_fail,E0277
 //! use core::fmt::Debug;
 //! use sakuya_connection::{
 //!     connection_id::Rfc9000ConnectionIdFrames,

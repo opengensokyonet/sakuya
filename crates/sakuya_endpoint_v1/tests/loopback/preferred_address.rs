@@ -208,7 +208,7 @@ fn required_address_failure_releases_the_handshake_id() {
                 source: ConnectionIdGenerationError::Exhausted
             })
         ));
-        #[cfg(feature = "passthrough_experiment")]
+        #[cfg(feature = "test-util")]
         assert_eq!(server.endpoint.registration_count(), 0);
         // The incoming connection's registration went with it: the
         // client's next Initial, to the same connection ID, starts another
