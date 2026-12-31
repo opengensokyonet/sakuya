@@ -42,7 +42,7 @@ fn other_link() -> TestLink {
 #[test]
 fn try_open_allows_the_handshake_address_when_migration_is_enabled() {
     let pair = prepared_pair(false);
-    let handle = ConnectionHandle::new(Rc::clone(&pair.client));
+    let handle = ConnectionHandle::new(Rc::clone(&pair.client)).unwrap();
     let opened = handle
         .try_open_path(TestLink(link_to(handshake_address())))
         .unwrap();
@@ -52,7 +52,7 @@ fn try_open_allows_the_handshake_address_when_migration_is_enabled() {
 #[test]
 fn try_open_rejects_the_handshake_address_without_claiming() {
     let pair = prepared_pair(true);
-    let handle = ConnectionHandle::new(Rc::clone(&pair.client));
+    let handle = ConnectionHandle::new(Rc::clone(&pair.client)).unwrap();
     assert!(matches!(
         handle.try_open_path(TestLink(link_to(handshake_address()))),
         Err(TryOpenPathError::HandshakeAddressForbidden { .. })
@@ -67,7 +67,7 @@ fn try_open_rejects_the_handshake_address_without_claiming() {
 #[test]
 fn waiting_open_rejects_the_handshake_address_without_claiming() {
     let pair = prepared_pair(true);
-    let handle = ConnectionHandle::new(Rc::clone(&pair.client));
+    let handle = ConnectionHandle::new(Rc::clone(&pair.client)).unwrap();
     let mut cx = core::task::Context::from_waker(core::task::Waker::noop());
     let blocked = pin!(handle.open_path(TestLink(link_to(handshake_address()))));
     assert!(matches!(
@@ -84,7 +84,7 @@ fn waiting_open_rejects_the_handshake_address_without_claiming() {
 #[test]
 fn claim_next_rejects_the_handshake_address_without_claiming() {
     let pair = prepared_pair(true);
-    let handle = ConnectionHandle::new(Rc::clone(&pair.client));
+    let handle = ConnectionHandle::new(Rc::clone(&pair.client)).unwrap();
     let claim = |link| {
         handle.lend_connection::<Cap<ClaimPathCap<ClientChoices, ExtParts>>, (), _>(|loan| {
             match loan {
@@ -107,7 +107,7 @@ fn claim_next_rejects_the_handshake_address_without_claiming() {
 #[test]
 fn claim_by_id_rejects_the_handshake_address_without_claiming() {
     let pair = prepared_pair(true);
-    let handle = ConnectionHandle::new(Rc::clone(&pair.client));
+    let handle = ConnectionHandle::new(Rc::clone(&pair.client)).unwrap();
     let claim = |link| {
         handle.lend_connection::<Cap<ClaimPathCap<ClientChoices, ExtParts>>, (), _>(|loan| {
             match loan {
@@ -133,7 +133,7 @@ fn the_peers_restriction_wakes_an_open_before_handshake_confirmation() {
     use sakuya_connection::{kind::Connection, v1::confirmation::HandshakeConfirmation};
 
     let pair = start_pair(true);
-    let handle = ConnectionHandle::new(Rc::clone(&pair.client));
+    let handle = ConnectionHandle::new(Rc::clone(&pair.client)).unwrap();
     let task = common::Outer::new();
     let mut open = pin!(handle.open_path(TestLink(link_to(handshake_address()))));
     assert!(task.poll(&mut open).is_pending());
@@ -195,6 +195,7 @@ fn switch(
     link: TestLink,
 ) -> Result<(), ProbeLinkPathError> {
     ConnectionHandle::new(Rc::clone(&pair.client))
+        .unwrap()
         .lend_connection::<Cap<ProbeLinkPathCap<ClientChoices, ExtParts>>, (), _>(|loan| match loan
         {
             ConnectionLoan::Live(guard) => guard.probe_and_switch(path, link),
@@ -242,7 +243,7 @@ fn the_restriction_leaves_the_initial_path_its_handshake_local_end() {
 /// An open additional path of a client whose peer disabled migration.
 fn open_additional_path() -> (fixture::ExtConnected, PathId) {
     let pair = prepared_pair(true);
-    let handle = ConnectionHandle::new(Rc::clone(&pair.client));
+    let handle = ConnectionHandle::new(Rc::clone(&pair.client)).unwrap();
     let additional = handle.try_open_path(other_link()).unwrap().id();
     assert!(
         pair.client_outer
@@ -280,6 +281,7 @@ fn the_restriction_bars_an_additional_path_from_the_handshake_address_alone() {
 fn the_restriction_outlives_the_initial_path() {
     let (pair, additional) = open_additional_path();
     ConnectionHandle::new(Rc::clone(&pair.client))
+        .unwrap()
         .abandon_path(PathId::ZERO, APPLICATION_ABANDON_PATH);
     assert!(
         pair.client_outer

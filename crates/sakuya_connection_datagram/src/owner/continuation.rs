@@ -3,10 +3,10 @@
 use nitori_driver::{
     driver::Lend,
     need::{At, Fire, Mut, SequentialNeeds},
-    nitori_hetero::{List, list_pat},
+    nitori_hetero::List,
 };
 use sakuya_connection::{
-    connection_driver::ConnectionComposition,
+    connection_driver::{ConnectionComposition, ConnectionState},
     kind,
     share::LogicalPathKeys,
     start::PartStarts,
@@ -14,8 +14,7 @@ use sakuya_connection::{
         close_request::DatagramAcceptance,
         component_events::SendIntentsChanged,
         continuation::{
-            ApplicationHandle, ApplicationStorage, ContinueFrom, DriverOwner, Layer, Participant,
-            Running, Start,
+            ApplicationHandle, ApplicationStorage, ContinueFrom, Layer, Participant, Running, Start,
         },
         packet_service::Application,
     },
@@ -172,66 +171,6 @@ where
     ) -> Option<O>;
 }
 
-impl<R, C, A, T, P, F> RunningDatagrams<T, P, F> for Running<R, A, SelectedDatagrams<T, P, F>>
-where
-    T: Choices<Side: DatagramSide, Host: DatagramChoices<DatagramQueues = DeferredDatagrams>>,
-    P: ConnectionErrorsOf + PartPosition<Part> + LogicalPathKeys + PartStarts<T, P> + 'static,
-    SendTypes<T, P>: HostSendStrategyTypes,
-    F: DatagramQueuesFamily + ComponentPublishing<SendTypes<T, P>, DatagramIntent<Urgency>>,
-    F::Remains<T::Side>: crate::DatagramLayerRemains,
-    SelectedQueuesOf<T, P, F>: DatagramQueues<
-            CloseCauseOf<T, P>,
-            SendTypes<T, P>,
-            Config = F::Config,
-            Events = SharedEventsOf<T, P>,
-            Intake = SelectedIntakeOf<T, P, F>,
-            Remains = F::Remains<T::Side>,
-        >,
-    PublisherOf<T, P>:
-        StrategyPublisherFor<DatagramIntent<Urgency>, Slot<P>, SendDestinationOf<T, P>> + 'static,
-    R: DriverOwner<Composition = C>,
-    C: ConnectionComposition<Choices = T, Protocol = P>,
-    C::Driver: Lend<kind::Established<T, P>, Needs<T, P>>,
-    Application<A, SelectedDatagrams<T, P, F>>: Layer<C, ExtensionRecords = F::Remains<T::Side>>,
-{
-    fn with_datagrams<O>(
-        &mut self,
-        op: impl FnOnce(&mut SelectedQueuesOf<T, P, F>, &mut PublisherOf<T, P>) -> O,
-    ) -> Option<O> {
-        self.with_datagram_access(|access| access.with_queues(op))
-    }
-
-    fn with_datagram_remains<O>(
-        &mut self,
-        op: impl FnOnce(&mut F::Remains<T::Side>) -> O,
-    ) -> Option<O> {
-        self.with_extension_records(crate::DATAGRAM_AUTH, op)
-    }
-
-    fn with_datagram_access<O>(
-        &mut self,
-        op: impl FnOnce(SelectedAccess<'_, T, P, F>) -> O,
-    ) -> Option<O> {
-        self.with_extension(crate::DATAGRAM_AUTH, |driver, datagrams| {
-            driver
-                .lend::<_, Needs<T, P>, _>(&kind::Established::<T, P>::at(), |steps| {
-                    let ((result, changed), notify) = steps.next(|list_pat![layer, publisher]| {
-                        let result = datagrams.with_access(layer, publisher.publisher_mut(), op);
-                        (result, publisher.take_changed().is_some())
-                    });
-                    if changed {
-                        notify.next(|mut firing| firing.fire(()));
-                    }
-                    result
-                })
-                .ok()
-                .flatten()
-                .flatten()
-        })
-        .flatten()
-    }
-}
-
 impl<T, P, F> nitori_driver::driver::ExternalAuthority for SelectedDatagrams<T, P, F>
 where
     T: Choices<Side: DatagramSide>,
@@ -242,42 +181,64 @@ where
     type Authority = crate::DatagramAuth;
 }
 
-// The proof stays inside the extension. Both the slot and the driver
-// are borrowed only for this operation, never while the application waits.
-impl<H, R, A, T, P, F> RunningDatagrams<T, P, F> for ApplicationHandle<H>
-where
-    T: Choices<Side: DatagramSide>,
-    P: ConnectionErrorsOf + PartPosition<Part>,
-    SendTypes<T, P>: HostSendStrategyTypes,
-    F: DatagramQueuesFamily + ComponentPublishing<SendTypes<T, P>, DatagramIntent<Urgency>>,
-    R: DriverOwner,
-    Application<A, SelectedDatagrams<T, P, F>>:
-        Layer<R::Composition, ExtensionRecords = F::Remains<T::Side>>,
-    Running<R, A, SelectedDatagrams<T, P, F>>: RunningDatagrams<T, P, F>,
-    H: ApplicationStorage<Driver = Running<R, A, SelectedDatagrams<T, P, F>>>,
-{
-    fn with_datagrams<O>(
-        &mut self,
-        op: impl FnOnce(&mut SelectedQueuesOf<T, P, F>, &mut PublisherOf<T, P>) -> O,
-    ) -> Option<O> {
-        self.with_extension(crate::DATAGRAM_AUTH, |running| running.with_datagrams(op))
-            .flatten()
-    }
+// Both owners lend the same selected component. Only the shared handle
+// needs to project it through the outer application slot.
+macro_rules! impl_running_datagrams {
+    ($owner:ty $(, $storage:ident)?) => {
+        impl<R, C, A, T, P, F $(, $storage)?> RunningDatagrams<T, P, F> for $owner
+        where
+            T: Choices<Side: DatagramSide, Host: DatagramChoices<DatagramQueues = DeferredDatagrams>>,
+            P: ConnectionErrorsOf + PartPosition<Part> + LogicalPathKeys + PartStarts<T, P> + 'static,
+            SendTypes<T, P>: HostSendStrategyTypes,
+            F: DatagramQueuesFamily + ComponentPublishing<SendTypes<T, P>, DatagramIntent<Urgency>>,
+            F::Remains<T::Side>: crate::DatagramLayerRemains,
+            SelectedQueuesOf<T, P, F>: DatagramQueues<
+                    CloseCauseOf<T, P>,
+                    SendTypes<T, P>,
+                    Config = F::Config,
+                    Events = SharedEventsOf<T, P>,
+                    Intake = SelectedIntakeOf<T, P, F>,
+                    Remains = F::Remains<T::Side>,
+                >,
+            PublisherOf<T, P>:
+                StrategyPublisherFor<DatagramIntent<Urgency>, Slot<P>, SendDestinationOf<T, P>> + 'static,
+            $($storage: ApplicationStorage<Driver = Running<R, A, SelectedDatagrams<T, P, F>>>,)?
+            R: ConnectionState<Composition = C>,
+            C: ConnectionComposition<Choices = T, Protocol = P>,
+            C::Driver: Lend<kind::Established<T, P>, Needs<T, P>>,
+            Application<A, SelectedDatagrams<T, P, F>>: Layer<C, ExtensionRecords = F::Remains<T::Side>>,
+        {
+            fn with_datagrams<O>(
+                &mut self,
+                op: impl FnOnce(&mut SelectedQueuesOf<T, P, F>, &mut PublisherOf<T, P>) -> O,
+            ) -> Option<O> {
+                self.with_datagram_access(|access| access.with_queues(op))
+            }
 
-    fn with_datagram_remains<O>(
-        &mut self,
-        op: impl FnOnce(&mut F::Remains<T::Side>) -> O,
-    ) -> Option<O> {
-        self.with_extension_records(crate::DATAGRAM_AUTH, op)
-    }
+            fn with_datagram_remains<O>(
+                &mut self,
+                op: impl FnOnce(&mut F::Remains<T::Side>) -> O,
+            ) -> Option<O> {
+                self.with_extension_records(crate::DATAGRAM_AUTH, op)
+            }
 
-    fn with_datagram_access<O>(
-        &mut self,
-        op: impl FnOnce(SelectedAccess<'_, T, P, F>) -> O,
-    ) -> Option<O> {
-        self.with_extension(crate::DATAGRAM_AUTH, |running| {
-            running.with_datagram_access(op)
-        })
-        .flatten()
-    }
+            fn with_datagram_access<O>(
+                &mut self,
+                op: impl FnOnce(SelectedAccess<'_, T, P, F>) -> O,
+            ) -> Option<O> {
+                let mut op = Some(op);
+                self.with_extension_state::<DriverDatagramQueuesOf<T, P>, _>(
+                    crate::DATAGRAM_AUTH,
+                    |datagrams, layer, publisher| {
+                        datagrams.with_access(layer, publisher, |access| {
+                            op.take().expect("one datagram borrow")(access)
+                        })
+                    },
+                )
+            }
+        }
+    };
 }
+
+impl_running_datagrams!(Running<R, A, SelectedDatagrams<T, P, F>>);
+impl_running_datagrams!(ApplicationHandle<H>, H);

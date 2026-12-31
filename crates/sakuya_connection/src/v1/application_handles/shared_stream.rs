@@ -22,7 +22,7 @@ use crate::{
     error::ConnectionErrorsOf,
     kind,
     protocol::StreamResetsOfParts,
-    shared::SharedConnection,
+    shared::{ConnectionState, SharedState},
     v1::{
         Choices, CloseCauseOf, SendParametersOf, SharedEventsOf, StreamSetConfigOf,
         StreamSetFamilyOf,
@@ -93,7 +93,7 @@ pub trait StreamAccess: ConnectionAccess {
     /// # Errors
     ///
     /// [`LayerEndedError`] once the layer ended; `op` does not run then.
-    fn lend_streams<S: SharedConnection<Composition = Self>, R>(
+    fn lend_streams<S: SharedState + Clone + ConnectionState<Composition = Self>, R>(
         layer: &SharedEstablishedLayer<S>,
         op: impl FnOnce(&mut Self::Set, &mut Self::Publisher) -> R,
     ) -> Result<R, StreamsEndedError<Self>>;
@@ -124,7 +124,7 @@ macro_rules! stream_access {
             type Intent = $crate::v1::application_handles::shared_stream::IntentOf<$c>;
             type Role = $crate::v1::application_handles::shared_stream::RoleOf<$c>;
 
-            fn lend_streams<__S: $crate::shared::SharedConnection<Composition = Self>, __R>(
+            fn lend_streams<__S: $crate::shared::SharedState + Clone + $crate::shared::ConnectionState<Composition = Self>, __R>(
                 layer: &$crate::v1::application_handles::established_layer::SharedEstablishedLayer<
                     __S,
                 >,
@@ -214,7 +214,7 @@ pub fn lend_streams<C, S, R>(
     op: impl FnOnce(&mut SetOf<C>, &mut PublisherOf<C>) -> R,
 ) -> Result<R, StreamsEndedError<C>>
 where
-    S: SharedConnection<Composition = C>,
+    S: SharedState + Clone + ConnectionState<Composition = C>,
     C: ConnectionAccess<
             Protocol: StreamSetPositions,
             Driver: Lend<

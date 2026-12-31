@@ -21,7 +21,7 @@
 //! ```
 //! use kasen_handshake::handshake::RunHandshakeError;
 //! use sakuya_connection::{
-//!     shared::SharedConnection,
+//!     shared::{ConnectionState, SharedState},
 //!     v1::{
 //!         application_handles::connection::ConnectionHandle,
 //!         crypto::HandshakeWindow,
@@ -57,7 +57,7 @@
 //!     configuration: ServerConfiguration,
 //! ) -> bool
 //! where
-//!     S: SharedConnection<Composition: HandshakeConnection>,
+//!     S: SharedState + ConnectionState<Composition: HandshakeConnection>,
 //! #   ConnectionFamily<S::Composition>: ServerConnection<AwsLcBackend, &'static str, Alert>,
 //! {
 //!     let mut io = HandshakeIo::new(handshake);
@@ -91,7 +91,7 @@
 //! };
 //!
 //! use sakuya_connection::{
-//!     connection_driver::ConnectionDriver,
+//!     connection_driver::{ConnectionDriver, ExclusiveDriver},
 //!     v1::handshake::{HandshakeConnection, Started},
 //! };
 //! use sakuya_connection_handshake::connection_io::{
@@ -118,14 +118,15 @@
 //! async fn connect<C>(
 //!     started: Started<C>,
 //!     configuration: ClientConfiguration,
-//! ) -> <ConnectionDriver<C> as Future>::Output
+//! ) -> <ExclusiveDriver<C> as Future>::Output
 //! where
 //!     C: HandshakeConnection,
-//! #   ConnectionDriver<C>: Future + Unpin,
+//! #   ExclusiveDriver<C>: Future + Unpin,
 //! #   ConnectionFamily<C>: ClientConnection<AwsLcBackend, Alert>
 //! #       + ClientTransport<Error = HandshakeConnectionErrorOf<C>>,
 //! {
-//!     let Started { mut driver, handshake } = started;
+//!     let Started { connection, handshake } = started;
+//!     let mut driver = ConnectionDriver::exclusive(connection).unwrap();
 //!     let operation = RunClient::new(configuration);
 //!     let mut handshake = Some(DirectHandshake::new(HandshakeIo::new(handshake), operation));
 //!     poll_fn(|cx| {

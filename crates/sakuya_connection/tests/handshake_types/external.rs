@@ -39,8 +39,8 @@ use nitori_io::calls::{WriteAllError, WriteAllExt as _};
 use sakuya_connection::{
     clock::ConnectionChoices,
     connection_driver::ConnectionComposition,
+    connection_driver::ConnectionDriver,
     prelude::*,
-    shared::SharedConnectionDriver,
     v1::{
         self,
         amplification::AddressValidation,
@@ -419,9 +419,9 @@ fn a_hosts_own_function_exchanges_authenticated_crypto_and_receives_a_ticket() {
         PATH,
         TestLink(client_link.clone()),
     );
-    let shared = Rc::new(RefCell::new(started.driver));
-    let handle = ConnectionHandle::new(shared.clone());
-    let mut driver = SharedConnectionDriver::new(shared);
+    let shared = Rc::new(RefCell::new(started.connection));
+    let mut driver = ConnectionDriver::new(shared.clone()).unwrap();
+    let handle = ConnectionHandle::new(shared).unwrap();
     let outer = Outer::new();
     let task = Outer::new();
     assert!(outer.poll(&mut driver).is_pending());
@@ -491,7 +491,7 @@ fn a_hosts_own_function_exchanges_authenticated_crypto_and_receives_a_ticket() {
     let mut server = driving::share(started, server_configuration(&clock), |driver| {
         Rc::new(RefCell::new(driver))
     });
-    let peer = ConnectionHandle::new(server.connection);
+    let peer = ConnectionHandle::new(server.connection).unwrap();
     let server_task = Outer::new();
     let mut exchange = || {
         advance_to(common::now() + ms(1));

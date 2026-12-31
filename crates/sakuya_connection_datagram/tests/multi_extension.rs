@@ -15,13 +15,13 @@ use std::{cell::RefCell, rc::Rc, task::Poll};
 use bytes::Bytes;
 use nitori_crypto_aws_lc::AwsLcBackend;
 use nitori_driver::{
-    need::{At, Fire, Mut, Ref, SequentialNeeds},
+    need::{Cap, Mut, Ref, SequentialNeeds},
     nitori_hetero::list_pat,
     structure::KeyAddress,
 };
 use sakuya_connection::{
     clock::ConnectionChoices,
-    connection_driver::{ConnectionComposition, ConnectionDriver},
+    connection_driver::ConnectionComposition,
     kind,
     part::PartPosition,
     prelude::*,
@@ -30,15 +30,14 @@ use sakuya_connection::{
     v1::{
         self,
         amplification::AddressValidation,
+        application_handles::atomic_caps::{NotifySendIntentsCap, SendIntentPublisherCap},
         application_handles::connection::ConnectionHandle,
-        close_request::DatagramAcceptance,
-        component_events::SendIntentsChanged,
         first_flight::FirstFlight,
         handshake_done::ClientOnlyStart,
         keys::OneRttKeys,
         new_token::ServerOnlyStart,
         retry::ContinueOnRetry,
-        send_planning::{PublisherOf, SendStrategyCore, SendStrategyOf, SendStrategyPublisher},
+        send_planning::{SendStrategyCore, SendStrategyOf},
     },
 };
 use sakuya_connection_datagram::{
@@ -100,6 +99,13 @@ type ServerSlot = (
     In<0>,
 );
 
+impl nitori_driver::driver::ExternalAuthority for custom_ext::CustomQueue {
+    type Authority = ();
+}
+impl nitori_driver::driver::ExternalAuthority for custom_ext::CustomIntent {
+    type Authority = ();
+}
+
 fn new_client(
     v1: v1::ConnectionArgs<ClientChoices, ClientParts>,
     datagram: DatagramConnectionArgs<OwnedDatagramQueuesConfig>,
@@ -113,31 +119,40 @@ fn new_client(
     )
 }
 
-fn enqueue_client_custom(driver: &mut ConnectionDriver<ClientComp>, tag: u8) {
+fn enqueue_client_custom(
+    driver: &mut sakuya_connection::connection_driver::Connection<ClientComp>,
+    tag: u8,
+) {
     let sending = KeyAddress::<ClientRoot, ClientRoot>::child::<
         kind::BeforeDraining<ClientChoices, ClientParts>,
         _,
     >(());
     driver
-        .lend::<_, SequentialNeeds<
+        .lend_authorized::<_, SequentialNeeds<
             List![
                 List![
                     Mut<custom_ext::CustomQueue>,
-                    Mut<SendStrategyPublisher<PublisherOf<ClientChoices, ClientParts>>>,
+                    Cap<SendIntentPublisherCap<ClientChoices, ClientParts>>,
                 ],
-                At<DatagramAcceptance, Fire<SendIntentsChanged>>,
+                Cap<NotifySendIntentsCap>,
             ],
-        >, _>(&sending, |steps| {
-            let (_, notify) = steps.next(|list_pat![queue, publisher]| {
-                queue.enqueue::<_, ClientSlot>(publisher.publisher_mut(), tag);
+        >, _>(&sending, list![list![(), ()], ()], |steps| {
+            let (change, notify) = steps.next(|list_pat![queue, mut publisher]| {
+                let mut scoped = publisher.scoped::<custom_ext::CustomIntent, ClientSlot>(());
+                queue.enqueue::<_, ClientSlot>(&mut scoped, tag);
+                scoped.take_changed()
             });
-            notify.next(|mut firing| firing.fire(()));
+            if let Some(change) = change {
+                notify.next(|mut firing| firing.notify(change));
+            }
         })
         .unwrap()
         .unwrap();
 }
 
-fn read_client_custom(driver: &mut ConnectionDriver<ClientComp>) -> custom_ext::CustomQueue {
+fn read_client_custom(
+    driver: &mut sakuya_connection::connection_driver::Connection<ClientComp>,
+) -> custom_ext::CustomQueue {
     driver
         .lend::<ClientRoot, Ref<custom_ext::CustomQueue>, _>(&KeyAddress::here(), |q| q.clone())
         .unwrap()
@@ -157,31 +172,40 @@ fn new_server(
     )
 }
 
-fn enqueue_server_custom(driver: &mut ConnectionDriver<ServerComp>, tag: u8) {
+fn enqueue_server_custom(
+    driver: &mut sakuya_connection::connection_driver::Connection<ServerComp>,
+    tag: u8,
+) {
     let sending = KeyAddress::<ServerRoot, ServerRoot>::child::<
         kind::BeforeDraining<ServerChoices, ServerParts>,
         _,
     >(());
     driver
-        .lend::<_, SequentialNeeds<
+        .lend_authorized::<_, SequentialNeeds<
             List![
                 List![
                     Mut<custom_ext::CustomQueue>,
-                    Mut<SendStrategyPublisher<PublisherOf<ServerChoices, ServerParts>>>,
+                    Cap<SendIntentPublisherCap<ServerChoices, ServerParts>>,
                 ],
-                At<DatagramAcceptance, Fire<SendIntentsChanged>>,
+                Cap<NotifySendIntentsCap>,
             ],
-        >, _>(&sending, |steps| {
-            let (_, notify) = steps.next(|list_pat![queue, publisher]| {
-                queue.enqueue::<_, ServerSlot>(publisher.publisher_mut(), tag);
+        >, _>(&sending, list![list![(), ()], ()], |steps| {
+            let (change, notify) = steps.next(|list_pat![queue, mut publisher]| {
+                let mut scoped = publisher.scoped::<custom_ext::CustomIntent, ServerSlot>(());
+                queue.enqueue::<_, ServerSlot>(&mut scoped, tag);
+                scoped.take_changed()
             });
-            notify.next(|mut firing| firing.fire(()));
+            if let Some(change) = change {
+                notify.next(|mut firing| firing.notify(change));
+            }
         })
         .unwrap()
         .unwrap();
 }
 
-fn read_server_custom(driver: &mut ConnectionDriver<ServerComp>) -> custom_ext::CustomQueue {
+fn read_server_custom(
+    driver: &mut sakuya_connection::connection_driver::Connection<ServerComp>,
+) -> custom_ext::CustomQueue {
     driver
         .lend::<ServerRoot, Ref<custom_ext::CustomQueue>, _>(&KeyAddress::here(), |q| q.clone())
         .unwrap()
@@ -306,8 +330,8 @@ fn exchange_with_loss(sender: Role) {
     } = driving::share(server_start, server_configuration(&clock), |driver| {
         Rc::new(RefCell::new(driver))
     });
-    let client_handle = ConnectionHandle::new(client.clone());
-    let server_handle = ConnectionHandle::new(server.clone());
+    let client_handle = ConnectionHandle::new(client.clone()).unwrap();
+    let server_handle = ConnectionHandle::new(server.clone()).unwrap();
 
     let mut ticks = 0..3000;
     let mut step = |drop_next: &mut bool| {
@@ -477,10 +501,11 @@ fn writes_custom_frame_when_optional_datagram_queue_is_absent_and_returns_loans(
         _,
     >(());
     driver
-        .lend::<_, List![
-            Mut<OneRttKeys<AwsLcBackend, std::time::Duration>>,
-            Mut<SendStrategyCore<SendStrategyOf<ClientChoices, ClientParts>>>,
-        ], _>(&sending, |list_pat![keys, core]| {
+        .operate(&sending, |view| {
+            let list_pat![keys, core] = view.into_fields::<List![
+                OneRttKeys<AwsLcBackend, std::time::Duration>,
+                SendStrategyCore<SendStrategyOf<ClientChoices, ClientParts>>,
+            ]>();
             let send = TrafficSecret::new(HashAlgorithm::Sha256, &[0xc1; 32]).unwrap();
             let receive = TrafficSecret::new(HashAlgorithm::Sha256, &[0x5e; 32]).unwrap();
             let _ = keys.install(AwsLcBackend, AeadAlgorithm::Aes128Gcm, send, receive);
@@ -491,7 +516,7 @@ fn writes_custom_frame_when_optional_datagram_queue_is_absent_and_returns_loans(
         .unwrap()
         .unwrap();
 
-    enqueue_client_custom(&mut driver, 0x55);
+    enqueue_client_custom(&mut driver.connection().borrow_mut(), 0x55);
     let _ = common::take_sent();
     let _ = poll_now(&mut driver);
     let sent = common::take_sent();
@@ -499,7 +524,7 @@ fn writes_custom_frame_when_optional_datagram_queue_is_absent_and_returns_loans(
         !sent.is_empty(),
         "custom frame wrote a 1-RTT packet while Established was absent"
     );
-    let custom = read_client_custom(&mut driver);
+    let custom = read_client_custom(&mut driver.connection().borrow_mut());
     assert_eq!(custom.written, [0x55]);
     assert!(custom.pending.is_empty());
 }

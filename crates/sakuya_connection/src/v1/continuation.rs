@@ -7,8 +7,8 @@
 //! queues. The wire capabilities and send strategy are still fixed before
 //! the handshake advertises the local transport parameters.
 //!
-//! Wrap the transport in [`Running`]. It can hold the [direct driver](ConnectionDriver)
-//! or its [shared owner](crate::shared::SharedConnectionDriver). Keep polling
+//! Wrap the [connection driver](crate::connection_driver::ConnectionDriver)
+//! in [`Running`], with either exclusive or shared storage. Keep polling
 //! the external handshake alongside it. A direct handshake borrows the
 //! transport with [`Running::with_driver`]. A shared handshake can still
 //! use the connection handle issued before any application state existed.
@@ -39,14 +39,13 @@
 //! handle. Neither handoff restarts in-flight sends, receive waits or timers.
 
 mod control;
-mod host;
 mod running;
 mod selection;
 mod shared;
 mod streams;
 
 use super::packet_service::{Application, ApplicationPlacement, Placement};
-use crate::connection_driver::{ConnectionComposition, ConnectionDriver};
+use crate::connection_driver::{ConnectionComposition, ConnectionEntry};
 
 /// The next point at which the owner can supply application components.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -86,10 +85,10 @@ pub(crate) enum Attachment {
     Selected,
 }
 
-impl<C: ConnectionComposition> ConnectionDriver<C> {
+impl<C: ConnectionComposition> ConnectionEntry<'_, '_, '_, C> {
     pub(crate) fn request_components(&mut self, change: Change) {
         if <ApplicationPlacement<C::Choices, C::Protocol> as Placement>::SELECT_AT_HANDOFF {
-            self.attachment = Attachment::Choosing(change);
+            self.set_attachment(Attachment::Choosing(change));
             self.wake_driver();
         }
     }
@@ -97,7 +96,7 @@ impl<C: ConnectionComposition> ConnectionDriver<C> {
     /// Which components the transport will need before it can continue.
     /// This does not consume a choice or modify the connection.
     pub fn selection(&self) -> Option<Selection> {
-        match self.attachment {
+        match self.attachment() {
             Attachment::Choosing(change) => Some(change.selection()),
             Attachment::Transport | Attachment::Selected => None,
         }
@@ -105,7 +104,6 @@ impl<C: ConnectionComposition> ConnectionDriver<C> {
 }
 
 pub use control::{Layer, Participant};
-pub use host::DriverOwner;
 pub use running::{ContinueError, Running, SelectionError};
 pub use selection::{ContinueFrom, Start, UseStreams};
 #[doc(hidden)]

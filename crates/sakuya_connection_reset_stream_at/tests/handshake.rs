@@ -41,7 +41,7 @@ use nitori_driver::{driver::ViewField, structure::KeyAddress};
 use nitori_io::{ReadChunkHostExt as _, calls::WriteAllHostExt as _};
 use sakuya_connection::{
     clock::ConnectionChoices,
-    connection_driver::{ConnectionComposition, ConnectionDriver},
+    connection_driver::ConnectionComposition,
     kind::{Connection, ConnectionPriority, LinkPath, LogicalPath, Recovery},
     prelude::*,
     share::SoleLogicalPath,
@@ -95,8 +95,8 @@ sakuya_connection::composition!(impl for Mine: server ServerChoices, [v1::Part, 
 type ServerDriver = Mine;
 type ServerRoot = Connection<ServerChoices, Parts>;
 type ClientRoot = Connection<ClientChoices, Parts>;
-type ClientShared = Rc<RefCell<ConnectionDriver<ClientDriver>>>;
-type ServerShared = Rc<RefCell<ConnectionDriver<ServerDriver>>>;
+type ClientShared = Rc<RefCell<sakuya_connection::connection_driver::Connection<ClientDriver>>>;
+type ServerShared = Rc<RefCell<sakuya_connection::connection_driver::Connection<ServerDriver>>>;
 type ClientHandle = ConnectionHandle<ClientShared>;
 type ServerHandle = ConnectionHandle<ServerShared>;
 type ServerLayer = EstablishedLayerHandle<ServerShared>;
@@ -260,7 +260,7 @@ fn run_with_configurations(
             .operate(&initial_recovery::<ClientChoices>(&client_link), |_| ()),
         Ok(Some(()))
     );
-    let client_handle = ConnectionHandle::new(Rc::clone(&client));
+    let client_handle = ConnectionHandle::new(Rc::clone(&client)).unwrap();
     let client_outer = Outer::new();
     assert!(client_outer.poll(&mut client_driver).is_pending());
     before_server(&client_handle);
@@ -299,7 +299,7 @@ fn run_with_configurations(
     );
     let run = Run {
         client_handle,
-        server_handle: ConnectionHandle::new(Rc::clone(&server)),
+        server_handle: ConnectionHandle::new(Rc::clone(&server)).unwrap(),
         client,
         server,
     };
@@ -533,7 +533,7 @@ macro_rules! writers_agree_on_the_layer_end {
                 Rc::new(RefCell::new(driver))
             })
             .driver;
-        let client_handle = ConnectionHandle::new(Rc::clone(&client));
+        let client_handle = ConnectionHandle::new(Rc::clone(&client)).unwrap();
         let server_outer = Outer::new();
 
         let mut writers = None;

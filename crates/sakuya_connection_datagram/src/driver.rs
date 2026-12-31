@@ -165,12 +165,15 @@ where
             let inputs = inputs.take().expect("the layer owns its queue inputs");
             #[cfg(feature = "test-util")]
             CONSTRUCTIONS.set(CONSTRUCTIONS.get() + 1);
-            let queues = X::new(
+            let mut queues = X::new(
                 DatagramQueuesFacts { peer: *peer },
                 inputs.config,
                 inputs.events,
                 inputs.intake,
             );
+            if let Some(outside) = &self.1 {
+                queues.defer_end_wakes(outside.wakes.clone());
+            }
             self.0.make_ready(queues, self.1.as_ref());
         }
         let QueueState::Ready(queues) = &mut self.0 else {
@@ -262,6 +265,7 @@ pub type DriverDatagramQueuesOf<T, P> = DriverDatagramQueues<
 /// What the queues `X` reach outside the tree (`OutsideTree`), until their end
 /// hook ran.
 struct OutsideTree<X, R, Y> {
+    wakes: sakuya_connection::shared::DeferredWakes,
     /// The connection handle's records outside the tree.
     handle: R,
     /// The part's cell outside the tree.
@@ -553,6 +557,7 @@ where
             .map(Bound::<Q<L>>::peer)
             .unwrap_or_default();
         let outside = OutsideTree {
+            wakes: handle.deferred_wakes(),
             handle: handle.retain_after_end(),
             remains: retained.cell(),
             layer: handle.building_layer(),

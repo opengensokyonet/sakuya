@@ -78,7 +78,7 @@ fn drive_probe_exchange(
 fn sequential_needs_duplicate_probe_and_switch_does_not_panic() {
     let pair = setup_wait_client_and_server(false);
     pair.drive_until_confirmed_with_spares();
-    let client_handle = ConnectionHandle::new(Rc::clone(&pair.client));
+    let client_handle = ConnectionHandle::new(Rc::clone(&pair.client)).unwrap();
     let target_link = link();
 
     let result = client_handle.lend_connection::<SequentialNeeds<
@@ -129,7 +129,7 @@ fn sequential_needs_duplicate_probe_and_switch_does_not_panic() {
 fn back_to_back_probe_and_switch_does_not_revert_to_earlier_link() {
     let pair = setup_wait_client_and_server(false);
     pair.drive_until_confirmed_with_spares();
-    let client_handle = ConnectionHandle::new(Rc::clone(&pair.client));
+    let client_handle = ConnectionHandle::new(Rc::clone(&pair.client)).unwrap();
     let link1 = link();
     let link2 = link();
 
@@ -245,7 +245,7 @@ fn preferred_address_switches_only_after_the_peer_answers_its_challenge() {
     let address = "192.0.2.1:4433".parse().unwrap();
     // disable_active_migration cannot prevent the server's own offer.
     let pair = super::probe::setup_wait_pair(true, Some(address));
-    let mut client = ConnectionHandle::new(Rc::clone(&pair.client));
+    let mut client = ConnectionHandle::new(Rc::clone(&pair.client)).unwrap();
     let mut observer = client.clone();
     pair.drive_until_confirmed_with_spares();
     assert_eq!(
@@ -331,6 +331,7 @@ fn a_disabled_peer_allows_another_local_end_to_the_preferred_address_after_the_m
         &pair.client_link.binding,
     );
     let probe = ConnectionHandle::new(Rc::clone(&pair.client))
+        .unwrap()
         .probe_preferred_address(TestLink(target.clone()))
         .unwrap()
         .unwrap();
@@ -373,7 +374,7 @@ fn a_competing_migration_supersedes_the_pending_preferred_address_probe() {
     let address = "192.0.2.1:4433".parse().unwrap();
     let pair = super::probe::setup_wait_pair(false, Some(address));
     pair.drive_until_confirmed_with_spares();
-    let mut client = ConnectionHandle::new(Rc::clone(&pair.client));
+    let mut client = ConnectionHandle::new(Rc::clone(&pair.client)).unwrap();
     let target = TestLinkId::new::<()>(
         0,
         common::address(address.into()),
@@ -410,7 +411,7 @@ fn superseded_preferred_address_candidate_ends_when_validation_succeeds() {
     let address = "192.0.2.1:4433".parse().unwrap();
     let pair = super::probe::setup_wait_pair(false, Some(address));
     pair.drive_until_confirmed_with_spares();
-    let mut client = ConnectionHandle::new(Rc::clone(&pair.client));
+    let mut client = ConnectionHandle::new(Rc::clone(&pair.client)).unwrap();
     let target = TestLinkId::new::<()>(
         0,
         common::address(address.into()),

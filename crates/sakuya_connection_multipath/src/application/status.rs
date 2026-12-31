@@ -2,14 +2,13 @@
 //! connection handle.
 
 use nitori_driver::{
-    driver::AuthorizedCapability as _,
     need::{Members as _, Ref, SequentialNeeds, Under},
     nitori_hetero::{List, list},
 };
 use sakuya_connection::{
     error::ConnectionErrorsOf,
     share::LogicalPathKeys,
-    shared::SharedConnection,
+    shared::{ConnectionState, SharedState},
     start::PartStarts,
     v1::{
         Choices, CloseCauseOf,
@@ -30,10 +29,7 @@ use super::{ChoicesOf, DriverOf, PathAccess, PathHandle, ProtocolOf, StatusSetPo
 use crate::{
     MultipathChoices,
     error::{MultipathNegotiationPendingError, MultipathNotNegotiatedError, PathNotHeldError},
-    paths::{
-        PathAdmissions, PathStatus, PathStatuses, SetPathStatusCap, SetPathStatusError,
-        set_path_status,
-    },
+    paths::{PathAdmissions, PathStatus, PathStatuses, SetPathStatusError, set_path_status},
     preparation::PathTableOf,
 };
 
@@ -139,7 +135,7 @@ pub type PathStatusReadNeeds<T, L> = SequentialNeeds<
 /// each call borrows the connection once.
 impl<S> SetPathStatuses for ConnectionHandle<S>
 where
-    S: SharedConnection<Composition: PathAccess>,
+    S: SharedState + Clone + ConnectionState<Composition: PathAccess>,
     ChoicesOf<S>: Choices<Host: MultipathChoices>,
     ProtocolOf<S>: LogicalPathKeys<Key = PathId, Admission = PathAdmissions>
         + PartStarts<ChoicesOf<S>, ProtocolOf<S>>
@@ -152,7 +148,7 @@ where
         status: PathStatus,
     ) -> Result<(), SetPathStatusError<CloseCauseOf<ChoicesOf<S>, ProtocolOf<S>>>> {
         self.lend_connection_with::<crate::paths::SetPathStatusCapNeeds<ChoicesOf<S>, ProtocolOf<S>>, (), _>(
-            SetPathStatusCap::<ChoicesOf<S>, ProtocolOf<S>>::proof(),
+            list![(), crate::MULTIPATH_AUTH, list![crate::MULTIPATH_AUTH, (), ()]],
             (),
             |loan| match loan {
                 ConnectionLoan::Live(steps) => {
@@ -174,7 +170,7 @@ where
 /// each call borrows the connection once.
 impl<S> ReadPathStatuses for ConnectionHandle<S>
 where
-    S: SharedConnection<Composition: PathAccess>,
+    S: SharedState + Clone + ConnectionState<Composition: PathAccess>,
     ChoicesOf<S>: Choices<Host: MultipathChoices>,
     ProtocolOf<S>: LogicalPathKeys<Key = PathId, Admission = PathAdmissions>
         + PartStarts<ChoicesOf<S>, ProtocolOf<S>>

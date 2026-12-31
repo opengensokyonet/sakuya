@@ -592,7 +592,7 @@ pub(crate) use client_tls;
 macro_rules! spawn_connection {
     ($started:expr, $tls:expr) => {{
         let started = share($started, $tls, |driver| Rc::new(RefCell::new(driver)));
-        let handle = ConnectionHandle::new(started.connection);
+        let handle = ConnectionHandle::new(started.connection).unwrap();
         (handle, tokio::task::spawn_local(started.driver))
     }};
 }

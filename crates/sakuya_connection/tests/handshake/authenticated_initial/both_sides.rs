@@ -73,7 +73,7 @@ crate::native_composition::native_composition! {
     external [HostHandshake];
 
     operations {
-        [HostHandshake] on [kind::Open<Choices, Protocol>] needs [
+        handshake_access [HostHandshake] on [kind::Open<Choices, Protocol>] needs [
             Cap<HandshakeBatch<
                 Choices, Protocol, Q, ClientOnlyState<common::TestTokenSink, ContinueOnRetry>,
                 ZeroRttSending<
@@ -97,7 +97,7 @@ crate::native_composition::native_composition! {
     external [HostHandshake];
 
     operations {
-        [HostHandshake] on [kind::Open<Choices, Protocol>] needs [Cap<DeclaredHandshakeBatch>];
+        handshake_access [HostHandshake] on [kind::Open<Choices, Protocol>] needs [Cap<DeclaredHandshakeBatch>];
         learn_peer_id [LearnPeerId] on [kind::SendSide<Choices, Protocol>] needs [List![
             Mut<PeerHandshakeConnectionId>,
             Mut<PathDestinationConnectionIdsOf<Choices>>,
@@ -239,7 +239,7 @@ fn native_client_and_server_complete_their_handshake_through_the_crypto_bridge()
     );
     let (
         Started {
-            driver: mut client,
+            connection,
             handshake,
         },
         client_capture,
@@ -251,6 +251,8 @@ fn native_client_and_server_complete_their_handshake_through_the_crypto_bridge()
             link.clone(),
         )
     });
+    let mut client =
+        sakuya_connection::connection_driver::ConnectionDriver::exclusive(connection).unwrap();
     let mut client_flow = client_configuration(&clock, 1).run_direct(HandshakeIo::new(handshake));
     let (server_routing, server_receiver) = Routing::new(&[cid(&CLIENT_DCID), cid(&SERVER_CID)]);
     let server_args = args::<CapturedServer, P>(
@@ -264,7 +266,7 @@ fn native_client_and_server_complete_their_handshake_through_the_crypto_bridge()
     );
     let (
         Started {
-            driver: mut server,
+            connection,
             handshake,
         },
         server_capture,
@@ -276,6 +278,8 @@ fn native_client_and_server_complete_their_handshake_through_the_crypto_bridge()
             link.clone(),
         )
     });
+    let mut server =
+        sakuya_connection::connection_driver::ConnectionDriver::exclusive(connection).unwrap();
     let mut server_flow = server_configuration(&clock).run_direct(HandshakeIo::new(handshake));
 
     learn_initial!(

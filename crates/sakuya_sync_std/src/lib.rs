@@ -9,7 +9,7 @@
 //! here hold one:
 //!
 //! - [`MutexSharedConnection`]: a connection behind a mutex
-//!   ([`SharedConnection`](sakuya_connection::shared::SharedConnection), via
+//!   (via
 //!   `nitori_sync::SharedState`).
 //! - [`endpoint::LockingEndpointSynchronization`]: the family of an endpoint
 //!   whose drivers, connections and handles are on several threads, made of
@@ -31,8 +31,7 @@ pub mod route;
 /// host whose handles of the connection are on other threads than the one
 /// that drives it.
 ///
-/// `nitori_sync` implements `SharedState` for `Arc<Mutex<D>>`, which
-/// `sakuya_connection::shared::SharedConnection` blankets over: a clone is
+/// `nitori_sync` implements `SharedState` for `Arc<Mutex<D>>`. A clone is
 /// the same connection, each operation and poll holds the lock while it
 /// runs, and a poisoned lock is taken as it is.
 pub type MutexSharedConnection<D> = Arc<Mutex<D>>;

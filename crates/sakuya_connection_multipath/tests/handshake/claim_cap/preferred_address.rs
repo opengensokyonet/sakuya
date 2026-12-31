@@ -91,6 +91,7 @@ fn claim_next(
     ClaimNextAndAddError<sakuya_connection::v1::CloseCauseOf<ClientChoices, ExtParts>>,
 > {
     ConnectionHandle::new(Rc::clone(&pair.client))
+        .unwrap()
         .lend_connection::<Cap<ClaimPathCap<ClientChoices, ExtParts>>, (), _>(|loan| match loan {
             ConnectionLoan::Live(guard) => guard.claim_next_and_add::<mock_ext::Part>(
                 mock_ext::MockAuth,
@@ -122,7 +123,7 @@ fn abandons(path: PathId) -> Vec<TransportErrorCode> {
 #[test]
 fn try_open_leaves_the_preferred_address_to_the_initial_paths_migration() {
     let (pair, _) = prepared();
-    let handle = ConnectionHandle::new(Rc::clone(&pair.client));
+    let handle = ConnectionHandle::new(Rc::clone(&pair.client)).unwrap();
     assert!(matches!(
         handle.try_open_path(to_preferred()),
         Err(TryOpenPathError::PreferredAddressRequiresMigration { .. })
@@ -142,7 +143,7 @@ fn try_open_leaves_the_preferred_address_to_the_initial_paths_migration() {
 #[test]
 fn waiting_open_leaves_the_preferred_address_to_the_initial_paths_migration() {
     let (pair, _) = prepared();
-    let handle = ConnectionHandle::new(Rc::clone(&pair.client));
+    let handle = ConnectionHandle::new(Rc::clone(&pair.client)).unwrap();
     let task = common::Outer::new();
     assert!(matches!(
         task.poll(&mut pin!(handle.open_path(to_preferred()))),
@@ -174,7 +175,7 @@ fn claim_next_leaves_the_preferred_address_to_the_initial_paths_migration() {
 #[test]
 fn claim_by_id_leaves_the_preferred_address_to_the_initial_paths_migration() {
     let (pair, _) = prepared();
-    let handle = ConnectionHandle::new(Rc::clone(&pair.client));
+    let handle = ConnectionHandle::new(Rc::clone(&pair.client)).unwrap();
     let claim = |link| {
         handle.lend_connection::<Cap<ClaimPathCap<ClientChoices, ExtParts>>, (), _>(|loan| {
             match loan {
@@ -198,7 +199,7 @@ fn claim_by_id_leaves_the_preferred_address_to_the_initial_paths_migration() {
 #[test]
 fn a_path_from_another_local_address_only_probes_until_the_address_is_validated() {
     let (mut pair, client_cid) = prepared();
-    let handle = ConnectionHandle::new(Rc::clone(&pair.client));
+    let handle = ConnectionHandle::new(Rc::clone(&pair.client)).unwrap();
     let target = link_from(1, PREFERRED.into());
     let sent_before = common::events::sent_details(Role::Client).len();
     let path = handle.try_open_path(TestLink(target.clone())).unwrap();
@@ -235,7 +236,7 @@ fn a_path_from_another_local_address_only_probes_until_the_address_is_validated(
 #[test]
 fn losing_the_preferred_address_candidate_abandons_the_opened_path() {
     let (pair, _) = prepared();
-    let handle = ConnectionHandle::new(Rc::clone(&pair.client));
+    let handle = ConnectionHandle::new(Rc::clone(&pair.client)).unwrap();
     let target = link_from(1, PREFERRED.into());
     let path = handle.try_open_path(TestLink(target.clone())).unwrap();
     let task = common::Outer::new();
@@ -255,7 +256,7 @@ fn losing_the_preferred_address_candidate_abandons_the_opened_path() {
 #[test]
 fn an_opened_path_is_abandoned_when_the_preferred_address_does_not_answer() {
     let (pair, _) = prepared();
-    let handle = ConnectionHandle::new(Rc::clone(&pair.client));
+    let handle = ConnectionHandle::new(Rc::clone(&pair.client)).unwrap();
     let target = link_from(1, PREFERRED.into());
     let path = handle.try_open_path(TestLink(target.clone())).unwrap();
     let task = common::Outer::new();
@@ -285,7 +286,7 @@ fn an_opened_path_is_abandoned_when_the_preferred_address_does_not_answer() {
 #[test]
 fn a_part_that_claims_a_path_decides_what_a_failed_validation_does_to_it() {
     let (pair, _) = prepared();
-    let handle = ConnectionHandle::new(Rc::clone(&pair.client));
+    let handle = ConnectionHandle::new(Rc::clone(&pair.client)).unwrap();
     let target = link_from(1, PREFERRED.into());
     assert!(matches!(
         claim_next(&pair, TestLink(target.clone())),
@@ -305,7 +306,7 @@ fn a_part_that_claims_a_path_decides_what_a_failed_validation_does_to_it() {
 #[test]
 fn a_path_opens_to_the_preferred_address_once_the_initial_path_migrated_there() {
     let (pair, _) = prepared();
-    let handle = ConnectionHandle::new(Rc::clone(&pair.client));
+    let handle = ConnectionHandle::new(Rc::clone(&pair.client)).unwrap();
     let migrated = link_from(0, PREFERRED.into());
     let server_link = link();
     assert_eq!(
@@ -350,7 +351,7 @@ fn a_path_opens_to_the_preferred_address_once_the_initial_path_migrated_there() 
 #[test]
 fn a_path_to_the_preferred_address_probes_first_once_the_initial_path_is_abandoned() {
     let (pair, _) = prepared_with(PATH_TWO);
-    let handle = ConnectionHandle::new(Rc::clone(&pair.client));
+    let handle = ConnectionHandle::new(Rc::clone(&pair.client)).unwrap();
     let first = link_from(0, ([192, 0, 2, 3], 443).into());
     let server_link = link();
     handle.try_open_path(TestLink(first.clone())).unwrap();

@@ -38,8 +38,9 @@ use kasen_handshake::{
     verify::CertificateVerifier,
 };
 use sakuya_connection::{
-    connection_driver::ConnectionDriver, shared::SharedConnection,
+    shared::{ConnectionState, SharedState},
     v1::handshake::HandshakeConnection,
+    v1::handshake::HandshakeDriver,
 };
 use sakuya_connection_handshake::connection_io::{
     ConnectionFamily, DirectHandshake, HandshakeConnectionErrorOf, HandshakeIo, SharedHandshakeIo,
@@ -51,7 +52,8 @@ use crate::tls::{
 };
 
 /// A handshake function that borrows the driver for each poll.
-pub type DirectFunction<C> = Box<dyn FnMut(&mut ConnectionDriver<C>, &mut Context<'_>) -> Poll<()>>;
+pub type DirectFunction<C> =
+    Box<dyn FnMut(&mut dyn HandshakeDriver<C>, &mut Context<'_>) -> Poll<()>>;
 
 /// A handshake function that has a shared connection.
 pub type SharedFunction = Pin<Box<dyn Future<Output = ()>>>;
@@ -65,7 +67,7 @@ pub trait TestHandshake<C: HandshakeConnection> {
     fn run_direct(self, io: HandshakeIo<C>) -> DirectFunction<C>;
 
     /// The handshake of a connection the test shares.
-    fn run_shared<S: SharedConnection<Composition = C> + 'static>(
+    fn run_shared<S: SharedState + Clone + ConnectionState<Composition = C> + 'static>(
         self,
         io: SharedHandshakeIo<S>,
     ) -> SharedFunction;
@@ -105,7 +107,7 @@ where
         Box::new(move |driver, cx| handshake.poll(driver, cx).map(ended))
     }
 
-    fn run_shared<T: SharedConnection<Composition = C> + 'static>(
+    fn run_shared<T: SharedState + Clone + ConnectionState<Composition = C> + 'static>(
         self,
         io: SharedHandshakeIo<T>,
     ) -> SharedFunction {
@@ -133,7 +135,7 @@ where
         Box::new(move |driver, cx| handshake.poll(driver, cx).map(ended))
     }
 
-    fn run_shared<T: SharedConnection<Composition = C> + 'static>(
+    fn run_shared<T: SharedState + Clone + ConnectionState<Composition = C> + 'static>(
         self,
         io: SharedHandshakeIo<T>,
     ) -> SharedFunction {
@@ -151,7 +153,7 @@ macro_rules! test_handshake {
                 self.0.run_direct(io)
             }
 
-            fn run_shared<S: SharedConnection<Composition = C> + 'static>(
+            fn run_shared<S: SharedState + Clone + ConnectionState<Composition = C> + 'static>(
                 self,
                 io: SharedHandshakeIo<S>,
             ) -> SharedFunction {

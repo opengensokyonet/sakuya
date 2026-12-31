@@ -152,7 +152,7 @@ impl<E: EndpointChoices, Tk: AddressTokens<PeerOf<E>>> ReadyInput<E, Tk> {
     /// connection ID, with the configuration `config` of the connection.
     /// Returns the driver and unique handshake authority together in
     /// [`Started`]. Drive the handshake alongside the transport.
-    /// A [shared driver](sakuya_connection::shared::SharedConnection)
+    /// A [shared driver](sakuya_connection::shared::SharedState)
     /// also gives the application access through handles.
     ///
     /// Bound how long the handshake may take. The Initial packet that led
@@ -216,7 +216,7 @@ impl<E: EndpointChoices, S: AcceptingServerRole<E>> PrereadInput<E, S, MessageRe
     /// connection ID, with the configuration `config` of the connection.
     /// Returns the driver and unique handshake authority together in
     /// [`Started`]. Drive the handshake alongside the transport.
-    /// A [shared driver](sakuya_connection::shared::SharedConnection)
+    /// A [shared driver](sakuya_connection::shared::SharedState)
     /// also gives the application access through handles.
     ///
     /// A strict connection removes clear 0-RTT packets from the held inputs.

@@ -22,7 +22,7 @@
 //!   whichever order.
 //!
 //! The connection handle holds the connection in its wrapper
-//! ([`SharedConnection`]) and nothing else: each of its operations borrows
+//! ([`SharedState`]) and nothing else: each of its operations borrows
 //! the connection once through the connection's entry
 //! ([`lend_connection`](ConnectionHandle::lend_connection)) and is lent the
 //! state at the connection node. A wait reads the state and registers its
@@ -75,7 +75,7 @@ use sakuya_stream_v1::{
 
 use nitori_driver::{
     driver::{ExternalAuthority, Lend},
-    need::{Cap, Mut, Wakes},
+    need::{Cap, Mut, WakerOf, Wakes},
 };
 
 use super::atomic_caps::RecordCloseCap;
@@ -88,7 +88,7 @@ use crate::v1::{
     close_request::ApplicationCloseRequest,
 };
 use crate::{
-    shared::SharedConnection,
+    shared::{ConnectionState, SharedState},
     v1::{CloseCauseOf, V1Choices},
 };
 
@@ -596,12 +596,13 @@ pub type HandleStateNeeds<T, L> = nitori_hetero::List![Mut<ConnectionHandleState
 
 /// What the connection handle borrows of the connection node to ask for
 /// the close: the record of why it closed, its own state, the application's
-/// close request that begins the closing, and the wakes.
+/// close request, its component waker and the wake queue.
 #[doc(hidden)]
 pub type CloseRequestNeeds<T, L> = nitori_hetero::List![
     Mut<CloseReasonRecord<CloseCauseOf<T, L>>>,
     Mut<ConnectionHandleStateOf<T, L>>,
     Mut<ApplicationCloseRequest>,
+    WakerOf<ApplicationCloseRequest>,
     Wakes<kind::ConnectionPriority>,
 ];
 
@@ -642,26 +643,34 @@ impl<C> ConnectionAccess for C where
 /// the handshake's result and the handles of the established layers.
 ///
 /// `S` is the connection in the wrapper the host chose
-/// ([`SharedConnection`]). A clone is the same handle; dropping every handle
+/// ([`SharedState`]). A clone is the same handle; dropping every handle
 /// does not close the connection. Every operation borrows the connection
 /// once; the futures of the waits borrow the handle and nothing else, and
 /// every task that waits gets the same result.
 ///
-/// The connection is a [`ConnectionDriver`](crate::connection_driver::ConnectionDriver)
+/// The state is a [`Connection`](crate::connection_driver::Connection)
 /// of a composition with [`ConnectionAccess`]: every composition
 /// `composition!` writes.
 pub struct ConnectionHandle<S> {
     pub(in crate::v1) connection: S,
 }
 
-impl<S> ConnectionHandle<S> {
-    /// The handle of `connection`.
-    pub const fn new(connection: S) -> Self {
-        Self { connection }
+/// A control handle was requested before the driver was claimed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, snafu::Snafu)]
+#[snafu(display("the connection driver has not been claimed"))]
+pub struct DriverNotClaimedError;
+
+impl<S: SharedState + ConnectionState> ConnectionHandle<S> {
+    /// Claims a control handle after the unique driver has been constructed.
+    pub fn new(connection: S) -> Result<Self, DriverNotClaimedError> {
+        if !connection.with(|state| state.claimed()) {
+            return Err(DriverNotClaimedError);
+        }
+        Ok(Self { connection })
     }
 }
 
-impl<S: SharedConnection<Composition: ConnectionAccess>> ConnectionHandle<S> {
+impl<S: SharedState + Clone + ConnectionState<Composition: ConnectionAccess>> ConnectionHandle<S> {
     /// The handle of the layer `id`, which runs with `selection`.
     pub(super) fn layer(
         &self,

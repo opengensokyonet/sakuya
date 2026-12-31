@@ -3,23 +3,23 @@
 //!
 //! # Lock order
 //!
-//! When an operation borrows both an [`ApplicationSlot`] and a
-//! [`SharedConnection`](crate::shared::SharedConnection), it always borrows the
-//! [`ApplicationSlot`] first and the
-//! [`SharedConnection`](crate::shared::SharedConnection) second (through
-//! [`DriverOwner::with_driver_keeping`]). Neither [`ConnectionDriver`] nor the
-//! connection tree holds or borrows an [`ApplicationSlot`], so no library path
-//! takes the two wrappers in the reverse order. Callbacks and wakers running
-//! while either wrapper is borrowed must not reenter the other. Writer
-//! notifications are held outside both wrappers, including on cancellation
-//! and unwind. The queue follows the connection across selections.
+//! Operations that need both the application and its connection borrow
+//! [`ApplicationSlot`] first and the connection second. The connection tree
+//! never borrows its application slot. A single cleanup batch holds nodes,
+//! detached trees and notifications past both borrows, even on cancellation
+//! or unwind. The writer queue follows the connection across selections.
 
-use super::{DriverOwner, Layer, Running, Selection};
+use super::{Layer, Running, Selection, running::ComponentNeeds};
+use crate::connection_driver::Cleanup;
 use crate::{
-    connection_driver::{ConnectionComposition, ConnectionDriver, EndedNodesOf},
+    connection_driver::{ConnectionComposition, ConnectionEntry, ConnectionState},
+    shared::writer_wakes::Queue,
     v1::{
         CloseCauseOf,
         packet_service::{Application, Attached},
+        send::SendTypes,
+        send_planning::{HostSendStrategyTypes, PublisherOf},
+        streams::delivery,
     },
 };
 use core::{
@@ -28,7 +28,10 @@ use core::{
     pin::Pin,
     task::{Context, Poll},
 };
-use nitori_driver::{call::Respond, driver::ExternalAuthority};
+use nitori_driver::{
+    call::Respond,
+    driver::{ExternalAuthority, Lend},
+};
 use nitori_sync::SharedState;
 use sakuya_stream_v1::connection::CloseReason;
 use snafu::Snafu;
@@ -39,18 +42,14 @@ use snafu::Snafu;
 pub trait ApplicationOwner {
     const STREAM_EVENTS: bool = false;
     type Records;
-    /// The nodes of the connection's tree that ended and are to be dropped.
-    type Ended: Default;
-    fn finish(&mut self, permit: Finish) -> Option<Self::Records>;
-    /// Run `op`, and add what ended meanwhile to `ended`, also when `op`
-    /// unwinds. The caller declares `ended` before it borrows the slot, so
-    /// that it is dropped once the slot is let go.
-    fn keeping_ended<O>(&mut self, ended: &mut Self::Ended, op: impl FnOnce(&mut Self) -> O) -> O;
+    /// Held outside the application slot throughout each operation.
+    type Cleanup: Default;
+    fn finish(&mut self, permit: Finish, deferred: &mut Self::Cleanup) -> Option<Self::Records>;
 }
 
 pub struct Finish(());
 
-impl<R: DriverOwner, S, D> ApplicationOwner for Running<R, S, D>
+impl<R: ConnectionState, S, D> ApplicationOwner for Running<R, S, D>
 where
     Application<S, D>: Layer<R::Composition>,
 {
@@ -59,12 +58,9 @@ where
         <R::Composition as ConnectionComposition>::Protocol,
     > as crate::v1::events::SharedEvents>::ENABLED;
     type Records = <Application<S, D> as Layer<R::Composition>>::ExtensionRecords;
-    type Ended = EndedNodesOf<R::Composition>;
-    fn finish(&mut self, _: Finish) -> Option<Self::Records> {
-        self.release()
-    }
-    fn keeping_ended<O>(&mut self, ended: &mut Self::Ended, op: impl FnOnce(&mut Self) -> O) -> O {
-        Running::keeping_ended(self, ended, op)
+    type Cleanup = Cleanup<<R::Composition as ConnectionComposition>::Driver>;
+    fn finish(&mut self, _: Finish, deferred: &mut Self::Cleanup) -> Option<Self::Records> {
+        self.release(deferred)
     }
 }
 
@@ -80,6 +76,22 @@ pub struct ApplicationSlot<D: ApplicationOwner> {
 }
 
 impl<D: ApplicationOwner> ApplicationSlot<D> {
+    fn borrow<O>(
+        state: &impl SharedState<State = Self>,
+        queue: &Queue,
+        op: impl FnOnce(&mut Self, &mut D::Cleanup) -> O,
+    ) -> O {
+        let _links = crate::protocol::LinkLoan::enter();
+        delivery::within(D::STREAM_EVENTS.then(delivery::scope), || {
+            let mut writers = None;
+            let mut deferred = D::Cleanup::default();
+            state.with(|slot| {
+                writers = Some(queue.hold());
+                op(slot, &mut deferred)
+            })
+        })
+    }
+
     fn running(&mut self) -> Option<&mut D> {
         match &mut self.state {
             State::Live(driver) => Some(driver),
@@ -87,7 +99,7 @@ impl<D: ApplicationOwner> ApplicationSlot<D> {
         }
     }
 
-    fn end(&mut self, ended: &mut D::Ended, finished: &mut Option<D>) {
+    fn end(&mut self, deferred: &mut D::Cleanup, finished: &mut Option<D>) {
         if !matches!(self.state, State::Live(_)) {
             return;
         }
@@ -101,7 +113,7 @@ impl<D: ApplicationOwner> ApplicationSlot<D> {
             unreachable!("the slot was just checked live");
         };
         let driver = finished.insert(driver);
-        let records = driver.keeping_ended(ended, |driver| driver.finish(Finish(())));
+        let records = driver.finish(Finish(()), deferred);
         // Publish the records before releasing the lock. A woken reader
         // must see either the live driver or the final records.
         self.state = State::Ended(records);
@@ -138,7 +150,7 @@ where
 #[derive(Clone)]
 pub struct ApplicationHandle<H> {
     state: H,
-    writers: crate::shared::writer_wakes::Queue,
+    writers: Queue,
 }
 
 /// The unique future driving a shared application. Dropping it ends the
@@ -149,7 +161,7 @@ where
     H: SharedState<State = ApplicationSlot<D>>,
 {
     state: H,
-    writers: crate::shared::writer_wakes::Queue,
+    writers: Queue,
 }
 
 /// The external handshake has not yet handed this driver its final
@@ -167,7 +179,7 @@ impl<R> fmt::Debug for NotEstablishedError<R> {
     }
 }
 
-impl<R: DriverOwner, S, D> Running<R, S, D>
+impl<R: ConnectionState, S, D> Running<R, S, D>
 where
     Application<S, D>: Layer<R::Composition>,
 {
@@ -193,7 +205,7 @@ where
         if self.stage() != Some(Selection::Established) {
             return Err(NotEstablishedError { running: self });
         }
-        let writers = self.writers.clone();
+        let writers = self.owner.writers().clone();
         let state = wrap(ApplicationSlot {
             state: State::Live(self),
         });
@@ -211,24 +223,19 @@ impl<H, X: ApplicationOwner> ApplicationHandle<H>
 where
     H: SharedState<State = ApplicationSlot<X>>,
 {
-    pub(super) fn with_current<O>(&self, op: impl FnOnce(&mut X) -> O) -> Option<O> {
-        let _links = crate::protocol::LinkLoan::enter();
-        crate::v1::streams::delivery::within(
-            X::STREAM_EVENTS.then(crate::v1::streams::delivery::scope),
-            || {
-                let mut writers = None;
-                let mut ended = X::Ended::default();
-                self.state.with(|slot| {
-                    writers = Some(self.writers.hold());
-                    slot.running()
-                        .map(|running| running.keeping_ended(&mut ended, op))
-                })
-            },
-        )
+    pub(super) fn with_current<O>(
+        &self,
+        op: impl FnOnce(&mut X, &mut X::Cleanup) -> O,
+    ) -> Option<O> {
+        let mut op = Some(op);
+        ApplicationSlot::borrow(&self.state, &self.writers, |slot, deferred| {
+            slot.running()
+                .map(|running| op.take().expect("one application borrow")(running, deferred))
+        })
     }
 }
 
-impl<H, R: DriverOwner, S, D> ApplicationHandle<H>
+impl<H, R: ConnectionState, S, D> ApplicationHandle<H>
 where
     H: SharedState<State = ApplicationSlot<Running<R, S, D>>>,
     Application<S, D>: Layer<R::Composition>,
@@ -241,26 +248,17 @@ where
     #[doc(hidden)]
     pub fn with_extension_records<O>(
         &self,
-        proof: D::Authority,
+        _proof: D::Authority,
         op: impl FnOnce(&mut <Application<S, D> as Layer<R::Composition>>::ExtensionRecords) -> O,
     ) -> Option<O> {
-        let _links = crate::protocol::LinkLoan::enter();
-        crate::v1::streams::delivery::within(
-            crate::v1::streams::delivery::connection_scope::<R::Composition>(),
-            || {
-                let mut writers = None;
-                let mut ended = EndedNodesOf::<R::Composition>::new();
-                self.state.with(|slot| {
-                    writers = Some(self.writers.hold());
-                    match &mut slot.state {
-                        State::Live(driver) => driver.keeping_ended(&mut ended, |driver| {
-                            driver.with_extension_records(proof, op)
-                        }),
-                        State::Ended(records) => records.as_mut().map(op),
-                    }
-                })
-            },
-        )
+        let mut op = Some(op);
+        ApplicationSlot::borrow(&self.state, &self.writers, |slot, deferred| {
+            let records = match &mut slot.state {
+                State::Live(driver) => driver.extension_records(deferred),
+                State::Ended(records) => records.as_mut(),
+            };
+            records.map(|records| op.take().expect("one extension borrow")(records))
+        })
     }
 
     /// The selected extension can lend its component using its own proof.
@@ -268,9 +266,55 @@ where
     pub fn with_extension<O>(
         &self,
         _proof: D::Authority,
-        op: impl FnOnce(&mut Running<R, S, D>) -> O,
+        op: impl FnOnce(&mut ConnectionEntry<'_, '_, '_, R::Composition>, &mut D) -> O,
     ) -> Option<O> {
-        self.with_current(op)
+        let mut op = Some(op);
+        self.with_current(|running, deferred| {
+            running.with_components(deferred, |driver, application| {
+                op.take().expect("one extension borrow")(driver, &mut application.datagrams)
+            })
+        })
+        .flatten()
+    }
+}
+
+impl<H, R, S, D, C, T, P> ApplicationHandle<H>
+where
+    H: SharedState<State = ApplicationSlot<Running<R, S, D>>>,
+    R: ConnectionState<Composition = C>,
+    C: ConnectionComposition<Choices = T, Protocol = P>,
+    T: crate::v1::Choices,
+    P: crate::share::LogicalPathKeys
+        + crate::start::PartStarts<T, P>
+        + crate::error::ConnectionErrorsOf
+        + 'static,
+    Application<S, D>: Layer<C>,
+    D: ExternalAuthority,
+    SendTypes<T, P>: HostSendStrategyTypes,
+    PublisherOf<T, P>: 'static,
+{
+    /// The shared counterpart of [`Running::with_extension_state`].
+    #[doc(hidden)]
+    pub fn with_extension_state<X, O>(
+        &self,
+        proof: D::Authority,
+        op: impl FnOnce(&mut D, &mut X, &mut PublisherOf<T, P>) -> Option<O>,
+    ) -> Option<O>
+    where
+        X: ExternalAuthority<Authority = D::Authority> + 'static,
+        C::Driver: Lend<crate::kind::Established<T, P>, ComponentNeeds<T, P, X>>,
+    {
+        let mut op = Some(op);
+        self.with_current(|running, deferred| {
+            running.with_component::<X, _>(deferred, proof, |application, state, publisher| {
+                op.take().expect("one extension borrow")(
+                    &mut application.datagrams,
+                    state,
+                    publisher,
+                )
+            })
+        })
+        .flatten()
     }
 }
 
@@ -279,7 +323,7 @@ impl<H, D: ApplicationOwner> Unpin for ApplicationDriver<H, D> where
 {
 }
 
-impl<H, R: DriverOwner, S, D> ApplicationDriver<H, Running<R, S, D>>
+impl<H, R: ConnectionState, S, D> ApplicationDriver<H, Running<R, S, D>>
 where
     H: SharedState<State = ApplicationSlot<Running<R, S, D>>>,
     Application<S, D>: Layer<R::Composition>,
@@ -288,26 +332,44 @@ where
     /// example the client's receipt of session tickets.
     pub fn with_driver<O>(
         &mut self,
-        op: impl FnOnce(&mut ConnectionDriver<R::Composition>) -> O,
+        op: impl FnOnce(&mut ConnectionEntry<'_, '_, '_, R::Composition>) -> O,
     ) -> Option<O> {
-        let _links = crate::protocol::LinkLoan::enter();
-        crate::v1::streams::delivery::within(
-            crate::v1::streams::delivery::connection_scope::<R::Composition>(),
-            || {
-                let mut writers = None;
-                let mut ended = EndedNodesOf::<R::Composition>::new();
-                self.state.with_mut(|slot| {
-                    writers = Some(self.writers.hold());
-                    slot.running().map(|running| {
-                        running.keeping_ended(&mut ended, |running| running.with_driver(op))
-                    })
+        let mut op = Some(op);
+        ApplicationSlot::borrow(&self.state, &self.writers, |slot, deferred| {
+            slot.running().map(|running| {
+                running.with_layer(deferred, |driver, _| {
+                    op.take().expect("one driver borrow")(driver)
                 })
-            },
-        )
+            })
+        })
     }
 }
 
-impl<H, R: DriverOwner, S, D> Future for ApplicationDriver<H, Running<R, S, D>>
+impl<H, D: ApplicationOwner> ApplicationDriver<H, D>
+where
+    H: SharedState<State = ApplicationSlot<D>>,
+{
+    /// A poll or cancellation may detach the owner. Release deferred work
+    /// first, then the detached owner, then writer notifications, all after
+    /// the slot borrow ends, including when polling or finishing unwinds.
+    fn with_owner<O>(
+        &mut self,
+        op: impl FnOnce(&mut ApplicationSlot<D>, &mut D::Cleanup, &mut Option<D>) -> O,
+    ) -> O {
+        let _links = crate::protocol::LinkLoan::enter();
+        delivery::within(D::STREAM_EVENTS.then(delivery::scope), || {
+            let mut writers = None;
+            let mut finished = None;
+            let mut deferred = D::Cleanup::default();
+            self.state.with_mut(|slot| {
+                writers = Some(self.writers.hold());
+                op(slot, &mut deferred, &mut finished)
+            })
+        })
+    }
+}
+
+impl<H, R: ConnectionState, S, D> Future for ApplicationDriver<H, Running<R, S, D>>
 where
     H: SharedState<State = ApplicationSlot<Running<R, S, D>>>,
     Application<S, D>: Layer<R::Composition>,
@@ -328,41 +390,22 @@ where
     /// complete it unwound as the tree was dropped. The connection's handles
     /// still give its close reason.
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-        // Declared in reverse drop order: `ended` drops before `finished`,
-        // both after the slot is let go, also when `poll_step` or `end`
-        // unwinds.
-        let _links = crate::protocol::LinkLoan::enter();
-        crate::v1::streams::delivery::within(
-            crate::v1::streams::delivery::connection_scope::<R::Composition>(),
-            || {
-                let mut writers = None;
-                let mut finished = None;
-                let mut ended = EndedNodesOf::<R::Composition>::new();
-                let this = self.get_mut();
-                let task =
-                    crate::shared::DeferredWakes(this.writers.clone()).wrap(cx.waker().clone());
-                let result = this.state.with_mut(|slot| {
-                    writers = Some(this.writers.hold());
-                    let running = slot
-                        .running()
-                        .expect("a completed application driver cannot be polled");
-                    match running.keeping_ended(&mut ended, |running| running.poll_prepared(&task))
-                    {
-                        Poll::Ready(Err(reason)) => {
-                            slot.end(&mut ended, &mut finished);
-                            Poll::Ready(reason)
-                        }
-                        Poll::Pending => Poll::Pending,
-                        // The transport only requests choices while advancing its
-                        // unique handshake, which completed before this handoff.
-                        Poll::Ready(Ok(_)) => unreachable!("the final layer was already selected"),
-                    }
-                });
-                drop(ended);
-                drop(finished);
-                result
-            },
-        )
+        let this = self.get_mut();
+        let task = crate::shared::DeferredWakes(this.writers.clone()).wrap(cx.waker().clone());
+        this.with_owner(|slot, deferred, finished| {
+            let running = slot
+                .running()
+                .expect("a completed application driver cannot be polled");
+            match running.poll_prepared(task, deferred) {
+                Poll::Ready(Err(reason)) => {
+                    slot.end(deferred, finished);
+                    Poll::Ready(reason)
+                }
+                Poll::Pending => Poll::Pending,
+                // The final handoff already completed the unique handshake.
+                Poll::Ready(Ok(_)) => unreachable!("the final layer was already selected"),
+            }
+        })
     }
 }
 
@@ -371,23 +414,7 @@ where
     H: SharedState<State = ApplicationSlot<D>>,
 {
     fn drop(&mut self) {
-        // Declared in reverse drop order: `ended` drops before `finished`,
-        // both after the slot is let go, also when `end` unwinds.
-        let _links = crate::protocol::LinkLoan::enter();
-        crate::v1::streams::delivery::within(
-            D::STREAM_EVENTS.then(crate::v1::streams::delivery::scope),
-            || {
-                let mut writers = None;
-                let mut finished = None;
-                let mut ended = D::Ended::default();
-                self.state.with_mut(|slot| {
-                    writers = Some(self.writers.hold());
-                    slot.end(&mut ended, &mut finished);
-                });
-                drop(ended);
-                drop(finished);
-            },
-        )
+        self.with_owner(ApplicationSlot::end);
     }
 }
 
@@ -395,7 +422,6 @@ where
 /// before returning to its caller. At least one guard is live throughout.
 #[test]
 fn a_waiting_handle_cannot_keep_the_previous_borrows_notifications() {
-    use crate::shared::writer_wakes::Queue;
     use std::{
         sync::{
             Arc, Mutex,
@@ -410,12 +436,9 @@ fn a_waiting_handle_cannot_keep_the_previous_borrows_notifications() {
     struct Owner;
     impl ApplicationOwner for Owner {
         type Records = ();
-        type Ended = ();
-        fn finish(&mut self, _: Finish) -> Option<()> {
+        type Cleanup = ();
+        fn finish(&mut self, _: Finish, _: &mut ()) -> Option<()> {
             None
-        }
-        fn keeping_ended<O>(&mut self, _: &mut (), op: impl FnOnce(&mut Self) -> O) -> O {
-            op(self)
         }
     }
 
@@ -508,7 +531,7 @@ fn a_waiting_handle_cannot_keep_the_previous_borrows_notifications() {
                     let task = Arc::new(Task(AtomicUsize::new(0)));
                     let mut disconnected = false;
                     let mut registration = None;
-                    let result = handle.with_current(|_| {
+                    let result = handle.with_current(|_, _| {
                         if handle.state.step.send(Step::Inside).is_err() {
                             disconnected = true;
                             return;

@@ -14,7 +14,7 @@ use std::rc::Rc;
 
 use sakuya_connection::{
     clock::ConnectionChoices,
-    connection_driver::{ConnectionComposition, ConnectionDriver},
+    connection_driver::{Connection, ConnectionComposition, ExclusiveDriver},
     share::PathKey,
     start::ConnectionArgsOf,
     v1::handshake::Started,
@@ -32,8 +32,8 @@ macro_rules! instances {
         pub mod $module {
             use super::*;
 
-            type Local = Rc<RefCell<ConnectionDriver<$driver>>>;
-            type Output = <ConnectionDriver<$driver> as Future>::Output;
+            type Local = Rc<RefCell<Connection<$driver>>>;
+            type Output = <ExclusiveDriver<$driver> as Future>::Output;
 
             /// Makes the connection.
             pub fn start(
@@ -47,7 +47,7 @@ macro_rules! instances {
 
             /// Polls the driver alone.
             pub fn poll(
-                driver: &mut ConnectionDriver<$driver>,
+                driver: &mut ExclusiveDriver<$driver>,
                 cx: &mut Context<'_>,
             ) -> Poll<Output> {
                 Pin::new(driver).poll(cx)

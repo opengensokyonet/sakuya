@@ -36,7 +36,7 @@ use nitori_driver::{driver::Lend, need::Ref};
 use sakuya_connection::{
     connection_driver::ConnectionComposition,
     kind,
-    shared::SharedConnection,
+    shared::{ConnectionState, SharedState},
     v1::{
         CloseCauseOf,
         application_handles::{
@@ -54,7 +54,7 @@ use super::{
     application::{DatagramSend, DatagramWriter, Datagrams, DroppedDatagrams, LocalDatagrams},
 };
 
-type CompositionOf<S> = <S as SharedConnection>::Composition;
+type CompositionOf<S> = <S as ConnectionState>::Composition;
 /// The connection's own reason for closing, which a layer's end carries.
 type EndCauseOf<S> = CloseCauseOf<
     <CompositionOf<S> as ConnectionComposition>::Choices,
@@ -66,7 +66,7 @@ type SendTypesOf<S> = <CompositionOf<S> as DatagramAccess>::SendTypes;
 
 impl<S, C> LocalDatagrams for EstablishedLayerHandle<S>
 where
-    S: SharedConnection<Composition = C>,
+    S: SharedState + Clone + ConnectionState<Composition = C>,
     C: ConnectionAccess,
     C::Driver:
         Lend<kind::Established<C::Choices, C::Protocol>, Ref<LocalTransportParameters<Part>>>,
@@ -87,7 +87,9 @@ where
 /// Once the layer ended, it reads the part's cell.
 impl<S> DroppedDatagrams for EstablishedLayerHandle<S>
 where
-    S: SharedConnection<Composition: DatagramAccess<Remains: DatagramLayerRemains>>,
+    S: SharedState
+        + Clone
+        + ConnectionState<Composition: DatagramAccess<Remains: DatagramLayerRemains>>,
 {
     fn dropped_datagrams(&self) -> u64 {
         CompositionOf::<S>::dropped_datagrams(self.reach(), DatagramLayerRemains::dropped)
@@ -95,7 +97,9 @@ where
 }
 
 /// The entry to the datagrams of the layer of `handle`.
-fn lender<S: SharedConnection>(handle: &EstablishedLayerHandle<S>) -> DatagramLayerLender<S> {
+fn lender<S: SharedState + Clone + ConnectionState>(
+    handle: &EstablishedLayerHandle<S>,
+) -> DatagramLayerLender<S> {
     DatagramLayerLender {
         layer: handle.reach().clone(),
     }
@@ -106,7 +110,7 @@ fn lender<S: SharedConnection>(handle: &EstablishedLayerHandle<S>) -> DatagramLa
 /// its queues left.
 impl<S> Datagrams for EstablishedLayerHandle<S>
 where
-    S: SharedConnection<Composition: DatagramAccess>,
+    S: SharedState + Clone + ConnectionState<Composition: DatagramAccess>,
     QueuesOf<S>: DatagramQueues<
             EndCauseOf<S>,
             SendTypesOf<S>,

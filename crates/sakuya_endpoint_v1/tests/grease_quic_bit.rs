@@ -413,9 +413,13 @@ mod preread {
                     ],
                 )
                 .unwrap();
-                let mut started = completed.input.start(config).unwrap();
+                let started = completed.input.start(config).unwrap();
+                let mut driver = sakuya_connection::connection_driver::ConnectionDriver::exclusive(
+                    started.connection,
+                )
+                .unwrap();
                 let _ = core::future::poll_fn(|cx| {
-                    Poll::Ready(core::pin::Pin::new(&mut started.driver).poll(cx))
+                    Poll::Ready(core::pin::Pin::new(&mut driver).poll(cx))
                 })
                 .await;
                 let reason = started.handshake.close_reason();
@@ -430,7 +434,8 @@ mod preread {
                     };
                     assert_eq!(error.code(), TransportErrorCode::CRYPTO_BUFFER_EXCEEDED);
                 }
-                drop(started);
+                drop(driver);
+                drop(started.handshake);
                 drop(attempts);
                 endpoint.close();
                 within("service stops", service).await.unwrap();

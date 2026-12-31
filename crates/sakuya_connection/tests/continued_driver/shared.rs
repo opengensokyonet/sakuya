@@ -8,12 +8,8 @@ use std::{
     rc::Rc,
 };
 
-use sakuya_connection::{
-    shared::SharedConnectionDriver,
-    v1::{
-        application_handles::stream::StreamWriter, close::LocalCloseCause,
-        continuation::SelectionError,
-    },
+use sakuya_connection::v1::{
+    application_handles::stream::StreamWriter, close::LocalCloseCause, continuation::SelectionError,
 };
 use sakuya_stream_v1::connection::{AbortCause, CloseReason, LayerEnd};
 
@@ -22,11 +18,11 @@ use common::RunsOnDrop;
 
 #[derive(Clone)]
 struct RefusedPoisoned {
-    driver: Rc<RefCell<ConnectionDriver<Client>>>,
+    connection: Rc<RefCell<Connection<Client>>>,
     lock: Option<Rc<std::sync::Mutex<()>>>,
 }
 impl nitori_sync::MutState for RefusedPoisoned {
-    type State = ConnectionDriver<Client>;
+    type State = Connection<Client>;
 
     fn with_mut<R>(&mut self, op: impl FnOnce(&mut Self::State) -> R) -> R {
         nitori_sync::SharedState::with(self, op)
@@ -39,7 +35,7 @@ impl nitori_sync::SharedState for RefusedPoisoned {
             .lock
             .as_ref()
             .map(|lock| lock.try_lock().expect("connection reentered or poisoned"));
-        let out = op(&mut self.driver.borrow_mut());
+        let out = op(&mut self.connection.borrow_mut());
         drop(_held);
         #[cfg(feature = "test-util")]
         if let Some(after) = AFTER_UNLOCK.take() {
@@ -55,11 +51,10 @@ thread_local! {
 }
 type Shared = RefusedPoisoned;
 type Handle = ConnectionHandle<Shared>;
-type Owner = SharedConnectionDriver<Shared>;
-type Live = Running<Owner, SelectedStreams<ClientChoices, Parts, LockedStreamSetFamily>>;
+type Live = Running<Shared, SelectedStreams<ClientChoices, Parts, LockedStreamSetFamily>>;
 
 struct Network {
-    connection: std::rc::Weak<RefCell<ConnectionDriver<Client>>>,
+    connection: std::rc::Weak<RefCell<Connection<Client>>>,
     flow: Option<DirectFunction<Client>>,
     client_outer: Outer,
     client_routing: Routing,
@@ -84,19 +79,19 @@ impl Network {
     }
 }
 
-fn start(clock: &TlsClock) -> (Running<Owner>, Handle, NetworkStart) {
+fn start(clock: &TlsClock) -> (Running<Shared>, Handle, NetworkStart) {
     common::reset_links();
     events::reset();
     advance_to(ms(0));
     let (started, routing, link) = start_client();
-    let shared = Rc::new(RefCell::new(started.driver));
+    let shared = Rc::new(RefCell::new(started.connection));
     let connection = Rc::downgrade(&shared);
     let shared = RefusedPoisoned {
-        driver: shared,
+        connection: shared,
         lock: REFUSE.take().then(Rc::default),
     };
-    let handle = ConnectionHandle::new(shared.clone());
-    let running = Running::new(SharedConnectionDriver::new(shared));
+    let running = Running::new(ConnectionDriver::new(shared.clone()).unwrap());
+    let handle = ConnectionHandle::new(shared).unwrap();
     let flow = client_configuration(clock, 1).run_direct(HandshakeIo::new(started.handshake));
     (
         running,
@@ -111,13 +106,13 @@ fn start(clock: &TlsClock) -> (Running<Owner>, Handle, NetworkStart) {
 }
 
 struct NetworkStart {
-    connection: std::rc::Weak<RefCell<ConnectionDriver<Client>>>,
+    connection: std::rc::Weak<RefCell<Connection<Client>>>,
     flow: DirectFunction<Client>,
     routing: Routing,
     link: TestLinkId,
 }
 
-fn at_selection() -> (Running<Owner>, Handle, Network, Direct<ServerDriver>) {
+fn at_selection() -> (Running<Shared>, Handle, Network, Direct<ServerDriver>) {
     let clock = tls_clock();
     let (mut client, handle, start) = start(&clock);
     let mut observer = Waiting::new(async move {
@@ -347,7 +342,7 @@ fn the_selected_locked_set_accepts_a_stream_and_wakes_on_application_close() {
     let (mut client, handle, mut network, server) = connected();
     let incoming = wait_for_stream(&mut client);
     let mut server = server.into_shared();
-    let peer = ConnectionHandle::new(server.connection);
+    let peer = ConnectionHandle::new(server.connection).unwrap();
     let layer = ready(peer.established()).unwrap();
     let (mut writer, reader) = layer.try_open_bi().unwrap();
     let mut input = REQUEST;
@@ -720,14 +715,14 @@ mod selected_ends;
 
 #[test]
 fn connection_waits_can_reborrow_the_connection_on_wake_and_release() {
-    use sakuya_connection::shared::SharedConnection;
+    use nitori_sync::SharedState as _;
     use std::{
         sync::Arc,
         task::{Wake, Waker},
     };
 
     thread_local! {
-        static ROOT: RefCell<std::rc::Weak<RefCell<ConnectionDriver<Client>>>> = RefCell::default();
+        static ROOT: RefCell<std::rc::Weak<RefCell<Connection<Client>>>> = RefCell::default();
         static CALLS: RefCell<Vec<&'static str>> = const { RefCell::new(Vec::new()) };
     }
     struct Probe;
@@ -753,7 +748,7 @@ fn connection_waits_can_reborrow_the_connection_on_wake_and_release() {
     let (_client, _observer, network, _server) = at_selection();
     let root = network.connection.upgrade().unwrap();
     ROOT.set(network.connection.clone());
-    let handle = ConnectionHandle::new(root.clone());
+    let handle = ConnectionHandle::new(root.clone()).unwrap();
     let mut cancelled = std::pin::pin!(handle.closed());
     let mut closed = std::pin::pin!(handle.closed());
     for wait in [&mut cancelled, &mut closed] {
@@ -761,7 +756,7 @@ fn connection_waits_can_reborrow_the_connection_on_wake_and_release() {
         assert!(Future::poll(wait.as_mut(), &mut Context::from_waker(&task)).is_pending());
     }
     // Withdraw an old registration under an outer borrow.
-    root.with(|_| {
+    handle.lend_connection::<nitori_hetero::list::List0, (), _>(|_| {
         cancelled.set(handle.closed());
         CALLS.with_borrow(|calls| assert!(calls.is_empty()));
     });
@@ -776,11 +771,11 @@ fn connection_waits_can_reborrow_the_connection_on_wake_and_release() {
 
 #[test]
 fn connection_waits_clone_wake_and_drop_outside_the_connection_loan() {
-    use sakuya_connection::shared::SharedConnection;
+    use nitori_sync::SharedState as _;
 
     let (client, _observer, network, _server) = at_selection();
     let root = network.connection.upgrade().unwrap();
-    let handle = ConnectionHandle::new(root.clone());
+    let handle = ConnectionHandle::new(root.clone()).unwrap();
     let calls = Rc::new(RefCell::new(Vec::new()));
     let seen = calls.clone();
     let probe = selected_ends::TaskProbe::new(move |event| {
@@ -803,4 +798,46 @@ fn connection_waits_clone_wake_and_drop_outside_the_connection_loan() {
     // The same holds when the driver only lends its retained records.
     assert!(std::pin::pin!(handle.closed()).poll(&mut cx).is_ready());
     assert_eq!(calls.take(), ["clone", "drop"]);
+}
+
+#[test]
+fn polling_and_dispatch_use_one_connection_borrow() {
+    struct Counted {
+        state: Rc<RefCell<Connection<Client>>>,
+        borrows: Rc<std::cell::Cell<usize>>,
+    }
+
+    impl nitori_sync::MutState for Counted {
+        type State = Connection<Client>;
+
+        fn with_mut<R>(&mut self, op: impl FnOnce(&mut Self::State) -> R) -> R {
+            self.borrows.set(self.borrows.get() + 1);
+            op(&mut self.state.borrow_mut())
+        }
+    }
+
+    common::reset_links();
+    events::reset();
+    advance_to(ms(0));
+    let (started, _routing, _link) = start_client();
+    let borrows = Rc::new(std::cell::Cell::new(0));
+    let mut driver = ConnectionDriver::new(Counted {
+        state: Rc::new(RefCell::new(started.connection)),
+        borrows: borrows.clone(),
+    })
+    .unwrap();
+    let task = Outer::new();
+    borrows.set(0);
+    assert!(task.poll(&mut driver).is_pending());
+    assert_eq!(
+        borrows.get(),
+        1,
+        "waiting and transport poll must be atomic"
+    );
+
+    let mut running = Running::new(driver);
+    borrows.set(0);
+    let mut cx = Context::from_waker(task.waker());
+    assert!(running.poll_step(&mut cx).is_pending());
+    assert_eq!(borrows.get(), 1, "flush, poll and selection must be atomic");
 }

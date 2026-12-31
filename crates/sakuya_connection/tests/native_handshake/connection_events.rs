@@ -87,47 +87,35 @@ fn closing_before_the_first_poll_precedes_processing_the_first_flight() {
 
 #[test]
 fn dropping_before_first_poll_reports_no_connection_events() {
-    with_native_drivers(
-        ServerFirstFlight::Read,
-        1,
-        |_, _, _, _, server, _, _, outer| {
-            assert!(events::recorded(Role::Server).is_empty());
-
-            drop_driving(server);
-
-            assert!(events::recorded(Role::Server).is_empty());
-            assert!(outer.poll(server).is_ready());
-            assert!(events::recorded(Role::Server).is_empty());
-        },
-    );
+    let pair = native_pair();
+    assert!(events::recorded(Role::Server).is_empty());
+    let state = pair.server.connection();
+    drop(pair.server);
+    assert!(events::recorded(Role::Server).is_empty());
+    drop(state);
+    assert!(events::recorded(Role::Server).is_empty());
 }
 
 #[test]
 fn dropping_after_first_poll_reports_the_abort_once() {
-    with_native_drivers(
-        ServerFirstFlight::Read,
-        1,
-        |_, _, _, _, server, _, _, outer| {
-            assert!(outer.poll(server).is_pending());
-            let before_drop = events::recorded(Role::Server).len();
-
-            drop_driving(server);
-
-            let recorded = events::recorded(Role::Server);
-            assert_eq!(
-                &recorded[before_drop..],
-                &[
-                    Recorded::Closed {
-                        initiator: EventInitiator::Local,
-                        trigger: CloseTrigger::Aborted,
-                    },
-                    Recorded::State(ConnectionState::Closed),
-                ]
-            );
-            assert!(outer.poll(server).is_ready());
-            assert_eq!(events::recorded(Role::Server), recorded);
-        },
+    let mut pair = native_pair();
+    assert!(pair.server_outer.poll(&mut pair.server).is_pending());
+    let before_drop = events::recorded(Role::Server).len();
+    let state = pair.server.connection();
+    drop(pair.server);
+    let recorded = events::recorded(Role::Server);
+    assert_eq!(
+        &recorded[before_drop..],
+        &[
+            Recorded::Closed {
+                initiator: EventInitiator::Local,
+                trigger: CloseTrigger::Aborted,
+            },
+            Recorded::State(ConnectionState::Closed),
+        ]
     );
+    drop(state);
+    assert_eq!(events::recorded(Role::Server), recorded);
 }
 
 #[test]
@@ -224,16 +212,13 @@ fn server_ticket_issue_failure_keeps_connection_open() {
         message::new_session_ticket::TicketLifetime, server::ticket::ZeroRttOnceTicketTable,
     };
     use nitori_io::{ChunkSegment, ReadChunkHostExt as _, calls::WriteAllHostExt as _};
-    use sakuya_connection::{
-        shared::SharedConnection,
-        v1::{
-            application_handles::{
-                connection::ConnectionHandle,
-                established_layer::{AcceptStreams, OpenStreams},
-                stream::CloseStream,
-            },
-            close::CloseReasonRecord,
+    use sakuya_connection::v1::{
+        application_handles::{
+            connection::ConnectionHandle,
+            established_layer::{AcceptStreams, OpenStreams},
+            stream::CloseStream,
         },
+        close::CloseReasonRecord,
     };
     use sakuya_test_support::driving::SharedStart;
 
@@ -284,14 +269,14 @@ fn server_ticket_issue_failure_keeps_connection_open() {
     // the driving futures are kept: dropping one ends its connection
     let SharedStart {
         connection: client_shared,
-        driver: _client_driving,
+        driver: mut client_driving,
     } = client.into_shared();
     let SharedStart {
         connection: server_shared,
-        driver: _server_driving,
+        driver: mut server_driving,
     } = server.into_shared();
-    let client_handle = ConnectionHandle::new(client_shared.clone());
-    let server_handle = ConnectionHandle::new(server_shared.clone());
+    let client_handle = ConnectionHandle::new(client_shared).unwrap();
+    let server_handle = ConnectionHandle::new(server_shared).unwrap();
     let Poll::Ready(Ok(client_layer)) = poll_now(client_handle.established()) else {
         panic!("client established");
     };
@@ -309,8 +294,8 @@ fn server_ticket_issue_failure_keeps_connection_open() {
     let mut server_replied = false;
     for tick in 0..50 {
         advance_to(common::now() + ms(1 + tick));
-        client_shared.with(|c| poll_and_deliver(&co, c, &sr, &sl));
-        server_shared.with(|s| poll_and_deliver(&so, s, &cr, &cl));
+        poll_and_deliver(&co, &mut client_driving, &sr, &sl);
+        poll_and_deliver(&so, &mut server_driving, &cr, &cl);
         if accepted.is_none()
             && let Poll::Ready(Ok(stream)) = poll_now(server_layer.accept_bi())
         {
@@ -408,7 +393,7 @@ fn rejection_releases_zero_rtt_while_the_link_holds_the_stream_packet() {
         ),
     );
     let mut client = pair.client.into_shared();
-    let handle = ConnectionHandle::new(client.connection.clone());
+    let handle = ConnectionHandle::new(client.connection.clone()).unwrap();
     let layer = ready(handle.early())
         .unwrap()
         .expect("the client offers 0-RTT");
@@ -569,28 +554,9 @@ fn client_discards_zero_rtt_keys_on_hello_retry_request_before_server_finished()
             poll_and_deliver(co, client, sr, sl);
             run_native_handshake(client, co, cr, cl, server, sr, sl, so);
 
-            use sakuya_connection::{
-                shared::SharedConnection, v1::application_handles::connection::ConnectionHandle,
-            };
-            use std::{cell::RefCell, rc::Rc};
+            use sakuya_connection::v1::application_handles::connection::ConnectionHandle;
 
-            struct ClientShared<'a>(&'a Rc<RefCell<&'a mut ConnectionDriver<ClientDriver>>>);
-
-            impl Clone for ClientShared<'_> {
-                fn clone(&self) -> Self {
-                    Self(self.0)
-                }
-            }
-
-            impl<'a> SharedConnection for ClientShared<'a> {
-                type Composition = ClientDriver;
-                fn with<R>(&self, op: impl FnOnce(&mut ConnectionDriver<ClientDriver>) -> R) -> R {
-                    op(&mut self.0.borrow_mut())
-                }
-            }
-
-            let cell = Rc::new(RefCell::new(&mut **client));
-            let handle = ConnectionHandle::new(ClientShared(&cell));
+            let handle = ConnectionHandle::new(client.connection()).unwrap();
             let Poll::Ready(Ok(facts)) = poll_now(handle.handshake_completed()) else {
                 panic!("client handshake facts");
             };

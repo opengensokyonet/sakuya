@@ -40,7 +40,7 @@ fn open_streams(
     impl nitori_io::PollWriteExt<(), Family: nitori_io::Write<()>> + Unpin + use<>,
     impl Sized + use<>,
 > {
-    let handle = ConnectionHandle::new(Rc::clone(&links.client));
+    let handle = ConnectionHandle::new(Rc::clone(&links.client)).unwrap();
     let layer = ready(handle.established()).expect("the handshake completed");
     let (writers, readers) = (0..STREAMS)
         .map(|_| layer.try_open_bi().expect("the peer grants streams"))
@@ -258,6 +258,7 @@ fn a_path_this_end_marked_as_backup_still_counts_in_the_send_buffer_limit() {
         one_window_left,
     } = after_an_ack_on_with(PathId::ZERO, |links| {
         ConnectionHandle::new(Rc::clone(&links.client))
+            .unwrap()
             .set_path_status(ADDITIONAL_PATH, PathStatus::Backup)
             .unwrap();
         links.poll();

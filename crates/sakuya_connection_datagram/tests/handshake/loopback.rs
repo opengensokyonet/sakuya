@@ -11,7 +11,7 @@ use bytes::Bytes;
 use nitori_driver::structure::KeyAddress;
 use sakuya_connection::{
     clock::ConnectionChoices,
-    connection_driver::ConnectionDriver,
+
     kind::{Connection, LinkPath, LogicalPath, Recovery},
     share::SoleLogicalPath,
     start::PartStarts,
@@ -34,8 +34,8 @@ use crate::{
     new_client, new_server,
 };
 
-pub(super) type Client = Rc<RefCell<ConnectionDriver<ClientDriver>>>;
-type Server = Rc<RefCell<ConnectionDriver<ServerDriver>>>;
+pub(super) type Client = Rc<RefCell<sakuya_connection::connection_driver::Connection<ClientDriver>>>;
+type Server = Rc<RefCell<sakuya_connection::connection_driver::Connection<ServerDriver>>>;
 type ClientHandle = ConnectionHandle<Client>;
 type ServerHandle = ConnectionHandle<Server>;
 
@@ -207,11 +207,11 @@ pub(super) fn handshake_with_configurations(
         Ok(Some(()))
     );
     let mut run = Run {
-        client_handle: ConnectionHandle::new(client.clone()),
+        client_handle: ConnectionHandle::new(client.clone()).unwrap(),
         client_driver: RefCell::new(Some(client_driver)),
         client,
         client_link,
-        server_handle: ConnectionHandle::new(server),
+        server_handle: ConnectionHandle::new(server).unwrap(),
         client_panicked: false,
         server_ended: false,
         withhold_server_datagrams: Cell::new(false),

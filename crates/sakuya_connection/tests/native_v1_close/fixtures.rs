@@ -4,7 +4,6 @@ use bytes::Bytes;
 use nitori_driver::{driver::ViewField, request::NodeRequest, structure::KeyAddress};
 use nitori_hetero::list;
 use sakuya_connection::{
-    connection_driver::ConnectionDriver,
     kind::{
         BeforeDraining, Connection, ConnectionRequest, LinkEntry, LinkPath, LinkPathRequest,
         LogicalPath, Open, PathEntry, Recovery, RecoveryStart, SendSide,
@@ -40,10 +39,10 @@ pub(super) type ServerPath = LogicalPath<ServerChoices, Parts>;
 pub(super) type ServerLink = LinkPath<ServerChoices, Parts>;
 pub(super) type ServerRecovery = Recovery<ServerChoices, Parts>;
 pub(super) type ServerEntry = LinkEntry<ServerChoices, Parts>;
-pub(super) type ServerConnection = ConnectionDriver<ServerDriver>;
+pub(super) type ServerConnection = sakuya_connection::connection_driver::Connection<ServerDriver>;
 pub(super) type ServerCause = v1::CloseCauseOf<ServerChoices, Parts>;
 type SharedServer = Rc<RefCell<ServerConnection>>;
-type SharedClient = Rc<RefCell<ConnectionDriver<ClientDriver>>>;
+type SharedClient = Rc<RefCell<sakuya_connection::connection_driver::Connection<ClientDriver>>>;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum ObservedLinkPathRole {
@@ -105,7 +104,7 @@ impl Server {
         server_args.common.anti_amplification = AntiAmplificationFactor::new(2).unwrap();
         server_args.initial_destination_registration = Some(());
         let (start, args) = server_args.into_driver_inputs();
-        let started = ConnectionDriver::<ServerDriver>::start(
+        let started = sakuya_connection::connection_driver::Connection::<ServerDriver>::start(
             TestClock,
             list![start],
             list![args, false, ()],
@@ -119,7 +118,7 @@ impl Server {
                 |driver| Rc::new(RefCell::new(driver)),
             );
         Self {
-            handle: ConnectionHandle::new(Rc::clone(&connection)),
+            handle: ConnectionHandle::new(Rc::clone(&connection)).unwrap(),
             driver,
             connection,
             outer: Outer::new(),
@@ -317,7 +316,7 @@ impl Client {
             &mut client_args.common.transport_parameters,
         ) = Some(MaxIdleTimeout::new(VarInt::from_u32(10_000)));
         let (start, args) = client_args.into_driver_inputs();
-        let started = ConnectionDriver::<ClientDriver>::start(
+        let started = sakuya_connection::connection_driver::Connection::<ClientDriver>::start(
             TestClock,
             list![start],
             list![args, (), ()],
@@ -331,7 +330,7 @@ impl Client {
                 |driver| Rc::new(RefCell::new(driver)),
             );
         Self {
-            handle: ConnectionHandle::new(Rc::clone(&connection)),
+            handle: ConnectionHandle::new(Rc::clone(&connection)).unwrap(),
             driver,
             link,
             routing,

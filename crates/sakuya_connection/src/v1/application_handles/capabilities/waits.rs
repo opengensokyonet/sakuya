@@ -21,7 +21,7 @@ use sakuya_stream_v1::{
 use super::{ChoicesOf, ProtocolOf};
 use crate::{
     SAKUYA_AUTH,
-    shared::SharedConnection,
+    shared::{ConnectionState, SharedState},
     v1::{
         CloseCauseOf,
         application_handles::{
@@ -48,7 +48,7 @@ struct StateWait<'a, S> {
 
 impl<'a, S> StateWait<'a, S>
 where
-    S: SharedConnection<Composition: ConnectionAccess>,
+    S: SharedState + ConnectionState<Composition: ConnectionAccess>,
 {
     fn new(connection: &'a S) -> Self {
         Self {
@@ -114,13 +114,15 @@ where
 #[must_use = "futures do nothing unless polled"]
 pub struct ClosedFuture<'a, S>(StateWait<'a, S>);
 
-impl<'a, S: SharedConnection<Composition: ConnectionAccess>> ClosedFuture<'a, S> {
+impl<'a, S: SharedState + ConnectionState<Composition: ConnectionAccess>> ClosedFuture<'a, S> {
     pub(super) fn new(handle: &'a ConnectionHandle<S>) -> Self {
         Self(StateWait::new(&handle.connection))
     }
 }
 
-impl<S: SharedConnection<Composition: ConnectionAccess>> Future for ClosedFuture<'_, S> {
+impl<S: SharedState + ConnectionState<Composition: ConnectionAccess>> Future
+    for ClosedFuture<'_, S>
+{
     type Output = CloseReason<CauseOf<S>>;
 
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
@@ -133,7 +135,9 @@ impl<S: SharedConnection<Composition: ConnectionAccess>> Future for ClosedFuture
 #[must_use = "futures do nothing unless polled"]
 pub struct HandshakeCompletedFuture<'a, S>(StateWait<'a, S>);
 
-impl<'a, S: SharedConnection<Composition: ConnectionAccess>> HandshakeCompletedFuture<'a, S> {
+impl<'a, S: SharedState + ConnectionState<Composition: ConnectionAccess>>
+    HandshakeCompletedFuture<'a, S>
+{
     pub(super) fn new(handle: &'a ConnectionHandle<S>) -> Self {
         Self(StateWait::new(&handle.connection))
     }
@@ -141,7 +145,7 @@ impl<'a, S: SharedConnection<Composition: ConnectionAccess>> HandshakeCompletedF
 
 impl<S> Future for HandshakeCompletedFuture<'_, S>
 where
-    S: SharedConnection<Composition: ConnectionAccess>,
+    S: SharedState + ConnectionState<Composition: ConnectionAccess>,
     HandshakeFactsOf<ChoicesOf<S>>: Clone,
 {
     type Output = Result<HandshakeFactsOf<ChoicesOf<S>>, ConnectionClosedError<CauseOf<S>>>;
@@ -157,13 +161,15 @@ where
 #[must_use = "futures do nothing unless polled"]
 pub struct ExporterFuture<'a, S>(StateWait<'a, S>);
 
-impl<'a, S: SharedConnection<Composition: ConnectionAccess>> ExporterFuture<'a, S> {
+impl<'a, S: SharedState + ConnectionState<Composition: ConnectionAccess>> ExporterFuture<'a, S> {
     pub(super) fn new(handle: &'a ConnectionHandle<S>) -> Self {
         Self(StateWait::new(&handle.connection))
     }
 }
 
-impl<S: SharedConnection<Composition: ConnectionAccess>> Future for ExporterFuture<'_, S> {
+impl<S: SharedState + ConnectionState<Composition: ConnectionAccess>> Future
+    for ExporterFuture<'_, S>
+{
     type Output = Result<Arc<ExporterOf<ChoicesOf<S>>>, ConnectionClosedError<CauseOf<S>>>;
 
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
@@ -181,7 +187,9 @@ pub struct EarlyFuture<'a, S> {
     wait: StateWait<'a, S>,
 }
 
-impl<'a, S: SharedConnection<Composition: ConnectionAccess>> EarlyFuture<'a, S> {
+impl<'a, S: SharedState + Clone + ConnectionState<Composition: ConnectionAccess>>
+    EarlyFuture<'a, S>
+{
     pub(super) fn new(handle: &'a ConnectionHandle<S>) -> Self {
         Self {
             handle,
@@ -190,7 +198,9 @@ impl<'a, S: SharedConnection<Composition: ConnectionAccess>> EarlyFuture<'a, S> 
     }
 }
 
-impl<S: SharedConnection<Composition: ConnectionAccess>> Future for EarlyFuture<'_, S> {
+impl<S: SharedState + Clone + ConnectionState<Composition: ConnectionAccess>> Future
+    for EarlyFuture<'_, S>
+{
     type Output = Result<Option<EstablishedLayerHandle<S>>, ConnectionClosedError<CauseOf<S>>>;
 
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
@@ -209,7 +219,9 @@ pub struct EstablishedFuture<'a, S> {
     wait: StateWait<'a, S>,
 }
 
-impl<'a, S: SharedConnection<Composition: ConnectionAccess>> EstablishedFuture<'a, S> {
+impl<'a, S: SharedState + Clone + ConnectionState<Composition: ConnectionAccess>>
+    EstablishedFuture<'a, S>
+{
     pub(super) fn new(handle: &'a ConnectionHandle<S>) -> Self {
         Self {
             handle,
@@ -218,7 +230,9 @@ impl<'a, S: SharedConnection<Composition: ConnectionAccess>> EstablishedFuture<'
     }
 }
 
-impl<S: SharedConnection<Composition: ConnectionAccess>> Future for EstablishedFuture<'_, S> {
+impl<S: SharedState + Clone + ConnectionState<Composition: ConnectionAccess>> Future
+    for EstablishedFuture<'_, S>
+{
     type Output = Result<EstablishedLayerHandle<S>, ConnectionClosedError<CauseOf<S>>>;
 
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
@@ -236,7 +250,9 @@ pub struct EndedFuture<'a, S> {
     wait: StateWait<'a, S>,
 }
 
-impl<'a, S: SharedConnection<Composition: ConnectionAccess>> EndedFuture<'a, S> {
+impl<'a, S: SharedState + Clone + ConnectionState<Composition: ConnectionAccess>>
+    EndedFuture<'a, S>
+{
     pub(super) fn new(layer: &'a SharedEstablishedLayer<S>) -> Self {
         Self {
             layer,
@@ -245,7 +261,9 @@ impl<'a, S: SharedConnection<Composition: ConnectionAccess>> EndedFuture<'a, S> 
     }
 }
 
-impl<S: SharedConnection<Composition: ConnectionAccess>> Future for EndedFuture<'_, S> {
+impl<S: SharedState + Clone + ConnectionState<Composition: ConnectionAccess>> Future
+    for EndedFuture<'_, S>
+{
     type Output = LayerEnd<CauseOf<S>>;
 
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {

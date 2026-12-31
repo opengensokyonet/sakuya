@@ -131,7 +131,7 @@ fn closes_at(pair: &mut Connected, at: Duration) {
     let from = sent_count();
     advance_to(at);
     assert!(pair.client_outer.poll(&mut pair.client).is_pending());
-    let reason = reason(&mut pair.client);
+    let reason = reason(&mut pair.client.connection().borrow_mut());
     let Some(CloseReason::Local(cause)) = &reason else {
         panic!("{reason:?}")
     };

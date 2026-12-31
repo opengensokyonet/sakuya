@@ -184,7 +184,7 @@ struct IdleTimer {
     period: Duration,
 }
 
-fn idle_timer(server: &mut ConnectionDriver<ServerDriver>) -> IdleTimer {
+fn idle_timer(server: &mut LocalDriver<ServerDriver>) -> IdleTimer {
     server
         .operate(
             &sakuya_connection::kind::Open::<ServerChoices, Parts>::at(),
@@ -496,7 +496,7 @@ fn retry_packet(source: sakuya_wire_v1::connection_id::ConnectionId) -> Vec<u8> 
     wire
 }
 
-fn client_idle(client: &mut ConnectionDriver<ClientDriver>) -> IdleTimeout<Duration> {
+fn client_idle(client: &mut LocalDriver<ClientDriver>) -> IdleTimeout<Duration> {
     client
         .operate(
             &sakuya_connection::kind::Open::<ClientChoices, Parts>::at(),

@@ -21,10 +21,7 @@ use crate::{
     new_client,
 };
 
-type ClientState = Hooked<
-    'static,
-    Rc<RefCell<sakuya_connection::connection_driver::ConnectionDriver<ClientDriver>>>,
->;
+type ClientState = Hooked<'static, Rc<RefCell<Connection<ClientDriver>>>>;
 
 /// A client with a layer for 0-RTT data, and the server its first flight is
 /// for, which has not run yet.
@@ -103,7 +100,7 @@ impl EarlyClient {
         assert!(outer.poll(&mut client.driver).is_pending());
         let first = common::take_sent();
         assert!(!first.is_empty(), "the client sends its first flight");
-        let handle = ConnectionHandle::new(client.connection.clone());
+        let handle = ConnectionHandle::new(client.connection.clone()).unwrap();
         let Poll::Ready(Ok(Some(layer))) = poll_now(handle.early()) else {
             panic!("the client offered 0-RTT data")
         };
@@ -123,7 +120,7 @@ impl EarlyClient {
             handle,
             layer,
             server: server.driver,
-            server_handle: ConnectionHandle::new(server.connection),
+            server_handle: ConnectionHandle::new(server.connection).unwrap(),
             client_link,
             server_link,
             client_route,

@@ -36,7 +36,7 @@ use sakuya_wire_v1::{
     packet_number::PacketNumber,
 };
 
-type Handle = ConnectionHandle<Rc<RefCell<ConnectionDriver<client::ClientDriver>>>>;
+type Handle = ConnectionHandle<Rc<RefCell<Transport<client::ClientDriver>>>>;
 
 pub(super) fn route_path_one(links: &TwoLinks, path1_cid: ConnectionId) -> Routing {
     let (path1_routing, path1_receiver) = Routing::new(&[path1_cid]);
@@ -154,7 +154,7 @@ fn symmetric_nat_candidate_protects_path_until_timeout_and_activates_on_validati
     common::take_sent();
     common::take_sent_markings();
 
-    let handle: Handle = ConnectionHandle::new(Rc::clone(&links.client));
+    let handle: Handle = ConnectionHandle::new(Rc::clone(&links.client)).unwrap();
     let task = Task::new();
     let mut validated = pin!(handle.path_validated(ADDITIONAL_PATH));
     assert!(task.poll(validated.as_mut()).is_pending());
@@ -165,7 +165,7 @@ fn symmetric_nat_candidate_protects_path_until_timeout_and_activates_on_validati
         let root = KeyAddress::<Root, Root>::here();
         let mut client = links.client.borrow_mut();
         client
-            .lend::<_, StartInitialPath<ClientChoices, Parts>, _>(
+            .test_lend::<_, StartInitialPath<ClientChoices, Parts>, _>(
                 &root,
                 |list_pat![requests, link_requests]| {
                     requests.push(NodeRequest::new(
@@ -327,7 +327,7 @@ fn symmetric_nat_loser_late_response_does_not_hijack_active_link() {
         let root = KeyAddress::<Root, Root>::here();
         let mut client = links.client.borrow_mut();
         client
-            .lend::<_, StartInitialPath<ClientChoices, Parts>, _>(
+            .test_lend::<_, StartInitialPath<ClientChoices, Parts>, _>(
                 &root,
                 |list_pat![requests, _]| {
                     requests.push(NodeRequest::new(
@@ -446,7 +446,7 @@ fn peer_address_may_change_false_does_not_activate_on_symmetric_nat_probe() {
         let root = KeyAddress::<Root, Root>::here();
         let mut client = links.client.borrow_mut();
         client
-            .lend::<_, StartInitialPath<ClientChoices, Parts>, _>(
+            .test_lend::<_, StartInitialPath<ClientChoices, Parts>, _>(
                 &root,
                 |list_pat![requests, link_requests]| {
                     requests.push(NodeRequest::new(

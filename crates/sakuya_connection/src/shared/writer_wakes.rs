@@ -356,9 +356,7 @@ impl Queue {
 /// Delivery for one connection. Extensions obtain this from
 /// [`ConnectionHandleState::deferred_wakes`](crate::v1::application_handles::connection::ConnectionHandleState::deferred_wakes)
 /// during a loan. Clones share the same pending notifications.
-/// The shared driver, library handle entries, shared application slots,
-/// direct `ConnectionDriver` loan entries, and blanket
-/// [`SharedConnection::with`](super::SharedConnection::with)
+/// Driver operations, library handle entries and shared application slots
 /// hold notifications until their enclosing borrows return or unwind.
 /// Calling a custom wrapper directly without an enclosing protected entry
 /// does not install a hold. Delivery may then be synchronous. Release

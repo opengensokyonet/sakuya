@@ -16,10 +16,14 @@ use super::{
     shared_stream::StreamAccess,
     stream::{StreamSendOptions, StreamWriter},
 };
-use crate::{connection_driver::ConnectionComposition, shared::SharedConnection, v1::CloseCauseOf};
+use crate::{
+    connection_driver::ConnectionComposition,
+    shared::{ConnectionState, SharedState},
+    v1::CloseCauseOf,
+};
 
-type ChoicesOf<S> = <<S as SharedConnection>::Composition as ConnectionComposition>::Choices;
-type ProtocolOf<S> = <<S as SharedConnection>::Composition as ConnectionComposition>::Protocol;
+type ChoicesOf<S> = <<S as ConnectionState>::Composition as ConnectionComposition>::Choices;
+type ProtocolOf<S> = <<S as ConnectionState>::Composition as ConnectionComposition>::Protocol;
 
 /// What a stream set gives the application of its streams
 /// (`ApplicationStreams`): the operations that open and accept streams, each
@@ -131,7 +135,9 @@ impl<S> fmt::Debug for StreamLayerLender<S> {
 }
 
 /// It lends as [`StreamAccess::lend_streams`] of the composition does.
-impl<S: SharedConnection<Composition: StreamAccess>> LayerLender for StreamLayerLender<S> {
+impl<S: SharedState + Clone + ConnectionState<Composition: StreamAccess>> LayerLender
+    for StreamLayerLender<S>
+{
     type Set = SetOf<S>;
     type Publisher = <S::Composition as StreamAccess>::Publisher;
     type CloseCause = CloseCauseOf<ChoicesOf<S>, ProtocolOf<S>>;
@@ -144,13 +150,13 @@ impl<S: SharedConnection<Composition: StreamAccess>> LayerLender for StreamLayer
     }
 }
 
-type SetOf<S> = <<S as SharedConnection>::Composition as StreamAccess>::Set;
+type SetOf<S> = <<S as ConnectionState>::Composition as StreamAccess>::Set;
 /// Where the stream intents are in the composition's sum of intents.
-type PlaceOf<S> = <<S as SharedConnection>::Composition as StreamAccess>::Intent;
+type PlaceOf<S> = <<S as ConnectionState>::Composition as StreamAccess>::Intent;
 /// This side's role.
-type RoleOf<S> = <<S as SharedConnection>::Composition as StreamAccess>::Role;
+type RoleOf<S> = <<S as ConnectionState>::Composition as StreamAccess>::Role;
 
-impl<S: SharedConnection> EstablishedLayerHandle<S> {
+impl<S: SharedState + Clone + ConnectionState> EstablishedLayerHandle<S> {
     /// The entry to the layer's streams.
     fn streams(&self) -> StreamLayerLender<S> {
         StreamLayerLender::new(self.reach().clone())
@@ -160,7 +166,7 @@ impl<S: SharedConnection> EstablishedLayerHandle<S> {
 /// The layer's stream set opens the streams, whatever the set.
 impl<S> OpenStreams for EstablishedLayerHandle<S>
 where
-    S: SharedConnection<Composition: StreamAccess> + 'static,
+    S: SharedState + Clone + ConnectionState<Composition: StreamAccess> + 'static,
     SetOf<S>: ApplicationStreams<StreamLayerLender<S>, PlaceOf<S>, RoleOf<S>>,
 {
     type SendStream =
@@ -208,7 +214,7 @@ where
 /// The layer's stream set accepts the streams, whatever the set.
 impl<S> AcceptStreams for EstablishedLayerHandle<S>
 where
-    S: SharedConnection<Composition: StreamAccess> + 'static,
+    S: SharedState + Clone + ConnectionState<Composition: StreamAccess> + 'static,
     SetOf<S>: ApplicationStreams<StreamLayerLender<S>, PlaceOf<S>, RoleOf<S>>,
 {
     type SendStream =
@@ -240,7 +246,7 @@ use crate::v1::streams::credit::{self, StreamLimits};
 use sakuya_wire_v1::{stream_count::StreamCount, stream_id::Directionality};
 impl<S> super::established_layer::StreamCredit for EstablishedLayerHandle<S>
 where
-    S: SharedConnection<Composition: StreamAccess> + 'static,
+    S: SharedState + Clone + ConnectionState<Composition: StreamAccess> + 'static,
     SetOf<S>: StreamLimits,
 {
     type WaitForCredit =
@@ -257,7 +263,7 @@ where
 }
 impl<S> super::established_layer::PeerStreamLimit for EstablishedLayerHandle<S>
 where
-    S: SharedConnection<Composition: StreamAccess>,
+    S: SharedState + Clone + ConnectionState<Composition: StreamAccess>,
     SetOf<S>: StreamLimits,
 {
     fn peer_limit(

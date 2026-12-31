@@ -60,7 +60,9 @@ fn ending_send_side_during_closing_discards_send_keys_and_wakes_draining_planner
 
     // Close the connection and poll once: Open ends, BeforeDraining stays alive,
     // PathId::ZERO seals its ClosePacket, while ADDITIONAL_PATH remains unsealed.
-    ConnectionHandle::new(links.client.clone()).close(common::AppClose(7));
+    ConnectionHandle::new(links.client.clone())
+        .unwrap()
+        .close(common::AppClose(7));
     links.poll();
 
     let extra_at = Path::below(

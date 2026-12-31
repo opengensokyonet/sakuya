@@ -23,11 +23,11 @@ use sakuya_connection_multipath::application::{
 };
 use sakuya_wire_multipath::error::{APPLICATION_ABANDON_PATH, PATH_UNSTABLE_OR_POOR};
 
-type Handle = ConnectionHandle<Rc<RefCell<ConnectionDriver<client::ClientDriver>>>>;
+type Handle = ConnectionHandle<Rc<RefCell<Transport<client::ClientDriver>>>>;
 
 // Path one, opened over the extra link, and its link path built.
 fn opened(links: &TwoLinks) -> PathHandle<Handle> {
-    let handle = ConnectionHandle::new(Rc::clone(&links.client));
+    let handle = ConnectionHandle::new(Rc::clone(&links.client)).unwrap();
     let opened = handle
         .try_open_path(TestLink(links.extra.clone()))
         .expect("path one is prepared");
@@ -68,7 +68,7 @@ fn conclude(links: &TwoLinks, outcome: PathValidationOutcome) {
 #[test]
 fn losing_the_only_link_before_validation_abandons_the_path_and_releases_its_slot() {
     let mut links = TwoLinks::prepared();
-    let handle = ConnectionHandle::new(Rc::clone(&links.client));
+    let handle = ConnectionHandle::new(Rc::clone(&links.client)).unwrap();
     let path = ready(handle.open_path(TestLink(links.extra.clone()))).unwrap();
     links.poll();
     assert!(gives_up_at(&links, path.id(), &links.extra).is_some());
@@ -367,7 +367,7 @@ fn a_candidate_that_gives_up_leaves_its_path_unvalidated() {
         .flatten()
         .expect("the candidate's first challenge was sent");
 
-    let handle: Handle = ConnectionHandle::new(Rc::clone(&links.client));
+    let handle: Handle = ConnectionHandle::new(Rc::clone(&links.client)).unwrap();
     let task = Task::new();
     let mut validated = pin!(handle.path_validated(ADDITIONAL_PATH));
     assert!(task.poll(validated.as_mut()).is_pending());
@@ -403,7 +403,7 @@ fn a_candidate_that_gives_up_leaves_its_path_unvalidated() {
 #[test]
 fn the_initial_path_is_validated() {
     let links = TwoLinks::prepared();
-    let handle: Handle = ConnectionHandle::new(Rc::clone(&links.client));
+    let handle: Handle = ConnectionHandle::new(Rc::clone(&links.client)).unwrap();
     let task = Task::new();
     assert!(matches!(
         task.poll(pin!(handle.path_validated(PathId::ZERO))),
@@ -523,7 +523,7 @@ fn an_opened_path_that_fails_validation_is_abandoned_and_the_connection_stays() 
     assert!(task.poll(stopped).is_ready());
 
     // The initial path goes on.
-    let handle: Handle = ConnectionHandle::new(Rc::clone(&links.client));
+    let handle: Handle = ConnectionHandle::new(Rc::clone(&links.client)).unwrap();
     assert!(matches!(
         task.poll(pin!(handle.path_validated(PathId::ZERO))),
         Poll::Ready(Ok(()))
@@ -576,7 +576,7 @@ fn last_path_fails(answer: PathLossAnswer) {
     let poll = links.outer.poll(&mut *links.client_driver.borrow_mut());
     assert_eq!(poll.is_ready(), answer == PathLossAnswer::CloseSilently);
     assert_eq!(sent_count(), from, "a failed address carries no close");
-    let handle: Handle = ConnectionHandle::new(Rc::clone(&links.client));
+    let handle: Handle = ConnectionHandle::new(Rc::clone(&links.client)).unwrap();
     let reason = ready(handle.closed());
     assert!(
         matches!(reason, CloseReason::Local(ref cause) if matches!(**cause,

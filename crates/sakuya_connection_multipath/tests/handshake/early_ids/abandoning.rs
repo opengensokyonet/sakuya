@@ -9,11 +9,11 @@ use sakuya_connection_multipath::application::{
 };
 use sakuya_wire_multipath::error::APPLICATION_ABANDON_PATH;
 
-type Handle = ConnectionHandle<Rc<RefCell<ConnectionDriver<client::ClientDriver>>>>;
+type Handle = ConnectionHandle<Rc<RefCell<Transport<client::ClientDriver>>>>;
 
 // Path one, opened over the extra link, and its link path built.
 fn opened(links: &TwoLinks) -> PathHandle<Handle> {
-    let handle = ConnectionHandle::new(Rc::clone(&links.client));
+    let handle = ConnectionHandle::new(Rc::clone(&links.client)).unwrap();
     let opened = handle
         .try_open_path(TestLink(links.extra.clone()))
         .expect("path one is prepared");
@@ -93,7 +93,7 @@ fn the_waits_on_a_path_end_as_the_connection_closes() {
 
     let links = TwoLinks::prepared();
     let path = opened(&links);
-    let handle: Handle = ConnectionHandle::new(Rc::clone(&links.client));
+    let handle: Handle = ConnectionHandle::new(Rc::clone(&links.client)).unwrap();
     let task = Task::new();
     let mut validated = pin!(path.validated());
     let mut stopped = pin!(path.sending_stopped());
@@ -117,7 +117,7 @@ fn the_waits_on_a_path_end_as_the_connection_closes() {
 #[test]
 fn the_waits_on_a_path_the_connection_does_not_have_end_at_once() {
     let links = TwoLinks::prepared();
-    let handle: Handle = ConnectionHandle::new(Rc::clone(&links.client));
+    let handle: Handle = ConnectionHandle::new(Rc::clone(&links.client)).unwrap();
     let task = Task::new();
     let unknown = PathId::new(7);
     assert!(matches!(
@@ -153,7 +153,7 @@ fn a_server_abandons_a_path_through_its_handle() {
         connection,
         mut driver,
     } = server.into_shared();
-    let handle = ConnectionHandle::new(connection);
+    let handle = ConnectionHandle::new(connection).unwrap();
     let task = Task::new();
     let mut stopped = pin!(handle.path_sending_stopped(ADDITIONAL_PATH));
     assert!(
@@ -199,7 +199,7 @@ fn cancelling_path_waits_does_not_cancel_validation_or_other_waits() {
 thread_local! {
     /// The connection an [`EntersOnDrop`] enters, and whether each found it
     /// free.
-    static ENTERED: RefCell<Option<Rc<RefCell<ConnectionDriver<client::ClientDriver>>>>> =
+    static ENTERED: RefCell<Option<Rc<RefCell<Transport<client::ClientDriver>>>>> =
         const { RefCell::new(None) };
     static FOUND_FREE: RefCell<Vec<bool>> = const { RefCell::new(Vec::new()) };
 }
@@ -254,7 +254,7 @@ fn a_path_wait_drops_its_wakers_once_the_connection_is_let_go() {
     assert_eq!(found(), [true], "the waker of a wait given up");
 
     // the peer gave no ID for a path after path one
-    let handle = ConnectionHandle::new(Rc::clone(&links.client));
+    let handle = ConnectionHandle::new(Rc::clone(&links.client)).unwrap();
     let mut opening = Box::pin(handle.open_path(TestLink(link())));
     wait_entering(opening.as_mut());
     assert_eq!(found(), []);

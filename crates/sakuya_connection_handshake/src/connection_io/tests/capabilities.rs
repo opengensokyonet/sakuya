@@ -50,11 +50,12 @@ type ClientError = HandshakeConnectionErrorOf<HostClient>;
 /// How a view reaches its connection.
 #[derive(Clone, Copy, Debug)]
 pub(super) enum Reach {
-    Driver,
+    State,
+    Entry,
     Handle,
 }
 
-pub(super) const EVERY_REACH: [Reach; 2] = [Reach::Driver, Reach::Handle];
+pub(super) const EVERY_REACH: [Reach; 3] = [Reach::State, Reach::Entry, Reach::Handle];
 
 pub(super) fn visit<C: HandshakeConnection, R>(
     io: &mut HandshakeIo<C>,
@@ -63,7 +64,13 @@ pub(super) fn visit<C: HandshakeConnection, R>(
     op: impl for<'v> FnOnce(Pin<&mut HandshakeView<'v, C>>) -> R,
 ) -> R {
     match reach {
-        Reach::Driver => op(Pin::new(&mut io.with_driver(&mut peer.shared.borrow_mut()))),
+        Reach::State => op(Pin::new(
+            &mut io.with_driver(&mut *peer.shared.borrow_mut()),
+        )),
+        Reach::Entry => peer
+            .shared
+            .borrow_mut()
+            .with_driver(|entry| op(Pin::new(&mut io.with_driver(entry)))),
         Reach::Handle => op(Pin::new(&mut io.with_handle(&peer.handle))),
     }
 }

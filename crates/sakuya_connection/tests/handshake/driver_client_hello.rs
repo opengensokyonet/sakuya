@@ -6,7 +6,7 @@ use sakuya_connection::v1::driver_declarations as decl;
 use kasen_handshake::crypto_stream::CryptoLevel;
 use nitori_driver::{driver::Driver, need::EmptyPos, request::NodeRequest, structure::KeyAddress};
 use sakuya_connection::{
-    connection_driver::{ConnectionComposition, ConnectionDriver},
+    connection_driver::ConnectionComposition,
     kind::{
         Connection, ConnectionPriority, Established, LinkPath, LinkPathStart, LogicalPath,
         start_initial_path,
@@ -60,7 +60,7 @@ crate::native_composition::native_composition! {
     watch_calls [handover::SendTestBatch];
 
     operations {
-        [HostHandshake] on [kind::Open<Choices, Protocol>] needs [
+        handshake_access [HostHandshake] on [kind::Open<Choices, Protocol>] needs [
             Cap<HandshakeBatch<
                 Choices, Protocol, Q, ClientOnlyState<common::TestTokenSink, ContinueOnRetry>,
                 ZeroRttSending<
@@ -316,9 +316,11 @@ fn the_native_client_writes_its_first_hello_and_sends_its_first_local_id() {
     type RecoveryNode = sakuya_connection::kind::Recovery<ClientChoices, ProtocolParts>;
     let link = link();
     let Started {
-        mut driver,
+        connection,
         handshake,
     } = start_client(link.clone());
+    let mut driver =
+        sakuya_connection::connection_driver::ConnectionDriver::exclusive(connection).unwrap();
     let mut flow = client_configuration(&tls_clock(), 1).run_direct(HandshakeIo::new(handshake));
     let link_path = Path::below(
         SoleLogicalPath,
@@ -333,7 +335,9 @@ fn the_native_client_writes_its_first_hello_and_sends_its_first_local_id() {
     );
     assert_eq!(driver.operate(&recovery, |_| ()), Ok(Some(())));
 
-    let observe = |driver: &mut ConnectionDriver<ClientHelloChoices>| {
+    let observe = |driver: &mut sakuya_connection::connection_driver::ExclusiveDriver<
+        ClientHelloChoices,
+    >| {
         driver
             .operate(
                 &sakuya_connection::kind::Open::<ClientChoices, ProtocolParts>::at(),
@@ -451,9 +455,11 @@ fn the_native_client_writes_its_first_hello_and_sends_its_first_local_id() {
 #[test]
 fn closing_wakes_the_waiting_handshake_and_stops_it_reading_crypto() {
     let Started {
-        mut driver,
+        connection,
         handshake,
     } = start_client(link());
+    let mut driver =
+        sakuya_connection::connection_driver::ConnectionDriver::exclusive(connection).unwrap();
     let mut flow = client_configuration(&tls_clock(), 1).run_direct(HandshakeIo::new(handshake));
     let outer = Outer::new();
     let mut cx = std::task::Context::from_waker(outer.waker());

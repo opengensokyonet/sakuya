@@ -155,7 +155,7 @@ fn add_server_candidate(
     let root = KeyAddress::<Connection<ServerChoices, ExtParts>, _>::here();
     pair.server
         .borrow_mut()
-        .lend::<_, Requests<
+        .test_lend::<_, Requests<
             NodeRequest<Connection<ServerChoices, ExtParts>, Connection<ServerChoices, ExtParts>>,
         >, _>(&root, |requests| {
             requests.push(NodeRequest::new(
@@ -284,7 +284,7 @@ fn switch_during_progress_address_keeps_active_path_validated_after_minimum_supp
 #[test]
 fn inbound_auto_activate_without_validated_active_does_not_supersede_probe_and_switch() {
     let (mut pair, client_path1_cid) = prepare_additional_path();
-    let client_handle = ConnectionHandle::new(Rc::clone(&pair.client));
+    let client_handle = ConnectionHandle::new(Rc::clone(&pair.client)).unwrap();
 
     // Open ADDITIONAL_PATH with `follows_peer() == true` and an unvalidated Active link
     // so the path is opened (`!opening`) while `has_validated_active == false`.
@@ -292,7 +292,7 @@ fn inbound_auto_activate_without_validated_active_does_not_supersede_probe_and_s
     let root = KeyAddress::<Connection<ClientChoices, ExtParts>, _>::here();
     pair.client
         .borrow_mut()
-        .lend::<_, Requests<
+        .test_lend::<_, Requests<
             NodeRequest<Connection<ClientChoices, ExtParts>, Connection<ClientChoices, ExtParts>>,
         >, _>(&root, |root_reqs| {
             root_reqs.push(NodeRequest::new(
@@ -383,7 +383,7 @@ fn inbound_auto_activate_without_validated_active_does_not_supersede_probe_and_s
 #[test]
 fn expired_auto_activate_candidate_does_not_strand_failed_active_on_validation_failure() {
     let (mut pair, _client_path1_cid) = prepare_additional_path();
-    let server_handle = ConnectionHandle::new(Rc::clone(&pair.server));
+    let server_handle = ConnectionHandle::new(Rc::clone(&pair.server)).unwrap();
     let server_path1_cid = pair
         .client
         .borrow_mut()
@@ -411,7 +411,7 @@ fn expired_auto_activate_candidate_does_not_strand_failed_active_on_validation_f
     let root = KeyAddress::<Connection<ServerChoices, ExtParts>, _>::here();
     pair.server
         .borrow_mut()
-        .lend::<_, Requests<
+        .test_lend::<_, Requests<
             NodeRequest<Connection<ServerChoices, ExtParts>, Connection<ServerChoices, ExtParts>>,
         >, _>(&root, |root_reqs| {
             root_reqs.push(NodeRequest::new(
@@ -514,7 +514,7 @@ fn expired_auto_activate_candidate_does_not_strand_failed_active_on_validation_f
 #[test]
 fn expired_auto_activate_candidate_converts_to_peer_packet_on_non_probing_packet_and_switches() {
     let (mut pair, _initial_client_link, client_path1_cid) = open_following_additional_path();
-    let client_handle = ConnectionHandle::new(Rc::clone(&pair.client));
+    let client_handle = ConnectionHandle::new(Rc::clone(&pair.client)).unwrap();
 
     let stale_link = link();
     let link2 = link();

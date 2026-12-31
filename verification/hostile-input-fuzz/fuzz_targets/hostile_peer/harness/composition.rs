@@ -18,7 +18,6 @@ use kasen_handshake::message::MessageLimits;
 use nitori_driver::{driver::ViewField, need::Cap, structure::KeyAddress};
 use sakuya_connection::{
     clock::ConnectionChoices,
-    connection_driver::ConnectionDriver,
     kind,
     prelude::*,
     v1::{
@@ -185,7 +184,7 @@ sakuya_connection::composition!(
     [v1::Part, multipath::Part, datagram::Part, reset_stream_at::Part]
 );
 
-pub type SharedConn<C> = Rc<RefCell<ConnectionDriver<C>>>;
+pub type SharedConn<C> = Rc<RefCell<sakuya_connection::connection_driver::Connection<C>>>;
 pub type ServerConnHandle = ConnectionHandle<SharedConn<ServerComp>>;
 pub type ClientConnHandle = ConnectionHandle<SharedConn<ClientComp>>;
 

@@ -331,15 +331,6 @@ macro_rules! __native_composition {
                     composition::try_connection(clock, connection, path, link)
                 }
 
-                fn drop_driver(
-                    driver: ::core::mem::ManuallyDrop<
-                        $crate::composition::__private::nitori_driver::driver::Driver<
-                            Self::Driver,
-                        >,
-                    >,
-                ) {
-                    drop(::core::mem::ManuallyDrop::into_inner(driver));
-                }
             }
 
             $crate::stream_access!(impl for __sakuya_host::__SakuyaHostTarget);
@@ -362,7 +353,7 @@ macro_rules! __native_composition {
                 $connection,
             );
         let args = args.append(());
-        $crate::connection_driver::ConnectionDriver::<Target>::try_start(
+        $crate::connection_driver::Connection::<Target>::try_start(
             $clock, starts, args, $path, $link,
         )
     }};
@@ -384,7 +375,7 @@ macro_rules! __native_composition {
         } = args.pop_head();
         let (v1_args, extra_args) = ($($split_fn)+)(root_args);
         let args = ext_args.concat(extra_args).prepend(v1_args).append(());
-        $crate::connection_driver::ConnectionDriver::<Target>::try_start(
+        $crate::connection_driver::Connection::<Target>::try_start(
             $clock, starts, args, $path, $link,
         )
     }};
@@ -480,13 +471,6 @@ macro_rules! __native_composition {
                 $($family)+::connection_for::<$c>(clock, connection, path, link)
             }
 
-            fn drop_driver(
-                driver: ::core::mem::ManuallyDrop<
-                    $crate::composition::__private::nitori_driver::driver::Driver<Self::Driver>,
-                >,
-            ) {
-                $($family)+::drop_driver::<$t>(driver);
-            }
         }
         $crate::stream_access!(impl for $c);
         $crate::__native_composition! { @send [$($send)?] [$c] }
@@ -497,7 +481,7 @@ macro_rules! __native_composition {
     (@send [Send] [$c:ty]) => {
         const _: () = {
             fn send<X: ::core::marker::Send>() {}
-            let _ = send::<$crate::connection_driver::ConnectionDriver<$c>>;
+            let _ = send::<$crate::connection_driver::ExclusiveDriver<$c>>;
         };
     };
 }

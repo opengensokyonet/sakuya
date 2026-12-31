@@ -120,8 +120,8 @@ use native_link::poll_and_deliver;
 use nitori_driver::structure::KeyAddress;
 use nitori_hetero::{List, list_pat};
 use sakuya_connection::{
-    connection_driver::ConnectionDriver,
-    kind::Connection,
+    connection_driver::{Connection, ConnectionDriver, ConnectionEntry},
+    kind::Connection as ConnectionKind,
     prelude::*,
     v1::{
         advancing::ConnectionExporter,
@@ -146,8 +146,8 @@ use sakuya_wire_v1::{
     stream_id::{Directionality, Initiator},
 };
 
-type ClientRoot = Connection<ClientChoices, Parts>;
-type ServerRoot = Connection<ServerChoices, Parts>;
+type ClientRoot = ConnectionKind<ClientChoices, Parts>;
+type ServerRoot = ConnectionKind<ServerChoices, Parts>;
 
 fn start_server(
     clock: &TlsClock,
@@ -169,7 +169,7 @@ fn start_server(
 }
 
 fn poll_handshake(
-    driver: &mut ConnectionDriver<Client>,
+    driver: &mut ConnectionEntry<'_, '_, '_, Client>,
     flow: &mut Option<DirectFunction<Client>>,
     cx: &mut Context<'_>,
 ) {
@@ -234,7 +234,7 @@ where
 }
 
 struct DirectSelection {
-    client: Running<ConnectionDriver<Client>>,
+    client: Running<nitori_sync::Exclusive<Connection<Client>>>,
     flow: Option<DirectFunction<Client>>,
     client_outer: Outer,
     client_routing: Routing,
@@ -253,7 +253,7 @@ fn direct_at_selection() -> DirectSelection {
     let (started, client_routing, client_link) = start_client();
     let mut flow =
         Some(client_configuration(&clock, 1).run_direct(HandshakeIo::new(started.handshake)));
-    let mut client = Running::new(started.driver);
+    let mut client = Running::new(ConnectionDriver::exclusive(started.connection).unwrap());
     let client_outer = Outer::new();
     let mut cx = Context::from_waker(client_outer.waker());
     assert!(poll_client!(client, flow, cx).is_pending());
@@ -392,7 +392,7 @@ fn a_direct_client_selects_owned_streams_and_answers_the_servers_first_stream() 
     assert_eq!(count.load(std::sync::atomic::Ordering::Relaxed), 0);
 
     let mut shared = server.into_shared();
-    let handle = ConnectionHandle::new(shared.connection);
+    let handle = ConnectionHandle::new(shared.connection).unwrap();
     let layer = ready(handle.established()).unwrap();
     let (mut writer, mut answers) = layer.try_open_bi().unwrap();
     const DATA: &[u8] = b"late choice";

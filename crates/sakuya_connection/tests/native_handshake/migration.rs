@@ -27,11 +27,7 @@ type LinkNode = LinkPath<ServerChoices, Parts>;
 #[path = "../common/protected_one_rtt.rs"]
 mod protected_one_rtt;
 
-pub(super) fn seal(
-    driver: &mut ConnectionDriver<ServerDriver>,
-    number: u32,
-    payload: &[u8],
-) -> Bytes {
+pub(super) fn seal(driver: &mut LocalDriver<ServerDriver>, number: u32, payload: &[u8]) -> Bytes {
     driver
         .operate(&KeyAddress::here(), |view| {
             let keys =
@@ -43,7 +39,7 @@ pub(super) fn seal(
 }
 
 fn read_challenge(
-    driver: &mut ConnectionDriver<ServerDriver>,
+    driver: &mut LocalDriver<ServerDriver>,
     datagram: &Bytes,
 ) -> Option<[u8; PATH_DATA_LEN]> {
     if datagram[0] & 0x80 != 0 {
@@ -88,7 +84,7 @@ enum ObservedLinkPathRole {
 }
 
 fn path_state(
-    driver: &mut ConnectionDriver<ServerDriver>,
+    driver: &mut LocalDriver<ServerDriver>,
     link: &TestLinkId,
 ) -> (ObservedLinkPathRole, bool) {
     let at = Path::below(
@@ -165,13 +161,7 @@ fn path_state(
 }
 
 fn with_migration_handshake<const N: usize>(
-    body: impl FnOnce(
-        &mut ConnectionDriver<ServerDriver>,
-        &Routing,
-        &TestLinkId,
-        &Outer,
-        [TestLinkId; N],
-    ),
+    body: impl FnOnce(&mut LocalDriver<ServerDriver>, &Routing, &TestLinkId, &Outer, [TestLinkId; N]),
 ) {
     with_migration_handshake_with_idle_timeouts(None, body);
 }
@@ -180,13 +170,7 @@ fn with_migration_handshake<const N: usize>(
 /// server's `max_idle_timeout` in milliseconds, when given.
 pub(super) fn with_migration_handshake_with_idle_timeouts<const N: usize>(
     idle_timeouts: Option<[u32; 2]>,
-    body: impl FnOnce(
-        &mut ConnectionDriver<ServerDriver>,
-        &Routing,
-        &TestLinkId,
-        &Outer,
-        [TestLinkId; N],
-    ),
+    body: impl FnOnce(&mut LocalDriver<ServerDriver>, &Routing, &TestLinkId, &Outer, [TestLinkId; N]),
 ) {
     with_native_drivers_with_idle_timeouts(
         ServerFirstFlight::Read,
@@ -299,7 +283,7 @@ fn a_failed_active_validation_holds_then_restores_its_fallback() {
                 KeyAddress::<Path, Path>::child::<LinkNode, _>(id.clone()),
             )
         };
-        let fallback = |server: &mut ConnectionDriver<ServerDriver>| {
+        let fallback = |server: &mut LocalDriver<ServerDriver>| {
             let role = path_state(server, original).0;
             let timer = server
                 .operate(&link_at(original), |view| {
@@ -486,7 +470,7 @@ fn a_validation_given_up_with_a_late_timer_still_finds_its_fallback() {
 
         let sent = common::take_sent();
         let markings = common::take_sent_markings();
-        let challenge = |server: &mut ConnectionDriver<ServerDriver>, id: &TestLinkId| {
+        let challenge = |server: &mut LocalDriver<ServerDriver>, id: &TestLinkId| {
             sent.iter()
                 .zip(&markings)
                 .filter(|(_, (link, _))| link == id)

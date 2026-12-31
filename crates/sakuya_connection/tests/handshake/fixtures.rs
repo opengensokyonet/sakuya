@@ -1,6 +1,6 @@
 include!("fixture_imports.rs");
 
-use sakuya_connection::connection_driver::ConnectionDriver;
+
 use sakuya_test_support::connection_driver::{
     ClientChoices as FirstFlightClientChoices, ClientDriver,
 };
@@ -48,7 +48,7 @@ fn first_flight_client(
         first_local(&CLIENT_CID, 0xc1),
     )
     .into_driver_inputs();
-    sakuya_test_support::driving::Direct::new(ConnectionDriver::<ClientDriver>::start(
+    sakuya_test_support::driving::Direct::new(sakuya_connection::connection_driver::Connection::<ClientDriver>::start(
         TestClock,
         nitori_hetero::list![start],
         nitori_hetero::list![args, (), ()],

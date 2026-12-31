@@ -32,7 +32,7 @@ where
     type Interaction<'a, 'v> = Interaction<'a, 'v, T, P, Q>;
     fn interact<R>(
         handshake: &mut Handshake<Self>,
-        driver: &mut ConnectionDriver<Self>,
+        driver: &mut dyn HandshakeDriver<Self>,
         op: impl for<'a, 'v> FnOnce(&mut Self::Interaction<'a, 'v>) -> R,
     ) -> Result<R, HandshakeAccessError> {
         handshake.interact(driver, op)

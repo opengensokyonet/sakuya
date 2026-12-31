@@ -9,8 +9,8 @@ use core::{marker::PhantomData, task::Waker};
 use nitori_driver::{
     component::{ArgsOf, Build, Component, Part as DriverPart, PartList},
     need::{
-        ComponentWaker, Defer, Members, Mut, OwnKey, Pos, Ref, Requests, SequentialNeeds, Under,
-        View, WakerOf,
+        Cap, ComponentWaker, Defer, Members, Mut, OwnKey, Pos, Ref, Requests, SequentialNeeds,
+        Under, View, WakerOf,
     },
     nitori_hetero::{List, list::List0, list_pat},
     react::{NodeEnding, NodeStarted, Point, Reaction},
@@ -19,6 +19,7 @@ use nitori_driver::{
 };
 use sakuya_connection::{
     clock::{InstantOf, LinkIdOf},
+    connection_driver::FindPartRetained,
     error::ConnectionErrorsOf,
     kind::{self, ConnectionRequest, PathEntryKey},
     role::ActiveLinkPath,
@@ -26,6 +27,7 @@ use sakuya_connection::{
     start::{ConnectionStartOf, PartStarts},
     v1::{
         Choices, CloseCauseOf, LocalConnectionIdStrategyOf,
+        application_handles::atomic_caps::{WakeNormal, WakeNormalCap},
         close::CloseReasonRecord,
         close_request::DatagramAcceptance,
         component_events::{HandshakeConfirmed, LocalConnectionIdsChanged},
@@ -67,9 +69,6 @@ pub struct PathHandleStates {
     openers: Waiters,
     // The record of each path, by its ID.
     paths: BTreeMap<PathId, PathRecord>,
-    // The waker of this component, kept as the connection node starts: a
-    // loan from outside the tree has no other way to run its wake.
-    waker: Option<ComponentWaker>,
     // An open left a hint pending for the sender (PATHS_BLOCKED,
     // MAX_PATH_ID, PATH_CIDS_BLOCKED), or a status set left its frame
     // pending: the wake has the senders write it.
@@ -79,6 +78,14 @@ pub struct PathHandleStates {
 impl nitori_driver::driver::ExternalAuthority for PathHandleStates {
     type Authority = crate::MultipathAuth;
 }
+
+/// An open, a claim or a status change borrows the component and its
+/// waker together to schedule pending frames at normal priority.
+pub(crate) type PathWakeNeeds<T, P> = List![
+    Mut<PathHandleStates>,
+    WakerOf<PathHandleStates>,
+    Cap<WakeNormalCap<T, P>>,
+];
 
 /// What a path's validation established, as its record keeps it
 /// (`PathValidity`): both its address and its ability to carry 1200 bytes
@@ -150,7 +157,6 @@ impl PathHandleStates {
         Self {
             openers: Waiters::default(),
             paths: BTreeMap::new(),
-            waker: None,
             hint_pending: false,
         }
     }
@@ -260,12 +266,16 @@ impl PathHandleStates {
         self.openers.wake();
     }
 
-    /// An open left a hint pending for the sender, or a status set left its
-    /// frame pending: the waker to wake this component with, which has the
-    /// senders write it; `None` before the connection node started.
-    pub(crate) fn hint_pending(&mut self) -> Option<ComponentWaker> {
+    /// Have the senders write a pending hint or status frame.
+    pub(crate) fn hint_pending<T, P>(
+        &mut self,
+        waker: ComponentWaker,
+        mut wake: WakeNormal<'_, T, P>,
+    ) where
+        P: FindPartRetained<crate::Part, T, P>,
+    {
         self.hint_pending = true;
-        self.waker
+        wake.wake::<crate::Part>(crate::MULTIPATH_AUTH, &waker);
     }
 }
 
@@ -319,23 +329,6 @@ where
         if core::mem::take(&mut states.hint_pending) {
             pending.defer();
         }
-    }
-}
-
-/// Keep the waker of [`PathHandleStates`] in it as the connection starts.
-#[doc(hidden)]
-pub struct KeepPathHandleWaker<T, P>(PhantomData<fn() -> (T, P)>);
-
-#[nitori_driver::export_needs(export)]
-impl<T, P> Reaction<NodeStarted<kind::Connection<T, P>>> for KeepPathHandleWaker<T, P>
-where
-    T: Choices<Host: MultipathChoices>,
-    P: LogicalPathKeys + PartStarts<T, P> + 'static,
-{
-    type Needs = List![Mut<PathHandleStates>, WakerOf<PathHandleStates>];
-
-    fn run<I: Pos>(list_pat![states, waker]: View<'_, Self::Needs, I>, (): ()) {
-        states.waker = Some(waker);
     }
 }
 

@@ -11,9 +11,9 @@ use crate::{
         },
     },
     application::states::{
-        AbandonUnvalidatedPath, ConfirmInitialPath, DropPathRecord, KeepPathHandleWaker,
-        NotePreparedPath, NoteSendingStopped, NoteValidationOutcome, PathHandleStates,
-        RefreshPathIds, WakePathOpeners, WakePathTasks,
+        AbandonUnvalidatedPath, ConfirmInitialPath, DropPathRecord, NotePreparedPath,
+        NoteSendingStopped, NoteValidationOutcome, PathHandleStates, RefreshPathIds,
+        WakePathOpeners, WakePathTasks,
     },
     dispatch::ReceiveMultipath,
     feedback::{ReturnPathControl, SettleTargetFeedback, TargetFeedbackOf, TargetFeedbackPending},
@@ -147,7 +147,6 @@ nitori_driver::part! {
                 NodeStarted<kind::Handshake<T, P>> => ConfigurePathOffer<T, P>,
             ],
             kind::Connection<T, P>: [
-                NodeStarted<kind::Connection<T, P>> => KeepPathHandleWaker<T, P>,
                 LocalTransportParametersSent => NegotiatePaths<T, P, LocalTransportParametersSent>,
                 PeerTransportParametersKnown => NegotiatePaths<T, P, PeerTransportParametersKnown>,
                 PeerTransportParametersKnown => WakePathOpeners<PeerTransportParametersKnown>,

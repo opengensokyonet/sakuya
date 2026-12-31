@@ -17,7 +17,7 @@ use sakuya_connection::{
     error::ConnectionErrorsOf,
     kind::{self, PathEntryKey},
     share::{LogicalPathKeys, PathKey},
-    shared::SharedConnection,
+    shared::{ConnectionState, SharedState},
     start::PartStarts,
     v1::{
         Choices, CloseCauseOf,
@@ -34,8 +34,8 @@ use sakuya_stream_v1::connection::CloseReason;
 
 use crate::KeepAliveInterval;
 
-type ChoicesOf<S> = <<S as SharedConnection>::Composition as ConnectionComposition>::Choices;
-type ProtocolOf<S> = <<S as SharedConnection>::Composition as ConnectionComposition>::Protocol;
+type ChoicesOf<S> = <<S as ConnectionState>::Composition as ConnectionComposition>::Choices;
+type ProtocolOf<S> = <<S as ConnectionState>::Composition as ConnectionComposition>::Protocol;
 
 type ClockNeed<T> = Clock<<T as ConnectionChoices>::Clock>;
 type PathKeyNeeds<P> = Under<DatagramAcceptance, Ref<PathEntryKey<P>>>;
@@ -103,7 +103,7 @@ pub async fn keep_alive<S>(
     interval: KeepAliveInterval,
 ) -> CloseReason<CloseCauseOf<ChoicesOf<S>, ProtocolOf<S>>>
 where
-    S: SharedConnection<Composition: KeepAliveAccess>,
+    S: SharedState + Clone + ConnectionState<Composition: KeepAliveAccess>,
 {
     let mut closed = pin!(connection.closed());
     loop {
@@ -138,7 +138,7 @@ where
 /// none.
 fn ping_active_paths<S>(connection: &ConnectionHandle<S>)
 where
-    S: SharedConnection<Composition: KeepAliveAccess>,
+    S: SharedState + Clone + ConnectionState<Composition: KeepAliveAccess>,
 {
     let paths: Vec<PathKey<ProtocolOf<S>>> = connection
         .lend_connection::<PathKeyNeeds<ProtocolOf<S>>, (), _>(|loan| match loan {

@@ -29,7 +29,7 @@ use sakuya_connection::{
     error::ConnectionErrorsOf,
     kind::{self, RecoveryStart},
     share::{LogicalPathKeys, PathKey},
-    shared::SharedConnection,
+    shared::{ConnectionState, SharedState},
     start::PartStarts,
     v1::{
         Choices, CloseCauseOf,
@@ -228,9 +228,9 @@ crate::branches::path_branches! {
 #[doc(hidden)]
 pub type AbandonPathNeeds<T, L> = SequentialNeeds<AbandonBranches<T, L>>;
 
-type ChoicesOf<S> = <<S as SharedConnection>::Composition as ConnectionComposition>::Choices;
-type ProtocolOf<S> = <<S as SharedConnection>::Composition as ConnectionComposition>::Protocol;
-type DriverOf<S> = <<S as SharedConnection>::Composition as ConnectionComposition>::Driver;
+type ChoicesOf<S> = <<S as ConnectionState>::Composition as ConnectionComposition>::Choices;
+type ProtocolOf<S> = <<S as ConnectionState>::Composition as ConnectionComposition>::Protocol;
+type DriverOf<S> = <<S as ConnectionState>::Composition as ConnectionComposition>::Driver;
 
 type Inner<Q> = <Q as Pos>::Inner;
 type LoanBranches<Q, T, L, N> = Inner<<Q as Lend<kind::Connection<T, L>, N>>::Position>;
@@ -415,7 +415,7 @@ type LinkOf<T> = <T as ConnectionChoices>::Link;
 /// either side: each poll borrows the connection once.
 impl<S> PathValidated for ConnectionHandle<S>
 where
-    S: SharedConnection<Composition: PathAccess>,
+    S: SharedState + Clone + ConnectionState<Composition: PathAccess>,
     ChoicesOf<S>: Choices<Host: MultipathChoices>,
     ProtocolOf<S>: LogicalPathKeys<Key = PathId, Admission = PathAdmissions>
         + PartStarts<ChoicesOf<S>, ProtocolOf<S>>
@@ -457,7 +457,7 @@ where
 /// and each poll of a wait, borrows the connection once.
 impl<S> AbandonPaths for ConnectionHandle<S>
 where
-    S: SharedConnection<Composition: PathAccess>,
+    S: SharedState + Clone + ConnectionState<Composition: PathAccess>,
     ChoicesOf<S>: Choices<Host: MultipathChoices>,
     ProtocolOf<S>: LogicalPathKeys<Key = PathId, Admission = PathAdmissions>
         + PartStarts<ChoicesOf<S>, ProtocolOf<S>>
@@ -534,7 +534,7 @@ fn poll_path<S, R>(
     closed: impl FnOnce(ConnectionClosedError<CloseCauseOf<ChoicesOf<S>, ProtocolOf<S>>>) -> R,
 ) -> Poll<R>
 where
-    S: SharedConnection<Composition: PathAccess>,
+    S: SharedState + Clone + ConnectionState<Composition: PathAccess>,
     ChoicesOf<S>: Choices<Host: MultipathChoices>,
     ProtocolOf<S>: LogicalPathKeys<Key = PathId, Admission = PathAdmissions>
         + PartStarts<ChoicesOf<S>, ProtocolOf<S>>

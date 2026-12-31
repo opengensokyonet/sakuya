@@ -3,7 +3,8 @@
 
 use super::Application;
 use crate::{
-    connection_driver::{ConnectionComposition, ConnectionDriver},
+    SAKUYA_AUTH,
+    connection_driver::{ConnectionComposition, ConnectionEntry},
     error::ConnectionErrorsOf,
     v1::{
         Choices,
@@ -17,7 +18,7 @@ use crate::{
 use nitori_driver::{
     driver::Lend,
     need::{At, Fire, Mut, SequentialNeeds},
-    nitori_hetero::List,
+    nitori_hetero::{List, list},
     structure::KeyAddress,
 };
 
@@ -81,7 +82,7 @@ pub trait Layer<C: ConnectionComposition> {
     /// Apply what the layer notified its components of through its
     /// publisher. `false` once that is gone: the components are to be told
     /// the end with [`ended`](Self::ended) after the connection is let go.
-    fn flush(&mut self, driver: &mut ConnectionDriver<C>) -> bool;
+    fn flush(&mut self, driver: &mut ConnectionEntry<'_, '_, '_, C>) -> bool;
     /// Tell the components the end of the layer, if it was recorded and
     /// they were not told yet.
     fn ended(&mut self);
@@ -112,13 +113,14 @@ where
         self.streams.register(waker);
         self.datagrams.register(waker);
     }
-    fn flush(&mut self, driver: &mut ConnectionDriver<C>) -> bool {
+    fn flush(&mut self, driver: &mut ConnectionEntry<'_, '_, '_, C>) -> bool {
         if !S::SELECTED && !D::SELECTED {
             return true;
         }
         let mut applied = false;
-        let _ = driver.lend::<_, Notifications<T, P>, _>(
+        let _ = driver.lend_authorized::<_, Notifications<T, P>, _>(
             &KeyAddress::child::<crate::kind::BeforeDraining<T, P>, _>(()),
+            list![SAKUYA_AUTH, SAKUYA_AUTH],
             |steps| {
                 let (changed, notice) = steps.next(|publisher| {
                     self.streams.synchronize(Some(publisher.publisher_mut()));

@@ -8,7 +8,7 @@ use futures_util::{future::AbortHandle, task::AtomicWaker};
 use nitori_driver::{need::Cap, structure::KeyAddress};
 use std::sync::{Arc, OnceLock, Weak};
 
-use super::{ConnectionComposition, ConnectionDriver, PartsRetainedOf};
+use super::{ConnectionComposition, ConnectionEntry, PartsRetainedOf};
 use crate::v1::{
     OpenStart, application_handles::atomic_caps::RecordCloseCap, handshake::Handshake,
 };
@@ -62,8 +62,14 @@ impl Owner {
             .is_some_and(|signal| matches!(signal.end.get(), Some(End::Abandoned)))
     }
 
-    pub(crate) fn matches<C: ConnectionComposition>(&self, driver: &ConnectionDriver<C>) -> bool {
+    pub(crate) fn matches<C: ConnectionComposition>(
+        &self,
+        driver: &ConnectionEntry<'_, '_, '_, C>,
+    ) -> bool {
         driver
+            .tx
+            .host()
+            .lifecycle()
             .handshake_watch
             .as_ref()
             .is_some_and(|watch| Weak::ptr_eq(&self.signal, &Arc::downgrade(&watch.signal)))
@@ -109,9 +115,9 @@ impl Drop for Watch {
     }
 }
 
-impl<C: ConnectionComposition> ConnectionDriver<C> {
+impl<C: ConnectionComposition> ConnectionEntry<'_, '_, '_, C> {
     pub(super) fn poll_handshake_watch(&mut self, waker: &Waker) {
-        let Some(watch) = self.handshake_watch.as_ref() else {
+        let Some(watch) = self.tx.host().lifecycle().handshake_watch.as_ref() else {
             return;
         };
         let signal = &watch.signal;
@@ -130,11 +136,14 @@ impl<C: ConnectionComposition> ConnectionDriver<C> {
         // The reason is written before the handshake's task is woken: whoever
         // kept a handshake it gave up reads it then, from any thread. If an
         // earlier panic ended the tree, its retained reason wins.
-        let _ = self.lend_public::<_, Cap<RecordCloseCap<C::Choices, C::Protocol>>, _>(
+        let _ = self.lend::<_, Cap<RecordCloseCap<C::Choices, C::Protocol>>, _>(
             &KeyAddress::here(),
             |mut close| close.handshake_abandoned(),
         );
-        self.give_up_handshake();
-        self.drop_discarded();
+        self.tx.update(|records, deferred| {
+            if let Some(watch) = records.handshake_watch.take() {
+                deferred.later().discard(watch);
+            }
+        });
     }
 }

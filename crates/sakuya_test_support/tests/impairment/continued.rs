@@ -4,17 +4,15 @@ use std::{future::poll_fn, pin::Pin, task::Poll};
 
 use kasen_handshake::client;
 use nitori_io::PollWriteExt as _;
-use sakuya_connection::{
-    shared::SharedConnectionDriver,
-    v1::{
-        application_handles::stream::StreamWriter,
-        continuation::{ApplicationHandle, ApplicationSlot, Running, Selection, UseStreams},
-        preferred_address::probe::PreferredAddressOutcome,
-        streams::{
-            access::InDriver,
-            owned::OwnedStreamSetFamily,
-            owner::{DeferredStreams, HeldStream, SelectedStreams},
-        },
+use sakuya_connection::connection_driver::ConnectionDriver;
+use sakuya_connection::v1::{
+    application_handles::stream::StreamWriter,
+    continuation::{ApplicationHandle, ApplicationSlot, Running, Selection, UseStreams},
+    preferred_address::probe::PreferredAddressOutcome,
+    streams::{
+        access::InDriver,
+        owned::OwnedStreamSetFamily,
+        owner::{DeferredStreams, HeldStream, SelectedStreams},
     },
 };
 use sakuya_connection_handshake::connection_io::{HandshakeIo, SharedHandshakeIo};
@@ -40,9 +38,9 @@ type Choices = ClientConnectionChoices<InMemory, Deferred, ClientTokens, Continu
 struct Composition;
 sakuya_connection::composition!(impl for Composition: client Choices, [v1::Part]);
 type Role = ConnectingClient<Composition, Parts, ClientTokens, ContinueOnRetry>;
-type State = Rc<RefCell<ConnectionDriver<Composition>>>;
+type State = Rc<RefCell<sakuya_connection::connection_driver::Connection<Composition>>>;
 type Selected = SelectedStreams<Choices, Parts, OwnedStreamSetFamily>;
-type Live = Running<SharedConnectionDriver<State>, Selected>;
+type Live = Running<State, Selected>;
 type App = ApplicationHandle<Rc<RefCell<ApplicationSlot<Live>>>>;
 
 struct Connected {
@@ -58,9 +56,9 @@ fn start(link: OutgoingLink<InMemory>) -> ClientTask<impl Future<Output = Connec
         .configure::<Role>(config.config, target)
         .start()
         .unwrap();
-    let state = Rc::new(RefCell::new(started.driver));
-    let connection = ConnectionHandle::new(state.clone());
-    let mut running = Running::new(SharedConnectionDriver::new(state));
+    let state = Rc::new(RefCell::new(started.connection));
+    let mut running = Running::new(ConnectionDriver::new(state.clone()).unwrap());
+    let connection = ConnectionHandle::new(state).unwrap();
     let io = SharedHandshakeIo::new(HandshakeIo::new(started.handshake), connection.clone());
     let mut tls = Some(Box::pin(client::handshake(io, configuration)));
     let (ready, app) = oneshot::channel();

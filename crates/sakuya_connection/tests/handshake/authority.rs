@@ -10,8 +10,8 @@ use std::{
 use bytes::Bytes;
 use kasen_handshake::client::{ServerTarget, ticket::ClientTicketStore as _};
 use sakuya_connection::{
+    connection_driver::ConnectionDriver,
     prelude::*,
-    shared::SharedConnectionDriver,
     v1::{
         application_handles::connection::ConnectionHandle,
         close::LocalCloseCause,
@@ -66,18 +66,21 @@ fn transport_alone_leaves_tls_input_to_the_matching_owner() {
     reset();
     let first = client();
     let Started {
-        mut driver,
+        connection,
         mut handshake,
     } = first.started;
+    let mut driver =
+        sakuya_connection::connection_driver::ConnectionDriver::exclusive(connection).unwrap();
     let other = client();
-    let other_driver = Rc::new(RefCell::new(other.started.driver));
-    let other_handle = ConnectionHandle::new(other_driver.clone());
+    let other_driver = Rc::new(RefCell::new(other.started.connection));
+    let _other_claim = ConnectionDriver::new(other_driver.clone()).unwrap();
+    let other_handle = ConnectionHandle::new(other_driver.clone()).unwrap();
     let outer = Outer::new();
     assert!(outer.poll(&mut driver).is_pending());
     assert!(common::take_sent().is_empty());
     let entered = Cell::new(false);
     assert_eq!(
-        handshake.interact(&mut other_driver.borrow_mut(), |_| entered.set(true)),
+        handshake.interact(&mut *other_driver.borrow_mut(), |_| entered.set(true)),
         Err(HandshakeAccessError::DifferentConnection)
     );
     assert_eq!(
@@ -94,9 +97,11 @@ fn abandoning_before_the_first_poll_ends_the_unsent_client() {
     reset();
     let fixture = client();
     let Started {
-        mut driver,
+        connection,
         handshake,
     } = fixture.started;
+    let mut driver =
+        sakuya_connection::connection_driver::ConnectionDriver::exclusive(connection).unwrap();
     drop(handshake);
     let Poll::Ready(CloseReason::Local(reason)) = Outer::new().poll(&mut driver) else {
         panic!("an unsent client needs no closing period");
@@ -110,9 +115,11 @@ fn a_handshake_given_up_while_it_is_kept_ends_the_unsent_client() {
     reset();
     let fixture = client();
     let Started {
-        mut driver,
+        connection,
         mut handshake,
     } = fixture.started;
+    let mut driver =
+        sakuya_connection::connection_driver::ConnectionDriver::exclusive(connection).unwrap();
     let outer = Outer::new();
     assert!(outer.poll(&mut driver).is_pending());
     let wakes = outer.wakes();
@@ -157,9 +164,11 @@ fn the_reason_of_a_handshake_given_up_is_there_as_its_task_wakes() {
     reset();
     let fixture = client();
     let Started {
-        mut driver,
+        connection,
         mut handshake,
     } = fixture.started;
+    let mut driver =
+        sakuya_connection::connection_driver::ConnectionDriver::exclusive(connection).unwrap();
     let outer = Outer::new();
     assert!(outer.poll(&mut driver).is_pending());
     let waker = Waker::from(Arc::new(LooksForTheReason));
@@ -192,14 +201,18 @@ fn keep(mut handshake: Handshake<ClientDriver>) {
 fn the_reason_of_a_close_by_the_application_is_there_as_the_task_wakes() {
     reset();
     let fixture = client();
-    let Started { driver, handshake } = fixture.started;
+    let Started {
+        connection: driver,
+        handshake,
+    } = fixture.started;
     let driver = Rc::new(RefCell::new(driver));
-    let handle = ConnectionHandle::new(driver.clone());
+    let mut driving = ConnectionDriver::new(driver.clone()).unwrap();
+    let handle = ConnectionHandle::new(driver.clone()).unwrap();
     let outer = Outer::new();
-    assert!(outer.poll(&mut *driver.borrow_mut()).is_pending());
+    assert!(outer.poll(&mut driving).is_pending());
     keep(handshake);
     handle.close(common::AppClose(3));
-    let _ = outer.poll(&mut *driver.borrow_mut());
+    let _ = outer.poll(&mut driving);
     drop(KEPT.take());
     assert_eq!(FOUND.take(), [true]);
 }
@@ -210,16 +223,18 @@ fn the_reason_of_a_dropped_driver_is_there_as_the_task_wakes() {
         reset();
         let fixture = client();
         let Started {
-            mut driver,
+            connection: driver,
             handshake,
         } = fixture.started;
         let outer = Outer::new();
         if shared {
-            let mut driver = Box::pin(SharedConnectionDriver::new(Rc::new(RefCell::new(driver))));
+            let mut driver =
+                Box::pin(ConnectionDriver::new(Rc::new(RefCell::new(driver))).unwrap());
             assert!(outer.poll(&mut driver).is_pending());
             keep(handshake);
             drop(driver);
         } else {
+            let mut driver = ConnectionDriver::exclusive(driver).unwrap();
             assert!(outer.poll(&mut driver).is_pending());
             keep(handshake);
             drop(driver);
@@ -234,8 +249,15 @@ fn the_close_reason_is_that_of_the_own_connection_also_without_its_driver() {
     reset();
     let first = client();
     let other = client();
-    let Started { driver, handshake } = first.started;
-    let other_handle = ConnectionHandle::new(Rc::new(RefCell::new(other.started.driver)));
+    let Started {
+        connection,
+        handshake,
+    } = first.started;
+    let driver =
+        sakuya_connection::connection_driver::ConnectionDriver::exclusive(connection).unwrap();
+    let other_state = Rc::new(RefCell::new(other.started.connection));
+    let _other_claim = ConnectionDriver::new(other_state.clone()).unwrap();
+    let other_handle = ConnectionHandle::new(other_state).unwrap();
     other_handle.close(common::AppClose(5));
     assert!(handshake.close_reason().is_none());
     let Some(CloseReason::Local(reason)) = other.started.handshake.close_reason() else {
@@ -257,12 +279,13 @@ fn dropping_inside_a_borrow_only_notifies_the_latest_driver_task() {
     reset();
     let fixture = client();
     let started = fixture.started;
-    let driver = Rc::new(RefCell::new(started.driver));
-    let handle = ConnectionHandle::new(driver.clone());
+    let driver = Rc::new(RefCell::new(started.connection));
+    let mut driving = ConnectionDriver::new(driver.clone()).unwrap();
+    let handle = ConnectionHandle::new(driver.clone()).unwrap();
     let first = Outer::new();
     let last = Outer::new();
-    assert!(first.poll(&mut *driver.borrow_mut()).is_pending());
-    assert!(last.poll(&mut *driver.borrow_mut()).is_pending());
+    assert!(first.poll(&mut driving).is_pending());
+    assert!(last.poll(&mut driving).is_pending());
     let previous = first.wakes();
     let current = last.wakes();
     {
@@ -274,7 +297,7 @@ fn dropping_inside_a_borrow_only_notifies_the_latest_driver_task() {
     assert!(poll_now(handle.closed()).is_pending());
     // The application can still win after notification but before poll.
     handle.close(common::AppClose(7));
-    let Poll::Ready(CloseReason::Local(reason)) = last.poll(&mut *driver.borrow_mut()) else {
+    let Poll::Ready(CloseReason::Local(reason)) = last.poll(&mut driving) else {
         panic!("application close ends the unsent client");
     };
     assert!(matches!(
@@ -289,19 +312,19 @@ fn an_already_recorded_close_stops_access_and_wins_over_abandonment() {
     reset();
     let fixture = client();
     let Started {
-        driver,
+        connection: driver,
         mut handshake,
     } = fixture.started;
     let shared = Rc::new(RefCell::new(driver));
-    let handle = ConnectionHandle::new(shared.clone());
+    let mut driving = ConnectionDriver::new(shared.clone()).unwrap();
+    let handle = ConnectionHandle::new(shared.clone()).unwrap();
     handle.close(common::AppClose(17));
     assert_eq!(
         handshake.interact_shared(&handle, |_| ()),
         Err(HandshakeAccessError::Closed)
     );
     drop(handshake);
-    let Poll::Ready(CloseReason::Local(reason)) = Outer::new().poll(&mut *shared.borrow_mut())
-    else {
+    let Poll::Ready(CloseReason::Local(reason)) = Outer::new().poll(&mut driving) else {
         panic!("an unsent client ends without sending a close packet");
     };
     assert!(matches!(
@@ -316,9 +339,11 @@ fn a_stopped_wait_follows_the_driver_and_survives_task_replacement() {
     reset();
     let fixture = client();
     let Started {
-        driver,
+        connection,
         mut handshake,
     } = fixture.started;
+    let driver =
+        sakuya_connection::connection_driver::ConnectionDriver::exclusive(connection).unwrap();
     let first = Outer::new();
     let last = Outer::new();
     assert!(
@@ -348,9 +373,11 @@ fn the_initial_receiver_can_grow_but_never_shrinks() {
     reset();
     let fixture = client();
     let Started {
-        mut driver,
+        connection,
         mut handshake,
     } = fixture.started;
+    let mut driver =
+        sakuya_connection::connection_driver::ConnectionDriver::exclusive(connection).unwrap();
     let larger = RECEIVE_AREA_BYTES * 2;
     let mut grow = |bytes| {
         handshake
@@ -375,21 +402,22 @@ fn dropping_the_running_function_gives_the_handshake_up() {
     reset();
     let fixture = client();
     let started = fixture.started;
-    let shared = Rc::new(RefCell::new(started.driver));
-    let handle = ConnectionHandle::new(shared.clone());
+    let shared = Rc::new(RefCell::new(started.connection));
+    let mut driving = ConnectionDriver::new(shared.clone()).unwrap();
+    let handle = ConnectionHandle::new(shared.clone()).unwrap();
     let clock = tls_clock();
     let tickets = client_tickets(&clock);
     let mut function = client_configuration_with_tickets(&clock, 1, tickets).run_shared(
         SharedHandshakeIo::new(HandshakeIo::new(started.handshake), handle.clone()),
     );
     let outer = Outer::new();
-    assert!(outer.poll(&mut *shared.borrow_mut()).is_pending());
+    assert!(outer.poll(&mut driving).is_pending());
     assert!(Outer::new().poll(&mut function).is_pending());
     let before = outer.wakes();
     drop(function);
     assert!(outer.wakes() > before);
     assert!(poll_now(handle.closed()).is_pending());
-    let _ = outer.poll(&mut *shared.borrow_mut());
+    let _ = outer.poll(&mut driving);
     assert!(matches!(
         poll_now(handle.closed()),
         Poll::Ready(CloseReason::Local(reason)) if matches!(&*reason, LocalCloseCause::HandshakeAbandoned)
@@ -405,7 +433,7 @@ fn only_the_client_keeps_reading_after_completion() {
     let client_link = link();
     let (client_routing, receiver) = Routing::new(&[cid(&CLIENT_CID)]);
     let Started {
-        mut driver,
+        connection: driver,
         mut handshake,
     } = new_client(
         args::<ClientChoices, Parts>(
@@ -419,14 +447,16 @@ fn only_the_client_keeps_reading_after_completion() {
         ),
         TestLink(client_link.clone()),
     );
+    let shared = Rc::new(RefCell::new(driver));
+    let mut driver = ConnectionDriver::new(shared.clone()).unwrap();
     let outer = Outer::new();
     assert!(outer.poll(&mut driver).is_pending());
     assert!(common::take_sent().is_empty());
     let scope = handshake
         .interact(&mut driver, |transport| transport.resumption_scope())
         .unwrap();
-    let shared = Rc::new(RefCell::new(driver));
-    let handle = ConnectionHandle::new(shared.clone());
+
+    let handle = ConnectionHandle::new(shared.clone()).unwrap();
     let mut io = SharedHandshakeIo::new(HandshakeIo::new(handshake), handle.clone());
     // A host enlarges the receiver before it gives the connection away.
     assert!(
@@ -442,7 +472,7 @@ fn only_the_client_keeps_reading_after_completion() {
     let tls = Outer::new();
     assert!(tls.poll(&mut client).is_pending());
     assert!(poll_now(handle.closed()).is_pending());
-    assert!(outer.poll(&mut *shared.borrow_mut()).is_pending());
+    assert!(outer.poll(&mut driver).is_pending());
     let first = common::take_sent();
     assert!(!first.is_empty());
 
@@ -465,7 +495,8 @@ fn only_the_client_keeps_reading_after_completion() {
         ),
         TestLink(server_link.clone()),
     );
-    let mut server = started.driver;
+    let server_state = Rc::new(RefCell::new(started.connection));
+    let mut server = ConnectionDriver::new(server_state.clone()).unwrap();
     let mut issuing =
         Some(server_configuration(&clock).run_direct(HandshakeIo::new(started.handshake)));
     let mut cx = Context::from_waker(tls.waker());
@@ -482,9 +513,9 @@ fn only_the_client_keeps_reading_after_completion() {
         for (_, bytes) in common::take_sent() {
             client_routing.deliver(bytes, &client_link);
         }
-        assert!(outer.poll(&mut *shared.borrow_mut()).is_pending());
+        assert!(outer.poll(&mut driver).is_pending());
         assert!(tls.poll(&mut client).is_pending());
-        assert!(outer.poll(&mut *shared.borrow_mut()).is_pending());
+        assert!(outer.poll(&mut driver).is_pending());
         for (_, bytes) in common::take_sent() {
             server_routing.deliver(bytes, &server_link);
         }
@@ -498,15 +529,15 @@ fn only_the_client_keeps_reading_after_completion() {
         poll_now(handle.handshake_completed()),
         Poll::Ready(Ok(_))
     ));
-    let server = Rc::new(RefCell::new(server));
-    let peer = ConnectionHandle::new(server.clone());
-    assert!(outer.poll(&mut *server.borrow_mut()).is_pending());
+
+    let peer = ConnectionHandle::new(server_state).unwrap();
+    assert!(outer.poll(&mut server).is_pending());
     assert!(poll_now(peer.closed()).is_pending());
     let before = outer.wakes();
     drop(client);
     assert!(outer.wakes() > before);
     assert!(poll_now(handle.closed()).is_pending());
-    assert!(outer.poll(&mut *shared.borrow_mut()).is_pending());
+    assert!(outer.poll(&mut driver).is_pending());
     assert!(matches!(
         poll_now(handle.closed()),
         Poll::Ready(CloseReason::Local(reason)) if matches!(&*reason, LocalCloseCause::HandshakeAbandoned)
@@ -517,10 +548,14 @@ fn only_the_client_keeps_reading_after_completion() {
 #[test]
 fn a_drop_of_the_ended_tree_finds_the_connection_closed() {
     reset();
-    let Started { driver, handshake } = client().started;
+    let Started {
+        connection: driver,
+        handshake,
+    } = client().started;
     let shared = Rc::new(RefCell::new(driver));
-    let handle = ConnectionHandle::new(shared.clone());
-    let mut driving = SharedConnectionDriver::new(shared);
+    let mut driving = ConnectionDriver::new(shared.clone()).unwrap();
+    let handle = ConnectionHandle::new(shared.clone()).unwrap();
+
     let outer = Outer::new();
     assert!(outer.poll(&mut driving).is_pending());
 

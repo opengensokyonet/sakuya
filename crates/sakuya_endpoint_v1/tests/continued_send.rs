@@ -9,8 +9,7 @@ use nitori_clock_tokio::TokioClock;
 use nitori_crypto_aws_lc::AwsLcBackend;
 use nitori_hetero::sum::Sum;
 use sakuya_connection::{
-    connection_driver::ConnectionDriver,
-    shared::SharedConnectionDriver,
+    connection_driver::Connection,
     v1::{
         self,
         continuation::{Running, UseStreams},
@@ -78,7 +77,7 @@ const _: () = {
     fn task<T: Future + Send + 'static>(_: &T) {}
     fn shared<T: Send + Sync + 'static>(_: &T) {}
 
-    type Transport = SharedConnectionDriver<Arc<Mutex<ConnectionDriver<Server>>>>;
+    type Transport = Arc<Mutex<Connection<Server>>>;
     fn check(owner: Running<Transport>) {
         movable(&owner);
         let selected = owner

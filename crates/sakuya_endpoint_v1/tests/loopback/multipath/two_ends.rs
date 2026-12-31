@@ -64,11 +64,12 @@ struct ClientComposition;
 struct ServerComposition;
 sakuya_connection::composition!(impl Send for ClientComposition: client ClientChoices, [v1::Part,mp::Part,grease::Part<ClientChoices>]);
 sakuya_connection::composition!(impl Send for ServerComposition: server ServerChoices, [v1::Part,mp::Part,grease::Part<ServerChoices>]);
-type ClientDriver = ConnectionDriver<ClientComposition>;
-type ServerDriver = ConnectionDriver<ServerComposition>;
+type ClientState = Transport<ClientComposition>;
+type RunningClient = v1::continuation::Running<Rc<RefCell<ClientState>>>;
+type ServerState = Transport<ServerComposition>;
 
-fn links(server: &RefCell<ServerDriver>, path: PathId) -> Vec<SeenLink> {
-    fn read(server: &RefCell<ServerDriver>, path: PathId) -> Option<Vec<SeenLink>> {
+fn links(server: &RefCell<ServerState>, path: PathId) -> Vec<SeenLink> {
+    fn read(server: &RefCell<ServerState>, path: PathId) -> Option<Vec<SeenLink>> {
         type Parts = BitParts<ServerChoices>;
         type ServerPath = LogicalPath<ServerChoices, Parts>;
         read_server_links!(server, path)
@@ -90,8 +91,8 @@ type ServerKeys = OneRttKeys<
     OneRttKeyOf<AwsLcBackend, Parts>,
 >;
 type ClientRole = LinkPathRoleKind;
-type ClientHandle = ConnectionHandle<Rc<RefCell<ClientDriver>>>;
-type ServerHandle = ConnectionHandle<Rc<RefCell<ServerDriver>>>;
+type ClientHandle = ConnectionHandle<Rc<RefCell<ClientState>>>;
+type ServerHandle = ConnectionHandle<Rc<RefCell<ServerState>>>;
 type ServerEndpoint = Endpoint<Udp>;
 
 /// The IDs of the paths a relayed packet may be on.
@@ -345,7 +346,7 @@ macro_rules! open_relayed {
 }
 
 /// What the server received of the client's datagrams `up`.
-fn read_up(server: &RefCell<ServerDriver>, up: &[Bytes]) -> Vec<Read> {
+fn read_up(server: &RefCell<ServerState>, up: &[Bytes]) -> Vec<Read> {
     let mut largest = [None; PATHS];
     up.iter()
         .filter_map(|datagram| {
@@ -356,7 +357,7 @@ fn read_up(server: &RefCell<ServerDriver>, up: &[Bytes]) -> Vec<Read> {
 
 /// What the client received of the server's datagrams `down`, held ones
 /// included.
-fn read_down(client: &RefCell<ClientDriver>, down: &[(Bytes, Via)]) -> Vec<(Read, Via)> {
+fn read_down(client: &RefCell<ClientState>, down: &[(Bytes, Via)]) -> Vec<(Read, Via)> {
     let mut largest = [None; PATHS];
     down.iter()
         .filter_map(|(datagram, via)| {
@@ -415,7 +416,7 @@ struct ClientLinkPath {
 }
 
 /// The client's link paths on `path`; none once the path ended.
-fn client_links(client: &RefCell<ClientDriver>, path: PathId) -> Vec<ClientLinkPath> {
+fn client_links(client: &RefCell<ClientState>, path: PathId) -> Vec<ClientLinkPath> {
     type ClientPath = LogicalPath<ClientChoices, Parts>;
     type ReadLinks = Under<PacketNumbers, List![Ref<LinkPathExpiry<InstantOf<ClientChoices>>>]>;
     type Root = Connection<ClientChoices, Parts>;
@@ -453,7 +454,7 @@ fn client_links(client: &RefCell<ClientDriver>, path: PathId) -> Vec<ClientLinkP
 }
 
 /// When the server's wait for a usable path ends, if it waits.
-fn server_waits_until(server: &RefCell<ServerDriver>) -> Option<InstantOf<ServerChoices>> {
+fn server_waits_until(server: &RefCell<ServerState>) -> Option<InstantOf<ServerChoices>> {
     use sakuya_connection::v1::path_availability::driver::PathAvailabilityOf;
     type Parts = BitParts<ServerChoices>;
     server
@@ -490,62 +491,61 @@ macro_rules! claim_with_link_path {
         recovery: $recovery:expr $(,)?
     ) => {{
         use sakuya_connection::kind::{
-            ConnectionRequest, LinkPathRequest, LinkPathStart, RecoveryStart,
-        };
-        use sakuya_connection::{
-            kind::{LinkPath, LogicalPathAdmissions, Open},
-            v1::driver_declarations::{Mut, Ref, Requests},
+            ConnectionRequest, LinkPathRequest, LinkPathStart, LogicalPathAdmissions, Open,
+            RecoveryStart, StartInitialPath,
         };
         type Parts = BitParts<$choices>;
         type Root = Connection<$choices, Parts>;
-        type Claim = List![
-            Mut<PathTableOf<$choices>>,
-            Ref<LogicalPathAdmissions<Parts>>,
-            Requests<NodeRequest<Root, Root>>,
-            Requests<NodeRequest<Root, LinkPath<$choices, Parts>>>,
-        ];
         let link: LinkOf<Udp> = $link;
         let path: PathId = $path;
         let id = link.id().clone();
-        $state
-            .borrow_mut()
-            .lend::<_, Claim, _>(
-                &Open::<$choices, Parts>::at(),
-                |list_pat![table, admissions, requests, link_requests]| {
+        $state.borrow_mut().with_driver(|entry| {
+            entry
+                .operate(&Open::<$choices, Parts>::at(), |view| {
+                    type Claim = List![PathTableOf<$choices>, LogicalPathAdmissions<Parts>];
+                    let list_pat![table, admissions] = view.into_fields::<Claim>();
                     table
                         .claim(path, &admissions.paths)
                         .expect("the path is prepared");
-                    requests.push(NodeRequest::new(
-                        KeyAddress::here(),
-                        ConnectionRequest::AddLinkPath {
-                            path,
-                            link: id.clone(),
-                            start: LinkPathStart {
-                                link,
-                                role: $role,
-                                peer_switched_local_id: false,
-                                amplification_prepayment: $prepayment,
-                                validation: $validation,
-                                peer_address_may_change: $follows,
-                            },
-                        },
-                    ));
-                    if $recovery {
-                        link_requests.push(NodeRequest::new(
-                            LogicalPath::<$choices, Parts>::below(
+                })
+                .unwrap()
+                .expect("the connection is open");
+            entry
+                .test_lend::<Root, StartInitialPath<$choices, Parts>, _>(
+                    &KeyAddress::here(),
+                    |list_pat![requests, link_requests]| {
+                        requests.push(NodeRequest::new(
+                            KeyAddress::here(),
+                            ConnectionRequest::AddLinkPath {
                                 path,
-                                KeyAddress::child::<
-                                    sakuya_connection::kind::LinkPath<$choices, Parts>,
-                                    _,
-                                >(id),
-                            ),
-                            LinkPathRequest::AddRecovery(RecoveryStart::default()),
+                                link: id.clone(),
+                                start: LinkPathStart {
+                                    link,
+                                    role: $role,
+                                    peer_switched_local_id: false,
+                                    amplification_prepayment: $prepayment,
+                                    validation: $validation,
+                                    peer_address_may_change: $follows,
+                                },
+                            },
                         ));
-                    }
-                },
-            )
-            .unwrap()
-            .expect("the connection is open");
+                        if $recovery {
+                            link_requests.push(NodeRequest::new(
+                                LogicalPath::<$choices, Parts>::below(
+                                    path,
+                                    KeyAddress::child::<
+                                        sakuya_connection::kind::LinkPath<$choices, Parts>,
+                                        _,
+                                    >(id),
+                                ),
+                                LinkPathRequest::AddRecovery(RecoveryStart::default()),
+                            ));
+                        }
+                    },
+                )
+                .unwrap()
+                .expect("the connection is live");
+        });
     }};
 }
 
@@ -557,8 +557,9 @@ struct Ends {
     server_binding: BindingHandle<UdpBinding<TokioClock>, Udp>,
     client: Endpoint<Udp>,
     address: SocketAddr,
-    client_state: Rc<RefCell<ClientDriver>>,
-    server_state: Rc<RefCell<ServerDriver>>,
+    client_state: Rc<RefCell<ClientState>>,
+    client_running: Rc<RefCell<RunningClient>>,
+    server_state: Rc<RefCell<ServerState>>,
     client_conn: ClientHandle,
     server_conn: ServerHandle,
     /// The relay of the client's first link.
@@ -629,12 +630,25 @@ impl Ends {
             settings.clone(),
             ServerTarget::from_host_name("example.com").unwrap(),
         );
-        let started = share(outgoing.start().unwrap(), client_tls!(settings), |driver| {
-            Rc::new(RefCell::new(driver))
-        });
-        let client_state = started.connection;
+        // The probe and the task must use the same polling right.
+        use sakuya_connection::connection_driver::ConnectionDriver;
+        use sakuya_connection_handshake::connection_io::{HandshakeIo, SharedHandshakeIo};
+        use sakuya_test_support::driving::TestHandshake as _;
+        let started = outgoing.start().unwrap();
+        let client_state = Rc::new(RefCell::new(started.connection));
+        let driver = ConnectionDriver::new(Rc::clone(&client_state)).unwrap();
+        let client_running = Rc::new(RefCell::new(RunningClient::new(driver)));
+        let client_conn = ConnectionHandle::new(Rc::clone(&client_state)).unwrap();
+        let handshake = client_tls!(settings).run_shared(SharedHandshakeIo::new(
+            HandshakeIo::new(started.handshake),
+            client_conn.clone(),
+        ));
+        let running = Rc::clone(&client_running);
         tasks.push(tokio::task::spawn_local(async move {
-            let _ = started.driver.await;
+            let transport = std::future::poll_fn(|cx| {
+                std::pin::Pin::new(running.borrow_mut().test_driver()).poll(cx)
+            });
+            let _ = futures_util::future::join(transport, handshake).await;
         }));
         let input = registered(&mut incoming)
             .await
@@ -655,8 +669,9 @@ impl Ends {
             server_binding,
             client,
             address,
-            client_conn: ConnectionHandle::new(client_state.clone()),
-            server_conn: ConnectionHandle::new(server_state.clone()),
+            client_conn,
+            client_running,
+            server_conn: ConnectionHandle::new(server_state.clone()).unwrap(),
             client_state,
             server_state,
             initial,

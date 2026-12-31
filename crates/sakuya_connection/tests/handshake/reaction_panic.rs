@@ -17,7 +17,6 @@ use std::{
 
 use nitori_sync::SharedState;
 use sakuya_connection::{
-    connection_driver::ConnectionDriver,
     prelude::*,
     v1::{
         CloseCauseOf,
@@ -70,7 +69,7 @@ impl Clone for Host {
 }
 
 impl nitori_sync::MutState for Host {
-    type State = ConnectionDriver<ClientDriver>;
+    type State = sakuya_connection::connection_driver::Connection<ClientDriver>;
 
     fn with_mut<R>(&mut self, op: impl FnOnce(&mut Self::State) -> R) -> R {
         nitori_sync::SharedState::with(self, op)
@@ -172,7 +171,8 @@ fn panicked_in_a_lend<R>(
         let handle = ConnectionHandle::new(Host {
             connection: Rc::clone(&run.client),
             lock,
-        });
+        })
+        .unwrap();
         let Poll::Ready(Ok(layer)) = poll_now(handle.established()) else {
             panic!("the layer is established");
         };
@@ -184,8 +184,10 @@ fn panicked_in_a_lend<R>(
         assert!(accepting.poll().is_pending());
         let wake = Arc::new(PanickingWake::default());
         let waker = Waker::from(Arc::clone(&wake));
-        let drive =
-            || Pin::new(&mut *run.client.borrow_mut()).poll(&mut Context::from_waker(&waker));
+        let drive = || {
+            Pin::new(run.client_driver.borrow_mut().as_mut().unwrap())
+                .poll(&mut Context::from_waker(&waker))
+        };
         assert!(drive().is_pending());
         before(&handle);
 

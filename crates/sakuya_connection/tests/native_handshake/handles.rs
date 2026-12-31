@@ -17,10 +17,9 @@ use std::{
 use nitori_driver::request::NodeRequest;
 use nitori_io::{PollWriteExt as _, ReadChunkHostExt as _};
 use sakuya_connection::{
-    connection_driver::ConnectionComposition,
+    connection_driver::ConnectionState,
     kind::{ConnectionRequest, StartInitialPath},
     prelude::*,
-    shared::{SharedConnection, SharedConnectionDriver},
     v1::{
         application_handles::{
             connection::{ConnectionAccess, ConnectionHandle},
@@ -36,28 +35,24 @@ use sakuya_stream_v1::{
     receive::read::ReadError,
 };
 
-use sakuya_test_support::driving::SharedStart;
+use nitori_sync::{MutState, SharedState};
+use sakuya_test_support::driving::Direct;
 
 use super::*;
 
-type ServerConnection = ConnectionDriver<ServerDriver>;
+type ServerConnection = sakuya_connection::connection_driver::Connection<ServerDriver>;
 type ServerCause = v1::CloseCauseOf<ServerChoices, Parts>;
 
-/// The driver of a test, shared with its handles (`Shared`), as the host's
-/// wrapper shares it: the driver itself, or the one the fixture lends.
+/// Counts the borrows made by the application's handles.
 struct Shared<D> {
-    driver: Rc<RefCell<D>>,
+    state: Rc<RefCell<D>>,
     borrows: Rc<Cell<usize>>,
 }
 
 impl<D> Shared<D> {
-    fn new(driver: D) -> Self {
-        Self::of(Rc::new(RefCell::new(driver)))
-    }
-
-    fn of(driver: Rc<RefCell<D>>) -> Self {
+    fn of(state: Rc<RefCell<D>>) -> Self {
         Self {
-            driver,
+            state,
             borrows: Rc::new(Cell::new(0)),
         }
     }
@@ -66,27 +61,24 @@ impl<D> Shared<D> {
 impl<D> Clone for Shared<D> {
     fn clone(&self) -> Self {
         Self {
-            driver: Rc::clone(&self.driver),
+            state: Rc::clone(&self.state),
             borrows: Rc::clone(&self.borrows),
         }
     }
 }
 
-impl<C: ConnectionComposition> SharedConnection for Shared<ConnectionDriver<C>> {
-    type Composition = C;
+impl<D> MutState for Shared<D> {
+    type State = D;
 
-    fn with<R>(&self, op: impl FnOnce(&mut ConnectionDriver<C>) -> R) -> R {
-        self.borrows.set(self.borrows.get() + 1);
-        op(&mut self.driver.borrow_mut())
+    fn with_mut<R>(&mut self, op: impl FnOnce(&mut D) -> R) -> R {
+        self.with(op)
     }
 }
 
-impl SharedConnection for Shared<&mut sakuya_test_support::driving::Direct<ServerDriver>> {
-    type Composition = ServerDriver;
-
-    fn with<R>(&self, op: impl FnOnce(&mut ServerConnection) -> R) -> R {
+impl<D> SharedState for Shared<D> {
+    fn with<R>(&self, op: impl FnOnce(&mut D) -> R) -> R {
         self.borrows.set(self.borrows.get() + 1);
-        op(&mut self.driver.borrow_mut())
+        self.state.with(op)
     }
 }
 
@@ -95,22 +87,14 @@ type Layer = EstablishedLayerHandle<Shared<ServerConnection>>;
 
 /// Run `after_handshake` with a server whose handshake completed, shared, as
 /// [`with_native_handshake`] does with a server it lends.
-fn with_shared_server(after_handshake: impl FnOnce(Shared<ServerConnection>, &TestLinkId, &Outer)) {
-    let clock = tls_clock();
-    let mut drivers = native_drivers(
-        ServerFirstFlight::Read,
-        client_configuration(&clock, 1),
-        server_configuration(&clock),
-        None,
-    );
+fn with_shared_server(
+    after_handshake: impl FnOnce(Shared<ServerConnection>, Direct<ServerDriver>, &TestLinkId, &Outer),
+) {
+    let mut drivers = native_pair();
     drivers.run_handshake();
-    // kept to the end of the test: dropping it ends the connection
-    let SharedStart {
-        connection,
-        driver: _driving,
-    } = drivers.server.into_shared();
     after_handshake(
-        Shared::of(connection),
+        Shared::of(drivers.server.connection()),
+        drivers.server,
         &drivers.server_link,
         &drivers.server_outer,
     );
@@ -118,7 +102,7 @@ fn with_shared_server(after_handshake: impl FnOnce(Shared<ServerConnection>, &Te
 
 /// The server's handle and its established layer, after the handshake.
 fn handle_and_layer(shared: &Shared<ServerConnection>) -> (Handle, Layer) {
-    let handle = ConnectionHandle::new(shared.clone());
+    let handle = ConnectionHandle::new(shared.clone()).unwrap();
     let layer = match poll_now(handle.established()) {
         Poll::Ready(Ok(layer)) => layer,
         _ => panic!("the handshake completed"),
@@ -174,7 +158,7 @@ fn assert_injected_panic(operation: impl FnOnce()) {
 /// Reading the exporter needs no ability to clone the handshake facts.
 fn exporter_available<S>(handle: &ConnectionHandle<S>) -> bool
 where
-    S: SharedConnection<Composition: ConnectionAccess>,
+    S: SharedState + Clone + ConnectionState<Composition: ConnectionAccess>,
 {
     matches!(poll_now(handle.exporter()), Poll::Ready(Ok(_)))
 }
@@ -185,9 +169,9 @@ fn cancelling_one_wait_leaves_the_handshake_and_the_other_waits_running() {
         ServerFirstFlight::Datagrams,
         1,
         |client, client_outer, client_routing, client_link, server, routing, link, outer| {
-            let shared = Shared::new(server);
-            let first = ConnectionHandle::new(shared.clone());
-            let other = ConnectionHandle::new(shared.clone());
+            let shared = Shared::of(server.connection());
+            let first = ConnectionHandle::new(shared.clone()).unwrap();
+            let other = ConnectionHandle::new(shared.clone()).unwrap();
             let mut first_result = pin!(first.handshake_completed());
             let mut other_result = pin!(other.handshake_completed());
             let first_waiter = Outer::new();
@@ -202,19 +186,16 @@ fn cancelling_one_wait_leaves_the_handshake_and_the_other_waits_running() {
             }
             let before = first_waiter.wakes();
             let other_before = other_waiter.wakes();
-            {
-                let mut driver = shared.driver.borrow_mut();
-                run_native_handshake(
-                    client,
-                    client_outer,
-                    client_routing,
-                    client_link,
-                    &mut driver,
-                    routing,
-                    link,
-                    outer,
-                );
-            }
+            run_native_handshake(
+                client,
+                client_outer,
+                client_routing,
+                client_link,
+                server,
+                routing,
+                link,
+                outer,
+            );
             assert!(first_waiter.wakes() > before);
             assert!(other_waiter.wakes() > other_before);
             let Poll::Ready(Ok(facts)) = first_waiter.poll(&mut first_result) else {
@@ -240,32 +221,31 @@ fn cancelling_one_wait_leaves_the_handshake_and_the_other_waits_running() {
 
 #[test]
 fn dropping_the_driver_before_handshake_completion_resolves_each_wait_with_the_cause() {
-    with_native_drivers(ServerFirstFlight::Read, 1, |_, _, _, _, server, _, _, _| {
-        let shared = Shared::new(server);
-        let handle = ConnectionHandle::new(shared.clone());
-        let mut completed = pin!(handle.handshake_completed());
-        let mut exporter = pin!(handle.exporter());
-        let observer = Outer::new();
-        let consumer = Outer::new();
-        assert!(observer.poll(&mut completed).is_pending());
-        assert!(consumer.poll(&mut exporter).is_pending());
-        drop(SharedConnectionDriver::new(shared.clone()));
-        assert!(observer.wakes() > 0);
-        assert!(consumer.wakes() > 0);
-        assert!(matches!(
-            observer.poll(&mut completed),
-            Poll::Ready(Err(error)) if is_aborted(error.reason(), AbortCause::DriverDropped)
-        ));
-        assert!(matches!(
-            consumer.poll(&mut exporter),
-            Poll::Ready(Err(error)) if is_aborted(error.reason(), AbortCause::DriverDropped)
-        ));
-    });
+    let pair = native_pair();
+    let shared = Shared::of(pair.server.connection());
+    let handle = ConnectionHandle::new(shared.clone()).unwrap();
+    let mut completed = pin!(handle.handshake_completed());
+    let mut exporter = pin!(handle.exporter());
+    let observer = Outer::new();
+    let consumer = Outer::new();
+    assert!(observer.poll(&mut completed).is_pending());
+    assert!(consumer.poll(&mut exporter).is_pending());
+    drop(pair.server);
+    assert!(observer.wakes() > 0);
+    assert!(consumer.wakes() > 0);
+    assert!(matches!(
+        observer.poll(&mut completed),
+        Poll::Ready(Err(error)) if is_aborted(error.reason(), AbortCause::DriverDropped)
+    ));
+    assert!(matches!(
+        consumer.poll(&mut exporter),
+        Poll::Ready(Err(error)) if is_aborted(error.reason(), AbortCause::DriverDropped)
+    ));
 }
 
 #[test]
 fn the_handles_read_the_handshake_and_the_layer_through_the_driver() {
-    with_shared_server(|shared, _, _| {
+    with_shared_server(|shared, _driving, _, _| {
         let (handle, layer) = handle_and_layer(&shared);
 
         assert!(matches!(
@@ -291,21 +271,39 @@ fn the_handles_read_the_handshake_and_the_layer_through_the_driver() {
     });
 }
 
+// A driver coalesces wakes until its next poll. Drain the handshake's
+// remaining work so the next operation must wake the driving future.
+fn settle_after_handshake(driving: &mut LocalDriver<ServerDriver>, outer: &Outer) {
+    for _ in 0..50 {
+        advance_to(common::now() + ms(1));
+        let before = outer.wakes();
+        assert!(outer.poll(driving).is_pending());
+        if outer.wakes() == before {
+            common::take_sent();
+            return;
+        }
+    }
+    panic!("the driver did not settle after {} wakes", outer.wakes());
+}
+
 #[test]
 fn closing_through_the_handle_keeps_the_first_reason_and_ends_after_the_closing_period() {
-    with_shared_server(|shared, _, outer| {
+    with_shared_server(|shared, mut driving, _, outer| {
         let (handle, layer) = handle_and_layer(&shared);
+        settle_after_handshake(&mut driving, outer);
         let waiter = Outer::new();
         let mut waiting = pin!(handle.closed());
         assert!(waiter.poll(&mut waiting).is_pending());
 
+        let before = outer.wakes();
         handle.close(common::AppClose(7));
+        assert!(outer.wakes() > before, "closing wakes the driving future");
         handle.close(common::AppClose(8));
 
         assert!(waiter.wakes() > 0, "the wait for the close is woken");
         assert!(is_application(&closed_now(&handle), 7));
         assert!(
-            shared.with(|driver| outer.poll(driver)).is_pending(),
+            outer.poll(&mut *driving).is_pending(),
             "the server is closing"
         );
         assert!(!common::take_sent().is_empty(), "the close was sent");
@@ -313,7 +311,7 @@ fn closing_through_the_handle_keeps_the_first_reason_and_ends_after_the_closing_
         let mut ended = false;
         for _ in 0..100 {
             advance_to(common::now() + ms(10));
-            if shared.with(|driver| outer.poll(driver)).is_ready() {
+            if outer.poll(&mut *driving).is_ready() {
                 ended = true;
                 break;
             }
@@ -348,7 +346,7 @@ fn closing_through_the_handle_keeps_the_first_reason_and_ends_after_the_closing_
 
 #[test]
 fn the_root_ending_ends_the_waits_with_its_reason() {
-    with_shared_server(|shared, link, outer| {
+    with_shared_server(|shared, mut driving, link, outer| {
         let (handle, layer) = handle_and_layer(&shared);
         let closed = Outer::new();
         let ended = Outer::new();
@@ -358,7 +356,7 @@ fn the_root_ending_ends_the_waits_with_its_reason() {
         assert!(ended.poll(&mut wait_ended).is_pending());
 
         common::end_link(link);
-        assert!(shared.with(|driver| outer.poll(driver)).is_ready());
+        assert!(outer.poll(&mut *driving).is_ready());
 
         assert!(closed.wakes() > 0 && ended.wakes() > 0);
         assert!(is_link_ended(&closed_now(&handle)));
@@ -372,13 +370,13 @@ fn the_root_ending_ends_the_waits_with_its_reason() {
 
 #[test]
 fn dropping_the_driving_future_ends_the_waits_as_aborted() {
-    with_shared_server(|shared, _, _| {
+    with_shared_server(|shared, driving, _, _| {
         let (handle, layer) = handle_and_layer(&shared);
         let closed = Outer::new();
         let mut wait_closed = pin!(handle.closed());
         assert!(closed.poll(&mut wait_closed).is_pending());
 
-        drop(SharedConnectionDriver::new(shared.clone()));
+        drop(driving);
 
         assert!(closed.wakes() > 0);
         assert!(is_aborted(&closed_now(&handle), AbortCause::DriverDropped));
@@ -391,7 +389,7 @@ fn dropping_the_driving_future_ends_the_waits_as_aborted() {
 
 #[test]
 fn dropped_waits_for_acknowledgment_leave_no_waker() {
-    with_shared_server(|shared, _, _| {
+    with_shared_server(|shared, _driving, _, _| {
         let (_handle, layer) = handle_and_layer(&shared);
         let (mut writer, _reader) = layer.try_open_bi().expect("the client allows a stream");
         writer.close().expect("open");
@@ -413,7 +411,7 @@ fn dropped_waits_for_acknowledgment_leave_no_waker() {
 
 #[test]
 fn a_panic_ends_the_waits_on_the_handles_and_on_a_stream() {
-    with_shared_server(|shared, _, outer| {
+    with_shared_server(|shared, mut driving, _, outer| {
         let (handle, layer) = handle_and_layer(&shared);
         let (mut writer, _reader) = match poll_now(layer.open_bi()) {
             Poll::Ready(Ok(stream)) => stream,
@@ -437,12 +435,10 @@ fn a_panic_ends_the_waits_on_the_handles_and_on_a_stream() {
 
         let root = KeyAddress::<ServerRoot, ServerRoot>::here();
         let unwound = catch_unwind(AssertUnwindSafe(|| {
-            shared.with(|driver| {
-                let _ = driver.operate(&root, |_| panic!("an operation panics"));
-            });
+            let _ = driving.operate(&root, |_| panic!("an operation panics"));
         }));
         assert!(unwound.is_err());
-        assert!(shared.with(|driver| outer.poll(driver)).is_ready());
+        assert!(outer.poll(&mut *driving).is_ready());
 
         assert!(closed.wakes() > 0, "the connection handle's wait is woken");
         assert!(acknowledged.wakes() > 0, "the stream's wait is woken");
@@ -470,7 +466,7 @@ impl Wake for PanicOnWake {
 
 #[test]
 fn a_panicking_observer_cannot_interrupt_layer_end_or_replace_the_streams_reason() {
-    with_shared_server(|shared, _, outer| {
+    with_shared_server(|shared, mut driving, _, outer| {
         let (handle, layer) = handle_and_layer(&shared);
         let Poll::Ready(Ok((_writer, mut reader))) = poll_now(layer.open_bi()) else {
             panic!("the client allows a bidirectional stream");
@@ -492,17 +488,15 @@ fn a_panicking_observer_cannot_interrupt_layer_end_or_replace_the_streams_reason
         );
         let root = KeyAddress::<ServerRoot, ServerRoot>::here();
         assert_injected_panic(|| {
-            shared.with(|driver| {
-                let _ = driver.lend::<_, StartInitialPath<ServerChoices, Parts>, _>(
-                    &root,
-                    |list_pat![requests, _]| {
-                        requests.push(NodeRequest::new(
-                            root.clone(),
-                            ConnectionRequest::test_rebuild_established(),
-                        ));
-                    },
-                );
-            });
+            let _ = driving.test_lend::<_, StartInitialPath<ServerChoices, Parts>, _>(
+                &root,
+                |list_pat![requests, _]| {
+                    requests.push(NodeRequest::new(
+                        root.clone(),
+                        ConnectionRequest::test_rebuild_established(),
+                    ));
+                },
+            );
         });
         assert_eq!(
             read_waiter.wakes(),
@@ -515,9 +509,7 @@ fn a_panicking_observer_cannot_interrupt_layer_end_or_replace_the_streams_reason
         // A later panic inside a driver operation does end the connection.
         // The replaced layer must keep its earlier reason through cleanup.
         assert_injected_panic(|| {
-            shared.with(|driver| {
-                let _ = driver.operate(&root, |_| panic_any(InjectedPanic));
-            });
+            let _ = driving.operate(&root, |_| panic_any(InjectedPanic));
         });
         assert!(matches!(
             shared.with(|driver| ended::once_ended(driver, |ended| ended
@@ -525,7 +517,7 @@ fn a_panicking_observer_cannot_interrupt_layer_end_or_replace_the_streams_reason
                 .layer_end(layer.reach().id()))),
             Some(Some(LayerEnd::ZeroRttRejected))
         ));
-        assert!(shared.with(|driver| outer.poll(driver)).is_ready());
+        assert!(outer.poll(&mut *driving).is_ready());
 
         assert!(is_aborted(&closed_now(&handle), AbortCause::Panicked));
         assert!(matches!(
@@ -543,8 +535,7 @@ fn a_panicking_observer_cannot_interrupt_layer_end_or_replace_the_streams_reason
 
 #[test]
 fn a_panic_inside_the_driving_poll_then_drop_keeps_the_link_end_reason() {
-    with_shared_server(|shared, link, outer| {
-        let mut driving = SharedConnectionDriver::new(shared.clone());
+    with_shared_server(|shared, mut driving, link, outer| {
         assert!(outer.poll(&mut driving).is_pending());
         let (handle, layer) = handle_and_layer(&shared);
         let Poll::Ready(Ok((_writer, mut reader))) = poll_now(layer.open_bi()) else {
@@ -559,7 +550,8 @@ fn a_panic_inside_the_driving_poll_then_drop_keeps_the_link_end_reason() {
         assert_injected_panic(|| {
             let _ = outer.poll(&mut driving);
         });
-        let reads_before = read_waiter.wakes();
+        let wakes = read_waiter.wakes();
+        assert!(wakes > 0, "the unwinding poll wakes the reader");
         drop(driving);
 
         assert!(is_link_ended(&closed_now(&handle)));
@@ -567,7 +559,11 @@ fn a_panic_inside_the_driving_poll_then_drop_keeps_the_link_end_reason() {
             ended_now(&layer),
             LayerEnd::ConnectionClosed(reason) if is_link_ended(&reason)
         ));
-        assert!(read_waiter.wakes() > reads_before, "drop wakes the reader");
+        assert_eq!(
+            read_waiter.wakes(),
+            wakes,
+            "drop does not wake the reader twice"
+        );
         assert!(matches!(
             read_waiter.poll(&mut read),
             Poll::Ready(Err(ReadError::LayerEnded { source }))
@@ -578,23 +574,9 @@ fn a_panic_inside_the_driving_poll_then_drop_keeps_the_link_end_reason() {
 
 #[test]
 fn writing_a_stream_wakes_the_driver_and_the_data_goes_out() {
-    with_shared_server(|shared, _, outer| {
+    with_shared_server(|shared, mut driving, _, outer| {
         let (_handle, layer) = handle_and_layer(&shared);
-        // Let what the handshake left go out, until a poll leaves the
-        // driving future with no wake pending: the driver wakes it once
-        // until its next poll.
-        let mut quiet = false;
-        for _ in 0..50 {
-            advance_to(common::now() + ms(1));
-            let before = outer.wakes();
-            assert!(shared.with(|driver| outer.poll(driver)).is_pending());
-            if outer.wakes() == before {
-                quiet = true;
-                break;
-            }
-        }
-        assert!(quiet, "the driver settles after the handshake");
-        common::take_sent();
+        settle_after_handshake(&mut driving, outer);
 
         let (mut writer, _reader) = match poll_now(layer.open_bi()) {
             Poll::Ready(Ok(stream)) => stream,
@@ -612,7 +594,7 @@ fn writing_a_stream_wakes_the_driver_and_the_data_goes_out() {
         ));
         assert!(outer.wakes() > woken, "writing wakes the driving future");
 
-        assert!(shared.with(|driver| outer.poll(driver)).is_pending());
+        assert!(outer.poll(&mut *driving).is_pending());
         assert!(
             !common::take_sent().is_empty(),
             "the stream's data went out"

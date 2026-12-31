@@ -1,107 +1,142 @@
-//! Polling the transport alone or with the selected application attached.
-
+use super::*;
 use core::{
-    future::Future,
     pin::Pin,
     task::{Context, Poll},
 };
-use nitori_driver::{driver::Driver, structure::KeyAddress};
-use sakuya_stream_v1::connection::CloseReason;
-
-use super::{
-    Attachment, CloseCauseOf, ConnectionComposition, ConnectionDriver, EndedInEntry, Tree, v1,
+use nitori_driver::{call::Respond, need::Cap};
+use v1::{
+    application_handles::atomic_caps::RecordCloseCap,
+    continuation::{Layer, Selection},
+    packet_service::{ApplicationPlacement, Attached, Placement},
 };
 
-impl<C: ConnectionComposition> Future for ConnectionDriver<C> {
+impl<S: ConnectionState> Unpin for ConnectionDriver<S> {}
+impl<S, C> Future for ConnectionDriver<S>
+where
+    S: ConnectionState<Composition = C>,
+    C: ConnectionComposition,
+{
     type Output = CloseReason<CloseCauseOf<C::Choices, C::Protocol>>;
-
-    /// Run the tree; see [`Driver`]'s poll. Ready once the root ended, after
-    /// a panic through an entry, or once the future that drives it was
-    /// dropped.
-    ///
-    /// # Panics
-    ///
-    /// When polled again after it completed.
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-        self.get_mut()
-            .poll_entry(cx, false, |driver, cx| Pin::new(driver).poll(cx))
+        let this = self.get_mut();
+        let task = crate::shared::DeferredWakes(this.writers.clone()).wrap(cx.waker().clone());
+        scope::<C, _>(|deferred| {
+            assert!(!this.returned, "a connection is not polled after it ended");
+            let poll = this.with_claim(deferred, |tx| {
+                let mut entry = ConnectionEntry::<C> {
+                    tx: Entry::Claim(tx),
+                };
+                if entry.waiting(&task, false) {
+                    entry.discard_task(task);
+                    return Poll::Pending;
+                }
+                tx.poll(task).map(|()| {
+                    ConnectionEntry::<C> {
+                        tx: Entry::Claim(tx),
+                    }
+                    .reason()
+                })
+            });
+            this.returned = poll.is_ready();
+            poll
+        })
+    }
+}
+impl<S, C> ConnectionDriver<S>
+where
+    S: ConnectionState<Composition = C>,
+    C: ConnectionComposition,
+{
+    pub(crate) fn poll_attached<X: Layer<C>>(
+        &mut self,
+        task: Waker,
+        layer: &mut Attached<X>,
+        deferred: &mut Cleanup<C::Driver>,
+    ) -> Poll<Result<Selection, <Self as Future>::Output>>
+    where
+        Attached<X>: Respond<C::Driver>,
+    {
+        assert!(!self.returned, "a connection is not polled after it ended");
+        // A handshake must not replace the layer between checking its
+        // attachment and dispatching a packet to the responder.
+        let (live, poll) = self.with_claim(deferred, |tx| {
+            let mut entry = ConnectionEntry::<C> {
+                tx: Entry::Claim(tx),
+            };
+            let live = layer.0.flush(&mut entry);
+            if live && !entry.is_stopped() {
+                layer.0.register(&task);
+            }
+            let poll = if entry.waiting(&task, true) {
+                entry.discard_task(task);
+                Poll::Pending
+            } else {
+                tx.poll_with(task, layer)
+            };
+            let mut entry = ConnectionEntry::<C> {
+                tx: Entry::Claim(tx),
+            };
+            let reason = poll.map(|()| entry.reason());
+            let still_live = layer.0.flush(&mut entry);
+            let selection = entry.selection();
+            let outcome = match reason {
+                Poll::Ready(reason) => Poll::Ready(Err(reason)),
+                Poll::Pending => selection.map_or(Poll::Pending, |choice| Poll::Ready(Ok(choice))),
+            };
+            (live && still_live, outcome)
+        });
+        self.returned = matches!(poll, Poll::Ready(Err(_)));
+        if !live {
+            layer.0.ended();
+        }
+        poll
     }
 }
 
-impl<C: ConnectionComposition> ConnectionDriver<C> {
-    pub(crate) fn wake_driver(&self) {
-        if let Some(waker) = &self.outer {
-            crate::shared::writer_wakes::isolate(|| waker.wake_by_ref());
+impl<C: ConnectionComposition> ConnectionEntry<'_, '_, '_, C> {
+    fn discard_task(&mut self, task: Waker) {
+        self.tx.update(|_, deferred| deferred.wakes().discard(task));
+    }
+
+    fn waiting(&mut self, task: &Waker, attached: bool) -> bool {
+        if self.is_stopped() {
+            return false;
         }
-    }
-
-    pub(crate) fn poll_attached<X>(
-        &mut self,
-        cx: &mut Context<'_>,
-        application: &mut v1::packet_service::Attached<X>,
-    ) -> Poll<<Self as Future>::Output>
-    where
-        v1::packet_service::Attached<X>: nitori_driver::call::Respond<C::Driver>,
-    {
-        self.poll_entry(cx, true, |driver, cx| driver.poll_with(cx, application))
-    }
-
-    fn poll_entry(
-        &mut self,
-        cx: &mut Context<'_>,
-        attached: bool,
-        poll: impl FnOnce(&mut Driver<C::Driver>, &mut Context<'_>) -> Poll<()>,
-    ) -> Poll<<Self as Future>::Output> {
-        assert!(!self.completed, "a connection is not polled after it ended");
-        // Shared entries already supplied a proxy. For a direct poll,
-        // clone the executor task before entering the driver loan.
-        let mut selection_task = (matches!(self.attachment, Attachment::Choosing(_))
-            || matches!(self.attachment, Attachment::Selected) && !attached)
-            .then(|| cx.waker().clone());
-        self.with_loan(|this| {
-            this.poll_handshake_watch(cx.waker());
-            // Do not admit another packet until this owner has selected a
-            // representation. A close or an abandoned handshake still runs.
-            if selection_task.is_some() {
-                use crate::v1::application_handles::atomic_caps::RecordCloseCap;
-                use nitori_driver::need::Cap;
-                let waiting = this
-                    .lend_public::<_, Cap<RecordCloseCap<C::Choices, C::Protocol>>, _>(
-                        &KeyAddress::here(),
-                        |mut close| close.wait_at_selection(&mut selection_task),
-                    );
-                if let Ok(Some(wait @ Some(_))) = waiting {
-                    let replaced = core::mem::replace(&mut this.selection_wait, wait);
-                    this.discarded.selection_wait.extend(replaced);
-                    this.keep_outer(cx.waker());
-                    this.drop_discarded();
-                    return Poll::Pending;
-                }
-                this.attachment = Attachment::Transport;
+        self.poll_handshake_watch(task);
+        if !<ApplicationPlacement<C::Choices, C::Protocol> as Placement>::SELECT_AT_HANDOFF {
+            return false;
+        }
+        // The handshake may request a selection even without transport work.
+        // Only a connection-local proxy is cloned under the borrow.
+        self.tx.update(|records, deferred| {
+            if let Some(old) = records.selection_task.replace(task.clone()) {
+                deferred.wakes().discard(old);
             }
-            this.give_up_after_panic();
-            this.keep_outer(cx.waker());
-            let driver = match &mut this.tree {
-                Tree::Running(driver) => &mut **driver,
-                Tree::Dropped(_) => return Poll::Ready(this.complete()),
-            };
-            this.entered = true;
-            let polled = poll(driver, cx);
-            let ended = EndedInEntry::take_from(driver);
-            this.entered = false;
-            this.give_up_ended(ended);
-            // Once ready, the root has ended, so outside records are settled, and
-            // its tree was given up; keep the driver so subsequent entries
-            // continue to report `OperateError::Ended`.
-            polled.map(|()| this.complete())
+            if let Some(old) = records.selection_wait.take() {
+                deferred.later().discard(old);
+            }
+        });
+        match self.attachment() {
+            Attachment::Transport => return false,
+            Attachment::Selected if attached => return false,
+            Attachment::Choosing(_) | Attachment::Selected => {}
+        }
+        let mut waiter = Some(task.clone());
+        let waiting = self.lend::<_, Cap<RecordCloseCap<C::Choices, C::Protocol>>, _>(
+            &KeyAddress::here(),
+            |mut close| close.wait_at_selection(&mut waiter),
+        );
+        self.tx.update(|records, deferred| {
+            if let Some(unused) = waiter {
+                deferred.wakes().discard(unused);
+            }
+            if let Ok(Some(Some(wait))) = waiting {
+                records.selection_wait = Some(wait);
+                true
+            } else {
+                records.attachment = Attachment::Transport;
+                false
+            }
         })
-    }
-
-    /// The driving future is done: the reason it returns.
-    fn complete(&mut self) -> CloseReason<CloseCauseOf<C::Choices, C::Protocol>> {
-        self.completed = true;
-        self.give_up_waits();
-        self.drop_discarded();
-        self.close_reason_once_ended()
     }
 }

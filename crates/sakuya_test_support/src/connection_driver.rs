@@ -62,7 +62,7 @@ mod server {
     use receive::ObserveServerCrypto;
     use sakuya_connection::{
         clock::ConnectionChoices,
-        connection_driver::{ConnectionComposition, ConnectionDriver},
+        connection_driver::ConnectionComposition,
         kind,
         role::{ActiveLinkPathChanged, LinkPathExpiryChanged, driver::LinkPathExpiry},
         start::{ConnectionArgsOf, PartStarts},
@@ -94,13 +94,9 @@ mod server {
             let (starts, args) =
                 <Protocol as PartStarts<Choices, Protocol>>::split_inputs(connection);
             let args = args.append(false).append(());
-            ConnectionDriver::<Self>::start(clock, starts, args, path, link)
-        }
-
-        fn drop_driver(
-            driver: core::mem::ManuallyDrop<nitori_driver::driver::Driver<Self::Driver>>,
-        ) {
-            drop(core::mem::ManuallyDrop::into_inner(driver));
+            sakuya_connection::connection_driver::Connection::<Self>::start(
+                clock, starts, args, path, link,
+            )
         }
     }
 

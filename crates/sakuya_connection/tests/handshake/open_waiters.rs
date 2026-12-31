@@ -199,11 +199,8 @@ fn cancelling_credit_after_max_streams_detaches_the_batch_still_withdraws() {
 
 fn cancel_credit(after_transfer: bool) {
     use super::{ClientChoices, ClientDriver, Parts, common};
-    use sakuya_connection::{
-        shared::SharedConnection,
-        v1::{
-            application_handles::shared_stream::StreamAccess, send::SendTypes, streams::StreamSet,
-        },
+    use sakuya_connection::v1::{
+        application_handles::shared_stream::StreamAccess, send::SendTypes, streams::StreamSet,
     };
     use sakuya_var_int::VarIntField;
     use sakuya_wire_v1::{
@@ -279,10 +276,11 @@ fn cancel_credit(after_transfer: bool) {
         if after_transfer {
             assert_eq!(grant(Some(wait)), 0);
         } else {
-            SharedConnection::with(&run.client, |_| {
-                drop(wait);
-                assert_eq!(drops.get(), 0);
-            });
+            run.client_handle
+                .lend_connection::<nitori_driver::nitori_hetero::List![], (), _>(|_| {
+                    drop(wait);
+                    assert_eq!(drops.get(), 0);
+                });
             assert_eq!(drops.get(), 1);
             assert_eq!(wakes.count(), 0);
             assert_eq!(grant(None), 1);

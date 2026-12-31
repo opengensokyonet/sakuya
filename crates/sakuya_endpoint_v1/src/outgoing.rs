@@ -168,7 +168,7 @@ impl<E: EndpointChoices, C: ConnectingClientRole<E>> Outgoing<E, C> {
     /// of address validation tokens, then returns [`Started`]. Drive the
     /// handshake alongside the transport. The client handshake supplies
     /// the ClientHello before the driver can send the first Initial.
-    /// A [shared driver](sakuya_connection::shared::SharedConnection)
+    /// A [shared driver](sakuya_connection::shared::SharedState)
     /// also gives the application access through handles.
     ///
     /// The token, which every Initial packet of the connection carries, is

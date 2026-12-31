@@ -17,7 +17,7 @@ use nitori_crypto_aws_lc::AwsLcBackend;
 use nitori_hetero::list;
 use sakuya_connection::{
     clock::ConnectionChoices,
-    connection_driver::{ConnectionComposition, ConnectionDriver},
+    connection_driver::ConnectionComposition,
     prelude::*,
     share::SoleLogicalPath,
     v1::{
@@ -278,7 +278,7 @@ type Parts = sakuya_wire::parts::List![v1::Part];
 struct Host;
 sakuya_connection::composition!(impl for Host: ServerChoices => sakuya_v1_test_server);
 type ServerDriver = Host;
-type ServerShared = Rc<RefCell<ConnectionDriver<ServerDriver>>>;
+type ServerShared = Rc<RefCell<sakuya_connection::connection_driver::Connection<ServerDriver>>>;
 
 /// A client and a server over routed in-memory links, each datagram handed
 /// over only as a test says.
@@ -314,7 +314,7 @@ impl Pair {
         );
         let (start, client_args) = client_args.into_driver_inputs();
         let mut client = sakuya_test_support::driving::Direct::new(
-            ConnectionDriver::<ClientDriver>::start(
+            sakuya_connection::connection_driver::Connection::<ClientDriver>::start(
                 TestClock,
                 list![start],
                 list![client_args, (), ()],
@@ -356,7 +356,7 @@ impl Pair {
             client,
             client_routing,
             client_link,
-            server_handle: ConnectionHandle::new(server.clone()),
+            server_handle: ConnectionHandle::new(server.clone()).unwrap(),
             server: driver,
             server_routing,
             server_link,

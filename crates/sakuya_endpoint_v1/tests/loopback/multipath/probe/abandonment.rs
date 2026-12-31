@@ -9,7 +9,7 @@ impl Probe {
     // on this link, and stream data that shows the server processed it.
     pub(in super::super) async fn abandon(
         &self,
-        client: &RefCell<ClientDriver>,
+        client: &RefCell<ClientState>,
         number: u8,
         index: u64,
         data: &[u8],
@@ -53,8 +53,8 @@ impl Probe {
     // the challenge that came with it.
     pub(in super::super) async fn check_silent(
         &self,
-        client: &RefCell<ClientDriver>,
-        server: &RefCell<ServerDriver>,
+        client: &RefCell<ClientState>,
+        server: &RefCell<ServerState>,
         return_id: NonEmptyCid,
         challenge: [u8; 8],
     ) {
@@ -89,8 +89,8 @@ impl Probe {
     // the server build a candidate there.
     pub(in super::super) async fn start_candidate(
         &self,
-        client: &RefCell<ClientDriver>,
-        server: &RefCell<ServerDriver>,
+        client: &RefCell<ClientState>,
+        server: &RefCell<ServerState>,
         address: SocketAddr,
         number: u8,
     ) -> Probe {
@@ -125,7 +125,7 @@ impl Probe {
     // lasts three probe timeouts, far longer than this polls.
     pub(in super::super) async fn check_settling(
         &self,
-        server: &RefCell<ServerDriver>,
+        server: &RefCell<ServerState>,
         candidate: &Probe,
     ) {
         let active = self.binding.local_address();
@@ -159,7 +159,7 @@ impl Probe {
     // challenge and stream data that shows the server processed it.
     pub(in super::super) async fn arrive_after_abandon(
         &self,
-        client: &RefCell<ClientDriver>,
+        client: &RefCell<ClientState>,
         address: SocketAddr,
         number: u8,
         index: u64,
@@ -200,7 +200,7 @@ impl Probe {
     // Call after the server has read the stream from `arrive_after_abandon`:
     // the port has no link path, and the server sends nothing to it, not
     // even an answer to the challenge. The logical path can end meanwhile.
-    pub(in super::super) async fn check_no_link_path(&self, server: &RefCell<ServerDriver>) {
+    pub(in super::super) async fn check_no_link_path(&self, server: &RefCell<ServerState>) {
         let peer = self.binding.local_address();
         assert!(links(server, EXTRA).iter().all(|link| link.peer != peer));
         let sent = tokio::time::timeout(Duration::from_millis(200), self.link.recv()).await;
@@ -220,7 +220,7 @@ impl Probe {
     // Once the retention interval has passed and the settling link path
     // has ended, whichever comes last, the server ends the logical path
     // and, its send side already gone, the path entry.
-    pub(in super::super) async fn check_path_ended(&self, server: &RefCell<ServerDriver>) {
+    pub(in super::super) async fn check_path_ended(&self, server: &RefCell<ServerState>) {
         type Root = Connection<ServerChoices, Parts>;
         type Entry = PathEntry<ServerChoices, Parts>;
         let entry = KeyAddress::<Root, _>::child::<Entry, _>(EXTRA);

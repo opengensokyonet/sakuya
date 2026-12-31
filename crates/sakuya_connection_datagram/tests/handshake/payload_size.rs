@@ -202,7 +202,7 @@ fn a_change_before_the_wait_is_not_missed() {
 fn a_change_within_a_read_is_not_missed() {
     on_the_clients_layer(65535, |run, _| {
         let connection = Hooked::new(run.client.clone());
-        let handle = ConnectionHandle::new(connection.clone());
+        let handle = ConnectionHandle::new(connection.clone()).unwrap();
         let Poll::Ready(Ok(layer)) = poll_now(handle.established()) else {
             panic!("the client's layer is there");
         };

@@ -3,10 +3,7 @@
 use super::*;
 use datagram::owner::SelectedDatagrams;
 use kasen_handshake::client::checks::encrypted_extensions::EarlyDataOutcome;
-use sakuya_connection::{
-    shared::SharedConnectionDriver,
-    v1::continuation::{ContinueFrom, Start},
-};
+use sakuya_connection::v1::continuation::{ContinueFrom, Start};
 use sakuya_wire_v1::encryption_level::EncryptionLevel;
 
 type Selected = SelectedDatagrams<LateChoices, Parts, QueueFamily>;
@@ -60,9 +57,9 @@ fn follow_ticket(expected: EarlyDataOutcome) {
     } = resume_pair();
     let mut tls: DirectFunction<LateClient> =
         client_tls.run_direct(HandshakeIo::new(started.handshake));
-    let transport = Rc::new(RefCell::new(started.driver));
-    let observer = ConnectionHandle::new(transport.clone());
-    let mut client = Running::new(SharedConnectionDriver::new(transport));
+    let transport = Rc::new(RefCell::new(started.connection));
+    let mut client = Running::new(ConnectionDriver::new(transport.clone()).unwrap());
+    let observer = ConnectionHandle::new(transport).unwrap();
     let outer = Outer::new();
     let mut cx = Context::from_waker(outer.waker());
     let early = until("early writes", || poll_client!(client, tls, cx));
@@ -139,7 +136,7 @@ fn follow_ticket(expected: EarlyDataOutcome) {
         server_route.deliver(packet, &server_link);
     }
     let mut server = driving::share(started, server_tls, |driver| Rc::new(RefCell::new(driver)));
-    let handle = ConnectionHandle::new(server.connection);
+    let handle = ConnectionHandle::new(server.connection).unwrap();
     let server_outer = Outer::new();
     let mut poll_server = || {
         assert!(server_outer.poll(&mut server.driver).is_pending());

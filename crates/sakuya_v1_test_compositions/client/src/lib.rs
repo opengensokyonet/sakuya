@@ -29,7 +29,7 @@ mod active {
     };
     use sakuya_connection::{
         clock::{ConnectionChoices, LinkIdOf},
-        connection_driver::{ConnectionComposition, ConnectionDriver},
+        connection_driver::ConnectionComposition,
         kind,
         start::{ConnectionArgsOf, PartStarts},
         v1::{
@@ -253,13 +253,9 @@ mod active {
             let (starts, args) =
                 <Protocol as PartStarts<Choices, Protocol>>::split_inputs(connection);
             let args = args.append(()).append(());
-            ConnectionDriver::<Self>::start(clock, starts, args, path, link)
-        }
-
-        fn drop_driver(
-            driver: core::mem::ManuallyDrop<nitori_driver::driver::Driver<Self::Driver>>,
-        ) {
-            drop(core::mem::ManuallyDrop::into_inner(driver));
+            sakuya_connection::connection_driver::Connection::<Self>::start(
+                clock, starts, args, path, link,
+            )
         }
     }
 
@@ -291,15 +287,13 @@ mod active {
         let (starts, args) =
             <Protocol as PartStarts<C::Choices, Protocol>>::split_inputs(connection);
         let args = args.append(()).append(());
-        ConnectionDriver::<C>::start(clock, starts, args.into(), path, link)
-    }
-
-    /// Drops a driver of `Composition<Choices>`.
-    #[doc(hidden)]
-    pub fn drop_driver<Choices: ClientFamily>(
-        driver: core::mem::ManuallyDrop<nitori_driver::driver::Driver<Composition<Choices>>>,
-    ) {
-        drop(core::mem::ManuallyDrop::into_inner(driver));
+        sakuya_connection::connection_driver::Connection::<C>::start(
+            clock,
+            starts,
+            args.into(),
+            path,
+            link,
+        )
     }
 
     /// Constructs a new client connection driver from concrete `Choices`.
@@ -321,5 +315,5 @@ pub use active::{
     ApplyApplicationClose, ChangeRole, ClientFamily, ClientFixture, ClosingPathPlan, Composition,
     ConfirmHandshake, EnqueueInitialPath, InspectConnectionIds, InspectInitialLocalParameters,
     InspectLinkPath, LearnPeerParameters, Protocol, QueuePaths, ReceiveBatch, RecordClose,
-    UpdateHandshakeOutput, connection, connection_for, drop_driver,
+    UpdateHandshakeOutput, connection, connection_for,
 };

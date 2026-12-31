@@ -205,7 +205,9 @@ where
     T: Choices,
     P: LogicalPathKeys + PartStarts<T, P> + ConnectionErrorsOf + 'static,
 {
-    fn proof() -> <Self::Needs as AuthorizedNeed>::Proof {
+    fn proof(
+        _: nitori_driver::driver::AuthorizeToken<Self>,
+    ) -> <Self::Needs as AuthorizedNeed>::Proof {
         list![(), (), (), SAKUYA_AUTH]
     }
 }
@@ -253,7 +255,9 @@ where
     T: Choices,
     P: LogicalPathKeys + PartStarts<T, P> + 'static,
 {
-    fn proof() -> <Self::Needs as AuthorizedNeed>::Proof {
+    fn proof(
+        _: nitori_driver::driver::AuthorizeToken<Self>,
+    ) -> <Self::Needs as AuthorizedNeed>::Proof {
         SAKUYA_AUTH
     }
 }
@@ -681,7 +685,9 @@ where
     T: Choices,
     P: LogicalPathKeys + PartStarts<T, P> + ConnectionErrorsOf + 'static,
 {
-    fn proof() -> <Self::Needs as AuthorizedNeed>::Proof {
+    fn proof(
+        _: nitori_driver::driver::AuthorizeToken<Self>,
+    ) -> <Self::Needs as AuthorizedNeed>::Proof {
         list![
             (),
             list![(), ()],
@@ -772,7 +778,9 @@ where
     T: Choices,
     P: LogicalPathKeys + PartStarts<T, P> + 'static,
 {
-    fn proof() -> <Self::Needs as AuthorizedNeed>::Proof {
+    fn proof(
+        _: nitori_driver::driver::AuthorizeToken<Self>,
+    ) -> <Self::Needs as AuthorizedNeed>::Proof {
         list![SAKUYA_AUTH, SAKUYA_AUTH]
     }
 }

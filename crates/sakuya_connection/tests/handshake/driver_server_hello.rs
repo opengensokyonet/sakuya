@@ -3,7 +3,6 @@
 use kasen_handshake::crypto_stream::CryptoLevel;
 use kasen_handshake::server::handshake::FirstMessage;
 use sakuya_connection::{
-    connection_driver::ConnectionDriver,
     share::SoleLogicalPath,
     v1::{driver_declarations as decl, first_flight::FirstFlightReadState, handshake::Started},
 };
@@ -68,19 +67,21 @@ fn the_native_server_writes_its_first_hello_from_the_read_client_flight() {
     // Building the first path transfers the pre-read peer CID into the
     // root before the server validates its transport parameters.
     let Started {
-        mut driver,
+        connection,
         handshake,
-    } = ConnectionDriver::<ServerHelloChoices>::start(
+    } = sakuya_connection::connection_driver::Connection::<ServerHelloChoices>::start(
         TestClock,
         nitori_hetero::list![start],
         nitori_hetero::list![args, ()],
         SoleLogicalPath,
         TestLink(server_link),
     );
+    let mut driver =
+        sakuya_connection::connection_driver::ConnectionDriver::exclusive(connection).unwrap();
     let mut flow = server_configuration(&clock).run_direct(HandshakeIo::new(handshake));
 
     let observe =
-        |driver: &mut ConnectionDriver<ServerHelloChoices>| {
+        |driver: &mut sakuya_connection::connection_driver::ExclusiveDriver<ServerHelloChoices>| {
             driver
             .operate(&sakuya_connection::kind::Open::<ServerChoices, ProtocolParts>::at(), |view| {
                 let nitori_hetero::list_pat![sender, local, peer, closed, keys, early] = view

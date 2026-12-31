@@ -130,7 +130,7 @@ use sakuya_connection::{
     frame_source::{FrameSourcePart, PacketKind},
     kind,
     send_strategy::{AnyActiveLinkPath, HoldWakes, IntentPublisher, SendIntentPart},
-    shared::SharedConnection,
+    shared::{ConnectionState, SharedState},
     start::PartStart,
     v1::{
         Choices, HostOf,
@@ -408,7 +408,7 @@ pub trait LocalResetStreamAt: ConnectionCloseCause {
 
 impl<S, C> LocalResetStreamAt for EstablishedLayerHandle<S>
 where
-    S: SharedConnection<Composition = C>,
+    S: SharedState + Clone + ConnectionState<Composition = C>,
     C: ConnectionAccess,
     C::Driver:
         Lend<kind::Established<C::Choices, C::Protocol>, Ref<LocalTransportParameters<Part>>>,
@@ -446,7 +446,7 @@ pub trait PeerResetStreamAt: ConnectionCloseCause {
 /// The layer's stream set knows, whatever the set.
 impl<S> PeerResetStreamAt for EstablishedLayerHandle<S>
 where
-    S: SharedConnection,
+    S: SharedState + Clone + ConnectionState,
     StreamLayerLender<S>: LayerLender<
             Set: PeerResetSupport<Support = Option<PeerResetStreamAtSupport>>,
             CloseCause = <Self as ConnectionCloseCause>::CloseCause,

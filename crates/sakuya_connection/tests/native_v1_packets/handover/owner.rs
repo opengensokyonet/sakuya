@@ -1,8 +1,6 @@
 //! Change the owner while the link still borrows the unsent suffix.
 
 use super::*;
-use sakuya_connection::shared::SharedConnectionDriver;
-use std::{cell::RefCell, rc::Rc};
 
 #[test]
 fn sharing_a_running_driver_keeps_the_pending_send_and_its_timer() {
@@ -25,8 +23,7 @@ fn sharing_a_running_driver_keeps_the_pending_send_and_its_timer() {
 
     // Transfer the actual running driver. The next poll uses a different
     // task, but must not initiate another send of the borrowed datagrams.
-    let connection = Rc::new(RefCell::new(server.driver));
-    let mut shared = SharedConnectionDriver::new(Rc::clone(&connection));
+    let mut shared = server.driver;
     let owner = Outer::new();
     assert!(owner.poll(&mut shared).is_pending());
     assert!(common::take_batch_sizes().is_empty());

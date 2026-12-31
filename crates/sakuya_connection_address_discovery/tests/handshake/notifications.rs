@@ -164,7 +164,7 @@ fn read_unwind_notifies_the_shared_driver_after_unlock() {
     );
     pair.run_for(ms(300));
     let root = pair.server_root.clone();
-    let mut driver = sakuya_connection::shared::SharedConnectionDriver::new(root.clone());
+    let mut driver = pair.server_driver;
     let watch = pair.server.watch_observed_addresses();
     let mut read = watch.clone();
     let mut wait = Some(Box::pin(watch.changed()));

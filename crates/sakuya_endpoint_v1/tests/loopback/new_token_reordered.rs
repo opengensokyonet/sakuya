@@ -336,7 +336,7 @@ fn observed_config(
 }
 
 type ObservedHandle = ConnectionHandle<
-    Rc<RefCell<sakuya_connection::connection_driver::ConnectionDriver<ObservedComposition>>>,
+    Rc<RefCell<sakuya_connection::connection_driver::Connection<ObservedComposition>>>,
 >;
 
 async fn finish_resumption<T>(
@@ -350,7 +350,7 @@ async fn finish_resumption<T>(
 ) {
     let started = share(started, tls, |driver| Rc::new(RefCell::new(driver)));
     let shared = started.connection;
-    let server_conn = ConnectionHandle::new(shared.clone());
+    let server_conn = ConnectionHandle::new(shared.clone()).unwrap();
     let server_task = tokio::task::spawn_local(started.driver);
     let layer = within("server early layer", server_conn.early())
         .await

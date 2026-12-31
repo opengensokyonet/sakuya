@@ -4,7 +4,6 @@
 use common::{Outer, TestClock, TestLink, TestReceiver, advance_to, ms};
 use nitori_hetero::list;
 use sakuya_connection::{
-    connection_driver::ConnectionDriver,
     share::SoleLogicalPath,
     v1::{self, amplification::AddressValidation, first_flight::FirstFlight},
 };
@@ -73,7 +72,7 @@ fn new_client(
     link: TestLink,
 ) -> sakuya_connection::v1::handshake::Started<ClientDriver> {
     let (start, args) = args.into_driver_inputs();
-    ConnectionDriver::start(
+    sakuya_connection::connection_driver::Connection::start(
         TestClock,
         list![start],
         list![args, (), ()],
@@ -87,7 +86,7 @@ fn new_server(
     link: TestLink,
 ) -> sakuya_connection::v1::handshake::Started<ServerDriver> {
     let (start, args) = args.into_driver_inputs();
-    ConnectionDriver::start(
+    sakuya_connection::connection_driver::Connection::start(
         TestClock,
         list![start],
         list![args, false, ()],

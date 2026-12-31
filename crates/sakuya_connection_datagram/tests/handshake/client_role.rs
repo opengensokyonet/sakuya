@@ -11,7 +11,7 @@ use std::time::Duration;
 use nitori_driver::structure::KeyAddress;
 use sakuya_connection::{
     clock::ConnectionChoices,
-    connection_driver::{ConnectionComposition, ConnectionDriver},
+    connection_driver::ConnectionComposition,
     kind,
     share::SoleLogicalPath,
     start::{ConnectionArgsOf, PartStarts},
@@ -40,11 +40,13 @@ impl ConnectionComposition for Q {
     ) -> sakuya_connection::v1::handshake::Started<Self> {
         use nitori_driver::nitori_hetero::list::Append as _;
         let (starts, args) = <Protocol as PartStarts<Choices, Protocol>>::split_inputs(connection);
-        ConnectionDriver::<Self>::start(clock, starts, args.append(()), path, link)
-    }
-
-    fn drop_driver(driver: core::mem::ManuallyDrop<nitori_driver::driver::Driver<Self::Driver>>) {
-        drop(core::mem::ManuallyDrop::into_inner(driver));
+        sakuya_connection::connection_driver::Connection::<Self>::start(
+            clock,
+            starts,
+            args.append(()),
+            path,
+            link,
+        )
     }
 }
 

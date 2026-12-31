@@ -1,45 +1,17 @@
-//! The connection as the host drives it on the nitori driver
-//! ([`ConnectionDriver`]): the driver of the composition's tree, with what
-//! the protocol parts keep outside it for the application's handles once
-//! the tree ended.
+//! Passive connection state and its unique polling future.
 //!
-//! The tree ends when its root ends, when the future that drives the
-//! connection is dropped, or after a panic through one of the driver's
-//! entries. In each case what the parts keep stays, as they keep it outside
-//! the tree while it runs. A
-//! panic in an operation from outside (a handle's) does not reach the future
-//! that drives the connection: the driver wakes that future, so that its
-//! next poll ends it. The tree is dropped, and the handles that wait are
-//! woken, by the next entry through the driver or as that future is dropped,
-//! whichever comes first.
-//!
-//! Dropping a tree runs code of others: that of the wakers it kept, which
-//! may enter the connection again. A driver in a wrapper therefore only
-//! gives its tree up while it is borrowed, and whoever borrowed it drops the
-//! tree afterwards. The end of the
-//! connection and of its layers is settled as the tree is given up, and what
-//! the other parts keep is outside the tree already, so an entry in between
-//! reads the same as every later one, and what it writes there stays.
-//!
-//! The nodes that end while the tree runs, and the whole tree once its root
-//! ended, are given up in the same way after every entry. So what they hold,
-//! such as the connection's link and its routes, is released at once, however
-//! long the driver itself is kept, and what they wake as they are dropped is
-//! woken then. A panic of such a drop unwinds through the caller of the
-//! entry alone: the entry was over, so the connection goes on as it was.
-//!
-//! Compositions that [select application components later](crate::v1::continuation)
-//! use [`Running`](crate::v1::continuation::Running) to drive the same
-//! transport through those choices. Polling the bare driver alone cannot
-//! complete a pending selection.
+//! Put the connection from [`v1::handshake::Started`] in storage of your
+//! choice and claim it with [`ConnectionDriver::new`]. For direct ownership,
+//! use [`ConnectionDriver::exclusive`]. An unwind through the tree stops it.
+//! Protocol records survive termination. Shared handles and drivers release
+//! deferred work after the storage borrow ends.
 
-mod ended;
+mod access;
 pub(crate) mod handshake_watch;
 mod host;
 mod kept;
 mod poll;
 
-pub(crate) use ended::EndedNodesOf;
 pub(crate) use kept::RetainedCell;
 #[doc(hidden)]
 pub use kept::{
@@ -47,21 +19,27 @@ pub use kept::{
     RetainPart, Retained,
 };
 
-use alloc::{sync::Arc, vec::Vec};
+use alloc::sync::Arc;
 use core::task::Waker;
+#[cfg(feature = "test-util")]
+use nitori_driver::driver::OperationView;
 
 use crate::protocol::IncompatibleQuicBitError;
+use crate::shared::writer_wakes::{Hold, Queue};
 use crate::v1::continuation::Attachment;
-use ended::EndedInEntry;
+use nitori_driver::host::{
+    ClaimTransaction, Deferred, DriverClaim, DriverClaimedError, DriverHost, DriverLifecycle,
+    Termination, Transaction,
+};
 use nitori_driver::{
     call::{ClockOf, Composition, PartsOf, RootOf},
     component::ArgsOf,
     driver::{
-        AuthorizedNeed, Driver, Lend, Lent, OperateError, OperationSet, OperationView, PublicNeed,
+        AuthorizedNeed, AuthorizedProof, Driver, Lend, Lent, OperateError, OperationSet, PublicNeed,
     },
-    need::Need,
     structure::{KeyAddress, KindFor, NodeKind},
 };
+use nitori_sync::{Exclusive, MutState};
 use sakuya_stream_v1::{
     connection::{AbortCause, CloseReason},
     waker_registration::WakerRegistration,
@@ -111,7 +89,7 @@ pub trait ConnectionComposition: Sized + 'static {
             >,
         >;
 
-    /// The driver of a new connection: its parts made from `connection`,
+    /// A new connection and handshake, with the parts made from `connection`,
     /// read on `clock`, with the logical path `path` and its active link
     /// path over `link` asked for before the first poll.
     ///
@@ -145,61 +123,12 @@ pub trait ConnectionComposition: Sized + 'static {
         let connection = Self::Protocol::check_initial_link(connection, &link)?;
         Ok(Self::connection(clock, connection, path, link))
     }
-
-    /// Drops the live driver tree without forcing generic callers to re-prove
-    /// `KindFor` on the normalized root kind.
-    #[doc(hidden)]
-    fn drop_driver(driver: core::mem::ManuallyDrop<Driver<Self::Driver>>);
 }
 
 /// Where the driver composition `Q` lends the requests that start the first path.
 type StartPosition<Q, T, P> = <Q as Lend<kind::Connection<T, P>, StartInitialPath<T, P>>>::Position;
 
-/// The connection's driver (`ConnectionDriver`): a future that runs the
-/// composition `C`'s tree until its root ends, returning the
-/// [`CloseReason`], and lends the tree's nodes to operations from outside
-/// it, such as the application's handles.
-///
-/// The application's close request
-/// ([`ApplicationCloseRequest`](crate::v1::close_request::ApplicationCloseRequest))
-/// is not the driver's: the connection handle lends the connection node and wakes
-/// the request's component, whose call runs first in the next poll.
-///
-/// What the protocol parts keep outside the tree stays with it once the
-/// tree ended ([`PartKeeps`]), version 1's among them: the reason the
-/// connection closed for, the handshake's facts and the identities and
-/// ends of the layers whose handles were given. After a panic through an
-/// entry the reason is `Aborted(Panicked)` unless the close record already
-/// had one. The handles read it through the connection's entry
-/// ([`ConnectionHandle::lend_connection`](crate::v1::application_handles::connection::ConnectionHandle::lend_connection)),
-/// found by its type.
-pub struct ConnectionDriver<C: ConnectionComposition> {
-    /// The driver, until the future that drives the connection is dropped,
-    /// finishes, or an entry after a panic drops it.
-    tree: Tree<C>,
-    /// What the protocol parts keep outside the tree, one cell per part in
-    /// protocol order, taken as the driver was made. The handshake shares it.
-    outside: Arc<PartsRetainedOf<C::Choices, C::Protocol>>,
-    /// The waker of the last poll, woken after a panic in an operation.
-    outer: Option<Waker>,
-    /// The driving future's wait for a close, while the application's
-    /// components are to be selected.
-    selection_wait: Option<WakerRegistration>,
-    /// Whether an entry into the tree runs. Still set at the next entry, the
-    /// last one unwound, or an operation on what the owner selected did.
-    entered: bool,
-    /// Whether whoever borrowed the connection drops what it gives up.
-    deferring: bool,
-    /// What the driver gave up and nobody dropped yet.
-    discarded: Discarded<C>,
-    pub(crate) writers: crate::shared::writer_wakes::Queue,
-    /// Whether `Future::poll` has already returned `Poll::Ready`.
-    completed: bool,
-    handshake_watch: Option<handshake_watch::Watch>,
-    pub(crate) attachment: Attachment,
-}
-
-impl<C, T, P> ConnectionDriver<C>
+impl<C, T, P> Connection<C>
 where
     C: ConnectionComposition<Choices = T, Protocol = P>,
     kind::Connection<T, P>: KindFor<PartsOf<C::Driver>>,
@@ -210,7 +139,7 @@ where
         + ConnectionErrorsOf
         + 'static,
 {
-    /// Start a new connection and return its driver and handshake authority.
+    /// Construct a connection and its handshake authority.
     /// The root is built from `start` and
     /// the parts' arguments `args`, read on `clock`, with the logical path
     /// `path` and its active link path over `link` asked for before the
@@ -268,432 +197,377 @@ where
         let open = P::open_start_mut(&mut starts.open);
         let (watch, handshake) =
             handshake_watch::Watch::new::<C>(open, versions, Arc::clone(&outside));
-        let started = driver.lend::<_, StartInitialPath<T, P>, _>(&root, |requests| {
-            start_connection::<T, P, StartPosition<C::Driver, T, P>>(
-                requests,
-                starts.open,
-                starts.initial,
-                path,
-                link,
-            );
-        });
+        let started = driver.lend_authorized::<_, StartInitialPath<T, P>, _>(
+            &root,
+            nitori_hetero::list![crate::SAKUYA_AUTH, crate::SAKUYA_AUTH],
+            |requests| {
+                start_connection::<T, P, StartPosition<C::Driver, T, P>>(
+                    requests,
+                    starts.open,
+                    starts.initial,
+                    path,
+                    link,
+                );
+            },
+        );
         debug_assert_eq!(
             started,
             Ok(Some(())),
             "the root is there until the first poll"
         );
-        let driver = Self {
-            tree: Tree::Running(core::mem::ManuallyDrop::new(driver)),
-            writers: Self::writer_queue(&outside),
+
+        let writers = Self::queue(&outside);
+        let records = Records {
+            writers,
             outside,
-            outer: None,
             selection_wait: None,
-            entered: false,
-            deferring: false,
-            discarded: Discarded::default(),
-            completed: false,
+            selection_task: None,
             handshake_watch: Some(watch),
             attachment: Attachment::Transport,
         };
-        Ok(v1::handshake::Started { driver, handshake })
+        let connection = Self {
+            host: Owned::new(DriverHost::new(driver, records)),
+        };
+        Ok(v1::handshake::Started {
+            connection,
+            handshake,
+        })
     }
 }
-
-impl<C: ConnectionComposition> ConnectionDriver<C> {
-    fn writer_queue(
-        outside: &PartsRetainedOf<C::Choices, C::Protocol>,
-    ) -> crate::shared::writer_wakes::Queue {
-        <C::Protocol as BasePartRetained<C::Choices, C::Protocol>>::base(outside)
-            .lend_filled(|kept| kept.writers.clone())
-    }
-
-    /// What the protocol parts keep outside the tree, one cell per part in
-    /// protocol order: read by the connection's entries only.
-    pub(crate) fn outside(&self) -> &PartsRetainedOf<C::Choices, C::Protocol> {
-        &self.outside
-    }
-
-    /// Reads the close reason retained by the base part once the tree ended.
-    pub(crate) fn close_reason_once_ended(
-        &self,
-    ) -> CloseReason<CloseCauseOf<C::Choices, C::Protocol>> {
-        let base = <C::Protocol as BasePartRetained<C::Choices, C::Protocol>>::base(&self.outside);
-        base.lend(|kept| ConnectionHandleRemains::reason_once_ended(kept.as_deref()))
-    }
-
-    /// Ends the connection, whose driving future is gone, unless its tree
-    /// ended or was given up before.
-    pub(crate) fn abandon(&mut self) {
-        self.give_up_waits();
-        self.give_up_tree(OperateError::Ended);
-        self.drop_discarded();
-    }
-
-    /// Run `op` with this driver borrowed from its wrapper. What the driver
-    /// gives up meanwhile is moved into `discarded`, also when `op` unwinds,
-    /// for the caller to drop once the connection is let go.
-    pub(crate) fn deferring<R>(
-        &mut self,
-        discarded: &mut Discarded<C>,
-        op: impl FnOnce(&mut Self) -> R,
-    ) -> R {
-        struct Deferring<'a, C: ConnectionComposition> {
-            driver: &'a mut ConnectionDriver<C>,
-            discarded: &'a mut Discarded<C>,
-        }
-
-        impl<C: ConnectionComposition> Drop for Deferring<'_, C> {
-            fn drop(&mut self) {
-                self.driver.deferring = false;
-                self.discarded.append(&mut self.driver.discarded);
-            }
-        }
-
-        // The caller keeps this batch past the outer connection borrow,
-        // including an unwind or a second entry for panic cleanup.
-        discarded
-            .writer_hold
-            .get_or_insert_with(|| self.writers.hold());
-        self.deferring = true;
-        let borrowed = Deferring {
-            driver: self,
-            discarded,
-        };
-        op(&mut *borrowed.driver)
-    }
-
-    /// Settle how the connection ended and give the tree up, if it is still
-    /// there; later entries report `after`.
-    fn give_up_tree(&mut self, after: OperateError) {
-        if !matches!(self.tree, Tree::Running(_)) {
-            return;
-        }
-        let cause = if self.entered {
+/// A connection independent of storage and polling policy.
+///
+/// Public access cannot mutate the close request, even when that node
+/// supports an authorized loan of the record.
+///
+/// ```compile_fail,E0277
+/// use nitori_driver::{call::RootOf, driver::Lend, need::Mut, structure::KeyAddress};
+/// use sakuya_connection::{connection_driver::{Connection, ConnectionComposition},
+///                         v1::close_request::ApplicationCloseRequest};
+/// fn mutate<C: ConnectionComposition>(state: &mut Connection<C>)
+/// where C::Driver: Lend<RootOf<C::Driver>, Mut<ApplicationCloseRequest>> {
+///     state.lend::<_, Mut<ApplicationCloseRequest>, _>(&KeyAddress::here(), |_| ());
+/// }
+/// ```
+#[must_use = "claim this connection to drive the transport"]
+pub struct Connection<C: ConnectionComposition> {
+    host: Owned<DriverHost<C::Driver, Records<C>>>,
+}
+pub(crate) struct Records<C: ConnectionComposition> {
+    outside: Arc<PartsRetainedOf<C::Choices, C::Protocol>>,
+    writers: Queue,
+    selection_wait: Option<WakerRegistration>,
+    selection_task: Option<Waker>,
+    handshake_watch: Option<handshake_watch::Watch>,
+    attachment: Attachment,
+}
+impl<C: ConnectionComposition> DriverLifecycle<C::Driver> for Records<C> {
+    fn terminated(&mut self, reason: Termination, deferred: &mut Deferred<'_, C::Driver>) {
+        let cause = if reason == Termination::Panicked {
             AbortCause::Panicked
         } else {
             AbortCause::DriverDropped
         };
-        <C::Protocol as BasePartRetained<C::Choices, C::Protocol>>::base(&self.outside).lend(
-            |kept| {
-                if let Some(kept) = kept {
-                    kept.end(cause);
-                }
-            },
-        );
-        if let Tree::Running(driver) = core::mem::replace(&mut self.tree, Tree::Dropped(after)) {
-            self.discarded.tree = GivenUpTree(Some(driver));
-        }
-    }
-
-    /// Give up what the driving future waited with.
-    fn give_up_waits(&mut self) {
-        self.give_up_handshake();
-        self.discarded.outer.extend(self.outer.take());
-        self.discarded
-            .selection_wait
-            .extend(self.selection_wait.take());
-    }
-
-    /// Wake the driving future through `waker` from now on. The waker it
-    /// replaces is given up: it may be the last one of its task.
-    fn keep_outer(&mut self, waker: &Waker) {
-        if self
-            .outer
-            .as_ref()
-            .is_some_and(|outer| outer.will_wake(waker))
-        {
-            return;
-        }
-        if let Some(replaced) = self.outer.replace(waker.clone()) {
-            self.discarded.outer.push(replaced);
-            self.drop_discarded();
-        }
-    }
-
-    fn give_up_handshake(&mut self) {
+        C::Protocol::base(&self.outside).lend_filled(|kept| kept.end(cause));
         if let Some(watch) = self.handshake_watch.take() {
-            self.discarded.handshake_watch = Some(watch);
+            deferred.later().discard(watch);
         }
-    }
-
-    /// Drop what was given up, unless whoever borrowed the connection does.
-    fn drop_discarded(&mut self) {
-        if !self.deferring {
-            drop(core::mem::take(&mut self.discarded));
+        if let Some(wait) = self.selection_wait.take() {
+            deferred.later().discard(wait);
         }
-    }
-
-    /// Give up the nodes that ended in an entry.
-    fn give_up_ended(&mut self, ended: Option<EndedInEntry<C::Driver>>) {
-        if let Some(ended) = ended {
-            self.discarded.ended.push(ended);
-            self.drop_discarded();
-        }
-    }
-
-    /// Keep stream events outside the tree operation and its writer wakes.
-    /// A surrounding deferring borrow already holds the writer queue.
-    pub(crate) fn with_loan<R>(&mut self, op: impl FnOnce(&mut Self) -> R) -> R {
-        use crate::v1::streams::delivery;
-
-        let _links = crate::protocol::LinkLoan::enter();
-        delivery::within(delivery::connection_scope::<C>(), || {
-            let _writers = (!self.deferring).then(|| self.writers.hold());
-            op(self)
-        })
-    }
-
-    /// Run `op` on the driver, and wake the future that drives the
-    /// connection if `op` unwinds. `Ended` once that future was dropped.
-    /// The nodes that ended in it are given up.
-    /// When an operation panicked through the driver before, the tree is
-    /// given up here, with the end of the connection settled before the
-    /// caller reads it; this entry and the later ones report the panic until
-    /// that future is dropped.
-    pub(crate) fn enter<R>(
-        &mut self,
-        op: impl FnOnce(&mut Driver<C::Driver>) -> Result<R, OperateError>,
-    ) -> Result<R, OperateError> {
-        self.with_loan(|this| {
-            this.give_up_after_panic();
-            let driver = match &mut this.tree {
-                Tree::Running(driver) => &mut **driver,
-                Tree::Dropped(after) => return Err(*after),
-            };
-            this.entered = true;
-            let notice = UnwindNotice(this.outer.as_ref());
-            let out = op(driver);
-            notice.disarm();
-            let ended = EndedInEntry::take_from(driver);
-            this.entered = false;
-            this.give_up_ended(ended);
-            out
-        })
-    }
-
-    /// Run `op`, which uses what the owner of the connection selected and
-    /// keeps outside the tree. If it unwinds, that may be left half changed,
-    /// so the connection ends as after a panic in an entry. `op` itself may
-    /// enter the driver.
-    pub(crate) fn with_selected<R>(&mut self, op: impl FnOnce(&mut Self) -> R) -> R {
-        struct Selected<'a, C: ConnectionComposition>(&'a mut ConnectionDriver<C>);
-
-        impl<C: ConnectionComposition> Drop for Selected<'_, C> {
-            fn drop(&mut self) {
-                self.0.entered = true;
-                self.0.wake_driver();
+        if let Some(task) = self.selection_task.take() {
+            if reason == Termination::Panicked {
+                deferred.wakes().wake(task)
+            } else {
+                deferred.wakes().discard(task)
             }
         }
-
-        let selected = Selected(self);
-        let out = op(&mut *selected.0);
-        core::mem::forget(selected);
-        out
-    }
-
-    /// Whether an operation panicked through the driver or through what its
-    /// owner selected, or the tree was given up.
-    pub(crate) fn is_stopped(&self) -> bool {
-        self.entered || matches!(self.tree, Tree::Dropped(_))
-    }
-
-    /// Give the tree up if an earlier entry unwound. It is not entered
-    /// again: the tree's own driver would drop it at once.
-    pub(crate) fn give_up_after_panic(&mut self) {
-        if self.entered && matches!(self.tree, Tree::Running(_)) {
-            self.give_up_handshake();
-            self.give_up_tree(OperateError::Panicked);
-            self.drop_discarded();
-        }
-    }
-
-    /// Borrow the complete view of the node at `at` for `f`; see
-    /// [`Driver::operate`]. A panic in `f` stops the driver: the future
-    /// that drives the connection is woken and ends at its next poll.
-    pub fn operate<K: NodeKind, O>(
-        &mut self,
-        at: &KeyAddress<RootOf<C::Driver>, K>,
-        f: impl for<'a> FnOnce(<C::Driver as OperationView<K>>::View<'a>) -> O,
-    ) -> Result<Option<O>, OperateError>
-    where
-        C::Driver: OperationView<K>,
-    {
-        self.enter(|driver| driver.operate(at, f))
-    }
-
-    /// Borrow the needs `N` at `at` for `f`; see [`Driver::lend`]. A panic
-    /// in `f` stops the driver as in [`operate`](Self::operate).
-    pub fn lend<K: NodeKind, N: Need, R>(
-        &mut self,
-        at: &KeyAddress<RootOf<C::Driver>, K>,
-        f: impl for<'a> FnOnce(Lent<'a, C::Driver, K, N>) -> R,
-    ) -> Result<Option<R>, OperateError>
-    where
-        C::Driver: Lend<K, N>,
-    {
-        self.enter(|driver| driver.lend::<K, N, R>(at, f))
-    }
-
-    /// Borrow the public needs `N` at `at` for `f`; see [`Driver::lend_public`].
-    pub(crate) fn lend_public<K: NodeKind, N: PublicNeed, R>(
-        &mut self,
-        at: &KeyAddress<RootOf<C::Driver>, K>,
-        f: impl for<'a> FnOnce(Lent<'a, C::Driver, K, N>) -> R,
-    ) -> Result<Option<R>, OperateError>
-    where
-        C::Driver: Lend<K, N>,
-    {
-        self.enter(|driver| driver.lend_public::<K, N, R>(at, f))
-    }
-
-    /// Borrow the authorized needs `N` at `at` for `f`; see
-    /// [`Driver::lend_authorized`].
-    pub(crate) fn lend_authorized<K: NodeKind, N: AuthorizedNeed, R>(
-        &mut self,
-        at: &KeyAddress<RootOf<C::Driver>, K>,
-        proof: N::Proof,
-        f: impl for<'a> FnOnce(Lent<'a, C::Driver, K, N>) -> R,
-    ) -> Result<Option<R>, OperateError>
-    where
-        C::Driver: Lend<K, N>,
-    {
-        self.enter(|driver| driver.lend_authorized::<K, N, R>(at, proof, f))
-    }
-
-    /// Run `f` on the composition's named operations; see
-    /// [`Driver::with_named_operations`]. A stopped driver returns its
-    /// [`OperateError`] without calling `f`. A panic in `f` or in an
-    /// operation stops the driver as in [`operate`](Self::operate).
-    pub fn operate_named<R>(
-        &mut self,
-        f: impl FnOnce(<C::Driver as OperationSet>::Operations<'_>) -> R,
-    ) -> Result<R, OperateError>
-    where
-        C::Driver: OperationSet,
-    {
-        self.enter(|driver| driver.with_named_operations(f))
     }
 }
 
-impl<C: ConnectionComposition> Drop for ConnectionDriver<C> {
-    fn drop(&mut self) {
-        self.with_loan(|driver| {
-            driver.give_up_waits();
-            driver.give_up_tree(OperateError::Ended);
-            drop(core::mem::take(&mut driver.discarded));
-        });
+/// Associates a protocol composition with any mutable access to a [`Connection`].
+pub trait ConnectionState: MutState<State = Connection<Self::Composition>> {
+    /// The protocol composition.
+    type Composition: ConnectionComposition;
+}
+impl<S, C: ConnectionComposition> ConnectionState for S
+where
+    S: MutState<State = Connection<C>>,
+{
+    type Composition = C;
+}
+
+struct Project<S>(S);
+impl<S: ConnectionState> MutState for Project<S> {
+    type State =
+        DriverHost<<S::Composition as ConnectionComposition>::Driver, Records<S::Composition>>;
+    fn with_mut<R>(&mut self, op: impl FnOnce(&mut Self::State) -> R) -> R {
+        self.0.with_mut(|connection| op(&mut connection.host))
     }
 }
 
-/// Nothing of it is pinned structurally: the driver keeps its calls in
-/// boxes of their own.
-impl<C: ConnectionComposition> Unpin for ConnectionDriver<C> {}
-
-/// The driver of a connection's tree, or what an entry reports once the
-/// tree was dropped (`Tree`).
-enum Tree<C: ConnectionComposition> {
-    /// The driver runs the tree.
-    Running(core::mem::ManuallyDrop<Driver<C::Driver>>),
-    /// The tree was given up to be dropped: `Panicked` by an entry after a
-    /// panic, `Ended` with the driving future.
-    Dropped(OperateError),
+/// Cleanup shared by the connection and any enclosing application slot.
+/// Field order keeps writer notifications held through tree destruction.
+#[doc(hidden)]
+pub struct Cleanup<Q: Composition> {
+    deferred: Owned<Deferred<'static, Q>>,
+    hold: Option<Hold>,
 }
 
-/// What a driver gave up (`Discarded`): the nodes of its tree that ended,
-/// the tree itself, and what its driving future waited with. Dropping it runs
-/// the code of the wakers and of the host's values in it, and so waits until
-/// the connection is let go.
-#[must_use = "it is dropped once the connection is let go"]
-pub(crate) struct Discarded<C: ConnectionComposition> {
-    // Dropped in this order, also when one of them panics. The watch goes
-    // first: a drop below that uses the handshake's owner finds the
-    // connection closed.
-    handshake_watch: Option<handshake_watch::Watch>,
-    outer: Vec<Waker>,
-    ended: EndedNodesOf<C>,
-    tree: GivenUpTree<C>,
-    selection_wait: Vec<WakerRegistration>,
-    writer_hold: Option<crate::shared::writer_wakes::Hold>,
-}
-
-impl<C: ConnectionComposition> Discarded<C> {
-    /// Move everything `other` holds into `self`, dropping nothing.
-    pub(crate) fn append(&mut self, other: &mut Self) {
-        if other.handshake_watch.is_some() {
-            debug_assert!(
-                self.handshake_watch.is_none(),
-                "a connection has at most one handshake watch"
-            );
-            self.handshake_watch = other.handshake_watch.take();
-        }
-        self.outer.append(&mut other.outer);
-        self.ended.append(&mut other.ended);
-        if other.tree.0.is_some() {
-            debug_assert!(self.tree.0.is_none(), "a connection has at most one tree");
-            self.tree.0 = other.tree.0.take();
-        }
-        self.selection_wait.append(&mut other.selection_wait);
-    }
-
-    /// Move the nodes that ended to `ended`, for a caller that borrows other
-    /// state as well and drops them once that is let go too. A tree given up
-    /// before its root ended is ended here, as its end is told before that;
-    /// its nodes follow. After a panic through an entry of [`Driver`] it
-    /// cannot be ended: it stays, and tells its end as it drops with the rest.
-    pub(crate) fn take_ended(&mut self, ended: &mut EndedNodesOf<C>) {
-        // First: they are the caller's also if a waker panics below.
-        ended.append(&mut self.ended);
-        // Before the tree, as when all of it is dropped.
-        self.handshake_watch = None;
-        self.outer.clear();
-        if let Some(driver) = &mut self.tree.0 {
-            driver.end();
-            ended.extend(EndedInEntry::take_from(driver));
-        }
-    }
-}
-
-/// Nothing was given up.
-impl<C: ConnectionComposition> Default for Discarded<C> {
+impl<Q: Composition> Default for Cleanup<Q> {
     fn default() -> Self {
         Self {
-            handshake_watch: None,
-            outer: Vec::new(),
-            ended: Vec::new(),
-            tree: GivenUpTree(None),
-            selection_wait: Vec::new(),
-            writer_hold: None,
+            deferred: Owned::default(),
+            hold: None,
         }
     }
 }
 
-/// The driver that was given up, if any, with its tree unless the root had
-/// ended.
-struct GivenUpTree<C: ConnectionComposition>(Option<core::mem::ManuallyDrop<Driver<C::Driver>>>);
+impl<Q: Composition> Cleanup<Q> {
+    // A layer operation that creates handles has to distinguish failure
+    // of its final notifications from unrelated cleanup failures.
+    pub(crate) fn release_layer(self) -> std::thread::Result<()> {
+        drop(self.deferred);
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(self.hold)))
+    }
+}
 
-impl<C: ConnectionComposition> Drop for GivenUpTree<C> {
+/// A synchronous connection borrow without the polling right.
+/// When already inside a borrow, use [`Self::lend_checked`] with a proof
+/// prepared before entering the borrow for any external capability.
+pub struct ConnectionEntry<'a, 'b, 'c, C: ConnectionComposition> {
+    tx: Entry<'a, 'b, 'c, C>,
+}
+
+enum Entry<'a, 'b, 'c, C: ConnectionComposition> {
+    Loan(&'a mut Transaction<'c, 'static, C::Driver, Records<C>>),
+    Claim(&'a mut ClaimTransaction<'b, 'c, 'static, C::Driver, Records<C>>),
+}
+
+impl<C: ConnectionComposition> Entry<'_, '_, '_, C> {
+    fn host(&self) -> &DriverHost<C::Driver, Records<C>> {
+        match self {
+            Self::Loan(tx) => tx.host(),
+            Self::Claim(tx) => tx.host(),
+        }
+    }
+    fn update<R>(
+        &mut self,
+        op: impl FnOnce(&mut Records<C>, &mut Deferred<'static, C::Driver>) -> R,
+    ) -> R {
+        match self {
+            Self::Loan(tx) => tx.update(op),
+            Self::Claim(tx) => tx.update(op),
+        }
+    }
+}
+
+/// The unique polling right. Dropping it terminates the connection.
+///
+/// The polling right does not grant permission to enqueue internal requests.
+///
+/// ```compile_fail,E0277
+/// use nitori_driver::structure::KeyAddress;
+/// use sakuya_connection::{connection_driver::{ConnectionComposition, ExclusiveDriver},
+///                         kind::StartInitialPath};
+/// fn enqueue<C: ConnectionComposition>(driver: &mut ExclusiveDriver<C>) {
+///     driver.lend::<_, StartInitialPath<C::Choices, C::Protocol>, _>(
+///         &KeyAddress::here(), |_| (),
+///     );
+/// }
+/// ```
+#[must_use = "poll the connection driver, dropping it terminates the connection"]
+pub struct ConnectionDriver<S: ConnectionState> {
+    claim: DriverClaim<
+        Project<S>,
+        <S::Composition as ConnectionComposition>::Driver,
+        Records<S::Composition>,
+    >,
+    writers: Queue,
+    returned: bool,
+}
+
+/// The driver for a connection owned directly by the polling task.
+pub type ExclusiveDriver<C> = ConnectionDriver<Exclusive<Connection<C>>>;
+
+impl<C: ConnectionComposition> Connection<C> {
+    fn queue(outside: &PartsRetainedOf<C::Choices, C::Protocol>) -> Queue {
+        C::Protocol::base(outside).lend_filled(|kept| kept.writers.clone())
+    }
+    /// Whether the driver has ever been claimed, including after termination.
+    pub fn claimed(&self) -> bool {
+        self.host.claimed()
+    }
+    pub(crate) fn writers(&self) -> &Queue {
+        &self.host.lifecycle().writers
+    }
+    pub(crate) fn transact<R>(
+        &mut self,
+        cleanup: &mut Cleanup<C::Driver>,
+        op: impl FnOnce(&mut ConnectionEntry<'_, '_, '_, C>) -> R,
+    ) -> R {
+        cleanup.hold.get_or_insert_with(|| self.writers().hold());
+        self.host.transact_deferred(&mut cleanup.deferred, |tx| {
+            op(&mut ConnectionEntry {
+                tx: Entry::Loan(tx),
+            })
+        })
+    }
+    /// Run a synchronous operation on directly owned state. Shared callers
+    /// should use a handle so cleanup happens after unlocking.
+    pub fn with_driver<R>(
+        &mut self,
+        op: impl FnOnce(&mut ConnectionEntry<'_, '_, '_, C>) -> R,
+    ) -> R {
+        scope::<C, _>(|deferred| self.transact(deferred, op))
+    }
+}
+
+fn scope<C: ConnectionComposition, R>(op: impl FnOnce(&mut Cleanup<C::Driver>) -> R) -> R {
+    use crate::v1::streams::delivery;
+    let _links = crate::protocol::LinkLoan::enter();
+    delivery::within(delivery::connection_scope::<C>(), || {
+        let mut deferred = Cleanup::default();
+        op(&mut deferred)
+    })
+}
+impl<C: ConnectionComposition> ConnectionEntry<'_, '_, '_, C> {
+    pub(crate) fn records(&self) -> &Records<C> {
+        self.tx.host().lifecycle()
+    }
+    pub(crate) fn outside(&self) -> &PartsRetainedOf<C::Choices, C::Protocol> {
+        &self.tx.host().lifecycle().outside
+    }
+    pub(crate) fn is_stopped(&self) -> bool {
+        self.tx.host().completed()
+    }
+    pub(crate) fn attachment(&self) -> Attachment {
+        self.tx.host().lifecycle().attachment
+    }
+    pub(crate) fn set_attachment(&mut self, attachment: Attachment) {
+        self.tx.update(|records, _| records.attachment = attachment);
+    }
+    pub(crate) fn wake_driver(&mut self) {
+        self.tx.update(|records, deferred| {
+            if let Some(task) = records.selection_task.take() {
+                deferred.wakes().wake(task)
+            }
+        });
+    }
+    fn reason(&self) -> CloseReason<CloseCauseOf<C::Choices, C::Protocol>> {
+        C::Protocol::base(self.outside())
+            .lend(|kept| ConnectionHandleRemains::reason_once_ended(kept.as_deref()))
+    }
+}
+impl<S: ConnectionState> ConnectionDriver<S> {
+    /// Claims the polling right. Returns [`DriverClaimedError`] if the host
+    /// has stopped or a driver has already claimed it.
+    pub fn new(mut state: S) -> Result<Self, DriverClaimedError> {
+        let writers = state.with_mut(|connection| connection.writers().clone());
+        let claim = DriverHost::claim(Project(state))?;
+        Ok(Self {
+            claim,
+            writers,
+            returned: false,
+        })
+    }
+    pub(crate) fn writers(&self) -> &Queue {
+        &self.writers
+    }
+    /// Runs an operation without lending the polling right.
+    pub fn with_driver<R>(
+        &mut self,
+        op: impl FnOnce(&mut ConnectionEntry<'_, '_, '_, S::Composition>) -> R,
+    ) -> R {
+        scope::<S::Composition, _>(|deferred| self.with_driver_deferred(deferred, op))
+    }
+    pub(crate) fn with_driver_deferred<R>(
+        &mut self,
+        deferred: &mut Cleanup<<S::Composition as ConnectionComposition>::Driver>,
+        op: impl FnOnce(&mut ConnectionEntry<'_, '_, '_, S::Composition>) -> R,
+    ) -> R {
+        self.with_claim(deferred, |tx| {
+            op(&mut ConnectionEntry {
+                tx: Entry::Claim(tx),
+            })
+        })
+    }
+
+    fn with_claim<R>(
+        &mut self,
+        cleanup: &mut Cleanup<<S::Composition as ConnectionComposition>::Driver>,
+        op: impl FnOnce(
+            &mut ClaimTransaction<
+                '_,
+                '_,
+                'static,
+                <S::Composition as ConnectionComposition>::Driver,
+                Records<S::Composition>,
+            >,
+        ) -> R,
+    ) -> R {
+        self.claim
+            .transact_claim_deferred(&mut cleanup.deferred, |tx| {
+                // A waiting borrower must never inherit an earlier borrow's wakes.
+                cleanup.hold.get_or_insert_with(|| self.writers.hold());
+                op(tx)
+            })
+    }
+    pub(crate) fn stop_deferred(
+        &mut self,
+        deferred: &mut Cleanup<<S::Composition as ConnectionComposition>::Driver>,
+    ) {
+        self.with_claim(deferred, |tx| tx.stop(Termination::DriverDropped));
+    }
+}
+impl<C: ConnectionComposition> ConnectionDriver<Exclusive<Connection<C>>> {
+    /// Claims a freshly constructed connection without synchronization.
+    pub fn exclusive(connection: Connection<C>) -> Result<Self, DriverClaimedError> {
+        Self::new(Exclusive::new(connection))
+    }
+}
+impl<S: ConnectionState> Drop for ConnectionDriver<S> {
     fn drop(&mut self) {
-        if let Some(driver) = self.0.take() {
-            C::drop_driver(driver);
-        }
+        let mut steps = nitori_sync::unwinding::Steps::new();
+        steps.run(|| scope::<S::Composition, _>(|deferred| self.stop_deferred(deferred)));
     }
 }
 
-/// Wakes the future that drives the connection when dropped armed: an
-/// operation unwound through the driver, and that future's next poll ends
-/// it, whether or not an entry comes first and drops the tree.
-struct UnwindNotice<'a>(Option<&'a Waker>);
-
-impl UnwindNotice<'_> {
-    fn disarm(self) {
-        core::mem::forget(self);
+// Keep destruction generic over the whole value. Otherwise drop checking
+// normalizes the composition root and asks every caller to prove KindFor.
+pub(crate) struct Owned<T>(Option<core::mem::ManuallyDrop<T>>);
+impl<T> Owned<T> {
+    fn new(value: T) -> Self {
+        Self(Some(core::mem::ManuallyDrop::new(value)))
     }
 }
-
-impl Drop for UnwindNotice<'_> {
+impl<T: Default> Default for Owned<T> {
+    fn default() -> Self {
+        Self::new(T::default())
+    }
+}
+impl<T> core::ops::Deref for Owned<T> {
+    type Target = T;
+    fn deref(&self) -> &T {
+        self.0.as_deref().expect("taken only in drop")
+    }
+}
+impl<T> core::ops::DerefMut for Owned<T> {
+    fn deref_mut(&mut self) -> &mut T {
+        self.0.as_deref_mut().expect("taken only in drop")
+    }
+}
+impl<T> Drop for Owned<T> {
     fn drop(&mut self) {
-        if let Some(outer) = self.0 {
-            crate::shared::writer_wakes::isolate(|| outer.wake_by_ref());
+        if let Some(value) = self.0.take() {
+            drop(core::mem::ManuallyDrop::into_inner(value))
         }
+    }
+}
+impl<C: ConnectionComposition> Records<C> {
+    pub(crate) fn outside(&self) -> &PartsRetainedOf<C::Choices, C::Protocol> {
+        &self.outside
+    }
+    pub(crate) fn base(&self) -> &Retained<ConnectionHandleRemainsOf<C::Choices, C::Protocol>> {
+        C::Protocol::base(&self.outside)
     }
 }

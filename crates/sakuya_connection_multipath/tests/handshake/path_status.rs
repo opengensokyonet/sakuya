@@ -9,7 +9,7 @@ use std::{cell::RefCell, rc::Rc};
 use bytes::Bytes;
 use nitori_driver::{need::Cap, nitori_hetero::sum::Sum3};
 use sakuya_connection::{
-    connection_driver::ConnectionDriver,
+    connection_driver::Connection as Transport,
     prelude::CloseConnection as _,
     v1::{
         CloseCauseOf,
@@ -39,7 +39,7 @@ use super::{
     common, link, ms, multipath_args,
 };
 
-pub(super) type Handle<C> = ConnectionHandle<Rc<RefCell<ConnectionDriver<C>>>>;
+pub(super) type Handle<C> = ConnectionHandle<Rc<RefCell<Transport<C>>>>;
 
 // A status frame in a packet an endpoint sent.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -139,8 +139,8 @@ impl Net {
 
     fn new(pair: ExtConnected) -> Self {
         Self {
-            client: ConnectionHandle::new(Rc::clone(&pair.client)),
-            server: ConnectionHandle::new(Rc::clone(&pair.server)),
+            client: ConnectionHandle::new(Rc::clone(&pair.client)).unwrap(),
+            server: ConnectionHandle::new(Rc::clone(&pair.server)).unwrap(),
             pair,
             one: None,
         }

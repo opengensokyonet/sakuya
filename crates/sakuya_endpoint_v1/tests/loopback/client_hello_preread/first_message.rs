@@ -14,16 +14,18 @@ use sakuya_connection::v1::{
 use sakuya_connection_handshake::connection_io::{HandshakeIo, SharedHandshakeIo};
 use sakuya_endpoint_v1::incoming::InitialRead;
 
-use super::super::handshake_function::{assert_short, mistake, spawn_beside_transport};
+use super::super::handshake_function::{assert_short, claim, mistake, spawn_beside_transport};
 
 /// Share the connection of `$started`: the connection, and the access to it
 /// that a handshake function takes.
 macro_rules! shared {
     ($started:expr) => {{
-        let Started { driver, handshake } = $started;
-        let connection = Rc::new(RefCell::new(driver));
-        let handle = ConnectionHandle::new(Rc::clone(&connection));
-        let io = SharedHandshakeIo::new(HandshakeIo::new(handshake), handle);
+        let Started {
+            connection,
+            handshake,
+        } = $started;
+        let connection = claim(connection);
+        let io = SharedHandshakeIo::new(HandshakeIo::new(handshake), connection.handle.clone());
         (connection, io)
     }};
 }

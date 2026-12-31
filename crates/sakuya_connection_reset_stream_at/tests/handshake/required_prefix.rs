@@ -69,8 +69,8 @@ macro_rules! run {
         } = driving::share(server_start, server_configuration(&clock), |driver| {
             Rc::new(RefCell::new(driver))
         });
-        let $client_handle = ConnectionHandle::new(Rc::clone(&client));
-        let $server_handle = ConnectionHandle::new(Rc::clone(&server));
+        let $client_handle = ConnectionHandle::new(Rc::clone(&client)).unwrap();
+        let $server_handle = ConnectionHandle::new(Rc::clone(&server)).unwrap();
         let server_outer = Outer::new();
         let mut over = false;
         for tick in 0..3000 {

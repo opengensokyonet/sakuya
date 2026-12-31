@@ -178,8 +178,8 @@ fn peer_available(payload: &mut Vec<u8>, path: PathId, sequence: u32) {
 
 impl TwoLinks {
     /// The client's connection handle, to set a path status.
-    fn handle(&self) -> ConnectionHandle<Rc<RefCell<ConnectionDriver<client::ClientDriver>>>> {
-        ConnectionHandle::new(Rc::clone(&self.client))
+    fn handle(&self) -> ConnectionHandle<Rc<RefCell<Transport<client::ClientDriver>>>> {
+        ConnectionHandle::new(Rc::clone(&self.client)).unwrap()
     }
 
     /// Poll every millisecond for `milliseconds`, and acknowledge each

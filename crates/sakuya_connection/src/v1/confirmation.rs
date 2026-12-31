@@ -50,7 +50,9 @@ impl Capability for HandshakeConfirmation {
 }
 
 impl nitori_driver::driver::AuthorizedCapability for HandshakeConfirmation {
-    fn proof() -> <Self::Needs as nitori_driver::driver::AuthorizedNeed>::Proof {
+    fn proof(
+        _: nitori_driver::driver::AuthorizeToken<Self>,
+    ) -> <Self::Needs as nitori_driver::driver::AuthorizedNeed>::Proof {
         nitori_driver::nitori_hetero::list![(), ()]
     }
 }

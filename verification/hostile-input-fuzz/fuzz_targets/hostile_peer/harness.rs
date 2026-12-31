@@ -322,7 +322,7 @@ pub fn establish(cfg: SessionConfig) -> EstablishedSession {
                 client_tls_config(client_crypto, &tls_clk, client_key_log),
                 |d| Rc::new(RefCell::new(d)),
             );
-            let handle = ConnectionHandle::new(Rc::clone(&connection));
+            let handle = ConnectionHandle::new(Rc::clone(&connection)).unwrap();
             SutDriver::Client {
                 driver,
                 conn: connection,
@@ -362,7 +362,7 @@ pub fn establish(cfg: SessionConfig) -> EstablishedSession {
                 client_tls_config(client_crypto, &tls_clk, client_key_log),
                 |d| Rc::new(RefCell::new(d)),
             );
-            let handle = ConnectionHandle::new(Rc::clone(&connection));
+            let handle = ConnectionHandle::new(Rc::clone(&connection)).unwrap();
             SutDriver::Client {
                 driver,
                 conn: connection,
@@ -442,7 +442,7 @@ pub fn establish(cfg: SessionConfig) -> EstablishedSession {
                 server_tls_config(server_crypto, &tls_clk, server_key_log),
                 |d| Rc::new(RefCell::new(d)),
             );
-            let handle = ConnectionHandle::new(Rc::clone(&connection));
+            let handle = ConnectionHandle::new(Rc::clone(&connection)).unwrap();
             SutDriver::Server {
                 driver,
                 conn: connection,
@@ -482,7 +482,7 @@ pub fn establish(cfg: SessionConfig) -> EstablishedSession {
                 server_tls_config(server_crypto, &tls_clk, server_key_log),
                 |d| Rc::new(RefCell::new(d)),
             );
-            let handle = ConnectionHandle::new(Rc::clone(&connection));
+            let handle = ConnectionHandle::new(Rc::clone(&connection)).unwrap();
             SutDriver::Server {
                 driver,
                 conn: connection,

@@ -25,14 +25,16 @@ use nitori_driver::{
 };
 use nitori_hetero::list;
 use sakuya_connection::{
-    connection_driver::ConnectionDriver,
-    kind::{Connection, ConnectionRequest, Established},
+    connection_driver::{Connection, ConnectionComposition, ConnectionDriver},
+    kind::{Connection as RootKind, ConnectionRequest, Established},
     prelude::*,
     share::SoleLogicalPath,
     v1::{
         self,
         amplification::AddressValidation,
-        application_handles::connection::{ConnectionHandleStateOf, LayerId},
+        application_handles::connection::{
+            ConnectionHandle, ConnectionHandleStateOf, LayerId, RetainedHandleStateOf,
+        },
         first_flight::FirstFlight,
         handshake_done::ClientOnlyStart,
         retry::ContinueOnRetry,
@@ -45,11 +47,18 @@ use sakuya_test_support::{
 };
 
 type Parts = sakuya_wire::parts::List![v1::Part];
-type Root = Connection<ServerChoices, Parts>;
+type Root = RootKind<ServerChoices, Parts>;
 type Layer = Established<ServerChoices, Parts>;
 type State = ConnectionHandleStateOf<ServerChoices, Parts>;
-type Server = ConnectionDriver<ServerDriver>;
-type SharedServer = Rc<RefCell<Server>>;
+type SharedServer = Rc<RefCell<Connection<ServerDriver>>>;
+type Server = ConnectionDriver<SharedServer>;
+
+struct Connected<C: ConnectionComposition> {
+    server: Rc<RefCell<Connection<C>>>,
+    driving: ConnectionDriver<Rc<RefCell<Connection<C>>>>,
+    outer: Outer,
+    link: TestLinkId,
+}
 
 fn root() -> KeyAddress<Root, Root> {
     KeyAddress::here()
@@ -61,7 +70,7 @@ fn layer() -> KeyAddress<Root, Layer> {
 
 fn request(server: &mut Server, request: <Root as NodeKind>::Request) {
     assert_eq!(
-        server.lend::<_, Requests<NodeRequest<Root, Root>>, _>(&root(), |requests| {
+        server.test_lend::<_, Requests<NodeRequest<Root, Root>>, _>(&root(), |requests| {
             requests.push(NodeRequest::new(root(), request));
         }),
         Ok(Some(())),
@@ -75,20 +84,28 @@ fn latest_layer(server: &mut Server) -> Option<LayerId> {
         .expect("the root exists")
 }
 
+fn retained(server: &mut Server) -> RetainedHandleStateOf<ServerChoices, Parts> {
+    server
+        .operate(&root(), |view| {
+            nitori_driver::driver::ViewField::<State>::into_field(view).retain_after_end()
+        })
+        .expect("the driver is live")
+        .expect("the root exists")
+}
+
 fn server() -> sakuya_test_support::driving::Direct<ServerDriver> {
+    sakuya_test_support::driving::Direct::new(
+        unclaimed_server(link()),
+        server_configuration(&tls_clock()),
+    )
+}
+
+fn unclaimed_server(link: TestLinkId) -> v1::handshake::Started<ServerDriver> {
     common::reset_links();
     events::reset();
     advance_to(ms(0));
     let (routing, receiver) = Routing::new(&[cid(&CLIENT_DCID), cid(&SERVER_CID)]);
-    sakuya_test_support::driving::Direct::new(
-        make_server(
-            FirstFlight::Datagrams(Vec::new()),
-            receiver,
-            &routing,
-            link(),
-        ),
-        server_configuration(&tls_clock()),
-    )
+    make_server(FirstFlight::Datagrams(Vec::new()), receiver, &routing, link)
 }
 
 fn make_server(
@@ -107,7 +124,7 @@ fn make_server(
         first_local(&SERVER_CID, 0x5e),
     )
     .into_driver_inputs();
-    Server::start(
+    Connection::<ServerDriver>::start(
         TestClock,
         list![start],
         list![args, false, ()],
@@ -117,7 +134,7 @@ fn make_server(
 }
 
 /// Establish a connection so an application handle exists for its established layer.
-fn connected_server() -> (SharedServer, Outer, TestLinkId) {
+fn connected_server() -> Connected<ServerDriver> {
     common::reset_links();
     events::reset();
     advance_to(ms(0));
@@ -138,7 +155,7 @@ fn connected_server() -> (SharedServer, Outer, TestLinkId) {
     )
     .into_driver_inputs();
     let mut client = sakuya_test_support::driving::Direct::new(
-        ConnectionDriver::<ClientDriver>::start(
+        Connection::<ClientDriver>::start(
             TestClock,
             list![client_start],
             list![client_args, (), ()],
@@ -163,17 +180,14 @@ fn connected_server() -> (SharedServer, Outer, TestLinkId) {
 
     let server_outer = Outer::new();
     let deadline = ms(100);
-    // The caller takes over the original driver after authentication.
-    // Dropping a temporary SharedConnectionDriver here would end its tree.
     let handshake = HandshakeIo::new(server.handshake);
-    let server = Rc::new(RefCell::new(server.driver));
-    let tls_handle = sakuya_connection::v1::application_handles::connection::ConnectionHandle::new(
-        server.clone(),
-    );
+    let server = Rc::new(RefCell::new(server.connection));
+    let mut driving = ConnectionDriver::new(Rc::clone(&server)).unwrap();
+    let tls_handle = ConnectionHandle::new(Rc::clone(&server)).unwrap();
     let mut tls = Some(
         server_configuration(&clock).run_shared(SharedHandshakeIo::new(handshake, tls_handle)),
     );
-    let handle = v1::application_handles::connection::ConnectionHandle::new(Rc::clone(&server));
+    let handle = ConnectionHandle::new(Rc::clone(&server)).unwrap();
     let mut established = std::pin::pin!(handle.established());
     let mut at = ms(0);
     while at <= deadline {
@@ -182,19 +196,24 @@ fn connected_server() -> (SharedServer, Outer, TestLinkId) {
         for (_, datagram) in common::take_sent() {
             server_routing.deliver(datagram, &server_link);
         }
-        assert!(server_outer.poll(&mut *server.borrow_mut()).is_pending());
+        assert!(server_outer.poll(&mut driving).is_pending());
         if let Some(function) = &mut tls {
             if server_outer.poll(function).is_ready() {
                 tls = None;
             }
-            assert!(server_outer.poll(&mut *server.borrow_mut()).is_pending());
+            assert!(server_outer.poll(&mut driving).is_pending());
         }
         for (_, datagram) in common::take_sent() {
             client_routing.deliver(datagram, &client_link);
         }
         if let Poll::Ready(result) = server_outer.poll(&mut established) {
             assert!(result.is_ok(), "the server handshake closed");
-            return (Rc::clone(&server), server_outer, server_link);
+            return Connected {
+                server,
+                driving,
+                outer: server_outer,
+                link: server_link,
+            };
         }
         at += ms(1);
     }
@@ -225,7 +244,7 @@ fn an_external_loan_applies_its_request_and_wakes_the_driving_future() {
     );
     let before = outer.wakes();
     assert_eq!(
-        server.lend::<_, EndNeeds, _>(&root(), |list_pat![record, requests]| {
+        server.test_lend::<_, EndNeeds, _>(&root(), |list_pat![record, requests]| {
             // Direct termination transfers the reason to the connection handle.
             assert!(record.record(CloseReason::IdleTimeout).is_some());
             requests.push(NodeRequest::new(

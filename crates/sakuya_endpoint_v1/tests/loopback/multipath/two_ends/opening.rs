@@ -183,11 +183,7 @@ fn two_active_link_paths_answer_with_the_larger_room() {
 enum Entry<'a> {
     Open,
     Probe,
-    Running(
-        &'a mut v1::continuation::Running<
-            sakuya_connection::shared::SharedConnectionDriver<Rc<RefCell<ClientDriver>>>,
-        >,
-    ),
+    Running(&'a mut RunningClient),
 }
 
 // Poll the binding directly so the last EndpointLink use synchronously
@@ -205,7 +201,7 @@ fn watch_last_link<F: std::future::Future>(
         task::{Context, Wake, Waker},
     };
     thread_local! {
-        static OWNER: RefCell<Option<Rc<RefCell<ClientDriver>>>> = const {RefCell::new(None)};
+        static OWNER: RefCell<Option<Rc<RefCell<ClientState>>>> = const {RefCell::new(None)};
         static WOKE: Cell<bool> = const {Cell::new(false)};
     }
     struct Reenter(bool);
@@ -322,9 +318,6 @@ fn rejected_probe_guard_releases_last_link_after_connection_loan() {
 fn running_releases_rejected_probe_after_unlock_even_when_wake_panics() {
     run(async {
         let ends = Ends::start(paths()).await;
-        let mut running = v1::continuation::Running::new(
-            sakuya_connection::shared::SharedConnectionDriver::new(ends.client_state.clone()),
-        );
         for panic_on_wake in [false, true] {
             let (binding, driver) = ends
                 .client
@@ -336,7 +329,7 @@ fn running_releases_rejected_probe_after_unlock_even_when_wake_panics() {
                 &ends,
                 link,
                 panic_on_wake,
-                Entry::Running(&mut running),
+                Entry::Running(&mut ends.client_running.borrow_mut()),
             );
             ends.exchange().await;
         }

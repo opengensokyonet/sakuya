@@ -14,11 +14,13 @@ use kasen_handshake::{
 };
 use nitori_io::{Read, ReadSegment, Write, WriteSegment};
 use sakuya_connection::{
-    connection_driver::ConnectionDriver,
-    shared::SharedConnection,
+    shared::{ConnectionState, SharedState},
     v1::{
         application_handles::connection::ConnectionHandle,
-        handshake::{Handshake, HandshakeAccessError, HandshakeConnection, transport::Transport},
+        handshake::{
+            Handshake, HandshakeAccessError, HandshakeConnection, HandshakeDriver,
+            transport::Transport,
+        },
     },
 };
 use sakuya_stream_v1::connection::ConnectionClosedError;
@@ -38,9 +40,9 @@ use super::{
 /// function asks [`closed`](Self::closed) and
 /// [`poll_closing`](Self::poll_closing) for the connection's close.
 ///
-/// The connection is not borrowed for as long as the view lasts. An operation
-/// borrows it while it runs, so what a function calls with a view of a shared
-/// connection may use a handle of its own.
+/// A direct visit borrows its driver, state or existing entry for the visit.
+/// A shared handle borrows the connection for each operation, so between
+/// operations the function may use another handle of the same connection.
 pub struct HandshakeView<'v, C: HandshakeConnection> {
     io: &'v mut HandshakeIo<C>,
     connection: Connection<'v, C>,
@@ -48,7 +50,7 @@ pub struct HandshakeView<'v, C: HandshakeConnection> {
 
 /// How a view reaches the connection.
 enum Connection<'v, C: HandshakeConnection> {
-    Driver(&'v mut ConnectionDriver<C>),
+    Driver(&'v mut dyn HandshakeDriver<C>),
     Shared(&'v dyn HandshakeHandle<C>),
 }
 
@@ -70,7 +72,7 @@ pub(super) trait HandshakeHandle<C: HandshakeConnection> {
 impl<C, S> HandshakeHandle<C> for ConnectionHandle<S>
 where
     C: HandshakeConnection,
-    S: SharedConnection<Composition = C>,
+    S: SharedState + ConnectionState<Composition = C>,
 {
     fn interact(
         &self,
@@ -84,7 +86,7 @@ where
 impl<'v, C: HandshakeConnection> HandshakeView<'v, C> {
     pub(super) fn on_driver(
         io: &'v mut HandshakeIo<C>,
-        driver: &'v mut ConnectionDriver<C>,
+        driver: &'v mut dyn HandshakeDriver<C>,
     ) -> Self {
         Self {
             io,
@@ -117,7 +119,7 @@ impl<'v, C: HandshakeConnection> HandshakeView<'v, C> {
     ) -> Result<R, HandshakeAccessError> {
         let handshake = &mut self.io.handshake;
         match &mut self.connection {
-            Connection::Driver(driver) => C::interact(handshake, driver, op),
+            Connection::Driver(driver) => C::interact(handshake, *driver, op),
             Connection::Shared(handle) => {
                 let mut op = Some(op);
                 let mut result = None;

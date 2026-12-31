@@ -17,7 +17,7 @@ use sakuya_connection::{
     error::ConnectionErrorsOf,
     kind,
     share::LogicalPathKeys,
-    shared::SharedConnection,
+    shared::{ConnectionState, SharedState},
     start::PartStarts,
     v1::{
         Choices, CloseCauseOf,
@@ -113,8 +113,8 @@ pub trait ReadObservedAddresses<L: Link>: ConnectionCloseCause {
     fn changed(&self) -> Self::Changed<'_>;
 }
 
-type ChoicesOf<S> = <<S as SharedConnection>::Composition as ConnectionComposition>::Choices;
-type ProtocolOf<S> = <<S as SharedConnection>::Composition as ConnectionComposition>::Protocol;
+type ChoicesOf<S> = <<S as ConnectionState>::Composition as ConnectionComposition>::Choices;
+type ProtocolOf<S> = <<S as ConnectionState>::Composition as ConnectionComposition>::Protocol;
 type LinkOf<S> = <ChoicesOf<S> as ConnectionChoices>::Link;
 
 type WatchNeeds<T, P> = List![
@@ -162,13 +162,13 @@ impl<C> AddressDiscoveryAccess for C where
 /// ([`WatchObservedAddresses`], [`ReadObservedAddresses`]).
 ///
 /// Each clone remembers what it read on its own.
-pub struct ObservedAddressesWatch<S: SharedConnection> {
+pub struct ObservedAddressesWatch<S: SharedState + Clone + ConnectionState> {
     connection: ConnectionHandle<S>,
     /// How many changes there had been when it read last.
     seen: u64,
 }
 
-impl<S: SharedConnection> Clone for ObservedAddressesWatch<S>
+impl<S: SharedState + Clone + ConnectionState> Clone for ObservedAddressesWatch<S>
 where
     ConnectionHandle<S>: Clone,
 {
@@ -180,7 +180,7 @@ where
     }
 }
 
-impl<S: SharedConnection> core::fmt::Debug for ObservedAddressesWatch<S> {
+impl<S: SharedState + Clone + ConnectionState> core::fmt::Debug for ObservedAddressesWatch<S> {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.debug_struct("ObservedAddressesWatch")
             .field("seen", &self.seen)
@@ -188,13 +188,13 @@ impl<S: SharedConnection> core::fmt::Debug for ObservedAddressesWatch<S> {
     }
 }
 
-impl<S: SharedConnection> ConnectionCloseCause for ObservedAddressesWatch<S> {
+impl<S: SharedState + Clone + ConnectionState> ConnectionCloseCause for ObservedAddressesWatch<S> {
     type CloseCause = CloseCauseOf<ChoicesOf<S>, ProtocolOf<S>>;
 }
 
 impl<S> WatchObservedAddresses<LinkOf<S>> for ConnectionHandle<S>
 where
-    S: SharedConnection<Composition: AddressDiscoveryAccess>,
+    S: SharedState + Clone + ConnectionState<Composition: AddressDiscoveryAccess>,
     Self: Clone,
 {
     type Watch = ObservedAddressesWatch<S>;
@@ -216,7 +216,7 @@ where
 
 impl<S> ReadObservedAddresses<LinkOf<S>> for ObservedAddressesWatch<S>
 where
-    S: SharedConnection<Composition: AddressDiscoveryAccess>,
+    S: SharedState + Clone + ConnectionState<Composition: AddressDiscoveryAccess>,
 {
     type Changed<'a>
         = impl Future<Output = Result<(), ConnectionClosedError<Self::CloseCause>>> + 'a

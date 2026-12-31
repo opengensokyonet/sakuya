@@ -2,19 +2,17 @@ use super::*;
 
 #[test]
 fn a_panic_after_a_close_keeps_the_close_as_the_reason_everywhere() {
-    with_shared_server(|shared, _, outer| {
+    with_shared_server(|shared, mut driving, _, outer| {
         let (handle, layer) = handle_and_layer(&shared);
         handle.close(common::AppClose(5));
-        assert!(shared.with(|driver| outer.poll(driver)).is_pending());
+        assert!(outer.poll(&mut *driving).is_pending());
 
         let root = KeyAddress::<ServerRoot, ServerRoot>::here();
         let unwound = catch_unwind(AssertUnwindSafe(|| {
-            shared.with(|driver| {
-                let _ = driver.operate(&root, |_| panic!("an operation panics"));
-            });
+            let _ = driving.operate(&root, |_| panic!("an operation panics"));
         }));
         assert!(unwound.is_err());
-        assert!(shared.with(|driver| outer.poll(driver)).is_ready());
+        assert!(outer.poll(&mut *driving).is_ready());
 
         assert!(is_application(&closed_now(&handle), 5));
         assert!(matches!(
@@ -26,7 +24,7 @@ fn a_panic_after_a_close_keeps_the_close_as_the_reason_everywhere() {
 
 #[test]
 fn a_panic_after_recording_the_reason_before_reacting_keeps_the_first_reason() {
-    with_shared_server(|shared, _, outer| {
+    with_shared_server(|shared, mut driving, _, outer| {
         let (handle, layer) = handle_and_layer(&shared);
         let Poll::Ready(Ok((mut writer, _reader))) = poll_now(layer.open_bi()) else {
             panic!("the client allows a bidirectional stream");
@@ -55,16 +53,14 @@ fn a_panic_after_recording_the_reason_before_reacting_keeps_the_first_reason() {
 
         let root = KeyAddress::<ServerRoot, ServerRoot>::here();
         assert_injected_panic(|| {
-            shared.with(|driver| {
-                let _ = driver.operate(&root, |mut view| {
-                    let record = ViewField::<CloseReasonRecord<ServerCause>>::field_mut(&mut view);
-                    assert!(record.record(CloseReason::IdleTimeout).is_some());
-                    // Unwind before publishing CloseReasonWritten.
-                    panic_any(InjectedPanic);
-                });
+            let _ = driving.operate(&root, |mut view| {
+                let record = ViewField::<CloseReasonRecord<ServerCause>>::field_mut(&mut view);
+                assert!(record.record(CloseReason::IdleTimeout).is_some());
+                // Unwind before publishing CloseReasonWritten.
+                panic_any(InjectedPanic);
             });
         });
-        assert!(shared.with(|driver| outer.poll(driver)).is_ready());
+        assert!(outer.poll(&mut *driving).is_ready());
 
         assert!(close_waiter.wakes() > close_wakes, "closed is woken");
         assert!(end_waiter.wakes() > end_wakes, "ended is woken");
@@ -90,7 +86,7 @@ fn a_panic_after_recording_the_reason_before_reacting_keeps_the_first_reason() {
 
 #[test]
 fn a_panic_wakes_pending_stream_accept_open_and_read() {
-    with_shared_server(|shared, _, outer| {
+    with_shared_server(|shared, mut driving, _, outer| {
         let (_, layer) = handle_and_layer(&shared);
         let Poll::Ready(Ok((_writer, mut reader))) = poll_now(layer.open_bi()) else {
             panic!("the client allows a bidirectional stream");
@@ -111,11 +107,9 @@ fn a_panic_wakes_pending_stream_accept_open_and_read() {
 
         let root = KeyAddress::<ServerRoot, ServerRoot>::here();
         assert_injected_panic(|| {
-            shared.with(|driver| {
-                let _ = driver.operate(&root, |_| panic_any(InjectedPanic));
-            });
+            let _ = driving.operate(&root, |_| panic_any(InjectedPanic));
         });
-        assert!(shared.with(|driver| outer.poll(driver)).is_ready());
+        assert!(outer.poll(&mut *driving).is_ready());
 
         assert!(accept_waiter.wakes() > accept_wakes, "accept is woken");
         assert!(open_waiter.wakes() > open_wakes, "open is woken");
@@ -136,9 +130,8 @@ fn a_panic_wakes_pending_stream_accept_open_and_read() {
 }
 
 #[test]
-fn dropping_the_shared_driving_future_after_a_panic_wakes_the_handles() {
-    with_shared_server(|shared, _, outer| {
-        let mut driving = SharedConnectionDriver::new(shared.clone());
+fn a_panic_wakes_the_handles_before_the_driving_future_is_dropped() {
+    with_shared_server(|shared, mut driving, _, outer| {
         assert!(outer.poll(&mut driving).is_pending());
         let (handle, layer) = handle_and_layer(&shared);
         let close_waiter = Outer::new();
@@ -151,20 +144,31 @@ fn dropping_the_shared_driving_future_after_a_panic_wakes_the_handles() {
         assert!(end_waiter.poll(&mut ended).is_pending());
         assert!(accept_waiter.poll(&mut accept).is_pending());
 
-        let root = KeyAddress::<ServerRoot, ServerRoot>::here();
-        assert_injected_panic(|| {
-            shared.with(|driver| {
-                let _ = driver.operate(&root, |_| panic_any(InjectedPanic));
-            });
-        });
         let close_wakes = close_waiter.wakes();
         let end_wakes = end_waiter.wakes();
         let accept_wakes = accept_waiter.wakes();
-        drop(driving);
+        let root = KeyAddress::<ServerRoot, ServerRoot>::here();
+        assert_injected_panic(|| {
+            let _ = driving.operate(&root, |_| panic_any(InjectedPanic));
+        });
 
         assert!(close_waiter.wakes() > close_wakes, "closed is woken");
         assert!(end_waiter.wakes() > end_wakes, "ended is woken");
         assert!(accept_waiter.wakes() > accept_wakes, "accept is woken");
+        let wakes = [
+            close_waiter.wakes(),
+            end_waiter.wakes(),
+            accept_waiter.wakes(),
+        ];
+        drop(driving);
+        assert_eq!(
+            wakes,
+            [
+                close_waiter.wakes(),
+                end_waiter.wakes(),
+                accept_waiter.wakes()
+            ]
+        );
         assert!(matches!(
             close_waiter.poll(&mut closed),
             Poll::Ready(reason) if is_aborted(&reason, AbortCause::Panicked)

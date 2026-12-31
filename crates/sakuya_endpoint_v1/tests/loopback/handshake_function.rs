@@ -12,6 +12,20 @@ use sakuya_connection::v1::crypto::{CryptoCapacityError, CryptoWindowError};
 use sakuya_connection_handshake::connection_io::{ReceiveWindowError, ReceiveWindowOperationError};
 
 use super::*;
+use sakuya_connection::connection_driver::{Connection, ConnectionComposition, ConnectionDriver};
+use sakuya_test_support::driving::{Local, LocalDriver};
+
+pub(super) struct Claimed<C: ConnectionComposition> {
+    pub(super) handle: ConnectionHandle<Local<C>>,
+    pub(super) driver: LocalDriver<C>,
+}
+
+pub(super) fn claim<C: ConnectionComposition>(connection: Connection<C>) -> Claimed<C> {
+    let state = Rc::new(RefCell::new(connection));
+    let driver = ConnectionDriver::new(Rc::clone(&state)).unwrap();
+    let handle = ConnectionHandle::new(state).unwrap();
+    Claimed { handle, driver }
+}
 
 /// Run `$function`, which has a handle of `$connection`, beside the transport.
 /// Gives a handle of the connection and the task, which panics when the
@@ -19,14 +33,13 @@ use super::*;
 macro_rules! spawn_beside_transport {
     ($connection:expr, $function:expr) => {{
         let connection = $connection;
-        let transport =
-            sakuya_connection::shared::SharedConnectionDriver::new(Rc::clone(&connection));
+        let transport = connection.driver;
         let function = $function;
         let task = tokio::task::spawn_local(async move {
             let (_, result) = futures_util::future::join(transport, function).await;
             result.unwrap();
         });
-        (ConnectionHandle::new(connection), task)
+        (connection.handle, task)
     }};
 }
 pub(super) use spawn_beside_transport;

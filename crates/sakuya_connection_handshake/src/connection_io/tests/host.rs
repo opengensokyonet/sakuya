@@ -45,8 +45,7 @@ use nitori_crypto_aws_lc::{AwsLcBackend, Ed25519SigningKey};
 use nitori_hetero::list;
 use sakuya_connection::{
     clock::ConnectionChoices,
-    connection_driver::{ConnectionComposition, ConnectionDriver},
-    shared::SharedConnectionDriver,
+    connection_driver::{Connection, ConnectionComposition, ConnectionDriver},
     v1::{
         self, CloseCauseOf,
         amplification::AddressValidation,
@@ -114,7 +113,7 @@ pub(crate) type ServerAlert =
 pub(crate) type ClientCause = CloseCauseOf<HostClientChoices, Parts>;
 pub(crate) type ServerCause = CloseCauseOf<HostServerChoices, Parts>;
 
-pub(crate) type Shared<C> = Rc<RefCell<ConnectionDriver<C>>>;
+pub(crate) type Shared<C> = Rc<RefCell<Connection<C>>>;
 pub(crate) type ClientEnd =
     Result<(), HandshakeError<ClientAlert, HandshakeConnectionErrorOf<HostClient>>>;
 pub(crate) type ServerEnd =
@@ -388,12 +387,15 @@ impl<C: ConnectionComposition> Peer<C> {
 
 macro_rules! peer {
     ($started:expr, $routing:expr, $link:expr) => {{
-        let Started { driver, handshake } = $started;
-        let shared = Rc::new(RefCell::new(driver));
-        let mut driver = SharedConnectionDriver::new(Rc::clone(&shared));
+        let Started {
+            connection,
+            handshake,
+        } = $started;
+        let shared = Rc::new(RefCell::new(connection));
+        let mut driver = ConnectionDriver::new(Rc::clone(&shared)).unwrap();
         let outer = Outer::new();
         let peer = Peer {
-            handle: ConnectionHandle::new(Rc::clone(&shared)),
+            handle: ConnectionHandle::new(Rc::clone(&shared)).unwrap(),
             shared,
             routing: $routing,
             link: $link,

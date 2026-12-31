@@ -7,8 +7,8 @@ impl Probe {
     // `challenge` is what `arrive` returned.
     pub(in super::super) async fn finish_validation(
         &self,
-        client: &RefCell<ClientDriver>,
-        server: &RefCell<ServerDriver>,
+        client: &RefCell<ClientState>,
+        server: &RefCell<ServerState>,
         (number, remote_challenge): (PacketNumber, [u8; 8]),
     ) -> PacketNumber {
         self.check_isolation(server);
@@ -43,7 +43,7 @@ impl Probe {
     // original and migrated links of this same logical path.
     pub(in super::super) async fn send_stream(
         &self,
-        client: &RefCell<ClientDriver>,
+        client: &RefCell<ClientState>,
         number: u8,
         index: u64,
         data: &[u8],
@@ -71,8 +71,8 @@ impl Probe {
 
     pub(in super::super) async fn acknowledge_on_another_path(
         &self,
-        client: &RefCell<ClientDriver>,
-        server: &RefCell<ServerDriver>,
+        client: &RefCell<ClientState>,
+        server: &RefCell<ServerState>,
         number: PacketNumber,
     ) -> NonEmptyCid {
         use sakuya_var_int::VarIntField;
@@ -166,8 +166,8 @@ impl Probe {
 
     pub(in super::super) async fn migrate(
         &self,
-        client: &RefCell<ClientDriver>,
-        server: &RefCell<ServerDriver>,
+        client: &RefCell<ClientState>,
+        server: &RefCell<ServerState>,
         address: SocketAddr,
         return_id: NonEmptyCid,
         acknowledged: PacketNumber,
@@ -251,8 +251,8 @@ impl Probe {
 
     pub(in super::super) async fn retire_old_id(
         &self,
-        client: &RefCell<ClientDriver>,
-        server: &RefCell<ServerDriver>,
+        client: &RefCell<ClientState>,
+        server: &RefCell<ServerState>,
         migrated: &Probe,
     ) {
         use sakuya_var_int::VarIntField;
@@ -319,7 +319,7 @@ impl Probe {
     }
 }
 
-fn old_registration(server: &RefCell<ServerDriver>) -> (bool, Option<InstantOf<ServerChoices>>) {
+fn old_registration(server: &RefCell<ServerState>) -> (bool, Option<InstantOf<ServerChoices>>) {
     use sakuya_connection::{clock::LinkIdOf, v1::connection_ids::LocalConnectionIdRegistrationOf};
     server
         .borrow_mut()
@@ -337,7 +337,7 @@ fn old_registration(server: &RefCell<ServerDriver>) -> (bool, Option<InstantOf<S
         .unwrap()
 }
 
-fn registered(server: &RefCell<ServerDriver>, path: PathId) -> Vec<(u64, NonEmptyCid)> {
+fn registered(server: &RefCell<ServerState>, path: PathId) -> Vec<(u64, NonEmptyCid)> {
     server
         .borrow_mut()
         .operate(&ServerPath::at(path), |view| {
@@ -360,7 +360,7 @@ fn registered(server: &RefCell<ServerDriver>, path: PathId) -> Vec<(u64, NonEmpt
 }
 
 fn acknowledgments(
-    server: &RefCell<ServerDriver>,
+    server: &RefCell<ServerState>,
     path: PathId,
 ) -> (Option<PacketNumber>, Option<PacketNumber>) {
     server

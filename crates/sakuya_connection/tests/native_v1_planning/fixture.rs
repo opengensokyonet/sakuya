@@ -28,7 +28,6 @@ use nitori_hetero::list;
 pub(super) use nitori_hetero::list_pat;
 use sakuya_connection::{
     clock::ConnectionChoices,
-    connection_driver::ConnectionDriver,
     kind::{
         BeforeDraining, Connection, ConnectionRequest, LinkPath, LinkPathStart, LogicalPath, Open,
         PathEntry, Recovery, SendSide,
@@ -121,7 +120,7 @@ pub(super) enum ObservedLinkPathRole {
 }
 
 pub(super) struct Server {
-    pub(super) driver: ConnectionDriver<driver::Q>,
+    pub(super) driver: sakuya_connection::connection_driver::ExclusiveDriver<driver::Q>,
     _handshake: sakuya_connection::v1::handshake::Handshake<driver::Q>,
     routing: Routing,
     pub(super) link: TestLinkId,
@@ -159,15 +158,17 @@ impl Server {
         inputs.common.anti_amplification = AntiAmplificationFactor::new(2).unwrap();
         let (start, args) = inputs.into_driver_inputs();
         let sakuya_connection::v1::handshake::Started {
-            mut driver,
+            connection,
             handshake,
-        } = ConnectionDriver::<driver::Q>::start(
+        } = sakuya_connection::connection_driver::Connection::<driver::Q>::start(
             TestClock,
             list![start],
             list![args, ()],
             SoleLogicalPath,
             TestLink(link.clone()),
         );
+        let mut driver =
+            sakuya_connection::connection_driver::ConnectionDriver::exclusive(connection).unwrap();
         let open = sakuya_connection::kind::Open::<ServerChoices, Parts>::at();
         driver
             .operate(&open, |mut view| {

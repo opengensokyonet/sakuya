@@ -2,8 +2,13 @@ use super::*;
 
 #[test]
 fn atomic_path_capabilities_cover_all_precheck_errors_without_panicking() {
-    let (server, outer, initial_link) = connected_kept_server();
-    let handle = KeptHandle::new(Rc::clone(&server));
+    let Connected {
+        server,
+        mut driving,
+        outer,
+        link: initial_link,
+    } = connected_kept_server();
+    let handle = KeptHandle::new(Rc::clone(&server)).unwrap();
 
     let missing_path = list![99];
     let add_missing = handle
@@ -78,7 +83,7 @@ fn atomic_path_capabilities_cover_all_precheck_errors_without_panicking() {
     assert_eq!(abandon_closing, Err(AbandonPathError::Closing));
 
     // Poll once so Open ends while Connection remains live (closing) -> NotOpen.
-    assert!(server.with(|driver| outer.poll(driver)).is_pending());
+    assert!(outer.poll(&mut driving).is_pending());
     let add_not_open = handle
         .lend_connection::<nitori_driver::need::Cap<AddLinkPathCap<ServerChoices, KeptParts>>, (), _>(
             |loan| match loan {
@@ -135,7 +140,7 @@ fn add_candidate_covers_errors_and_prepayment_with_not_validated() {
     )
     .into_driver_inputs();
     let mut client = sakuya_test_support::driving::Direct::new(
-        ConnectionDriver::<ClientDriver>::start(
+        Connection::<ClientDriver>::start(
             TestClock,
             list![client_start],
             list![client_args, (), ()],
@@ -166,13 +171,10 @@ fn add_candidate_covers_errors_and_prepayment_with_not_validated() {
         list![0],
         TestLink(server_link.clone()),
     );
-    // The caller takes over the original driver after authentication.
-    // Dropping a temporary SharedConnectionDriver here would end its tree.
     let handshake = HandshakeIo::new(server.handshake);
-    let server = Rc::new(RefCell::new(server.driver));
-    let tls_handle = sakuya_connection::v1::application_handles::connection::ConnectionHandle::new(
-        server.clone(),
-    );
+    let server = Rc::new(RefCell::new(server.connection));
+    let mut driving = ConnectionDriver::new(Rc::clone(&server)).unwrap();
+    let tls_handle = ConnectionHandle::new(Rc::clone(&server)).unwrap();
     let mut tls = Some(
         server_configuration(&clock).run_shared(SharedHandshakeIo::new(handshake, tls_handle)),
     );
@@ -186,19 +188,18 @@ fn add_candidate_covers_errors_and_prepayment_with_not_validated() {
         for (_, datagram) in common::take_sent() {
             server_routing.deliver(datagram, &server_link);
         }
-        assert!(server.with(|d| outer.poll(d)).is_pending());
+        assert!(outer.poll(&mut driving).is_pending());
         if let Some(function) = &mut tls {
             if outer.poll(function).is_ready() {
                 tls = None;
             }
-            assert!(server.with(|d| outer.poll(d)).is_pending());
+            assert!(outer.poll(&mut driving).is_pending());
         }
         for (_, datagram) in common::take_sent() {
             client_routing.deliver(datagram, &client_link);
         }
-        let s_conf = server
-            .borrow_mut()
-            .lend::<Connection<ServerChoices, KeptParts>, nitori_driver::need::Cap<HandshakeConfirmation>, _>(
+        let s_conf = driving
+            .lend::<kind::Connection<ServerChoices, KeptParts>, nitori_driver::need::Cap<HandshakeConfirmation>, _>(
                 &KeyAddress::here(),
                 |c| c,
             )
@@ -207,8 +208,7 @@ fn add_candidate_covers_errors_and_prepayment_with_not_validated() {
         if s_conf != HandshakeConfirmation::Confirmed {
             continue;
         }
-        let has_spare = server
-            .borrow_mut()
+        let has_spare = driving
             .operate(&side, |view| {
                 let ids = ViewField::<
                     sakuya_connection::v1::connection_ids::PathDestinationConnectionIdsOf<
@@ -233,7 +233,7 @@ fn add_candidate_covers_errors_and_prepayment_with_not_validated() {
     common::take_sent();
     common::take_sent_markings();
 
-    let handle = KeptHandle::new(Rc::clone(&server));
+    let handle = KeptHandle::new(Rc::clone(&server)).unwrap();
 
     // PathMissing
     let missing_path = list![99];
@@ -291,7 +291,7 @@ fn add_candidate_covers_errors_and_prepayment_with_not_validated() {
 
     common::take_sent();
     common::take_sent_markings();
-    assert!(server.with(|driver| outer.poll(driver)).is_pending());
+    assert!(outer.poll(&mut driving).is_pending());
     let sent_on_prepaid: usize = common::take_sent()
         .into_iter()
         .zip(common::take_sent_markings())
@@ -304,12 +304,11 @@ fn add_candidate_covers_errors_and_prepayment_with_not_validated() {
         "prepaid candidate link sent PATH_CHALLENGE without prior incoming datagram"
     );
 
-    let entry_addr = KeyAddress::<Connection<ServerChoices, KeptParts>, _>::child::<
+    let entry_addr = KeyAddress::<kind::Connection<ServerChoices, KeptParts>, _>::child::<
         LinkEntry<ServerChoices, KeptParts>,
         _,
     >(prepaid_link);
-    let (validation, credit) = server
-        .borrow_mut()
+    let (validation, credit) = driving
         .operate(&entry_addr, |view| {
             let validation = ViewField::<LinkFacts>::field(&view).validation;
             let credit = ViewField::<AntiAmplification>::field(&view).credit(validation);
@@ -335,7 +334,7 @@ fn add_candidate_covers_errors_and_prepayment_with_not_validated() {
     });
     assert_eq!(candidate_closing, Err(AddCandidateLinkError::NotOpen));
 
-    assert!(server.with(|driver| outer.poll(driver)).is_pending());
+    assert!(outer.poll(&mut driving).is_pending());
     let candidate_not_open = handle.lend_connection::<nitori_driver::need::Cap<
         AddLinkPathCap<ServerChoices, KeptParts>,
     >, (), _>(|loan| match loan {
@@ -359,8 +358,13 @@ fn add_candidate_rejects_an_ended_send_side_and_a_duplicate_loan_is_idempotent()
         v1::application_handles::atomic_caps::{AddCandidateLinkError, CandidateLinkOptions},
     };
 
-    let (server, outer, initial_link) = connected_kept_server();
-    let handle = KeptHandle::new(Rc::clone(&server));
+    let Connected {
+        server,
+        mut driving,
+        outer,
+        link: initial_link,
+    } = connected_kept_server();
+    let handle = KeptHandle::new(Rc::clone(&server)).unwrap();
 
     // H1: duplicate AddLinkPathCap::add_candidate in one SequentialNeeds loan does not panic.
     let dup_link = link();
@@ -392,7 +396,7 @@ fn add_candidate_rejects_an_ended_send_side_and_a_duplicate_loan_is_idempotent()
         ConnectionLoan::Ended(_) => panic!("connection must be live"),
     });
     assert_eq!(dup_res, (Ok(()), Ok(())));
-    assert!(server.with(|driver| outer.poll(driver)).is_pending());
+    assert!(outer.poll(&mut driving).is_pending());
 
     // AddCandidateLinkError::LinkPathOccupied on add_candidate.
     let cand_occ =
@@ -411,9 +415,8 @@ fn add_candidate_rejects_an_ended_send_side_and_a_duplicate_loan_is_idempotent()
 
     // EndSendSide while LogicalPath stays alive -> SendSideEnded on add and add_candidate.
     let kept_root = KeyAddress::<kind::Connection<ServerChoices, KeptParts>, _>::here();
-    server
-        .borrow_mut()
-        .lend::<_, nitori_driver::need::Requests<
+    driving
+        .test_lend::<_, nitori_driver::need::Requests<
             NodeRequest<
                 kind::Connection<ServerChoices, KeptParts>,
                 kind::Connection<ServerChoices, KeptParts>,
@@ -464,13 +467,17 @@ fn assert_sequential_duplicate_add_active_link_path(recovery: Option<kind::Recov
         role::ActiveLinkPath,
     };
 
-    let (server, outer, _initial_link) = connected_kept_server();
-    let handle = KeptHandle::new(Rc::clone(&server));
+    let Connected {
+        server,
+        mut driving,
+        outer,
+        ..
+    } = connected_kept_server();
+    let handle = KeptHandle::new(Rc::clone(&server)).unwrap();
 
     let kept_root = KeyAddress::<kind::Connection<ServerChoices, KeptParts>, _>::here();
-    server
-        .borrow_mut()
-        .lend::<_, nitori_driver::need::Requests<
+    driving
+        .test_lend::<_, nitori_driver::need::Requests<
             NodeRequest<
                 kind::Connection<ServerChoices, KeptParts>,
                 kind::Connection<ServerChoices, KeptParts>,
@@ -516,8 +523,7 @@ fn assert_sequential_duplicate_add_active_link_path(recovery: Option<kind::Recov
     });
     assert_eq!(results, (Ok(()), Ok(())));
 
-    let active = server
-        .borrow_mut()
+    let active = driving
         .operate(
             &SendSide::<ServerChoices, KeptParts>::at(list![1]),
             |view| {
@@ -530,8 +536,7 @@ fn assert_sequential_duplicate_add_active_link_path(recovery: Option<kind::Recov
         .flatten();
     assert_eq!(active, Some(first_link.clone()));
 
-    let first_link_exists = server
-        .borrow_mut()
+    let first_link_exists = driving
         .operate(
             &LogicalPath::<ServerChoices, KeptParts>::below(
                 list![1],
@@ -543,8 +548,7 @@ fn assert_sequential_duplicate_add_active_link_path(recovery: Option<kind::Recov
         .is_some();
     assert!(first_link_exists);
 
-    let first_recovery_exists = server
-        .borrow_mut()
+    let first_recovery_exists = driving
         .operate(
             &LogicalPath::<ServerChoices, KeptParts>::below(
                 list![1],
@@ -562,8 +566,7 @@ fn assert_sequential_duplicate_add_active_link_path(recovery: Option<kind::Recov
         .is_some();
     assert_eq!(first_recovery_exists, expect_recovery);
 
-    let second_link_exists = server
-        .borrow_mut()
+    let second_link_exists = driving
         .operate(
             &LogicalPath::<ServerChoices, KeptParts>::below(
                 list![1],
@@ -575,10 +578,9 @@ fn assert_sequential_duplicate_add_active_link_path(recovery: Option<kind::Recov
         .is_some();
     assert!(!second_link_exists);
 
-    let second_entry_exists = server
-        .borrow_mut()
+    let second_entry_exists = driving
         .operate(
-            &KeyAddress::<Connection<ServerChoices, KeptParts>, _>::child::<
+            &KeyAddress::<kind::Connection<ServerChoices, KeptParts>, _>::child::<
                 LinkEntry<ServerChoices, KeptParts>,
                 _,
             >(second_link),
@@ -588,7 +590,7 @@ fn assert_sequential_duplicate_add_active_link_path(recovery: Option<kind::Recov
         .is_some();
     assert!(!second_entry_exists);
 
-    assert!(server.with(|driver| outer.poll(driver)).is_pending());
+    assert!(outer.poll(&mut driving).is_pending());
 }
 
 #[test]

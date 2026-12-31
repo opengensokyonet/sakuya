@@ -2,7 +2,7 @@
 //!
 //! The host drives the connection even when the handshake is waiting for
 //! input or an external service. A handoff moves the handshake and its
-//! progress together. Only the original driver accepts this authority.
+//! progress together. Only the original connection accepts this authority.
 
 mod client;
 mod crypto;
@@ -26,7 +26,7 @@ use kasen_handshake::{
 };
 use nitori_driver::{
     call::Composition,
-    driver::{OperateError, ScopedOperation},
+    driver::{OperateError, OperationSet, ScopedOperation},
 };
 use sakuya_packet_protection_v1::version::VersionProtection;
 use sakuya_stream_v1::connection::CloseReason;
@@ -35,14 +35,14 @@ use snafu::{ResultExt as _, Snafu};
 
 use crate::{
     connection_driver::{
-        BasePartRetained, ConnectionComposition, ConnectionDriver, PartsRetainedOf,
+        BasePartRetained, Connection, ConnectionComposition, ConnectionEntry, PartsRetainedOf,
         handshake_watch::Owner,
     },
     error::{ConnectionErrorOf, ConnectionErrorsOf},
     kind,
     protocol::{ProtocolList, VersionOf},
     share::LogicalPathKeys,
-    shared::{SharedConnection, borrow},
+    shared::{ConnectionState, SharedState, borrow},
     start::PartStarts,
 };
 
@@ -59,8 +59,8 @@ use super::{
 /// cannot advance the external handshake.
 #[must_use]
 pub struct Started<C: ConnectionComposition> {
-    /// Drives the transport and its timers.
-    pub driver: ConnectionDriver<C>,
+    /// The transport state. Claim its driver before constructing handles.
+    pub connection: Connection<C>,
     /// The unique authority for this connection's handshake.
     pub handshake: Handshake<C>,
 }
@@ -196,16 +196,61 @@ where
 pub trait HandshakeAccess<
     T: Choices,
     P: LogicalPathKeys + PartStarts<T, P> + ConnectionErrorsOf + 'static,
->: Composition<Root = kind::Connection<T, P>>
+>: Composition<Root = kind::Connection<T, P>> + OperationSet
 {
     /// The generated projection, including all extension parameter writers.
     type Plan: ScopedOperation<Self, kind::Open<T, P>>;
     /// Checks on parameter limits when the peer accepts 0-RTT.
     type Check;
+    /// Runs the open node's handshake projection in a named batch.
+    fn run_handshake<R>(
+        operations: Self::Operations<'_>,
+        op: impl for<'a> FnOnce(Loan<'a, T, P, Self>) -> R,
+    ) -> Result<Option<R>, OperateError>;
 }
 
 type Loan<'a, T, P, Q> =
     <<Q as HandshakeAccess<T, P>>::Plan as ScopedOperation<Q, kind::Open<T, P>>>::View<'a>;
+
+/// Direct access to a connection for one handshake operation.
+///
+/// A [`Connection`], its [driver](crate::connection_driver::ConnectionDriver)
+/// or an existing [`ConnectionEntry`] can be lent to [`Handshake::interact`].
+/// Only the handshake belonging to that connection can use the loan.
+pub trait HandshakeDriver<C: ConnectionComposition>: access::Sealed<C> {}
+
+impl<C: ConnectionComposition, D: access::Sealed<C>> HandshakeDriver<C> for D {}
+
+mod access {
+    use super::{Connection, ConnectionComposition, ConnectionEntry};
+    use crate::connection_driver::{ConnectionDriver, ConnectionState};
+
+    // A handshake view names just C. Erase the access wrapper for the
+    // duration of the view, and invoke the operation exactly once.
+    pub trait Sealed<C: ConnectionComposition> {
+        fn with_entry(&mut self, op: &mut dyn FnMut(&mut ConnectionEntry<'_, '_, '_, C>));
+    }
+
+    impl<C: ConnectionComposition> Sealed<C> for Connection<C> {
+        fn with_entry(&mut self, op: &mut dyn FnMut(&mut ConnectionEntry<'_, '_, '_, C>)) {
+            self.with_driver(op)
+        }
+    }
+
+    impl<C: ConnectionComposition, S: ConnectionState<Composition = C>> Sealed<C>
+        for ConnectionDriver<S>
+    {
+        fn with_entry(&mut self, op: &mut dyn FnMut(&mut ConnectionEntry<'_, '_, '_, C>)) {
+            self.with_driver(op)
+        }
+    }
+
+    impl<C: ConnectionComposition> Sealed<C> for ConnectionEntry<'_, '_, '_, C> {
+        fn with_entry(&mut self, op: &mut dyn FnMut(&mut ConnectionEntry<'_, '_, '_, C>)) {
+            op(self)
+        }
+    }
+}
 
 /// The handshake could not borrow the requested connection.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Snafu)]
@@ -254,7 +299,7 @@ where
     Q: HandshakeAccess<T, P>,
     for<'a> Loan<'a, T, P, Q>: HandshakeInputs<T, P>,
 {
-    /// Borrow a directly held driver for one synchronous operation.
+    /// Borrow the connection for one synchronous operation.
     ///
     /// # Errors
     ///
@@ -262,8 +307,21 @@ where
     /// callback is never entered on failure.
     pub fn interact<R>(
         &mut self,
-        driver: &mut ConnectionDriver<C>,
+        driver: &mut dyn HandshakeDriver<C>,
         op: impl for<'a, 'v> FnOnce(&mut Interaction<'a, 'v, T, P, Q>) -> R,
+    ) -> Result<R, HandshakeAccessError> {
+        let mut op = Some(op);
+        let mut result = None;
+        driver.with_entry(&mut |entry| {
+            result = Some(self.interact_entry(entry, &mut op));
+        });
+        result.expect("a handshake driver enters the connection once")
+    }
+
+    fn interact_entry<R>(
+        &mut self,
+        driver: &mut ConnectionEntry<'_, '_, '_, C>,
+        op: &mut Option<impl for<'a, 'v> FnOnce(&mut Interaction<'a, 'v, T, P, Q>) -> R>,
     ) -> Result<R, HandshakeAccessError> {
         if self.owner.abandoned() || self.owner.driver_gone() {
             return Err(HandshakeAccessError::Closed);
@@ -273,8 +331,8 @@ where
         }
         let mut change = None;
         let result = driver
-            .enter(|tree| {
-                tree.run_scoped::<_, Q::Plan, _>(&kind::Open::<T, P>::at(), |mut fields| {
+            .operate_named(|operations| {
+                Q::run_handshake(operations, |mut fields| {
                     if self.progress == Progress::Failed
                         || fields.with_close_record(|record| record.is_written())
                     {
@@ -286,7 +344,7 @@ where
                         versions: &self.versions,
                         progress: self.progress,
                     };
-                    let result = op(&mut interaction);
+                    let result = op.take().expect("one handshake operation")(&mut interaction);
                     self.progress = interaction.progress;
                     change = interaction.change;
                     if self.is_complete() && T::Side::ROLE == sakuya_wire_v1::role::Role::Server {
@@ -295,6 +353,7 @@ where
                     Ok(result)
                 })
             })
+            .flatten()
             .context(handshake_access_error::DriverSnafu)?
             .ok_or(HandshakeAccessError::Closed)?;
         if let Some(change) = change {
@@ -308,12 +367,15 @@ where
     /// # Errors
     ///
     /// As for [`interact`](Self::interact).
-    pub fn interact_shared<S: SharedConnection<Composition = C>, R>(
+    pub fn interact_shared<S: SharedState + ConnectionState<Composition = C>, R>(
         &mut self,
         handle: &ConnectionHandle<S>,
         op: impl for<'a, 'v> FnOnce(&mut Interaction<'a, 'v, T, P, Q>) -> R,
     ) -> Result<R, HandshakeAccessError> {
-        borrow(&handle.connection, |driver| self.interact(driver, op))
+        let mut op = Some(op);
+        borrow(&handle.connection, |entry| {
+            self.interact_entry(entry, &mut op)
+        })
     }
 }
 
@@ -328,17 +390,20 @@ pub trait HandshakeConnection: ConnectionComposition {
     /// Use a directly held driver.
     fn interact<R>(
         handshake: &mut Handshake<Self>,
-        driver: &mut ConnectionDriver<Self>,
+        driver: &mut dyn HandshakeDriver<Self>,
         op: impl for<'a, 'v> FnOnce(&mut Self::Interaction<'a, 'v>) -> R,
     ) -> Result<R, HandshakeAccessError>;
     /// Use a handle without exposing that handle's shared wrapper.
-    fn interact_shared<S: SharedConnection<Composition = Self>, R>(
+    fn interact_shared<S: SharedState + ConnectionState<Composition = Self>, R>(
         handshake: &mut Handshake<Self>,
         handle: &ConnectionHandle<S>,
         op: impl for<'a, 'v> FnOnce(&mut Self::Interaction<'a, 'v>) -> R,
     ) -> Result<R, HandshakeAccessError> {
-        borrow(&handle.connection, |driver| {
-            Self::interact(handshake, driver, op)
+        let mut op = Some(op);
+        borrow(&handle.connection, |entry| {
+            Self::interact(handshake, entry, |fields| {
+                op.take().expect("one shared handshake operation")(fields)
+            })
         })
     }
 }

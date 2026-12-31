@@ -443,6 +443,11 @@ pub trait DatagramQueues<Lc, I: HostSendStrategyTypes>: Sized {
         intake: Self::Intake,
     ) -> Self;
 
+    /// Route layer-end notifications through the enclosing connection.
+    /// Called once on newly built in-tree queues. Queues with no external
+    /// waiters need no additional registration.
+    fn defer_end_wakes(&mut self, _wakes: sakuya_connection::shared::DeferredWakes) {}
+
     /// What a writer of the layer sends through; `lender` is the entry it may
     /// keep a clone of. The layer is borrowed: the entry is not borrowed
     /// again here.

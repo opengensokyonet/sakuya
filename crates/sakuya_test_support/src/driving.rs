@@ -14,8 +14,8 @@ use std::{
 };
 
 use sakuya_connection::{
-    connection_driver::ConnectionDriver,
-    shared::{SharedConnection, SharedConnectionDriver},
+    connection_driver::{Connection, ConnectionDriver},
+    shared::{ConnectionState, SharedState},
     v1::{
         application_handles::connection::ConnectionHandle,
         handshake::{HandshakeConnection, Started},
@@ -60,42 +60,47 @@ where
     result
 }
 
+/// Local storage used by direct tests that later issue handles.
+pub type Local<C> = Rc<RefCell<Connection<C>>>;
+/// The unique driver of the local fixture.
+pub type LocalDriver<C> = ConnectionDriver<Local<C>>;
+
 /// A connection and its handshake driven together, with direct access
 /// to the original transport between polls.
 #[must_use = "poll this driver to run the connection and its handshake"]
 pub struct Direct<C: HandshakeConnection> {
-    driver: ConnectionDriver<C>,
+    driver: LocalDriver<C>,
+    connection: Local<C>,
     work: Option<DirectFunction<C>>,
 }
-
 impl<C: HandshakeConnection> Direct<C> {
-    /// Start both parts of a native connection in this test task.
+    /// Start the transport and its handshake under one polling right.
     pub fn new(started: Started<C>, configuration: impl TestHandshake<C>) -> Self {
+        let connection = Rc::new(RefCell::new(started.connection));
         Self {
-            driver: started.driver,
+            driver: ConnectionDriver::new(connection.clone()).unwrap(),
+            connection,
             work: Some(configuration.run_direct(HandshakeIo::new(started.handshake))),
         }
     }
-
-    /// Switch a running direct test to local handles without restarting
-    /// the handshake or losing pending ticket processing.
-    ///
-    /// The handshake still borrows the driver for each poll.
-    pub fn into_shared(self) -> SharedStart<Rc<RefCell<ConnectionDriver<C>>>> {
-        let connection = Rc::new(RefCell::new(self.driver));
+    /// Storage for issuing handles to this running connection.
+    pub fn connection(&self) -> Local<C> {
+        self.connection.clone()
+    }
+    /// Keep the original claim and handshake when issuing handles.
+    pub fn into_shared(self) -> SharedStart<Local<C>> {
         SharedStart {
             driver: Shared {
-                driver: SharedConnectionDriver::new(connection.clone()),
-                connection: connection.clone(),
+                driver: self.driver,
                 work: self.work.map(SharedWork::Lent),
             },
-            connection,
+            connection: self.connection,
         }
     }
 }
 
 impl<C: HandshakeConnection> Deref for Direct<C> {
-    type Target = ConnectionDriver<C>;
+    type Target = LocalDriver<C>;
 
     fn deref(&self) -> &Self::Target {
         &self.driver
@@ -112,7 +117,7 @@ impl<C: HandshakeConnection> DerefMut for Direct<C> {
 impl<C: HandshakeConnection> Unpin for Direct<C> {}
 
 impl<C: HandshakeConnection> Future for Direct<C> {
-    type Output = <ConnectionDriver<C> as Future>::Output;
+    type Output = <LocalDriver<C> as Future>::Output;
 
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         let this = self.get_mut();
@@ -125,7 +130,7 @@ impl<C: HandshakeConnection> Future for Direct<C> {
     }
 }
 
-enum SharedWork<S: SharedConnection> {
+enum SharedWork<S: SharedState + Clone + ConnectionState> {
     /// Has the shared connection, and borrows it for each operation.
     Shared(SharedFunction),
     /// Began with the driver, and borrows it for each poll.
@@ -135,28 +140,27 @@ enum SharedWork<S: SharedConnection> {
 /// A shared transport driver and the external handshake that operates
 /// through a matching handle. No borrow spans a wait of the handshake.
 #[must_use = "poll this driver to run the connection and its handshake"]
-pub struct Shared<S: SharedConnection> {
-    driver: SharedConnectionDriver<S>,
-    connection: S,
+pub struct Shared<S: SharedState + Clone + ConnectionState> {
+    driver: ConnectionDriver<S>,
     work: Option<SharedWork<S>>,
 }
 
 // As in Direct, no field is pinned structurally.
-impl<S: SharedConnection> Unpin for Shared<S> {}
+impl<S: SharedState + Clone + ConnectionState> Unpin for Shared<S> {}
 
-impl<S: SharedConnection> Future for Shared<S> {
-    type Output = <SharedConnectionDriver<S> as Future>::Output;
+impl<S: SharedState + Clone + ConnectionState> Future for Shared<S> {
+    type Output = <ConnectionDriver<S> as Future>::Output;
 
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         let this = self.get_mut();
-        let connection = &this.connection;
+
         advance(
             &mut this.driver,
             &mut this.work,
             cx,
-            |work, _, cx| match work {
+            |work, driver, cx| match work {
                 SharedWork::Shared(function) => function.as_mut().poll(cx),
-                SharedWork::Lent(function) => connection.with(|driver| function(driver, cx)),
+                SharedWork::Lent(function) => function(driver, cx),
             },
         )
     }
@@ -164,7 +168,7 @@ impl<S: SharedConnection> Future for Shared<S> {
 
 /// The wrapper for creating application handles and the future to run.
 #[must_use = "run the driver alongside the application"]
-pub struct SharedStart<S: SharedConnection> {
+pub struct SharedStart<S: SharedState + Clone + ConnectionState> {
     /// The original wrapper, also used by the driver and the handshake.
     pub connection: S,
     /// The task to spawn or poll.
@@ -176,21 +180,21 @@ pub struct SharedStart<S: SharedConnection> {
 pub fn share<C, S>(
     started: Started<C>,
     configuration: impl TestHandshake<C>,
-    wrap: impl FnOnce(ConnectionDriver<C>) -> S,
+    wrap: impl FnOnce(Connection<C>) -> S,
 ) -> SharedStart<S>
 where
     C: HandshakeConnection,
-    S: SharedConnection<Composition = C> + 'static,
+    S: SharedState + Clone + ConnectionState<Composition = C> + 'static,
 {
-    let connection = wrap(started.driver);
+    let connection = wrap(started.connection);
+    let driver = ConnectionDriver::new(connection.clone()).unwrap();
     let io = SharedHandshakeIo::new(
         HandshakeIo::new(started.handshake),
-        ConnectionHandle::new(connection.clone()),
+        ConnectionHandle::new(connection.clone()).unwrap(),
     );
     SharedStart {
         driver: Shared {
-            driver: SharedConnectionDriver::new(connection.clone()),
-            connection: connection.clone(),
+            driver,
             work: Some(SharedWork::Shared(configuration.run_shared(io))),
         },
         connection,

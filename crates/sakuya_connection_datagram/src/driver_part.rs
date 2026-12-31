@@ -59,10 +59,10 @@ where
     DatagramLayerRemainsOf<T>: 'static,
 {
     fn retain(driver: &mut Driver<Q>) -> Retained<DatagramQueuesRemainsOf<T>> {
-        let lent = driver
-            .lend::<_, RetainedQueuesNeeds<T>, _>(&KeyAddress::here(), |list_pat![retained]| {
-                retained.cell()
-            });
+        let lent = driver.lend_public::<_, RetainedQueuesNeeds<T>, _>(
+            &KeyAddress::here(),
+            |list_pat![retained]| retained.cell(),
+        );
         match lent {
             Ok(Some(cell)) => cell,
             // invariant: the connection's driver takes the cells as it is

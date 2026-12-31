@@ -155,7 +155,7 @@ fn entering_closing_cleans_up_active_path_validation_node() {
         connection: server,
         mut driver,
     } = peer.server.into_shared();
-    let handle = ConnectionHandle::new(Rc::clone(&server));
+    let handle = ConnectionHandle::new(Rc::clone(&server)).unwrap();
     handle.close(common::AppClose(1));
     assert!(outer.poll(&mut driver).is_pending());
 
@@ -282,7 +282,7 @@ fn end_link_path_cascades_and_destroys_path_validation_node() {
 
     let path = super::connection::ServerPath::at(sakuya_connection::share::SoleLogicalPath);
     peer.server
-        .lend::<_, nitori_driver::need::Requests<
+        .test_lend::<_, nitori_driver::need::Requests<
             nitori_driver::request::NodeRequest<
                 super::connection::ServerRoot,
                 super::connection::ServerPath,

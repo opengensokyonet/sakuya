@@ -22,9 +22,9 @@ use bytes::Bytes;
 use nitori_driver::{request::NodeRequest, structure::KeyAddress};
 use nitori_hetero::list_pat;
 use sakuya_connection::{
+    connection_driver::ConnectionDriver,
     kind::{ConnectionRequest, StartInitialPath},
     prelude::*,
-    shared::SharedConnectionDriver,
     v1::{
         CloseCauseOf,
         application_handles::{connection::ConnectionHandle, established_layer::AcceptStreams},
@@ -108,7 +108,7 @@ fn a_dropped_wait_of_a_handshake_takes_its_waker_along() {
         client_configuration(&tls_clock(), 1),
         |driver| Rc::new(RefCell::new(driver)),
     );
-    let handle = ConnectionHandle::new(shared.connection.clone());
+    let handle = ConnectionHandle::new(shared.connection.clone()).unwrap();
 
     assert_eq!(kept_after_dropping(|| handle.early()), 0);
     assert_eq!(kept_after_dropping(|| handle.established()), 0);
@@ -126,7 +126,7 @@ fn a_wait_keeps_the_waker_of_its_last_poll_only() {
         client_configuration(&tls_clock(), 1),
         |driver| Rc::new(RefCell::new(driver)),
     );
-    let handle = ConnectionHandle::new(shared.connection.clone());
+    let handle = ConnectionHandle::new(shared.connection.clone()).unwrap();
 
     let mut closed = pin!(handle.closed());
     let tasks: Vec<_> = (0..WAITS)
@@ -190,7 +190,7 @@ fn entries_of_the_dropped_tree(
             return false;
         }
         let connection = run.server().expect("the server runs").clone();
-        let handle = Box::leak(Box::new(ConnectionHandle::new(connection.clone())));
+        let handle = Box::leak(Box::new(ConnectionHandle::new(connection.clone()).unwrap()));
         let layer = Box::leak(Box::new(layer));
         let (handle, layer) = (&*handle, &*layer);
         let look: Look = Rc::new({
@@ -305,7 +305,7 @@ fn a_waker_of_a_dropped_tree_finds_the_rejection_that_ended_its_layer() {
             let handler = common::on_waker_drop(None);
             server
                 .borrow_mut()
-                .lend::<_, StartInitialPath<ServerChoices, Parts>, _>(
+                .test_lend::<_, StartInitialPath<ServerChoices, Parts>, _>(
                     &root,
                     |list_pat![requests, _]| {
                         requests.push(NodeRequest::new(
@@ -341,18 +341,18 @@ fn a_waker_of_a_dropped_tree_finds_the_rejection_that_ended_its_layer() {
 fn a_waker_of_a_tree_dropped_after_a_panic_finds_the_panic() {
     struct InjectedPanic;
 
-    let root = KeyAddress::<ServerRoot, ServerRoot>::here();
     let panicked = aborted(AbortCause::Panicked);
     assert_entries(
-        entries_of_the_dropped_tree(|run, server| {
+        entries_of_the_dropped_tree(|run, _| {
+            let handle = run.server_handle().expect("the server runs");
             let unwound = catch_unwind(AssertUnwindSafe(|| {
-                let _ = server
-                    .borrow_mut()
-                    .operate(&root, |_| panic_any(InjectedPanic));
+                handle.lend_connection::<nitori_hetero::list::List0, (), ()>(|_| {
+                    panic_any(InjectedPanic)
+                });
             }));
             assert!(unwound.is_err_and(|payload| payload.is::<InjectedPanic>()));
-            // The next entry drops the tree.
-            let handle = run.server_handle().expect("the server runs");
+            // The unwinding borrow has already published the reason and
+            // released the tree outside the shared storage.
             assert!(matches!(
                 poll_now(handle.closed()),
                 Poll::Ready(CloseReason::Aborted(AbortCause::Panicked))
@@ -381,7 +381,7 @@ fn a_waker_of_a_dropped_tree_can_lock_the_connection() {
     let mut driving = shared.driver;
     assert!(Outer::new().poll(&mut driving).is_pending());
 
-    let handle = ConnectionHandle::new(connection.clone());
+    let handle = ConnectionHandle::new(connection.clone()).unwrap();
     let closed = wait_entering(handle.closed());
     let locked = Rc::new(RefCell::new(Vec::new()));
     common::on_waker_drop(Some(Rc::new({
@@ -426,7 +426,7 @@ fn a_finished_connection_drops_its_tree_once_let_go_while_its_future_and_handles
         }
     })));
 
-    let handle = ConnectionHandle::new(connection);
+    let handle = ConnectionHandle::new(connection).unwrap();
     handle.close(common::AppClose(7));
     let reason = (0..100)
         .find_map(|round| {
@@ -451,8 +451,8 @@ fn a_replaced_waker_of_the_driving_future_is_dropped_once_the_connection_is_let_
     common::reset_links();
     let (routing, receiver) = Routing::new(&[cid(&CLIENT_CID)]);
     let started = make_client(Bytes::new(), &routing, receiver, &link(), None);
-    let connection = Rc::new(RefCell::new(started.driver));
-    let mut driving = SharedConnectionDriver::new(connection.clone());
+    let connection = Rc::new(RefCell::new(started.connection));
+    let mut driving = ConnectionDriver::new(connection.clone()).unwrap();
     assert!(
         Pin::new(&mut driving)
             .poll(&mut Context::from_waker(&RunsOnDrop::waker()))
@@ -501,7 +501,10 @@ fn drop_with_failing_handshake_wake(unwinding: bool) {
     common::reset_links();
     let (routing, receiver) = Routing::new(&[cid(&CLIENT_CID)]);
     let mut started = make_client(Bytes::new(), &routing, receiver, &link(), None);
-    assert!(Outer::new().poll(&mut started.driver).is_pending());
+    let mut driver =
+        sakuya_connection::connection_driver::ConnectionDriver::exclusive(started.connection)
+            .unwrap();
+    assert!(Outer::new().poll(&mut driver).is_pending());
     let task = Arc::new(PanicsWhenWoken::default());
     assert!(
         started
@@ -515,7 +518,7 @@ fn drop_with_failing_handshake_wake(unwinding: bool) {
         let drops = Rc::clone(&drops);
         move || drops.set(drops.get() + 1)
     })));
-    let driver = started.driver;
+
     let failure = catch_unwind(AssertUnwindSafe(|| {
         let _driver = driver;
         if unwinding {
@@ -576,7 +579,7 @@ fn a_driving_future_whose_waker_panics_as_it_is_dropped_ends_the_waits() {
         client_configuration(&tls_clock(), 1),
         |driver| Rc::new(RefCell::new(driver)),
     );
-    let handle = ConnectionHandle::new(shared.connection.clone());
+    let handle = ConnectionHandle::new(shared.connection.clone()).unwrap();
     let mut driving = shared.driver;
     {
         let waker = panicking_waker();

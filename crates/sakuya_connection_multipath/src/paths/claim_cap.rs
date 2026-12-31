@@ -22,7 +22,6 @@ use sakuya_connection::{
         Choices, ClientSide, CloseCauseOf,
         application_handles::atomic_caps::{
             AddCandidateLinkError, AddLinkPathCap, AddLinkPathPosition, CandidateLinkOptions,
-            WakeNormalCap,
         },
         close::CloseReasonRecord,
         close_request::DatagramAcceptance,
@@ -40,7 +39,7 @@ use snafu::ResultExt as _;
 
 use crate::{
     MULTIPATH_AUTH, MultipathChoices,
-    application::states::PathHandleStates,
+    application::states::PathWakeNeeds,
     paths::{
         PathAdmissions,
         claim::{ClaimPathError, OpenPathError},
@@ -170,7 +169,7 @@ crate::branches::path_branches! {
         SendSide: SendSideNeed<T>,
         Link: LinkNeed,
         Paths: Under<DatagramAcceptance, List![Mut<PathTableOf<T>>, Ref<LogicalPathAdmissions<P>>]>,
-        Wake: List![Mut<PathHandleStates>, Cap<WakeNormalCap<T, P>>],
+        Wake: PathWakeNeeds<T, P>,
         Add: AddNeed<T, P>,
     }
 }
@@ -512,9 +511,9 @@ where
                 .claim_next(confirmation, &admissions.paths, || hinted = true)
                 .context(claim_next_and_add_error::ClaimSnafu)
         });
-        let (_, next) = next.next(|list_pat![states, mut wake]| {
-            if hinted && let Some(waker) = states.hint_pending() {
-                wake.wake::<crate::Part>(MULTIPATH_AUTH, &waker);
+        let (_, next) = next.next(|list_pat![states, waker, wake]| {
+            if hinted {
+                states.hint_pending(waker, wake);
             }
         });
         let path = claimed?;
@@ -675,7 +674,7 @@ where
         claimed?;
         // A claim by ID can take the smallest prepared path even while
         // opens are waiting for its first peer ID.
-        let (_, next) = next.next(|list_pat![states, _]| states.wake_openers());
+        let (_, next) = next.next(|list_pat![states, _, _]| states.wake_openers());
         next.next(|add| I::add_candidate(add, MULTIPATH_AUTH, path, candidate, options))
             .0
             .context(claim_and_add_error::AddLinkSnafu)
@@ -706,7 +705,9 @@ where
         + ConnectionErrorsOf
         + 'static,
 {
-    fn proof() -> <Self::Needs as AuthorizedNeed>::Proof {
+    fn proof(
+        _: nitori_driver::driver::AuthorizeToken<Self>,
+    ) -> <Self::Needs as AuthorizedNeed>::Proof {
         list![
             list![(), ()],
             (),
@@ -716,7 +717,7 @@ where
             list![(), ()],
             (),
             list![MULTIPATH_AUTH, ()],
-            list![MULTIPATH_AUTH, ()],
+            list![MULTIPATH_AUTH, (), ()],
             ()
         ]
     }

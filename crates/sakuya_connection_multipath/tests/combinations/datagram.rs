@@ -13,7 +13,7 @@ use bytes::Bytes;
 use nitori_driver::nitori_hetero::sum::Sum4;
 use nitori_io::prelude::*;
 use sakuya_connection::{
-    connection_driver::ConnectionDriver,
+    connection_driver::Connection as Transport,
     kind::Established,
     prelude::*,
     send_strategy::{AnyActiveLinkPath, datagram_room::LinkPathDatagramRoom},
@@ -135,7 +135,7 @@ fn marks(frames: &[(&[u8], bool)]) -> Vec<u8> {
     marks
 }
 
-type Shared<C> = Rc<RefCell<ConnectionDriver<C>>>;
+type Shared<C> = Rc<RefCell<Transport<C>>>;
 
 /// The client and the server layers of a connection.
 struct Layers {

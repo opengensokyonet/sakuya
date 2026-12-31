@@ -27,7 +27,6 @@ pub(in crate::v1) mod driver;
 
 use alloc::sync::Arc;
 
-use nitori_driver::need::ComponentWaker;
 use sakuya_stream_v1::connection::CloseReason;
 
 use super::{
@@ -39,16 +38,11 @@ use crate::v1::ApplicationErrorOf;
 
 /// The application's request to close, waiting to be applied
 /// (`ApplicationCloseRequest`): a component of the connection node. The
-/// connection handle marks it through a lend of the connection together
-/// with the reason it wrote into the record, and wakes it; its wake tells
-/// the reactions of the reason and begins closing, in the connection's
-/// next poll.
-///
-/// It keeps its own waker, since a lend from outside the tree cannot take
-/// the waker of a component.
+/// connection handle records the reason, marks this request and schedules
+/// it with the component waker from the same loan. On the next poll the
+/// request tells the reactions of the reason and begins closing.
 pub struct ApplicationCloseRequest {
     begin: bool,
-    waker: Option<ComponentWaker>,
 }
 
 impl nitori_driver::driver::ExternalAuthority for ApplicationCloseRequest {
@@ -56,24 +50,14 @@ impl nitori_driver::driver::ExternalAuthority for ApplicationCloseRequest {
 }
 
 impl ApplicationCloseRequest {
-    /// A request with nothing to apply and no waker yet.
+    /// A request with nothing to apply.
     pub(crate) fn new() -> Self {
-        Self {
-            begin: false,
-            waker: None,
-        }
+        Self { begin: false }
     }
 
-    /// Keep the waker of this component.
-    pub(crate) fn keep_waker(&mut self, waker: ComponentWaker) {
-        self.waker = Some(waker);
-    }
-
-    /// Mark that closing is to begin, and give the waker to wake it with;
-    /// `None` before the connection node started.
-    pub(crate) fn ask_begin(&mut self) -> Option<ComponentWaker> {
+    /// Mark that closing is to begin.
+    pub(crate) fn ask_begin(&mut self) {
         self.begin = true;
-        self.waker
     }
 
     /// Whether closing is to begin; clears it.

@@ -7,7 +7,7 @@ use nitori_crypto_aws_lc::AwsLcBackend;
 use nitori_hetero::list;
 use sakuya_connection::{
     clock::ConnectionChoices,
-    connection_driver::{ConnectionComposition, ConnectionDriver},
+    connection_driver::ConnectionComposition,
     send_strategy::ranked::RankedSendStrategy,
     share::SoleLogicalPath,
     v1::{self, retry::ContinueOnRetry, streams::locked::LockedStreamSetFamily},
@@ -75,7 +75,7 @@ fn new_client(
     link: TestLink,
 ) -> sakuya_connection::v1::handshake::Started<ClientDriver> {
     let (start, args) = args.into_driver_inputs();
-    ConnectionDriver::start(
+    sakuya_connection::connection_driver::Connection::start(
         TestClock,
         list![start],
         list![args, (), ()],

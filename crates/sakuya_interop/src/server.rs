@@ -30,7 +30,7 @@ use nitori_io::{
 };
 use sakuya_connection::prelude::*;
 use sakuya_connection::{
-    shared::SharedConnectionDriver, v1::application_handles::connection::ConnectionHandle,
+    connection_driver::ConnectionDriver, v1::application_handles::connection::ConnectionHandle,
 };
 use sakuya_connection_datagram::application::Datagrams as _;
 use sakuya_connection_handshake::connection_io::{HandshakeIo, SharedHandshakeIo};
@@ -283,9 +283,10 @@ async fn $run(
             }
         };
         eprintln!("sakuya server: connection {number}: {facts:?}");
-        let connection = Arc::new(Mutex::new(started.driver));
-        let handle = ConnectionHandle::new(connection.clone());
-        let connection = SharedConnectionDriver::new(connection);
+        let connection = Arc::new(Mutex::new(started.connection));
+        let driver = ConnectionDriver::new(connection.clone()).expect("fresh connection");
+        let handle = ConnectionHandle::new(connection).expect("claimed connection");
+        let connection = driver;
         crate::assert_send(&connection);
         let watched = handle.clone();
         let io = SharedHandshakeIo::new(HandshakeIo::new(started.handshake), handle.clone());

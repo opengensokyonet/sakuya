@@ -7,7 +7,6 @@ use nitori_hetero::{List, list, list_pat};
 use nitori_io::{ChunkSegment, ReadChunkHostExt, calls::WriteAllHostExt};
 use sakuya_connection::{
     clock::ConnectionChoices,
-    connection_driver::ConnectionDriver,
     kind::{Connection, LinkPath, LogicalPath, Open, SendSide},
     prelude::*,
     role::{ActiveLinkPath, derive_link_path_role, driver::LinkPathExpiry},
@@ -121,7 +120,7 @@ pub(super) type WaitClientRoot = Connection<WaitClientChoices, Parts>;
 pub(super) type ServerRoot = Connection<ServerChoices, Parts>;
 
 fn client_availability_deadline(
-    client: &mut ConnectionDriver<WaitClientDriver>,
+    client: &mut sakuya_connection::connection_driver::Connection<WaitClientDriver>,
 ) -> Option<Duration> {
     client
         .operate(&Open::<WaitClientChoices, Parts>::at(), |view| {
@@ -132,7 +131,7 @@ fn client_availability_deadline(
 }
 
 pub(super) fn client_active_link(
-    client: &mut ConnectionDriver<WaitClientDriver>,
+    client: &mut sakuya_connection::connection_driver::Connection<WaitClientDriver>,
 ) -> Option<TestLinkId> {
     client
         .operate(
@@ -148,7 +147,7 @@ pub(super) fn client_active_link(
 }
 
 pub(super) fn client_link_role(
-    client: &mut ConnectionDriver<WaitClientDriver>,
+    client: &mut sakuya_connection::connection_driver::Connection<WaitClientDriver>,
     link_id: &TestLinkId,
 ) -> Option<ObservedLinkPathRole> {
     let link_at = LogicalPath::<WaitClientChoices, Parts>::below(
@@ -223,16 +222,22 @@ pub(super) fn client_link_role(
 }
 
 pub(super) struct WaitPair {
-    pub(super) client: Rc<RefCell<ConnectionDriver<WaitClientDriver>>>,
+    pub(super) client:
+        Rc<RefCell<sakuya_connection::connection_driver::Connection<WaitClientDriver>>>,
     pub(super) client_driver: RefCell<
-        sakuya_test_support::driving::Shared<Rc<RefCell<ConnectionDriver<WaitClientDriver>>>>,
+        sakuya_test_support::driving::Shared<
+            Rc<RefCell<sakuya_connection::connection_driver::Connection<WaitClientDriver>>>,
+        >,
     >,
     pub(super) client_outer: Outer,
     pub(super) client_link: TestLinkId,
     pub(super) client_routing: Routing,
-    pub(super) server: Rc<RefCell<ConnectionDriver<ServerDriver>>>,
-    pub(super) server_driver:
-        RefCell<sakuya_test_support::driving::Shared<Rc<RefCell<ConnectionDriver<ServerDriver>>>>>,
+    pub(super) server: Rc<RefCell<sakuya_connection::connection_driver::Connection<ServerDriver>>>,
+    pub(super) server_driver: RefCell<
+        sakuya_test_support::driving::Shared<
+            Rc<RefCell<sakuya_connection::connection_driver::Connection<ServerDriver>>>,
+        >,
+    >,
     pub(super) server_outer: Outer,
     pub(super) server_link: TestLinkId,
     pub(super) server_routing: Routing,
@@ -281,7 +286,7 @@ pub(super) fn setup_wait_pair(
         first_local(&CLIENT_CID, 0xc1),
     )
     .into_driver_inputs();
-    let started = ConnectionDriver::<WaitClientDriver>::start(
+    let started = sakuya_connection::connection_driver::Connection::<WaitClientDriver>::start(
         TestClock,
         list![client_start],
         list![client_args, (), ()],
@@ -337,7 +342,7 @@ pub(super) fn setup_wait_pair(
         server_raw_args.common.transport_parameters = tp.known;
     }
     let (server_start, server_args) = server_raw_args.into_driver_inputs();
-    let started = ConnectionDriver::<ServerDriver>::start(
+    let started = sakuya_connection::connection_driver::Connection::<ServerDriver>::start(
         TestClock,
         list![server_start],
         list![server_args, false, ()],
@@ -432,7 +437,7 @@ impl WaitPair {
 }
 
 pub(super) fn decrypt_server_1rtt_frames(
-    server: &mut ConnectionDriver<ServerDriver>,
+    server: &mut sakuya_connection::connection_driver::Connection<ServerDriver>,
     datagram: &[u8],
     largest: &mut Option<PacketNumber>,
 ) -> Vec<Frame<Bytes>> {
@@ -476,7 +481,7 @@ pub(super) fn decrypt_server_1rtt_frames(
 }
 
 pub(super) fn decrypt_client_1rtt_frames(
-    client: &mut ConnectionDriver<WaitClientDriver>,
+    client: &mut sakuya_connection::connection_driver::Connection<WaitClientDriver>,
     datagram: &[u8],
     largest: &mut Option<PacketNumber>,
 ) -> Vec<Frame<Bytes>> {
@@ -541,8 +546,8 @@ fn wait_until_window_recovers_via_external_probe_and_switch_and_transfers_data()
         pair
     };
 
-    let client_handle = ConnectionHandle::new(Rc::clone(&client));
-    let server_handle = ConnectionHandle::new(Rc::clone(&server));
+    let client_handle = ConnectionHandle::new(Rc::clone(&client)).unwrap();
+    let server_handle = ConnectionHandle::new(Rc::clone(&server)).unwrap();
     let client_layer = ready(client_handle.established()).expect("client layer ready");
     let server_layer = ready(server_handle.established()).expect("server layer ready");
 
@@ -743,7 +748,7 @@ fn wait_until_window_recovers_via_external_probe_and_switch_and_transfers_data()
 fn probe_and_switch_reports_unconfirmed_disabled_occupied_closing_and_not_open() {
     // 1) HandshakeUnconfirmed before HANDSHAKE_DONE.
     let pair = setup_wait_client_and_server(false);
-    let client_handle = ConnectionHandle::new(Rc::clone(&pair.client));
+    let client_handle = ConnectionHandle::new(Rc::clone(&pair.client)).unwrap();
     let unconfirmed = client_handle
         .lend_connection::<Cap<ProbeLinkPathCap<WaitClientChoices, Parts>>, (), _>(
             |loan| match loan {
@@ -765,7 +770,7 @@ fn probe_and_switch_reports_unconfirmed_disabled_occupied_closing_and_not_open()
     // 3) LinkPathOccupied on existing active link.
     let pair = setup_wait_client_and_server(false);
     pair.drive_until_confirmed_with_spares();
-    let client_handle = ConnectionHandle::new(Rc::clone(&pair.client));
+    let client_handle = ConnectionHandle::new(Rc::clone(&pair.client)).unwrap();
     let occupied = client_handle
         .lend_connection::<Cap<ProbeLinkPathCap<WaitClientChoices, Parts>>, (), _>(
             |loan| match loan {
@@ -825,6 +830,7 @@ fn peer_at(address: &str) -> common::TestPeer {
 
 pub(super) fn switch_to(pair: &WaitPair, link: &TestLinkId) -> Result<(), ProbeLinkPathError> {
     ConnectionHandle::new(Rc::clone(&pair.client))
+        .unwrap()
         .lend_connection::<Cap<ProbeLinkPathCap<WaitClientChoices, Parts>>, (), _>(
             |loan| match loan {
                 ConnectionLoan::Live(guard) => {

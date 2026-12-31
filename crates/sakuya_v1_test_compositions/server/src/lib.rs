@@ -27,7 +27,7 @@ mod active {
     };
     use sakuya_connection::{
         clock::{ConnectionChoices, LinkIdOf},
-        connection_driver::{ConnectionComposition, ConnectionDriver},
+        connection_driver::ConnectionComposition,
         kind,
         start::{ConnectionArgsOf, PartStarts},
         v1::{
@@ -188,12 +188,6 @@ mod active {
         ) -> sakuya_connection::v1::handshake::Started<Self> {
             connection_for::<Self>(clock, connection, path, link)
         }
-
-        fn drop_driver(
-            driver: core::mem::ManuallyDrop<nitori_driver::driver::Driver<Self::Driver>>,
-        ) {
-            drop_driver::<Choices>(driver);
-        }
     }
 
     // `S` and `R` here and in the client: the macro's own parameters must not
@@ -224,15 +218,13 @@ mod active {
         let (starts, args) =
             <Protocol as PartStarts<C::Choices, Protocol>>::split_inputs(connection);
         let args = args.append(());
-        ConnectionDriver::<C>::start(clock, starts, args.into(), path, link)
-    }
-
-    /// Drops a driver of `Composition<Choices>`.
-    #[doc(hidden)]
-    pub fn drop_driver<Choices: ServerFamily>(
-        driver: core::mem::ManuallyDrop<nitori_driver::driver::Driver<Composition<Choices>>>,
-    ) {
-        drop(core::mem::ManuallyDrop::into_inner(driver));
+        sakuya_connection::connection_driver::Connection::<C>::start(
+            clock,
+            starts,
+            args.into(),
+            path,
+            link,
+        )
     }
 
     /// Constructs a new server connection driver from concrete `Choices`.
@@ -251,5 +243,5 @@ pub use active::{
     Composition, DiscardInitial, InstallApplicationKeys, InstallHandshakeKeys, LinkEntryView,
     LinkPathView, LogicalPathView, OpenView, Protocol, ReceiveBatch, RecoveryView, RefreshProbe,
     ReportConfirmation, RetireTestEarlyKeys, RootView, RunLinkPathSend, SealTestInitial,
-    SendSideView, ServerFamily, WriteCrypto, connection, connection_for, drop_driver,
+    SendSideView, ServerFamily, WriteCrypto, connection, connection_for,
 };

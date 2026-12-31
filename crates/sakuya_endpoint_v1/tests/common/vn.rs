@@ -435,7 +435,8 @@ macro_rules! drive_connection {
         });
         let handle = sakuya_connection::v1::application_handles::connection::ConnectionHandle::new(
             shared.connection,
-        );
+        )
+        .unwrap();
         let driver = tokio::task::spawn_local(shared.driver);
         (handle, driver)
     }};

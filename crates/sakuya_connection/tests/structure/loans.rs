@@ -21,7 +21,7 @@ use nitori_driver::{
 };
 use sakuya_connection::{
     clock::ConnectionChoices,
-    connection_driver::{ConnectionComposition, ConnectionDriver, PartKeeps, RetainPart, Retained},
+    connection_driver::{PartKeeps, RetainPart, Retained},
     dispatch::FrameFieldsErrorPart,
     error::{ConnectionErrorPart, ConnectionErrorsOf},
     frame_source::{FrameSourcePart, PacketKind},
@@ -29,7 +29,6 @@ use sakuya_connection::{
     protocol::{Protocol, ProtocolStep},
     send_strategy::SendIntentPart,
     share::{LogicalPathSpec, PathAdmission},
-    shared::SharedConnection,
     start::{ConnectionStartOf, PartStart, PartStarts},
     v1::{
         self, Choices,
@@ -515,11 +514,10 @@ sakuya_connection::composition!(
 );
 
 type KeptParts = List![v1::Part, test_kept::Part];
-type KeptServerDriver = ConnectionDriver<KeptServerComp>;
-type SharedKeptServer = Rc<RefCell<KeptServerDriver>>;
+type SharedKeptServer = Rc<RefCell<Connection<KeptServerComp>>>;
 type KeptHandle = ConnectionHandle<SharedKeptServer>;
 
-fn connected_kept_server() -> (SharedKeptServer, Outer, TestLinkId) {
+fn connected_kept_server() -> Connected<KeptServerComp> {
     common::reset_links();
     events::reset();
     advance_to(ms(0));
@@ -540,7 +538,7 @@ fn connected_kept_server() -> (SharedKeptServer, Outer, TestLinkId) {
     )
     .into_driver_inputs();
     let mut client = sakuya_test_support::driving::Direct::new(
-        ConnectionDriver::<ClientDriver>::start(
+        Connection::<ClientDriver>::start(
             TestClock,
             list![client_start],
             list![client_args, (), ()],
@@ -575,17 +573,14 @@ fn connected_kept_server() -> (SharedKeptServer, Outer, TestLinkId) {
 
     let server_outer = Outer::new();
     let deadline = ms(100);
-    // The caller takes over the original driver after authentication.
-    // Dropping a temporary SharedConnectionDriver here would end its tree.
     let handshake = HandshakeIo::new(server.handshake);
-    let server = Rc::new(RefCell::new(server.driver));
-    let tls_handle = sakuya_connection::v1::application_handles::connection::ConnectionHandle::new(
-        server.clone(),
-    );
+    let server = Rc::new(RefCell::new(server.connection));
+    let mut driving = ConnectionDriver::new(Rc::clone(&server)).unwrap();
+    let tls_handle = ConnectionHandle::new(Rc::clone(&server)).unwrap();
     let mut tls = Some(
         server_configuration(&clock).run_shared(SharedHandshakeIo::new(handshake, tls_handle)),
     );
-    let handle = ConnectionHandle::new(Rc::clone(&server));
+    let handle = ConnectionHandle::new(Rc::clone(&server)).unwrap();
     let mut established = std::pin::pin!(handle.established());
     let mut at = ms(0);
     while at <= deadline {
@@ -594,19 +589,24 @@ fn connected_kept_server() -> (SharedKeptServer, Outer, TestLinkId) {
         for (_, datagram) in common::take_sent() {
             server_routing.deliver(datagram, &server_link);
         }
-        assert!(server_outer.poll(&mut *server.borrow_mut()).is_pending());
+        assert!(server_outer.poll(&mut driving).is_pending());
         if let Some(function) = &mut tls {
             if server_outer.poll(function).is_ready() {
                 tls = None;
             }
-            assert!(server_outer.poll(&mut *server.borrow_mut()).is_pending());
+            assert!(server_outer.poll(&mut driving).is_pending());
         }
         for (_, datagram) in common::take_sent() {
             client_routing.deliver(datagram, &client_link);
         }
         if let Poll::Ready(result) = server_outer.poll(&mut established) {
             assert!(result.is_ok(), "the server handshake closed");
-            return (Rc::clone(&server), server_outer, server_link);
+            return Connected {
+                server,
+                driving,
+                outer: server_outer,
+                link: server_link,
+            };
         }
         at += ms(1);
     }
@@ -627,7 +627,7 @@ impl Capability for CountingCap {
 }
 
 impl AuthorizedCapability for CountingCap {
-    fn proof() -> List0 {
+    fn proof(_: nitori_driver::driver::AuthorizeToken<Self>) -> List0 {
         LOAN_AUTHORIZE_CALLS.with(|c| c.set(c.get() + 1));
         List0
     }
@@ -635,8 +635,13 @@ impl AuthorizedCapability for CountingCap {
 
 #[test]
 fn lend_connection_and_layer_distinguish_live_readonly_and_mut_ended_and_authorize() {
-    let (server, outer, link) = connected_kept_server();
-    let handle = KeptHandle::new(Rc::clone(&server));
+    let Connected {
+        server,
+        mut driving,
+        outer,
+        link,
+    } = connected_kept_server();
+    let handle = KeptHandle::new(Rc::clone(&server)).unwrap();
     let Poll::Ready(Ok(first_layer)) = poll_now(handle.established()) else {
         panic!("expected established layer");
     };
@@ -660,6 +665,15 @@ fn lend_connection_and_layer_distinguish_live_readonly_and_mut_ended_and_authori
         },
     );
 
+    assert_eq!(
+        driving.lend_authorized::<kind::Connection<ServerChoices, KeptParts>, Mut<test_kept::KeptCell>, _>(
+            &KeyAddress::here(),
+            test_kept::TestAuth,
+            |kept| kept.connection_tag(),
+        ),
+        Ok(Some(20)),
+    );
+
     assert!(
         first_layer
             .reach()
@@ -679,13 +693,13 @@ fn lend_connection_and_layer_distinguish_live_readonly_and_mut_ended_and_authori
 
     // 2) End first_layer while the connection stays live (rebuild), testing Ended while tree runs:
     //    lend_layer gives Option<&u32>, lend_layer_with gives Option<&mut u32>.
-    server.with(|driver| {
+    {
         let root = KeyAddress::<
             kind::Connection<ServerChoices, KeptParts>,
             kind::Connection<ServerChoices, KeptParts>,
         >::here();
         assert_eq!(
-            driver.lend::<_, nitori_driver::need::Requests<
+            driving.test_lend::<_, nitori_driver::need::Requests<
                 nitori_driver::request::NodeRequest<
                     kind::Connection<ServerChoices, KeptParts>,
                     kind::Connection<ServerChoices, KeptParts>,
@@ -698,7 +712,7 @@ fn lend_connection_and_layer_distinguish_live_readonly_and_mut_ended_and_authori
             }),
             Ok(Some(())),
         );
-    });
+    }
 
     let read_while_conn_live = first_layer
         .reach()
@@ -732,7 +746,7 @@ fn lend_connection_and_layer_distinguish_live_readonly_and_mut_ended_and_authori
 
     // 3) End the connection; lend_connection / lend_layer read &K, while *_with mutate &mut K.
     common::end_link(&link);
-    assert!(server.with(|driver| outer.poll(driver)).is_ready());
+    assert!(outer.poll(&mut driving).is_ready());
 
     let (ended_reason, ended_tag) = handle
         .lend_connection::<Ref<test_kept::KeptCell>, test_kept::KeptRecord, _>(|loan| match loan {
@@ -801,28 +815,57 @@ fn lend_connection_and_layer_distinguish_live_readonly_and_mut_ended_and_authori
     assert_eq!(LOAN_AUTHORIZE_CALLS.with(Cell::get), 4);
 }
 
-/// The server's connection and its layer, once an operation panicked
-/// through the driver: the next entry gives the tree up, and drops it on its
-/// way out.
-fn after_a_panic() -> (KeptHandle, EstablishedLayerHandle<SharedKeptServer>) {
-    let (server, ..) = connected_kept_server();
-    let handle = KeptHandle::new(server);
+/// Write through a handle while the unwinding operation releases the tree.
+/// The retained record must already be available outside the state borrow.
+fn check_retained_tag(
+    original: u32,
+    replacement: u32,
+    tag: impl Fn(&KeptHandle, &EstablishedLayerHandle<SharedKeptServer>, Option<u32>) -> Option<u32>
+    + Copy
+    + 'static,
+) {
+    use std::panic::{AssertUnwindSafe, catch_unwind, panic_any};
+
+    struct InjectedPanic;
+
+    let Connected {
+        server, driving, ..
+    } = connected_kept_server();
+    let handle = KeptHandle::new(server).unwrap();
     let Poll::Ready(Ok(layer)) = poll_now(handle.established()) else {
         panic!("expected established layer");
     };
-    let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        handle.lend_connection::<List0, (), ()>(|_| panic!("injected"));
+    let observed = Rc::new(RefCell::new(None));
+    common::on_link_wait_drop(Some(Rc::new({
+        let observed = Rc::clone(&observed);
+        let handle = handle.clone();
+        let layer = layer.clone();
+        move || {
+            common::on_link_wait_drop(None);
+            // A regression in reentry must not cause a double panic.
+            observed.replace(Some(catch_unwind(AssertUnwindSafe(|| {
+                tag(&handle, &layer, Some(replacement))
+            }))));
+        }
+    })));
+    let unwound = catch_unwind(AssertUnwindSafe(|| {
+        handle.lend_connection::<List0, (), ()>(|_| panic_any(InjectedPanic));
     }));
-    assert!(unwound.is_err());
-    (handle, layer)
+    common::on_link_wait_drop(None);
+    assert!(unwound.unwrap_err().is::<InjectedPanic>());
+    let before = observed
+        .take()
+        .expect("the tree released its link wait")
+        .expect("the handle can reenter during cleanup");
+    assert_eq!(before, Some(original));
+    assert_eq!(tag(&handle, &layer, None), Some(replacement));
+    drop(driving);
+    assert_eq!(tag(&handle, &layer, None), Some(replacement));
 }
 
-/// What the entry that gives the tree up writes into the connection's record
-/// is not lost as the tree is dropped after it.
 #[test]
 fn a_connection_record_written_as_the_tree_is_given_up_stays() {
-    let (handle, _layer) = after_a_panic();
-    let tag = |write: Option<u32>| {
+    check_retained_tag(10, 99, |handle, _, write| {
         handle.lend_connection_with::<List0, test_kept::KeptRecord, _>(
             List0,
             test_kept::TestAuth,
@@ -834,19 +877,16 @@ fn a_connection_record_written_as_the_tree_is_given_up_stays() {
                 if let Some(write) = write {
                     ended.kept.connection_tag = write;
                 }
-                before
+                Some(before)
             },
         )
-    };
-    assert_eq!(tag(Some(99)), 10, "as the tree left it");
-    assert_eq!(tag(None), 99);
+    });
 }
 
 /// As above, for what the part kept of the layer the connection had.
 #[test]
 fn a_layer_record_written_as_the_tree_is_given_up_stays() {
-    let (_handle, layer) = after_a_panic();
-    let tag = |write: Option<u32>| {
+    check_retained_tag(42, 88, |_, layer, write| {
         layer
             .reach()
             .lend_layer_with::<List0, test_kept::KeptRecord, _>(
@@ -864,9 +904,7 @@ fn a_layer_record_written_as_the_tree_is_given_up_stays() {
                     Some(before)
                 },
             )
-    };
-    assert_eq!(tag(Some(88)), Some(42), "as the tree left it");
-    assert_eq!(tag(None), Some(88));
+    });
 }
 
 mod paths;

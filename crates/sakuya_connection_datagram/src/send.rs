@@ -518,6 +518,16 @@ impl ProgressState {
 pub(super) struct SettledWakes(Vec<WakerRegistry>);
 
 impl SettledWakes {
+    /// Keep selected settlement waiters outside the connection end hook.
+    pub(super) fn deliver(mut self, wakes: Option<&sakuya_connection::shared::DeferredWakes>) {
+        if let Some(wakes) = wakes {
+            while let Some(batch) = self.0.pop() {
+                wakes.broadcast(batch);
+            }
+        }
+        // Standalone queues deliver synchronously in Drop.
+    }
+
     /// Take in who waited in `others`.
     pub(super) fn append(&mut self, mut others: Self) {
         self.0.append(&mut others.0);
@@ -825,6 +835,10 @@ impl<K, D, P> DatagramCell<K, D, P> {
     /// were last woken. Called under no lock.
     pub(crate) fn wake_if_moved(&self) {
         self.progress.wake_if_moved();
+    }
+
+    pub(super) fn take_moved_waiters(&self) -> SettledWakes {
+        self.progress.take_moved_waiters()
     }
 
     /// Whether nothing holds a lock of the datagram, also after a holder

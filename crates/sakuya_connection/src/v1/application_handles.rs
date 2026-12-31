@@ -8,7 +8,7 @@
 //!
 //! The connection handle and the handles of the established layers hold
 //! the connection in the wrapper the host chose
-//! ([`SharedConnection`](crate::shared::SharedConnection)), and each of
+//! ([`SharedState`](crate::shared::SharedState)), and each of
 //! their operations borrows it once: the connection handle is lent the
 //! connection node, whose state ([`connection::ConnectionHandleState`])
 //! follows the record of why the connection closed and learns from the

@@ -1,7 +1,9 @@
 //! Application access to the stream set of a continued layer.
-use super::{DriverOwner, Layer, Running};
+use super::{Layer, Running};
+use crate::connection_driver::Cleanup;
 use crate::{
-    connection_driver::ConnectionComposition,
+    SAKUYA_AUTH,
+    connection_driver::{ConnectionComposition, ConnectionState},
     error::ConnectionErrorsOf,
     kind::Established,
     protocol::StreamResetsOfParts,
@@ -19,7 +21,7 @@ use crate::{
         streams::{
             StreamSetFamily,
             held_ends::HeldEnds,
-            native_set::StreamSetPositions,
+            native_set::{DriverStreamSetOf, StreamSetPositions},
             owner::{
                 DeferredStreams, SelectedIntakeOf, SelectedSetOf, SelectedStreamAccess,
                 SelectedStreams,
@@ -28,11 +30,11 @@ use crate::{
         },
     },
 };
-use nitori_driver::{driver::Lend, nitori_hetero::list_pat};
+use nitori_driver::driver::Lend;
 
 impl<R, C, T, P, F, D, Params> Running<R, SelectedStreams<T, P, F>, D>
 where
-    R: DriverOwner<Composition = C>,
+    R: ConnectionState<Composition = C>,
     C: ConnectionComposition<Choices = T, Protocol = P>,
     Application<SelectedStreams<T, P, F>, D>: Layer<C>,
     C::Driver: Lend<Established<T, P>, HeldSetNeeds<T, P>>,
@@ -75,34 +77,33 @@ where
         &mut self,
         op: impl FnOnce(&mut SelectedStreamAccess<'_, T, P, F>) -> O,
     ) -> Option<O> {
-        self.with_components(|driver, application| {
-            driver
-                .lend::<_, HeldSetNeeds<T, P>, _>(&Established::<T, P>::at(), |steps| {
-                    let ((output, changed), notify) = steps.next(|list_pat![state, publisher]| {
-                        let output = application.streams_mut().with_access(
-                            state,
-                            publisher.publisher_mut(),
-                            op,
-                        );
-                        (output, publisher.take_changed().is_some())
-                    });
-                    if changed {
-                        notify.next(|mut firing| firing.fire(()));
-                    }
-                    output
-                })
-                .ok()
-                .flatten()
-                .flatten()
+        let mut op = Some(op);
+        self.with_deferred(|running, deferred| {
+            running.stream_access(deferred, |access| {
+                op.take().expect("one stream borrow")(access)
+            })
         })
-        .flatten()
+    }
+
+    fn stream_access<O>(
+        &mut self,
+        deferred: &mut Cleanup<C::Driver>,
+        op: impl FnOnce(&mut SelectedStreamAccess<'_, T, P, F>) -> O,
+    ) -> Option<O> {
+        self.with_component::<DriverStreamSetOf<T, P>, _>(
+            deferred,
+            SAKUYA_AUTH,
+            |application, state, publisher| {
+                application.streams_mut().with_access(state, publisher, op)
+            },
+        )
     }
 }
 
 impl<H, R, C, T, P, F, D, Params> super::ApplicationHandle<H>
 where
     H: super::ApplicationStorage<Driver = Running<R, SelectedStreams<T, P, F>, D>>,
-    R: DriverOwner<Composition = C>,
+    R: ConnectionState<Composition = C>,
     C: ConnectionComposition<Choices = T, Protocol = P>,
     Application<SelectedStreams<T, P, F>, D>: Layer<C>,
     C::Driver: Lend<Established<T, P>, HeldSetNeeds<T, P>>,
@@ -135,7 +136,12 @@ where
         &self,
         op: impl FnOnce(&mut SelectedStreamAccess<'_, T, P, F>) -> O,
     ) -> Option<O> {
-        self.with_current(|running| running.with_stream_access(op))
-            .flatten()
+        let mut op = Some(op);
+        self.with_current(|running, deferred| {
+            running.stream_access(deferred, |access| {
+                op.take().expect("one stream borrow")(access)
+            })
+        })
+        .flatten()
     }
 }

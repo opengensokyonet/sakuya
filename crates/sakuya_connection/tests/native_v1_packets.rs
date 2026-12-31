@@ -28,7 +28,6 @@ use nitori_driver::{driver::ViewField, structure::KeyAddress};
 use nitori_driver_timer::TimerTable;
 use nitori_hetero::{List, list, list_pat, position::In, sum::get};
 use sakuya_connection::{
-    connection_driver::ConnectionDriver,
     kind::{Connection, ConnectionPriority, LinkPath, LogicalPath, Recovery},
     send_strategy::SendStrategy,
     share::SoleLogicalPath,
@@ -78,7 +77,7 @@ const PING: &[u8] = &[0x01];
 const ACK_ZERO: &[u8] = &[0x02, 0, 0, 0, 0];
 
 struct Server {
-    driver: ConnectionDriver<ServerDriver>,
+    driver: sakuya_connection::connection_driver::ExclusiveDriver<ServerDriver>,
     _handshake: sakuya_connection::v1::handshake::Handshake<ServerDriver>,
     routing: Routing,
     link: TestLinkId,
@@ -103,15 +102,17 @@ impl Server {
         )
         .into_driver_inputs();
         let sakuya_connection::v1::handshake::Started {
-            mut driver,
+            connection,
             handshake,
-        } = ConnectionDriver::<ServerDriver>::start(
+        } = sakuya_connection::connection_driver::Connection::<ServerDriver>::start(
             TestClock,
             list![start],
             list![args, false, ()],
             SoleLogicalPath,
             TestLink(link.clone()),
         );
+        let mut driver =
+            sakuya_connection::connection_driver::ConnectionDriver::exclusive(connection).unwrap();
         if !initial_crypto.is_empty() {
             // Supply outgoing CRYPTO without having to complete the TLS handshake.
             driver

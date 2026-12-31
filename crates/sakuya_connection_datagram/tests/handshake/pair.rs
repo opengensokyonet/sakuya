@@ -75,7 +75,7 @@ macro_rules! pair {
     };
     (@new role_change $v1:ident, $datagram:ident, $link:ident; $args:expr) => {{
         let (start, args) = $v1.into_driver_inputs();
-        sakuya_connection::connection_driver::ConnectionDriver::<ClientDriver>::start(
+        sakuya_connection::connection_driver::Connection::<ClientDriver>::start(
             TestClock,
             nitori_driver::nitori_hetero::list![start, ()],
             nitori_driver::nitori_hetero::list![args, $datagram, ()],

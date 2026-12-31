@@ -285,8 +285,9 @@ where
     let starts = split_for_root::<T, P>(start);
     let mut driver = Driver::new(clock, starts.root, args, priority);
     let root = KeyAddress::<Connection<T, P>, Connection<T, P>>::here();
-    match driver.lend::<_, Requests<NodeRequest<Connection<T, P>, Connection<T, P>>>, _>(
+    match driver.lend_authorized::<_, Requests<NodeRequest<Connection<T, P>, Connection<T, P>>>, _>(
         &root,
+        crate::SAKUYA_AUTH,
         |requests| requests.push(start_phases::<T, P>(starts.open)),
     ) {
         Ok(Some(())) | Err(OperateError::Ended) => BeforeInitialPath {

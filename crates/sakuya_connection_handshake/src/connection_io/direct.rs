@@ -8,7 +8,7 @@ use core::{
 
 use kasen_handshake::handshake::{ReturnedHandshakeError, RunHandshakeError};
 use nitori_call::{LentCall, LentSlot, Operation, Start};
-use sakuya_connection::{connection_driver::ConnectionDriver, v1::handshake::HandshakeConnection};
+use sakuya_connection::v1::handshake::{HandshakeConnection, HandshakeDriver};
 
 use super::{ConnectionFamily, HandshakeConnectionErrorOf, HandshakeIo};
 
@@ -54,8 +54,8 @@ where
         }
     }
 
-    /// Advances the function with its connection's `driver`, which the host
-    /// polls as well.
+    /// Advances the function with the connection state, its driver, or
+    /// an existing connection entry. The host also polls the driver.
     ///
     /// The functions of [`operations`](super::operations) end with the
     /// connection, also while they wait for something else, such as a
@@ -76,7 +76,7 @@ where
     )]
     pub fn poll<G, Q, F>(
         &mut self,
-        driver: &mut ConnectionDriver<C>,
+        driver: &mut dyn HandshakeDriver<C>,
         cx: &mut Context<'_>,
     ) -> Poll<
         Result<

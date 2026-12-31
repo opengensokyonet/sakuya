@@ -44,16 +44,11 @@ macro_rules! native_datagram_bound {
                 use nitori_driver::nitori_hetero::list::Append as _;
                 let (starts, args) =
                     <$protocol as sakuya_connection::start::PartStarts<ServerChoices, $protocol>>::split_inputs(connection);
-                sakuya_connection::connection_driver::ConnectionDriver::<Self>::start(
+                sakuya_connection::connection_driver::Connection::<Self>::start(
                     clock, starts, args.append(()), path, link,
                 )
             }
 
-            fn drop_driver(
-                driver: core::mem::ManuallyDrop<nitori_driver::driver::Driver<Self::Driver>>,
-            ) {
-                drop(core::mem::ManuallyDrop::into_inner(driver));
-            }
         }
 
         $($fields)*

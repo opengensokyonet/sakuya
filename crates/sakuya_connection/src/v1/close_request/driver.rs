@@ -3,10 +3,9 @@
 use nitori_driver::{
     component::{ArgsOf, Build, Component, PartList},
     id::Numbered,
-    need::{Cap, Mut, Pos, SequentialNeeds, View, WakerOf},
-    react::{NodeStarted, Reaction},
+    need::{Cap, Mut, Pos, SequentialNeeds, View},
 };
-use nitori_hetero::{List, list::List0, list_pat};
+use nitori_hetero::{List, list::List0};
 
 use crate::{
     error::ConnectionErrorsOf,
@@ -105,26 +104,5 @@ where
         if begin {
             steps.next(|closing| begin_closing_in_driver::<T, P>(closing));
         }
-    }
-}
-
-/// Keep the waker of the application's close request in it as the
-/// connection starts: a lend from outside the tree cannot take it.
-#[doc(hidden)]
-pub struct KeepApplicationCloseWaker<T, P>(core::marker::PhantomData<fn() -> (T, P)>);
-
-#[nitori_driver::export_needs(export)]
-impl<T, P> Reaction<NodeStarted<kind::Connection<T, P>>> for KeepApplicationCloseWaker<T, P>
-where
-    T: Choices,
-    P: LogicalPathKeys + PartStarts<T, P> + 'static,
-{
-    type Needs = List![
-        Mut<ApplicationCloseRequest>,
-        WakerOf<ApplicationCloseRequest>
-    ];
-
-    fn run<I: Pos>(list_pat![request, waker]: View<'_, Self::Needs, I>, _: ()) {
-        request.keep_waker(waker);
     }
 }

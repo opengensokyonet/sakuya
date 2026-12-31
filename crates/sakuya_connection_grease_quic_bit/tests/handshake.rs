@@ -194,19 +194,18 @@ fn run(
         !client_advertise,
     ));
     use nitori_driver::nitori_hetero::list::Append as _;
-    let client_start =
-        sakuya_connection::connection_driver::ConnectionDriver::<ClientDriver>::start(
-            TestClock,
-            starts,
-            driver_args.append(()),
-            SoleLogicalPath,
-            TestLink(cl.clone()),
-        );
+    let client_start = sakuya_connection::connection_driver::Connection::<ClientDriver>::start(
+        TestClock,
+        starts,
+        driver_args.append(()),
+        SoleLogicalPath,
+        TestLink(cl.clone()),
+    );
     let SharedStart {
         connection,
         driver: mut client_driver,
     } = driving::share(client_start, client_tls, |d| Rc::new(RefCell::new(d)));
-    let client = ConnectionHandle::new(connection);
+    let client = ConnectionHandle::new(connection).unwrap();
     let co = Outer::new();
     assert!(co.poll(&mut client_driver).is_pending());
     let resuming = early_outcome != EarlyDataOutcome::NotOffered;
@@ -279,7 +278,7 @@ fn run(
         connection,
         driver: mut server_driver,
     } = driving::share(server_start, server_tls, |d| Rc::new(RefCell::new(d)));
-    let server = ConnectionHandle::new(connection);
+    let server = ConnectionHandle::new(connection).unwrap();
     let so = Outer::new();
     for tick in 0..3000 {
         advance_to(ms(tick));
@@ -499,9 +498,7 @@ fn decorators_preserve_the_bit_in_both_orders() {
 #[test]
 fn incompatible_initial_link_is_rejected_before_driver_construction() {
     use nitori_driver::nitori_hetero::list::Append as _;
-    use sakuya_connection::{
-        connection_driver::ConnectionDriver, protocol::IncompatibleQuicBitError, start::PartStarts,
-    };
+    use sakuya_connection::{protocol::IncompatibleQuicBitError, start::PartStarts};
     type Parts = List![v1::Part, grease::Part<Client>];
     let configured = |client_advertise| {
         let (cr, rx) = routes(&[cid(&CLIENT_CID)], true);
@@ -523,7 +520,7 @@ fn incompatible_initial_link_is_rejected_before_driver_construction() {
     for advertise in [false, true] {
         let (starts, _) = <Parts as PartStarts<Client, Parts>>::split_inputs(configured(advertise));
         let (_, args) = <Parts as PartStarts<Client, Parts>>::split_inputs(configured(!advertise));
-        let result = ConnectionDriver::<ClientDriver>::try_start(
+        let result = sakuya_connection::connection_driver::Connection::<ClientDriver>::try_start(
             TestClock,
             starts,
             args.append(()),
@@ -539,7 +536,7 @@ fn incompatible_initial_link_is_rejected_before_driver_construction() {
     let split = || <Parts as PartStarts<Client, Parts>>::split_inputs(inputs());
     let (starts, args) = split();
     assert!(matches!(
-        ConnectionDriver::<ClientDriver>::try_start(
+        sakuya_connection::connection_driver::Connection::<ClientDriver>::try_start(
             TestClock,
             starts,
             args.append(()),
@@ -560,7 +557,7 @@ fn incompatible_initial_link_is_rejected_before_driver_construction() {
     assert!(
         std::panic::catch_unwind(|| {
             let (starts, args) = split();
-            ConnectionDriver::<ClientDriver>::start(
+            sakuya_connection::connection_driver::Connection::<ClientDriver>::start(
                 TestClock,
                 starts,
                 args.append(()),
@@ -647,7 +644,7 @@ fn received_parameters_control_handshake_packets_and_pto_retransmissions() {
     let cl = compatible_link();
     let (routing, rx) = routes(&[cid(&CLIENT_CID)], true);
     let Started {
-        mut driver,
+        connection,
         mut handshake,
     } = ClientDriver::connection(
         TestClock,
@@ -666,6 +663,8 @@ fn received_parameters_control_handshake_packets_and_pto_retransmissions() {
         SoleLogicalPath,
         TestLink(cl.clone()),
     );
+    let mut driver =
+        sakuya_connection::connection_driver::ConnectionDriver::exclusive(connection).unwrap();
     let outer = Outer::new();
     assert!(outer.poll(&mut driver).is_pending());
     let secret = || TrafficSecret::zeroed(HashAlgorithm::Sha256);
@@ -771,9 +770,9 @@ mod shared_probes {
     use super::*;
     use nitori_driver::{driver::ViewField, need::Cap, structure::KeyAddress};
     use sakuya_connection::{
+        connection_driver::ConnectionDriver,
         kind::Connection,
         protocol::{QuicBitLink, QuicBitState},
-        shared::SharedConnectionDriver,
         v1::{
             application_handles::atomic_caps::{ProbeLinkPathCap, ProbeLinkPathError},
             continuation::Running,
@@ -806,10 +805,11 @@ mod shared_probes {
 
     #[test]
     fn shared_running_allows_reentry_and_survives_a_panicking_release() {
-        let mut started = client();
-        assert!(Outer::new().poll(&mut started.driver).is_pending());
-        let connection = Rc::new(RefCell::new(started.driver));
-        let mut running = Running::new(SharedConnectionDriver::new(connection.clone()));
+        let started = client();
+        let connection = Rc::new(RefCell::new(started.connection));
+        let mut driver = ConnectionDriver::new(connection.clone()).unwrap();
+        assert!(Outer::new().poll(&mut driver).is_pending());
+        let mut running = Running::new(driver);
         for unwind in [false, true] {
             let rejected = TestLink(link());
             let reenter = connection.clone();
@@ -864,7 +864,7 @@ mod shared_probes {
                 allowed
             );
             started
-                .driver
+                .connection
                 .operate::<Root, _>(&KeyAddress::here(), |view| {
                     let bit = ViewField::<QuicBitState<Parts>>::field(&view);
                     assert_eq!(bit.check_capability(&active).is_ok(), allowed);

@@ -214,14 +214,14 @@ fn unused_shared_queues_leave_no_records() {
 
 // The test transport uses a thread-local receive queue. Run the other
 // borrowed entry at the exact unlock boundary, before the first entry
-// returns to shared::borrow and drops its Discarded.
+// returns to its caller and releases the deferred tree.
 struct Interleaved {
-    driver: RefCell<ClientDriver>,
+    connection: RefCell<LateConnection>,
     after_unlock: std::cell::Cell<Option<Box<dyn FnOnce()>>>,
 }
 
 impl nitori_sync::MutState for Interleaved {
-    type State = ClientDriver;
+    type State = LateConnection;
 
     fn with_mut<R>(&mut self, op: impl FnOnce(&mut Self::State) -> R) -> R {
         nitori_sync::SharedState::with(self, op)
@@ -229,8 +229,8 @@ impl nitori_sync::MutState for Interleaved {
 }
 
 impl nitori_sync::SharedState for Interleaved {
-    fn with<R>(&self, op: impl FnOnce(&mut ClientDriver) -> R) -> R {
-        let out = op(&mut self.driver.borrow_mut());
+    fn with<R>(&self, op: impl FnOnce(&mut Self::State) -> R) -> R {
+        let out = op(&mut self.connection.borrow_mut());
         if let Some(after) = self.after_unlock.take() {
             after();
         }
@@ -240,7 +240,7 @@ impl nitori_sync::SharedState for Interleaved {
 
 #[test]
 fn continuing_before_the_panicked_tree_drops_finishes_both_components() {
-    use sakuya_connection::{shared::SharedConnectionDriver, v1::streams::StreamWaiter};
+    use sakuya_connection::v1::streams::StreamWaiter;
     use sakuya_stream_v1::connection::AbortCause;
     use sakuya_wire_v1::stream_id::Directionality;
     use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -258,16 +258,16 @@ fn continuing_before_the_panicked_tree_drops_finishes_both_components() {
         outer,
         server_outer,
         ..
-    } = selected_pair_with(Default::default(), |driver| {
+    } = selected_pair_with(Default::default(), |connection| {
         let shared = Rc::new(Interleaved {
-            driver: RefCell::new(driver),
+            connection: RefCell::new(connection),
             after_unlock: Default::default(),
         });
         storage = Some(shared.clone());
-        SharedConnectionDriver::new(shared)
+        ConnectionDriver::new(shared).unwrap()
     });
     let storage = storage.unwrap();
-    let observer = ConnectionHandle::new(storage.clone());
+    let observer = ConnectionHandle::new(storage.clone()).unwrap();
     let mut cx = Context::from_waker(outer.waker());
     fill(&layer, || {
         assert!(server_outer.poll(&mut server).is_pending());
@@ -306,12 +306,10 @@ fn continuing_before_the_panicked_tree_drops_finishes_both_components() {
             ticket
         })
         .unwrap();
-    let interrupted = catch_unwind(AssertUnwindSafe(|| {
-        client.with_streams::<()>(|_, _| panic!("interrupted stream operation"));
-    }));
-    assert!(interrupted.is_err());
     assert_eq!((stream.wakes(), datagram.wakes()), (0, 0));
 
+    // A failed handle operation publishes the close reason while borrowed.
+    // Continue from its unlock hook, before it releases the detached tree.
     storage.after_unlock.set(Some(Box::new(move || {
         let mut cx = Context::from_waker(outer.waker());
         assert!(matches!(
@@ -337,6 +335,14 @@ fn continuing_before_the_panicked_tree_drops_finishes_both_components() {
             })
             .expect("records are available before the tree drops");
     })));
+    struct Interrupted;
+    let interrupted = catch_unwind(AssertUnwindSafe(|| {
+        observer.lend_connection::<nitori_driver::nitori_hetero::list::List0, (), ()>(|_| {
+            std::panic::panic_any(Interrupted);
+        });
+    }));
+    assert!(interrupted.is_err_and(|payload| payload.is::<Interrupted>()));
+    assert!(storage.after_unlock.take().is_none());
     assert!(matches!(
         poll_now(observer.closed()),
         Poll::Ready(CloseReason::Aborted(AbortCause::Panicked))

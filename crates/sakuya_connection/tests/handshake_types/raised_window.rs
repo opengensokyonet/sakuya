@@ -13,8 +13,8 @@ use kasen_handshake::{
 use nitori_hetero::list;
 use sakuya_connection::{
     connection_driver::ConnectionComposition,
+    connection_driver::ConnectionDriver,
     prelude::*,
-    shared::SharedConnectionDriver,
     v1::{
         self,
         amplification::AddressValidation,
@@ -84,9 +84,9 @@ fn a_raised_handshake_window_holds_a_certificate_chain_sent_past_a_gap() {
         PATH,
         TestLink(client_link.clone()),
     );
-    let shared = Rc::new(RefCell::new(started.driver));
-    let handle = ConnectionHandle::new(shared.clone());
-    let mut driver = SharedConnectionDriver::new(shared);
+    let shared = Rc::new(RefCell::new(started.connection));
+    let mut driver = ConnectionDriver::new(shared.clone()).unwrap();
+    let handle = ConnectionHandle::new(shared).unwrap();
     let client_task = Outer::new();
     let io = SharedHandshakeIo::new(HandshakeIo::new(started.handshake), handle.clone());
     assert!(client_task.poll(&mut driver).is_pending());

@@ -211,7 +211,7 @@ fn path_zero_writes_its_own_frames_in_the_multipath_form_once_confirmed() {
         !disclosed.is_empty() && disclosed.iter().all(|(path, _)| *path == PathId::ZERO),
         "{sent:?}"
     );
-    assert_open(&mut pair.client);
+    assert_open(&mut pair.client.connection().borrow_mut());
 }
 
 // Path one, with its own active link path, acknowledges its packets with

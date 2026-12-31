@@ -4,7 +4,7 @@
 #[path = "../common/native_link.rs"]
 mod native_link;
 
-use std::{cell::RefCell, rc::Rc, task::Poll};
+use std::task::Poll;
 
 use nitori_io::prelude::*;
 
@@ -13,10 +13,8 @@ use nitori_driver::{
     nitori_hetero::{List, list_pat},
 };
 use sakuya_connection::{
-    connection_driver::{ConnectionComposition, ConnectionDriver},
     kind::Connection,
     prelude::*,
-    shared::SharedConnection,
     v1::{
         advancing::ConnectionExporter,
         application_handles::connection::{ConnectionAccess, ConnectionHandle, ExporterOf},
@@ -27,6 +25,7 @@ use sakuya_connection::{
     },
 };
 use sakuya_link::MIN_DATAGRAM_SIZE;
+use sakuya_test_support::driving::Local;
 use sakuya_wire::parts::Lookup;
 use sakuya_wire_datagram::MaxDatagramFrameSize;
 use sakuya_wire_reset_stream_at::ResetStreamAt;
@@ -35,31 +34,11 @@ use sakuya_wire_v1::{role::Role, transport_parameters::TransportParameterSlots};
 use super::*;
 use native_link::poll_and_deliver;
 
-struct SharedDriverRef<'a, C: ConnectionComposition>(Rc<RefCell<&'a mut ConnectionDriver<C>>>);
-
-impl<C: ConnectionComposition> Clone for SharedDriverRef<'_, C> {
-    fn clone(&self) -> Self {
-        Self(Rc::clone(&self.0))
-    }
-}
-
-impl<C: ConnectionComposition> SharedConnection for SharedDriverRef<'_, C> {
-    type Composition = C;
-
-    fn with<R>(&self, op: impl FnOnce(&mut ConnectionDriver<C>) -> R) -> R {
-        op(&mut self.0.borrow_mut())
-    }
-}
-
-fn layer_for<C>(
-    driver: &mut ConnectionDriver<C>,
-) -> sakuya_connection::v1::application_handles::established_layer::EstablishedLayerHandle<
-    SharedDriverRef<'_, C>,
->
-where
-    C: ConnectionAccess,
+fn layer_for<C: ConnectionAccess>(
+    state: Local<C>,
+) -> sakuya_connection::v1::application_handles::established_layer::EstablishedLayerHandle<Local<C>>
 {
-    let handle = ConnectionHandle::new(SharedDriverRef(Rc::new(RefCell::new(driver))));
+    let handle = ConnectionHandle::new(state).unwrap();
     match fixtures::poll_now(handle.established()) {
         Poll::Ready(Ok(layer)) => layer,
         Poll::Pending => match fixtures::poll_now(handle.early()) {
@@ -123,7 +102,7 @@ macro_rules! endpoint {
         pub(super) fn $send(&mut self, payload: &'static [u8]) {
             use datagram::application::Datagrams as _;
 
-            let layer = layer_for(&mut *self.$driver);
+            let layer = layer_for(self.$driver.connection());
             layer
                 .datagram_writer()
                 .sync_send_unpin(Bytes::from_static(payload), ())
@@ -133,7 +112,7 @@ macro_rules! endpoint {
         pub(super) fn $receive(&mut self) -> Option<$received> {
             use datagram::application::Datagrams as _;
 
-            let layer = layer_for(&mut *self.$driver);
+            let layer = layer_for(self.$driver.connection());
             match fixtures::poll_now(layer.datagram_reader().receive_item_unpin()) {
                 Poll::Ready(datagram) => Some(
                     datagram

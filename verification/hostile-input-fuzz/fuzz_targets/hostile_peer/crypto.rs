@@ -418,7 +418,10 @@ where
         io: sakuya_connection_handshake::connection_io::SharedHandshakeIo<S>,
     ) -> sakuya_test_support::driving::SharedFunction
     where
-        S: sakuya_connection::shared::SharedConnection<Composition = C> + 'static,
+        S: sakuya_connection::shared::SharedState
+            + Clone
+            + sakuya_connection::connection_driver::ConnectionState<Composition = C>
+            + 'static,
     {
         self.0.run_shared(io)
     }
@@ -441,7 +444,10 @@ where
         io: sakuya_connection_handshake::connection_io::SharedHandshakeIo<S>,
     ) -> sakuya_test_support::driving::SharedFunction
     where
-        S: sakuya_connection::shared::SharedConnection<Composition = C> + 'static,
+        S: sakuya_connection::shared::SharedState
+            + Clone
+            + sakuya_connection::connection_driver::ConnectionState<Composition = C>
+            + 'static,
     {
         self.0.run_shared(io)
     }

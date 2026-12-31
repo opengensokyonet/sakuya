@@ -6,7 +6,7 @@ use nitori_hetero::list_pat;
 use sakuya_connection::{
     clock::InstantOf,
     composition::__private::nitori_driver::need::{Ref, Under},
-    connection_driver::ConnectionDriver,
+    connection_driver::Connection as Transport,
     kind::{LinkEntry, PathEntry, SendSide},
     protocol::{OneRttKeyOf, VersionOf},
     role::driver::LinkPathExpiry,
@@ -82,8 +82,8 @@ mod migration;
 #[path = "two_ends.rs"]
 mod two_ends;
 
-type ServerDriver = ConnectionDriver<ServerComposition>;
-type ClientDriver = ConnectionDriver<ClientComposition>;
+type ServerState = Transport<ServerComposition>;
+type ClientState = Transport<ClientComposition>;
 type ServerPath = LogicalPath<ServerChoices, Parts>;
 type Role = LinkPathRoleKind;
 type Keys = OneRttKeys<
@@ -126,16 +126,16 @@ struct SeenLink {
     validation: AddressValidation,
 }
 
-fn links(server: &RefCell<ServerDriver>, path: PathId) -> Vec<SeenLink> {
+fn links(server: &RefCell<ServerState>, path: PathId) -> Vec<SeenLink> {
     links_if_any(server, path).expect("the logical path is prepared")
 }
 
 // The link paths of the logical path, if it has not ended.
-fn links_if_any(server: &RefCell<ServerDriver>, path: PathId) -> Option<Vec<SeenLink>> {
+fn links_if_any(server: &RefCell<ServerState>, path: PathId) -> Option<Vec<SeenLink>> {
     read_server_links!(server, path)
 }
 
-fn check_table(server: &RefCell<ServerDriver>, extra: State) {
+fn check_table(server: &RefCell<ServerState>, extra: State) {
     server
         .borrow_mut()
         .operate(
@@ -158,7 +158,7 @@ struct Destination {
     id: NonEmptyCid,
 }
 
-fn destination(server: &RefCell<ServerDriver>, path: PathId, seq: u64) -> Destination {
+fn destination(server: &RefCell<ServerState>, path: PathId, seq: u64) -> Destination {
     let id = server
         .borrow_mut()
         .operate(&ServerPath::at(path), |view| {
@@ -179,7 +179,7 @@ fn destination(server: &RefCell<ServerDriver>, path: PathId, seq: u64) -> Destin
 // The fixture controls the client's frame order independently of its
 // send planner. The server receives and answers using its normal driver.
 fn packet(
-    client: &RefCell<ClientDriver>,
+    client: &RefCell<ClientState>,
     destination: Destination,
     number: u8,
     write: impl FnOnce(&mut Vec<u8>),
@@ -226,7 +226,7 @@ fn packet(
 // acknowledge it in a PATH_ACK on path zero (RFC 10069 §4.1), and the
 // client must find the number sent. No record stays, so the acknowledgment
 // settles nothing. A skipped number is used up as well.
-fn occupy_number(client: &RefCell<ClientDriver>, path: PathId, number: u8) {
+fn occupy_number(client: &RefCell<ClientState>, path: PathId, number: u8) {
     use sakuya_connection::{
         feedback::FeedbackSummaryOf, share::LogicalPathKeys,
         v1::driver_declarations::PathSendJournalsOf, write::PaddingSummary,
@@ -277,7 +277,7 @@ fn occupy_number(client: &RefCell<ClientDriver>, path: PathId, number: u8) {
 
 // The ID the client issued for `path` with this sequence number. The
 // client disclosed it on path zero; the test does not write it.
-fn client_id(client: &RefCell<ClientDriver>, path: PathId, sequence: u64) -> NonEmptyCid {
+fn client_id(client: &RefCell<ClientState>, path: PathId, sequence: u64) -> NonEmptyCid {
     type ClientPath = LogicalPath<ClientChoices, Parts>;
     client
         .borrow_mut()
@@ -301,7 +301,7 @@ fn client_id(client: &RefCell<ClientDriver>, path: PathId, sequence: u64) -> Non
 
 async fn receive_probe(
     link: &UdpLink<TokioClock>,
-    client: &RefCell<ClientDriver>,
+    client: &RefCell<ClientState>,
     id: NonEmptyCid,
     expected: [u8; 8],
     largest: Option<PacketNumber>,
@@ -341,7 +341,7 @@ impl Probe {
         }
     }
 
-    fn check_isolation(&self, server: &RefCell<ServerDriver>) {
+    fn check_isolation(&self, server: &RefCell<ServerState>) {
         // The first probe took the ID, but the address is still a candidate.
         check_table(server, State::Claimed);
         assert_eq!(links(server, PathId::ZERO), self.initial);
@@ -352,8 +352,8 @@ impl Probe {
 // Returns the server's challenge of the new address and the number of the
 // packet that carried it.
 async fn arrive(
-    client: &RefCell<ClientDriver>,
-    server: &RefCell<ServerDriver>,
+    client: &RefCell<ClientState>,
+    server: &RefCell<ServerState>,
     address: SocketAddr,
 ) -> (Probe, (PacketNumber, [u8; 8])) {
     let binding = bind();
@@ -415,7 +415,7 @@ async fn arrive(
 
 // Whether a server packet on the extra path carries this PATH_RESPONSE.
 fn echoes(
-    client: &RefCell<ClientDriver>,
+    client: &RefCell<ClientState>,
     id: NonEmptyCid,
     datagram: &[u8],
     largest: &mut Option<PacketNumber>,
@@ -466,7 +466,7 @@ impl Replies {
     // `datagram` is a server packet on `path` to the client's `id`.
     fn observe(
         &mut self,
-        client: &RefCell<ClientDriver>,
+        client: &RefCell<ClientState>,
         path: PathId,
         id: NonEmptyCid,
         datagram: &[u8],
@@ -589,7 +589,7 @@ fn endpoints_register_distinct_ids_on_both_paths_and_exchange_a_stream() {
             |driver| Rc::new(RefCell::new(driver)),
         );
         let client_state = started.connection;
-        let client_conn = ConnectionHandle::new(client_state.clone());
+        let client_conn = ConnectionHandle::new(client_state.clone()).unwrap();
         let client_task = tokio::task::spawn_local(started.driver);
 
         let input = registered(&mut incoming)
@@ -603,7 +603,7 @@ fn endpoints_register_distinct_ids_on_both_paths_and_exchange_a_stream() {
             |driver| Rc::new(RefCell::new(driver)),
         );
         let server_state = started.connection;
-        let server_conn = ConnectionHandle::new(server_state.clone());
+        let server_conn = ConnectionHandle::new(server_state.clone()).unwrap();
         let server_task = tokio::task::spawn_local(started.driver);
 
         let exchange = async || {

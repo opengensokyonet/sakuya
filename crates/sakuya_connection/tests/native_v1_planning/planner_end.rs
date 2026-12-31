@@ -24,7 +24,7 @@ use nitori_driver::{
 };
 use sakuya_connection::{
     clock::ConnectionChoices,
-    connection_driver::{ConnectionDriver, PartKeeps, RetainPart, Retained},
+    connection_driver::{PartKeeps, RetainPart, Retained},
     dispatch::FrameFieldsErrorPart,
     error::ConnectionErrorPart,
     frame_source::{FrameSourcePart, PacketKind},
@@ -481,7 +481,7 @@ mod custom_driver {
     use nitori_driver::nitori_hetero::list::Append as _;
     use sakuya_connection::{
         clock::ConnectionChoices,
-        connection_driver::{ConnectionComposition, ConnectionDriver},
+        connection_driver::ConnectionComposition,
         start::{ConnectionArgsOf, PartStarts},
         v1::{self, driver_declarations::*},
     };
@@ -503,13 +503,13 @@ mod custom_driver {
         ) -> v1::handshake::Started<Self> {
             let (starts, args) =
                 <Protocol as PartStarts<Choices, Protocol>>::split_inputs(connection);
-            ConnectionDriver::<Self>::start(clock, starts, args.append(()), path, link)
-        }
-
-        fn drop_driver(
-            driver: core::mem::ManuallyDrop<nitori_driver::driver::Driver<Self::Driver>>,
-        ) {
-            drop(core::mem::ManuallyDrop::into_inner(driver));
+            sakuya_connection::connection_driver::Connection::<Self>::start(
+                clock,
+                starts,
+                args.append(()),
+                path,
+                link,
+            )
         }
     }
 
@@ -540,7 +540,7 @@ enum ObservedLinkPathRole {
 }
 
 struct EndServer {
-    driver: ConnectionDriver<custom_driver::Q>,
+    driver: sakuya_connection::connection_driver::ExclusiveDriver<custom_driver::Q>,
     _handshake: sakuya_connection::v1::handshake::Handshake<custom_driver::Q>,
     routing: Routing,
     link: TestLinkId,
@@ -571,15 +571,17 @@ impl EndServer {
             <EndParts as PartStarts<EndChoices, EndParts>>::split_inputs(list![inputs, ()]);
         let driver_args = driver_args.append(());
         let sakuya_connection::v1::handshake::Started {
-            mut driver,
+            connection,
             handshake,
-        } = ConnectionDriver::<custom_driver::Q>::start(
+        } = sakuya_connection::connection_driver::Connection::<custom_driver::Q>::start(
             TestClock,
             starts,
             driver_args,
             SoleLogicalPath,
             TestLink(link.clone()),
         );
+        let mut driver =
+            sakuya_connection::connection_driver::ConnectionDriver::exclusive(connection).unwrap();
         let open = kind::Open::<EndChoices, EndParts>::at();
         driver
             .operate(&open, |mut view| {

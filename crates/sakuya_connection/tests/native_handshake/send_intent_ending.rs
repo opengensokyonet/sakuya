@@ -4,10 +4,8 @@ use super::{common, fixtures, native_link};
 use nitori_io::PollWriteExt as _;
 
 use std::{
-    cell::RefCell,
     num::NonZeroUsize,
     pin::Pin,
-    rc::Rc,
     task::{Context, Poll, Waker},
 };
 
@@ -20,11 +18,9 @@ use nitori_driver::structure::KeyAddress;
 use nitori_hetero::{List, list, list_pat};
 use sakuya_connection::{
     clock::ConnectionChoices,
-    connection_driver::ConnectionDriver,
     kind::{Connection, LinkPath, LogicalPath},
     prelude::*,
     share::SoleLogicalPath,
-    shared::SharedConnection,
     v1::{
         self, Side,
         advancing::ConnectionExporter,
@@ -82,7 +78,7 @@ mod client {
 }
 
 fn set_role(
-    client: &mut ConnectionDriver<client::Q>,
+    client: &mut sakuya_test_support::driving::LocalDriver<client::Q>,
     link: &TestLinkId,
     settling: Option<std::time::Duration>,
 ) {
@@ -145,19 +141,15 @@ fn a_stream_intent_ended_by_a_role_change_is_published_again() {
         first_local(&CLIENT_CID, 0xc1),
     )
     .into_driver_inputs();
-    let started = ConnectionDriver::<client::Q>::start(
+    let started = sakuya_connection::connection_driver::Connection::<client::Q>::start(
         TestClock,
         list![start],
         list![client_args, (), ()],
         SoleLogicalPath,
         TestLink(client_link.clone()),
     );
-    let sakuya_test_support::driving::SharedStart {
-        connection: shared,
-        driver: mut client,
-    } = sakuya_test_support::driving::share(started, client_configuration(&clock, 1), |driver| {
-        Rc::new(RefCell::new(driver))
-    });
+    let mut client =
+        sakuya_test_support::driving::Direct::new(started, client_configuration(&clock, 1));
     let client_outer = Outer::new();
     assert!(client_outer.poll(&mut client).is_pending());
     let client_first = common::take_sent();
@@ -180,7 +172,7 @@ fn a_stream_intent_ended_by_a_role_change_is_published_again() {
     )
     .into_driver_inputs();
     let mut server = sakuya_test_support::driving::Direct::new(
-        ConnectionDriver::<ServerDriver>::start(
+        sakuya_connection::connection_driver::Connection::<ServerDriver>::start(
             TestClock,
             list![start],
             list![server_args, false, ()],
@@ -194,13 +186,8 @@ fn a_stream_intent_ended_by_a_role_change_is_published_again() {
     loop {
         poll_and_deliver(&server_outer, &mut server, &client_routing, &client_link);
         poll_and_deliver(&client_outer, &mut client, &server_routing, &server_link);
-        if handshake_complete!(
-            *shared.borrow_mut(),
-            ClientRoot,
-            ClientChoices,
-            Parts,
-            Role::Client
-        ) && handshake_complete!(server, ServerRoot, ServerChoices, Parts, Role::Server)
+        if handshake_complete!(client, ClientRoot, ClientChoices, Parts, Role::Client)
+            && handshake_complete!(server, ServerRoot, ServerChoices, Parts, Role::Server)
         {
             break;
         }
@@ -208,8 +195,8 @@ fn a_stream_intent_ended_by_a_role_change_is_published_again() {
         advance_to(common::now() + ms(1));
     }
 
-    shared.with(|client| set_role(client, &client_link, Some(common::now() + ms(1_000))));
-    let handle = ConnectionHandle::new(Rc::clone(&shared));
+    set_role(&mut client, &client_link, Some(common::now() + ms(1_000)));
+    let handle = ConnectionHandle::new(client.connection()).unwrap();
     let Poll::Ready(Ok(layer)) = poll_now(handle.established()) else {
         panic!("the client has an established layer");
     };
@@ -231,7 +218,7 @@ fn a_stream_intent_ended_by_a_role_change_is_published_again() {
         "writing through the locked stream published an intent"
     );
 
-    shared.with(|client| set_role(client, &client_link, None));
+    set_role(&mut client, &client_link, None);
 
     assert_eq!(
         common::ending::published(STREAM_INTENT),

@@ -69,7 +69,7 @@ use nitori_crypto::NamedGroup;
 use nitori_crypto_aws_lc::{AwsLcBackend, Ed25519SigningKey};
 use nitori_io::{ReadChunkHostExt as _, calls::WriteAllHostExt as _};
 use nitori_sync::MutexSynchronization;
-use sakuya_connection::connection_driver::ConnectionDriver;
+
 use sakuya_connection::prelude::*;
 use sakuya_connection::v1::application_handles::connection::ConnectionHandle;
 use sakuya_connection::v1::retry::ContinueOnRetry;
@@ -529,9 +529,9 @@ impl Addresses {
 }
 
 /// A server's connection of the tests.
-type ServerConnection = ConnectionDriver<ServerComposition>;
+type ServerConnection = sakuya_connection::connection_driver::Connection<ServerComposition>;
 /// A client's connection of the tests.
-type ClientConnection = ConnectionDriver<ClientComposition>;
+type ClientConnection = sakuya_connection::connection_driver::Connection<ClientComposition>;
 
 /// Two endpoints on a network in memory, with a connection between them
 /// whose handshake has completed on both sides.
@@ -578,7 +578,7 @@ impl Pair {
             } = driving::share(outgoing.start().unwrap(), configuration, |driver| {
                 Rc::new(RefCell::new(driver))
             });
-            let client_conn = ConnectionHandle::new(client_connection);
+            let client_conn = ConnectionHandle::new(client_connection).unwrap();
             let migration =
                 sakuya_connection_migration::migrate_to_preferred_address(client_conn.clone());
             let driver = spawn_local(async move {
@@ -689,7 +689,7 @@ impl<H> Pair<H> {
             configuration,
             |driver| Rc::new(RefCell::new(driver)),
         );
-        let server_conn = ConnectionHandle::new(server_connection);
+        let server_conn = ConnectionHandle::new(server_connection).unwrap();
         let server_connection = spawn_local(async move {
             let _ = server_task.await;
         });

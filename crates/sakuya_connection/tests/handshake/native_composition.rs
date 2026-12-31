@@ -99,9 +99,8 @@ macro_rules! native_composition {
         crate::native_composition::native_composition! { @connection [$plan] [()]; }
     };
     (@connection [$plan:ident] [$check:ty];) => {
-        impl sakuya_connection::v1::handshake::HandshakeAccess<Choices, Protocol> for Q {
-            type Plan = $plan;
-            type Check = $check;
+        sakuya_connection::__v1_native_calls! {
+            @handshake_access [[]] [Q, Choices, Protocol] [$plan] [$check]
         }
 
         impl sakuya_connection::connection_driver::ConnectionComposition for Q {
@@ -119,13 +118,9 @@ macro_rules! native_composition {
                 use sakuya_connection::start::PartStarts;
                 let (starts, args) =
                     <Protocol as PartStarts<Choices, Protocol>>::split_inputs(connection);
-                sakuya_connection::connection_driver::ConnectionDriver::<Self>::start(
+                sakuya_connection::connection_driver::Connection::<Self>::start(
                     clock, starts, args.append(()), path, link,
                 )
-            }
-
-            fn drop_driver(driver: core::mem::ManuallyDrop<nitori_driver::driver::Driver<Self>>) {
-                drop(core::mem::ManuallyDrop::into_inner(driver));
             }
         }
 

@@ -237,8 +237,9 @@ where
     Q: Composition<Root = kind::Connection<T, P>>
         + Lend<kind::Connection<T, P>, RetainHandleNeeds<T, P>>,
 {
-    let lent = driver.lend::<_, RetainHandleNeeds<T, P>, _>(
+    let lent = driver.lend_authorized::<_, RetainHandleNeeds<T, P>, _>(
         &KeyAddress::here(),
+        nitori_hetero::list![crate::SAKUYA_AUTH, crate::SAKUYA_AUTH],
         |::nitori_driver::nitori_hetero::list_pat![state, record]| {
             let kept = state.retain_after_end();
             record.retain_reason(kept.close_record_slot());

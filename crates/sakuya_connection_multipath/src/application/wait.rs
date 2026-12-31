@@ -15,9 +15,9 @@ use core::{
 use nitori_driver::nitori_hetero::list;
 
 use super::{
-    Choices, ConnectionErrorsOf, ConnectionHandle, ConnectionLoan, LogicalPathKeys, MULTIPATH_AUTH,
-    MultipathChoices, PartStarts, PathAccess, PathAdmissions, PathId, PathWaitNeeds,
-    SharedConnection, list_pat,
+    Choices, ConnectionErrorsOf, ConnectionHandle, ConnectionLoan, ConnectionState,
+    LogicalPathKeys, MULTIPATH_AUTH, MultipathChoices, PartStarts, PathAccess, PathAdmissions,
+    PathId, PathWaitNeeds, SharedState, list_pat,
 };
 use sakuya_connection::connection_driver::ConnectionComposition;
 
@@ -130,7 +130,7 @@ pub(super) async fn wait_for<S, R>(
     mut poll: impl FnMut(Waiter<'_>) -> Poll<R>,
 ) -> R
 where
-    S: SharedConnection<Composition: PathAccess>,
+    S: SharedState + Clone + ConnectionState<Composition: PathAccess>,
     <S::Composition as ConnectionComposition>::Choices: Choices<Host: MultipathChoices>,
     <S::Composition as ConnectionComposition>::Protocol: LogicalPathKeys<Key = PathId, Admission = PathAdmissions>
         + PartStarts<

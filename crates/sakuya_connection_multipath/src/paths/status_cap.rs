@@ -6,7 +6,7 @@ use core::marker::PhantomData;
 use nitori_driver::{
     capability::Capability,
     driver::{AuthorizedCapability, AuthorizedNeed, ExternalAuthority},
-    need::{Cap, Members as _, Mut, Pos, Ref, SequentialNeeds, Under, View},
+    need::{Members as _, Mut, Pos, Ref, SequentialNeeds, Under, View},
     nitori_hetero::{List, list, list_pat},
 };
 use sakuya_connection::{
@@ -14,10 +14,7 @@ use sakuya_connection::{
     error::ConnectionErrorsOf,
     share::LogicalPathKeys,
     start::PartStarts,
-    v1::{
-        Choices, CloseCauseOf, application_handles::atomic_caps::WakeNormalCap,
-        close::CloseReasonRecord, close_request::DatagramAcceptance,
-    },
+    v1::{Choices, CloseCauseOf, close::CloseReasonRecord, close_request::DatagramAcceptance},
 };
 use sakuya_stream_v1::connection::ConnectionClosedError;
 use sakuya_wire_multipath::path_id::PathId;
@@ -29,7 +26,7 @@ use super::{
 };
 use crate::{
     MULTIPATH_AUTH, MultipathChoices,
-    application::states::PathHandleStates,
+    application::states::PathWakeNeeds,
     error::{MultipathNegotiationPendingError, MultipathNotNegotiatedError, PathNotHeldError},
     preparation::PathTableOf,
 };
@@ -85,7 +82,7 @@ pub type SetPathStatusCapNeeds<T, P> = SequentialNeeds<
     List![
         Ref<CloseReasonRecord<CloseCauseOf<T, P>>>,
         Under<DatagramAcceptance, Mut<PathTableOf<T>>>,
-        List![Mut<PathHandleStates>, Cap<WakeNormalCap<T, P>>],
+        PathWakeNeeds<T, P>,
     ],
 >;
 
@@ -236,12 +233,7 @@ where
             Err(SetPathStatusError::SequenceExhausted { path })
         }
         LocalStatusOutcome::Queued => {
-            next.next(|list_pat![states, mut wake]| {
-                // The senders write the frame the status left pending.
-                if let Some(waker) = states.hint_pending() {
-                    wake.wake::<crate::Part>(MULTIPATH_AUTH, &waker);
-                }
-            });
+            next.next(|list_pat![states, waker, wake]| states.hint_pending(waker, wake));
             Ok(())
         }
     }
@@ -271,7 +263,9 @@ where
         + ConnectionErrorsOf
         + 'static,
 {
-    fn proof() -> <Self::Needs as AuthorizedNeed>::Proof {
-        list![(), MULTIPATH_AUTH, list![MULTIPATH_AUTH, ()]]
+    fn proof(
+        _: nitori_driver::driver::AuthorizeToken<Self>,
+    ) -> <Self::Needs as AuthorizedNeed>::Proof {
+        list![(), MULTIPATH_AUTH, list![MULTIPATH_AUTH, (), ()]]
     }
 }

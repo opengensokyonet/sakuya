@@ -89,7 +89,7 @@ fn each_additional_path_inherits_growth_before_its_first_registration() {
             let mut grow = |bytes| {
                 start
                     .handshake
-                    .interact(&mut start.driver, |transport| {
+                    .interact(&mut start.connection, |transport| {
                         transport.ensure_receive_queue_byte_capacity(bytes)
                     })
                     .unwrap()

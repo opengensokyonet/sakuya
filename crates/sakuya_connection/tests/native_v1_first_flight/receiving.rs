@@ -16,7 +16,6 @@ use nitori_driver::{
 };
 use nitori_hetero::list;
 use sakuya_connection::{
-    connection_driver::ConnectionDriver,
     kind::{Connection, LinkEntry, LinkPath, LogicalPath, Recovery, driver_with_initial_path},
     role::{ActiveLinkPath, derive_link_path_role},
     share::SoleLogicalPath,
@@ -89,27 +88,30 @@ mod unopened_first_datagram;
 type Root = Connection<ServerChoices, Parts>;
 type Path = LogicalPath<ServerChoices, Parts>;
 // Keep the handshake responsibility while tests inspect unread CRYPTO.
-struct Server(sakuya_connection::v1::handshake::Started<ServerDriver>);
+struct Server(
+    sakuya_connection::connection_driver::ExclusiveDriver<ServerDriver>,
+    sakuya_connection::v1::handshake::Handshake<ServerDriver>,
+);
 
 impl std::ops::Deref for Server {
-    type Target = ConnectionDriver<ServerDriver>;
+    type Target = sakuya_connection::connection_driver::ExclusiveDriver<ServerDriver>;
 
     fn deref(&self) -> &Self::Target {
-        &self.0.driver
+        &self.0
     }
 }
 
 impl std::ops::DerefMut for Server {
     fn deref_mut(&mut self) -> &mut Self::Target {
-        &mut self.0.driver
+        &mut self.0
     }
 }
 
 impl std::future::Future for Server {
-    type Output = <ConnectionDriver<ServerDriver> as std::future::Future>::Output;
+    type Output = <sakuya_connection::connection_driver::ExclusiveDriver<ServerDriver> as std::future::Future>::Output;
 
     fn poll(self: std::pin::Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-        std::pin::Pin::new(&mut self.get_mut().0.driver).poll(cx)
+        std::pin::Pin::new(&mut self.get_mut().0).poll(cx)
     }
 }
 
@@ -160,13 +162,18 @@ fn build_server(args: v1::ConnectionArgs<ServerChoices, Parts>, link: &TestLinkI
     common::reset_links();
     events::reset();
     let (start, args) = args.into_driver_inputs();
-    let mut driver = Server(ConnectionDriver::<ServerDriver>::start(
+    let started = sakuya_connection::connection_driver::Connection::<ServerDriver>::start(
         TestClock,
         list![start],
         list![args, false, ()],
         SoleLogicalPath,
         TestLink(link.clone()),
-    ));
+    );
+    let mut driver = Server(
+        sakuya_connection::connection_driver::ConnectionDriver::exclusive(started.connection)
+            .unwrap(),
+        started.handshake,
+    );
     let send_side = KeyAddress::<Root, Root>::below::<
         sakuya_connection::kind::PathEntry<ServerChoices, Parts>,
         _,
@@ -938,7 +945,7 @@ fn strict_start_checks_direct_read_and_permissive_handoff() {
                 state.into_first_flight(true)
             };
             let mut driver = start_server(flight, receiver, &routing, &link, 16);
-            match driver.0.handshake.take_first_message() {
+            match driver.1.take_first_message() {
                 FirstMessage::Read(first) => {
                     assert!(set);
                     assert_eq!(first.encoded().encoded(), hello.as_slice());
@@ -1000,7 +1007,7 @@ fn strict_start_keeps_preread_window_and_set_zero_rtt_above_new_limit() {
     args.max_held_input_bytes = 0;
     let mut driver = build_server(args, &link);
     let kasen_handshake::server::handshake::FirstMessage::Read(first) =
-        driver.0.handshake.take_first_message()
+        driver.1.take_first_message()
     else {
         panic!("lost set Initial")
     };
@@ -1101,7 +1108,7 @@ fn check_mixed_initials(split: bool) {
         args.state.crypto_receive =
             CryptoReceiveCapacities::server_initial(InitialWindow::check(4096, 0).unwrap());
         let mut driver = build_server(args, &link);
-        let FirstMessage::Read(first) = driver.0.handshake.take_first_message() else {
+        let FirstMessage::Read(first) = driver.1.take_first_message() else {
             panic!("lost set ClientHello")
         };
         assert_eq!(first.encoded().encoded(), hello.as_slice());
@@ -1150,7 +1157,7 @@ fn strict_start_reports_preread_overflow_without_waiting_for_another_datagram() 
         };
         let mut driver = start_server(flight, receiver, &routing, &link, 16);
         let _ = Outer::new().poll(&mut driver);
-        let Some(CloseReason::Local(cause)) = driver.0.handshake.close_reason() else {
+        let Some(CloseReason::Local(cause)) = driver.1.close_reason() else {
             panic!("strict start must close on the first poll");
         };
         let LocalCloseCause::Connection(error) = cause.as_ref() else {

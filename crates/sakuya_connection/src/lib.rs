@@ -1,7 +1,9 @@
 //! QUIC connections for sakuya.
 //!
-//! Starting a connection returns [`v1::handshake::Started`]. Poll its
-//! [transport driver](connection_driver::ConnectionDriver) alongside the
+//! Starting a connection returns [`v1::handshake::Started`]. Put its
+//! [connection](connection_driver::Connection) in the chosen storage,
+//! claim the [driver](connection_driver::ConnectionDriver) once, then
+//! construct any application handles. Poll the driver alongside the
 //! handshake. The host can run a handshake function of kasen on
 //! `sakuya_connection_handshake::connection_io` or drive [`v1::handshake`]
 //! directly.
@@ -73,13 +75,21 @@ extern crate alloc;
 /// requests, waking priorities, and firing core immediate reactions from
 /// outside the connection tree via [`Lend`](nitori_driver::driver::Lend).
 ///
-/// Only `sakuya_connection` can construct a `SakuyaAuth` value; external
+/// Only `sakuya_connection` can construct a `SakuyaAuth` value. External
 /// crates cannot forge it (nor does it implement `Default`):
 ///
 /// ```compile_fail,E0423
 /// use sakuya_connection::SakuyaAuth;
 ///
 /// let _forged = SakuyaAuth(());
+/// ```
+///
+/// A public capability cannot be asked to hand out its private proof.
+///
+/// ```compile_fail,E0061
+/// use nitori_driver::driver::AuthorizedCapability;
+/// use sakuya_connection::v1::application_handles::atomic_caps::NotifySendIntentsCap;
+/// let _ = NotifySendIntentsCap::proof();
 /// ```
 #[derive(Clone, Copy, Debug)]
 pub struct SakuyaAuth(());

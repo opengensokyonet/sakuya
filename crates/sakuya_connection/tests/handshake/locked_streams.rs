@@ -98,8 +98,6 @@ fn fins(id: sakuya_wire_v1::stream_id::StreamId) -> usize {
 
 #[test]
 fn shared_connection_defers_stream_events_until_unlock() {
-    use sakuya_connection::shared::SharedConnection;
-
     handshake(Options::default(), |run| {
         let Poll::Ready(Ok(layer)) = poll_now(run.client_handle.established()) else {
             return false;
@@ -107,10 +105,11 @@ fn shared_connection_defers_stream_events_until_unlock() {
         let (mut writer, _reader) = layer.try_open_bi().unwrap();
         let id = writer.stream_id();
         let before = fins(id);
-        SharedConnection::with(&run.client, |_| {
-            writer.close().unwrap();
-            assert_eq!(fins(id), before);
-        });
+        run.client_handle
+            .lend_connection::<nitori_driver::nitori_hetero::List![], (), _>(|_| {
+                writer.close().unwrap();
+                assert_eq!(fins(id), before);
+            });
         assert_eq!(fins(id), before + 1);
         true
     });
@@ -118,8 +117,6 @@ fn shared_connection_defers_stream_events_until_unlock() {
 
 #[test]
 fn direct_owner_defers_stream_events_until_the_outer_loan_ends() {
-    use sakuya_connection::v1::continuation::DriverOwner;
-
     handshake(Options::default(), |run| {
         let Poll::Ready(Ok(layer)) = poll_now(run.client_handle.established()) else {
             return false;
@@ -127,10 +124,15 @@ fn direct_owner_defers_stream_events_until_the_outer_loan_ends() {
         let (mut writer, _reader) = layer.try_open_bi().unwrap();
         let id = writer.stream_id();
         let before = fins(id);
-        DriverOwner::with_driver(&mut *run.client.borrow_mut(), |driver| {
+        run.client.borrow_mut().with_driver(|driver| {
             writer.close().unwrap();
             assert_eq!(fins(id), before);
-            driver.operate_named(|_| ()).unwrap();
+            driver
+                .lend::<_, nitori_driver::nitori_hetero::List![], _>(
+                    &nitori_driver::structure::KeyAddress::here(),
+                    |_| (),
+                )
+                .unwrap();
             assert_eq!(fins(id), before);
         });
         assert_eq!(fins(id), before + 1);
@@ -179,7 +181,7 @@ fn direct_poll_defers_stream_events_from_a_packet_callback() {
         });
         assert!(
             common::Outer::new()
-                .poll(&mut *run.client.borrow_mut())
+                .poll(run.client_driver.borrow_mut().as_mut().unwrap())
                 .is_pending()
         );
         assert_eq!(fins(id), before + 1);

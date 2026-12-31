@@ -6,10 +6,7 @@ use std::{cell::Cell, rc::Rc, task::Poll};
 use bytes::Bytes;
 use nitori_io::{Value, calls::SendError, prelude::*};
 use nitori_sync::SharedState;
-use sakuya_connection::{
-    connection_driver::ConnectionDriver, prelude::*,
-    v1::application_handles::connection::ConnectionHandle,
-};
+use sakuya_connection::{prelude::*, v1::application_handles::connection::ConnectionHandle};
 use sakuya_connection_datagram::{
     DatagramConnectionArgs, DatagramOverflow, DatagramQueueBounds,
     application::{Datagrams, SendDatagramError},
@@ -33,7 +30,7 @@ pub(super) struct Counted {
 }
 
 impl nitori_sync::MutState for Counted {
-    type State = ConnectionDriver<ClientDriver>;
+    type State = sakuya_connection::connection_driver::Connection<ClientDriver>;
 
     fn with_mut<R>(&mut self, op: impl FnOnce(&mut Self::State) -> R) -> R {
         nitori_sync::SharedState::with(self, op)
@@ -67,7 +64,8 @@ fn a_send_borrows_once_and_the_drop_of_its_ticket_once_more() {
                 let handle = ConnectionHandle::new(Counted {
                     connection: run.client.clone(),
                     borrows: Rc::clone(&borrows),
-                });
+                })
+                .unwrap();
                 let Poll::Ready(Ok(layer)) = poll_now(handle.established()) else {
                     return false;
                 };
@@ -119,7 +117,8 @@ fn it_fails_once_the_layer_ended() {
     let handle = ConnectionHandle::new(Counted {
         connection: run.client.clone(),
         borrows: Rc::clone(&borrows),
-    });
+    })
+    .unwrap();
     let Poll::Ready(Ok(layer)) = poll_now(handle.established()) else {
         panic!("the layer was established");
     };

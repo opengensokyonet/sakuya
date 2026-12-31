@@ -22,7 +22,7 @@ use core::{marker::PhantomData, task::Waker};
 use nitori_driver::{
     capability::Capability,
     driver::{AuthorizedCapability, AuthorizedNeed, ExternalAuthority},
-    need::{At, BranchSource, Fire, Firing, Mut, Pos, Requests, View, WakeBox},
+    need::{At, BranchSource, ComponentWaker, Fire, Firing, Mut, Pos, Requests, View, WakeBox},
     nitori_hetero::{List, list, list_pat},
     request::NodeRequest,
 };
@@ -69,6 +69,7 @@ pub struct RecordClose<'a, T: Choices, P: ConnectionErrorsOf> {
     record: &'a mut CloseReasonRecord<CloseCauseOf<T, P>>,
     state: &'a mut ConnectionHandleStateOf<T, P>,
     request: &'a mut ApplicationCloseRequest,
+    request_waker: ComponentWaker,
     wakes: WakeBox<'a, kind::ConnectionPriority>,
 }
 
@@ -120,10 +121,9 @@ impl<T: Choices, P: ConnectionErrorsOf> RecordClose<'_, T, P> {
             if let Some(reason) = self.record.reason() {
                 note_close_reason::<T, P>(self.state, reason);
             }
-            if let Some(waker) = self.request.ask_begin() {
-                self.wakes
-                    .wake(&waker, kind::ConnectionPriority::StartOrClose);
-            }
+            self.request.ask_begin();
+            self.wakes
+                .wake(&self.request_waker, kind::ConnectionPriority::StartOrClose);
         }
     }
 }
@@ -137,12 +137,13 @@ where
     type Object<'a, I: Pos> = RecordClose<'a, T, P>;
 
     fn assemble<'a, I: Pos>(
-        list_pat![record, state, request, wakes]: View<'a, Self::Needs, I>,
+        list_pat![record, state, request, request_waker, wakes]: View<'a, Self::Needs, I>,
     ) -> Self::Object<'a, I> {
         RecordClose {
             record,
             state,
             request,
+            request_waker,
             wakes,
         }
     }
@@ -153,8 +154,10 @@ where
     T: Choices,
     P: ConnectionErrorsOf + 'static,
 {
-    fn proof() -> <Self::Needs as AuthorizedNeed>::Proof {
-        list![SAKUYA_AUTH, SAKUYA_AUTH, SAKUYA_AUTH, SAKUYA_AUTH]
+    fn proof(
+        _: nitori_driver::driver::AuthorizeToken<Self>,
+    ) -> <Self::Needs as AuthorizedNeed>::Proof {
+        list![SAKUYA_AUTH, SAKUYA_AUTH, SAKUYA_AUTH, (), SAKUYA_AUTH]
     }
 }
 
@@ -367,7 +370,9 @@ where
     SendTypes<T, P>: HostSendStrategyTypes,
     PublisherOf<T, P>: 'static,
 {
-    fn proof() -> <Self::Needs as AuthorizedNeed>::Proof {
+    fn proof(
+        _: nitori_driver::driver::AuthorizeToken<Self>,
+    ) -> <Self::Needs as AuthorizedNeed>::Proof {
         list![SAKUYA_AUTH, SAKUYA_AUTH]
     }
 }
@@ -396,7 +401,9 @@ impl Capability for NotifySendIntentsCap {
 }
 
 impl AuthorizedCapability for NotifySendIntentsCap {
-    fn proof() -> <Self::Needs as AuthorizedNeed>::Proof {
+    fn proof(
+        _: nitori_driver::driver::AuthorizeToken<Self>,
+    ) -> <Self::Needs as AuthorizedNeed>::Proof {
         SAKUYA_AUTH
     }
 }
@@ -532,7 +539,9 @@ where
     SendTypes<T, P>: HostSendStrategyTypes,
     SendStrategyOf<T, P>: 'static,
 {
-    fn proof() -> <Self::Needs as AuthorizedNeed>::Proof {
+    fn proof(
+        _: nitori_driver::driver::AuthorizeToken<Self>,
+    ) -> <Self::Needs as AuthorizedNeed>::Proof {
         list![SAKUYA_AUTH, SAKUYA_AUTH]
     }
 }

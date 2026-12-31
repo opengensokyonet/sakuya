@@ -4,7 +4,7 @@
 use core::fmt;
 
 use sakuya_connection::{
-    shared::SharedConnection,
+    shared::{ConnectionState, SharedState},
     v1::{
         application_handles::{established_layer::SharedEstablishedLayer, layer_call::LayerLender},
         send_planning::StrategyPublisherForTicket,
@@ -75,7 +75,7 @@ impl<S> fmt::Debug for DatagramLayerLender<S> {
 /// publisher as well.
 impl<S> LayerLender for DatagramLayerLender<S>
 where
-    S: SharedConnection<Composition: DatagramAccess>,
+    S: SharedState + Clone + ConnectionState<Composition: DatagramAccess>,
 {
     type Set = QueuesOf<S>;
     type Publisher = ();
@@ -93,7 +93,7 @@ where
 /// before the layer is let go.
 impl<S> DatagramLender for DatagramLayerLender<S>
 where
-    S: SharedConnection<Composition: DatagramAccess>,
+    S: SharedState + Clone + ConnectionState<Composition: DatagramAccess>,
 {
     type Place = <CompositionOf<S> as DatagramAccess>::Place;
     type Destination = <CompositionOf<S> as DatagramAccess>::Destination;

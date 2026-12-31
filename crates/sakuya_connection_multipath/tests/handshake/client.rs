@@ -14,7 +14,7 @@ use sakuya_connection::v1::path_availability::{
 };
 use sakuya_connection::{
     clock::ConnectionChoices,
-    connection_driver::{ConnectionComposition, ConnectionDriver},
+    connection_driver::ConnectionComposition,
     v1::{
         self, amplification::AddressValidation, first_flight::FirstFlight,
         handshake_done::ClientOnlyStart, retry::ContinueOnRetry,
@@ -70,11 +70,13 @@ impl ConnectionComposition for Mine {
             ClientChoices,
             crate::Parts,
         >>::split_inputs(connection);
-        ConnectionDriver::<Self>::start(clock, starts, args.append(()), path, link)
-    }
-
-    fn drop_driver(driver: core::mem::ManuallyDrop<nitori_driver::driver::Driver<Self::Driver>>) {
-        drop(core::mem::ManuallyDrop::into_inner(driver));
+        sakuya_connection::connection_driver::Connection::<Self>::start(
+            clock,
+            starts,
+            args.append(()),
+            path,
+            link,
+        )
     }
 }
 

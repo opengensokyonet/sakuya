@@ -1387,16 +1387,16 @@ fn check_driver_handoff(outcome: RunOutcome<ServerChoices, V1>) {
         );
     }
 
-    let mut started = ConnectionDriver::<ServerDriver>::start(
+    let started = sakuya_connection::connection_driver::Connection::<ServerDriver>::start(
         TestClock,
         list![start],
         list![driver_args, false, ()],
         SoleLogicalPath,
         TestLink(attempt_link.clone()),
     );
+    let mut driver = ConnectionDriver::exclusive(started.connection).unwrap();
     let open = Open::<ServerChoices, Parts>::at();
-    started
-        .driver
+    driver
         .operate(&open, |view| {
             ViewField::<HandshakeCancellation>::field(&view).cancel();
         })
@@ -1404,11 +1404,10 @@ fn check_driver_handoff(outcome: RunOutcome<ServerChoices, V1>) {
         .unwrap();
 
     let outer = common::Outer::new();
-    assert!(outer.poll(&mut started.driver).is_pending());
+    assert!(outer.poll(&mut driver).is_pending());
 
     let path = LogicalPath::<ServerChoices, Parts>::at(SoleLogicalPath);
-    let (actual_held_len, actual_held_bytes) = started
-        .driver
+    let (actual_held_len, actual_held_bytes) = driver
         .operate(&path, |view| {
             let input = ViewField::<PathInput<ServerChoices>>::field(&view);
             (input.held_len(), input.held_bytes())
@@ -1444,8 +1443,7 @@ fn check_driver_handoff(outcome: RunOutcome<ServerChoices, V1>) {
         type Root = Connection<ServerChoices, Parts>;
         type Entry = LinkEntry<ServerChoices, Parts>;
         let entry = KeyAddress::<Root, Root>::child::<Entry, _>(attempt_link.clone());
-        let remaining = started
-            .driver
+        let remaining = driver
             .operate(&entry, |view| {
                 let limit = ViewField::<AntiAmplification>::field(&view);
                 let facts = ViewField::<LinkFacts>::field(&view);

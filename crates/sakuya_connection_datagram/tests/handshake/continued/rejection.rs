@@ -2,17 +2,14 @@
 
 use super::*;
 use kasen_handshake::client::checks::encrypted_extensions::EarlyDataOutcome;
-use sakuya_connection::{
-    shared::SharedConnectionDriver,
-    v1::{
-        application_handles::stream::StreamWriter,
-        continuation::{ContinueFrom, Start},
-        streams::{
-            locked::LockedStreamSetFamily,
-            native_set::StreamSetPositions,
-            owner::{HeldReader, HeldStream, HeldWriter, SelectedStreams, StreamStart},
-            send::StreamIntent,
-        },
+use sakuya_connection::v1::{
+    application_handles::stream::StreamWriter,
+    continuation::{ContinueFrom, Start},
+    streams::{
+        locked::LockedStreamSetFamily,
+        native_set::StreamSetPositions,
+        owner::{HeldReader, HeldStream, HeldWriter, SelectedStreams, StreamStart},
+        send::StreamIntent,
     },
 };
 use sakuya_stream_v1::connection::LayerEnd;
@@ -169,9 +166,9 @@ fn resume(expected: EarlyDataOutcome, write_early: bool) {
     let mut tls: DirectFunction<LateClient> =
         client_configuration_with_tickets(&clock, 1, client_store)
             .run_direct(HandshakeIo::new(started.handshake));
-    let shared = Rc::new(RefCell::new(started.driver));
-    let observer = ConnectionHandle::new(shared.clone());
-    let mut client = Running::new(SharedConnectionDriver::new(shared));
+    let shared = Rc::new(RefCell::new(started.connection));
+    let mut client = Running::new(ConnectionDriver::new(shared.clone()).unwrap());
+    let observer = ConnectionHandle::new(shared).unwrap();
     let outer = Outer::new();
     let mut cx = Context::from_waker(outer.waker());
     let early = until("early writes", || poll_client!(client, tls, cx));
@@ -262,7 +259,7 @@ fn resume(expected: EarlyDataOutcome, write_early: bool) {
         server_configuration_with_tickets(&clock, server_store),
         |driver| Rc::new(RefCell::new(driver)),
     );
-    let handle = ConnectionHandle::new(server.connection);
+    let handle = ConnectionHandle::new(server.connection).unwrap();
     let server_outer = Outer::new();
     let mut poll_server = || {
         assert!(server_outer.poll(&mut server.driver).is_pending());

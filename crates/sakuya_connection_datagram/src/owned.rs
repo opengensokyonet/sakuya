@@ -119,6 +119,7 @@ pub struct OwnedDatagramQueuesConfig {
 /// for the locked queues. Datagrams are sent with an [`Urgency`], to the
 /// send strategy's destination `D`.
 pub struct OwnedDatagramQueues<Lc, K, S: DatagramSide, E = NoEvents, D = AnyActiveLinkPath> {
+    end_wakes: Option<sakuya_connection::shared::DeferredWakes>,
     /// The largest payload the peer takes; `None` when it takes no
     /// DATAGRAM frames.
     peer_limit: Option<usize>,
@@ -355,6 +356,7 @@ where
     ) -> Self {
         let (peer_limit, peer_frame_limit) = peer_limits(facts.peer);
         Self {
+            end_wakes: None,
             peer_limit,
             peer_frame_limit,
             left: SharedRemains::new(config.receive.bytes),
@@ -740,7 +742,11 @@ where
             return;
         }
         self.phase = Phase::Ended(end);
-        self.receivers.wake_all();
+        if let Some(wakes) = &self.end_wakes {
+            wakes.broadcast(core::mem::take(&mut self.receivers));
+        } else {
+            self.receivers.wake_all();
+        }
         for (&key, datagram) in &mut self.datagrams {
             if datagram.progress.is_waiting() {
                 self.waiting -= 1;
@@ -749,7 +755,9 @@ where
             let ticket = datagram.withdraw(Withdrawal::Cause(DatagramWithdrawCause::LayerEnded));
             // nothing settles a packet in flight after the layer's end
             datagram.progress.settle(false);
-            drop(datagram.leave(key, &self.left));
+            datagram
+                .leave(key, &self.left)
+                .deliver(self.end_wakes.as_ref());
             if let Some(ticket) = ticket {
                 publish.withdraw(ticket);
             }
@@ -829,6 +837,10 @@ where
         (): (),
     ) -> Self {
         Self::made(facts, config, events)
+    }
+
+    fn defer_end_wakes(&mut self, wakes: sakuya_connection::shared::DeferredWakes) {
+        self.end_wakes = Some(wakes);
     }
 
     fn datagram_send<A>(&self, lender: &A) -> LentDatagramSend<A>

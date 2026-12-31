@@ -333,8 +333,8 @@ pub(super) fn prepare_path_on(
 pub(super) fn open_following_additional_path() -> (fixture::ExtConnected, TestLinkId, ConnectionId)
 {
     let (pair, client_path1_cid) = prepare_additional_path();
-    let client_handle = ConnectionHandle::new(Rc::clone(&pair.client));
-    let server_handle = ConnectionHandle::new(Rc::clone(&pair.server));
+    let client_handle = ConnectionHandle::new(Rc::clone(&pair.client)).unwrap();
+    let server_handle = ConnectionHandle::new(Rc::clone(&pair.server)).unwrap();
 
     // Open ADDITIONAL_PATH with `peer_address_may_change: true` so client `follows_peer()` is true.
     let initial_client_link = link();
@@ -464,7 +464,7 @@ pub(super) fn add_client_candidate(
     let root = KeyAddress::<Connection<ClientChoices, ExtParts>, _>::here();
     pair.client
         .borrow_mut()
-        .lend::<_, Requests<
+        .test_lend::<_, Requests<
             NodeRequest<Connection<ClientChoices, ExtParts>, Connection<ClientChoices, ExtParts>>,
         >, _>(&root, |requests| {
             requests.push(NodeRequest::new(
@@ -483,7 +483,7 @@ pub(super) fn add_client_candidate(
 #[test]
 fn may_await_clears_peer_packet_wait_without_clearing_probe_and_switch_auto_activate() {
     let (mut pair, initial_client_link, client_path1_cid) = open_following_additional_path();
-    let client_handle = ConnectionHandle::new(Rc::clone(&pair.client));
+    let client_handle = ConnectionHandle::new(Rc::clone(&pair.client)).unwrap();
 
     // Add a probe_only candidate (NotValidated so a PeerPacket triggers Await rather than
     // immediate switch) and an explicit probe_and_switch(auto_link) candidate.
@@ -564,7 +564,7 @@ fn may_await_clears_peer_packet_wait_without_clearing_probe_and_switch_auto_acti
 #[test]
 fn consecutive_probe_and_switch_on_open_following_path_supersedes_earlier_probe() {
     let (mut pair, initial_client_link, client_path1_cid) = open_following_additional_path();
-    let client_handle = ConnectionHandle::new(Rc::clone(&pair.client));
+    let client_handle = ConnectionHandle::new(Rc::clone(&pair.client)).unwrap();
 
     let link1 = link();
     let link2 = link();

@@ -67,7 +67,15 @@ fn claim_next_and_add_blocked_triggers_paths_blocked_via_path_control_pending() 
         multipath_args(Some(ADDITIONAL_PATH)),
         multipath_args(Some(PathId::ZERO)),
     );
-    let client_handle = ConnectionHandle::new(Rc::clone(&pair.client));
+    let client_handle = ConnectionHandle::new(Rc::clone(&pair.client)).unwrap();
+    // A wake left over from the handshake could mask a missing wake here.
+    let quiet = (0..50).any(|_| {
+        let before = pair.client_outer.wakes();
+        pair.poll_client();
+        pair.client_outer.wakes() == before
+    });
+    let wakes = pair.client_outer.wakes();
+    assert!(quiet, "the client did not settle after {wakes} wakes");
     let sent_before = common::events::sent_details(Role::Client).len();
 
     let blocked = client_handle
@@ -90,6 +98,10 @@ fn claim_next_and_add_blocked_triggers_paths_blocked_via_path_control_pending() 
         })
     ));
 
+    assert!(
+        pair.client_outer.wakes() > wakes,
+        "the hint wakes the client"
+    );
     // Woken via PathControlPending -> sender writes PATHS_BLOCKED(0).
     advance_to(common::now() + ms(1));
     pair.poll_client();
@@ -119,8 +131,8 @@ fn claim_next_and_add_and_claim_and_add_validate_and_activate_new_path() {
         multipath_args(Some(ADDITIONAL_PATH)),
         multipath_args(Some(ADDITIONAL_PATH)),
     );
-    let client_handle = ConnectionHandle::new(Rc::clone(&pair.client));
-    let server_handle = ConnectionHandle::new(Rc::clone(&pair.server));
+    let client_handle = ConnectionHandle::new(Rc::clone(&pair.client)).unwrap();
+    let server_handle = ConnectionHandle::new(Rc::clone(&pair.server)).unwrap();
 
     // Wait until both sides have prepared path 1 and exchanged its PATH_NEW_CONNECTION_IDs.
     let mut ready_to_claim = false;
@@ -482,7 +494,7 @@ fn unprivileged_probe_and_switch_rejects_prepared_path_without_claiming_it() {
         }
     }
 
-    let client_handle = ConnectionHandle::new(Rc::clone(&pair.client));
+    let client_handle = ConnectionHandle::new(Rc::clone(&pair.client)).unwrap();
     let unprivileged = client_handle
         .lend_connection::<Cap<ProbeLinkPathCap<ClientChoices, ExtParts>>, (), _>(
             |loan| match loan {
@@ -562,7 +574,7 @@ fn claiming_by_id_wakes_an_open_waiting_for_the_first_paths_peer_id() {
             .expect("both paths are prepared");
     }
 
-    let handle = ConnectionHandle::new(Rc::clone(&pair.client));
+    let handle = ConnectionHandle::new(Rc::clone(&pair.client)).unwrap();
     let opener = common::Outer::new();
     let extension = common::Outer::new();
     let mut open = pin!(handle.open_path(TestLink(link())));

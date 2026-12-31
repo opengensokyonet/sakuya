@@ -106,17 +106,19 @@ fn constructs_both_v1_drivers_before_polling() {
     );
     let (start, client_args) = client_args.into_driver_inputs();
     let sakuya_connection::v1::handshake::Started {
-        driver: mut client,
+        connection: client,
         handshake: _client_handshake,
-    } = ConnectionDriver::<client::Q>::start(
+    } = sakuya_connection::connection_driver::Connection::<client::Q>::start(
         TestClock,
         list![start],
         list![client_args, (), ()],
         SoleLogicalPath,
         TestLink(client_link.clone()),
     );
+    let shared = Rc::new(RefCell::new(client));
+    let mut client = ConnectionDriver::new(Rc::clone(&shared)).unwrap();
     assert_eq!(
-        client.operate(&initial_recovery::<ClientChoices>(client_link), |_| ()),
+        client.lend::<_, List![], _>(&initial_recovery::<ClientChoices>(client_link), |_| ()),
         Ok(Some(()))
     );
 
@@ -133,31 +135,31 @@ fn constructs_both_v1_drivers_before_polling() {
     )
     .into_driver_inputs();
     let sakuya_connection::v1::handshake::Started {
-        driver: mut server,
+        connection: server,
         handshake: _server_handshake,
-    } = ConnectionDriver::<server::Q>::start(
+    } = sakuya_connection::connection_driver::Connection::<server::Q>::start(
         TestClock,
         list![start],
         list![args, ()],
         SoleLogicalPath,
         TestLink(server_link.clone()),
     );
+    let mut server = ConnectionDriver::exclusive(server).unwrap();
     assert_eq!(
-        server.operate(&initial_recovery::<ServerChoices>(server_link), |_| ()),
+        server.lend::<_, List![], _>(&initial_recovery::<ServerChoices>(server_link), |_| ()),
         Ok(Some(()))
     );
 
     let root = KeyAddress::here();
-    let client = Rc::new(RefCell::new(client));
-    let handle = ConnectionHandle::new(Rc::clone(&client));
+    let handle = ConnectionHandle::new(shared).unwrap();
     handle.close(common::AppClose(42));
     // The close begins in the next poll, before any call: the client had no
     // datagram accepted by its link, so it ends with nothing sent.
-    {
-        let mut driver = client.borrow_mut();
-        assert!(common::Outer::new().poll(&mut *driver).is_ready());
-        assert_eq!(driver.operate(&root, |_| ()), Err(OperateError::Ended));
-    }
+    assert!(common::Outer::new().poll(&mut client).is_ready());
+    assert_eq!(
+        client.lend::<_, List![], _>(&root, |_| ()),
+        Err(OperateError::Ended)
+    );
     let closed = handle.lend_connection::<List![], (), _>(|loan| match loan {
         ConnectionLoan::Live(_) => None,
         ConnectionLoan::Ended(ended) => Some(ended.reason),

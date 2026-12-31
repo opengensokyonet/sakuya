@@ -32,7 +32,8 @@ use sakuya_connection::{
 };
 #[doc(hidden)]
 pub use sakuya_connection::{
-    shared::SharedConnection, v1::application_handles::established_layer::SharedEstablishedLayer,
+    shared::{ConnectionState, SharedState},
+    v1::application_handles::established_layer::SharedEstablishedLayer,
 };
 use sakuya_stream_v1::{connection::LayerEnd, send_options::urgency::Urgency};
 use sakuya_wire::parts::In;
@@ -104,7 +105,7 @@ pub trait DatagramAccess: ConnectionAccess {
     /// are made on first use. When the publisher changed, the reactions to the
     /// changed send intents run afterwards.
     #[allow(clippy::type_complexity)]
-    fn reach_queues<S: SharedConnection<Composition = Self>, R>(
+    fn reach_queues<S: SharedState + Clone + ConnectionState<Composition = Self>, R>(
         layer: &SharedEstablishedLayer<S>,
         op: impl for<'a, 'p> FnOnce(
             QueuesReach<
@@ -120,7 +121,7 @@ pub trait DatagramAccess: ConnectionAccess {
     /// How many datagrams `layer` received were dropped because the receive
     /// queue was full. This makes no queues. Once the layer ended, `left` reads
     /// the count from what its queues left.
-    fn dropped_datagrams<S: SharedConnection<Composition = Self>>(
+    fn dropped_datagrams<S: SharedState + Clone + ConnectionState<Composition = Self>>(
         layer: &SharedEstablishedLayer<S>,
         left: impl FnOnce(&Self::Remains) -> u64,
     ) -> u64;
@@ -198,7 +199,9 @@ macro_rules! __datagram_access {
             type Publisher<'__p> = $crate::shared::access::ScopedPublisherOf<'__p, $c>;
 
             fn reach_queues<
-                __S: $crate::shared::access::SharedConnection<Composition = Self>,
+                __S: $crate::shared::access::SharedState
+                    + Clone
+                    + $crate::shared::access::ConnectionState<Composition = Self>,
                 __R,
             >(
                 layer: &$crate::shared::access::SharedEstablishedLayer<__S>,
@@ -231,7 +234,9 @@ macro_rules! __datagram_access {
             }
 
             fn dropped_datagrams<
-                __S: $crate::shared::access::SharedConnection<Composition = Self>,
+                __S: $crate::shared::access::SharedState
+                    + Clone
+                    + $crate::shared::access::ConnectionState<Composition = Self>,
             >(
                 layer: &$crate::shared::access::SharedEstablishedLayer<__S>,
                 left: impl ::core::ops::FnOnce(&Self::Remains) -> u64,
@@ -317,7 +322,7 @@ pub fn lend_queues<C, S, R>(
     ) -> R,
 ) -> R
 where
-    S: SharedConnection<Composition = C>,
+    S: SharedState + Clone + ConnectionState<Composition = C>,
     C: ConnectionAccess<
             Choices: Choices<Side: DatagramSide, Host: DatagramChoices>,
             Protocol: LogicalPathKeys

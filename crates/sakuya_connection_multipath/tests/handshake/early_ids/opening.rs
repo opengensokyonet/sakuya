@@ -16,12 +16,12 @@ use sakuya_connection_multipath::{
 };
 use std::sync::Arc;
 
-type Handle = ConnectionHandle<Rc<RefCell<ConnectionDriver<client::ClientDriver>>>>;
+type Handle = ConnectionHandle<Rc<RefCell<Transport<client::ClientDriver>>>>;
 
 // The client of a connected pair, shared with its handle, and the server
 // that seals the packets delivered to it on path zero.
 struct Opening {
-    client: Rc<RefCell<ConnectionDriver<client::ClientDriver>>>,
+    client: Rc<RefCell<Transport<client::ClientDriver>>>,
     client_driver: DriverTask<client::ClientDriver>,
     server: Direct<ServerDriver>,
     routing: Routing,
@@ -56,7 +56,7 @@ impl Opening {
     }
 
     fn handle(&self) -> Handle {
-        ConnectionHandle::new(Rc::clone(&self.client))
+        ConnectionHandle::new(Rc::clone(&self.client)).unwrap()
     }
 
     fn poll(&self) {
@@ -134,7 +134,7 @@ fn grant_path_one(payload: &mut Vec<u8>) {
 #[test]
 fn a_prepared_path_opens_at_once_with_an_active_link_path_and_its_recovery() {
     let links = TwoLinks::prepared();
-    let handle = ConnectionHandle::new(Rc::clone(&links.client));
+    let handle = ConnectionHandle::new(Rc::clone(&links.client)).unwrap();
     let opened = handle
         .try_open_path(TestLink(links.extra.clone()))
         .expect("path one is prepared");
@@ -169,7 +169,7 @@ fn a_prepared_path_opens_at_once_with_an_active_link_path_and_its_recovery() {
 #[test]
 fn a_second_open_finds_the_path_taken_and_says_why() {
     let links = TwoLinks::prepared();
-    let handle = ConnectionHandle::new(Rc::clone(&links.client));
+    let handle = ConnectionHandle::new(Rc::clone(&links.client)).unwrap();
     let first = handle.try_open_path(TestLink(links.extra.clone())).unwrap();
     assert_eq!(first.id(), ADDITIONAL_PATH);
     // The same borrow of the table sees the claim: the peer's limit of
@@ -189,7 +189,7 @@ fn a_prepared_path_the_host_abandons_does_not_open() {
     use sakuya_wire_multipath::error::APPLICATION_ABANDON_PATH;
 
     let links = TwoLinks::prepared();
-    let handle = ConnectionHandle::new(Rc::clone(&links.client));
+    let handle = ConnectionHandle::new(Rc::clone(&links.client)).unwrap();
     // The abandonment is not sent before the open is asked for.
     handle.abandon_path(ADDITIONAL_PATH, APPLICATION_ABANDON_PATH);
     let opened = handle.try_open_path(TestLink(links.extra.clone()));
@@ -224,7 +224,7 @@ fn an_unconfirmed_handshake_blocks_an_open() {
         crate::fixtures::client_configuration(&tls_clock(), 1),
         |driver| Rc::new(RefCell::new(driver)),
     );
-    let handle = ConnectionHandle::new(shared.connection);
+    let handle = ConnectionHandle::new(shared.connection).unwrap();
     assert!(
         Task::new()
             .poll(pin!(handle.path_validated(PathId::ZERO)))

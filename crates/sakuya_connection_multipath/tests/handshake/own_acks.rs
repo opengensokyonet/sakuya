@@ -43,7 +43,7 @@ fn path_zero_keeps_acknowledging_when_only_acks_flow() {
         advance_to(at + ms(100));
         assert!(pair.client_outer.poll(&mut pair.client).is_pending());
     }
-    assert_open(&mut pair.client);
+    assert_open(&mut pair.client.connection().borrow_mut());
 }
 
 #[test]
@@ -98,6 +98,6 @@ fn plain_ack_acknowledges_path_zero_one_rtt_packets_after_multipath_negotiation(
             .unwrap(),
     );
     deliver(&mut pair, 1001, &payload);
-    assert_open(&mut pair.client);
+    assert_open(&mut pair.client.connection().borrow_mut());
     assert_eq!(largest_acked(&mut pair), Some(sent));
 }

@@ -8,8 +8,7 @@
 //! node while it is there, or, once it is gone, how it ended and what the
 //! parts kept of it. Neither entry fails: a node that is gone is an
 //! outcome, whether its tree ended at its root, the future that drives it
-//! was dropped, or an operation panicked through the driver before, in
-//! which case the entry drops the tree first.
+//! was dropped, or an earlier operation unwound through the driver.
 //!
 //! What the parts keep is found by its type. It is kept outside the tree
 //! ([`KeptOutside`]), in its part's cell, which the part's components write
@@ -19,11 +18,9 @@
 //! part keeps of the layers is kept by layer ([`LayerRemains`]), and read in
 //! the same place whether or not the tree still runs. `()` keeps nothing.
 
-use std::panic::{AssertUnwindSafe, catch_unwind};
-
 use nitori_driver::{
     call::RootOf,
-    driver::{AuthorizedNeed, ExternalAuthority, Lend, Lent, PublicNeed},
+    driver::{AuthorizedNeed, AuthorizedProof, ExternalAuthority, Lend, Lent, PublicNeed},
     need::Need,
     nitori_hetero::{list, list_pat},
     structure::KeyAddress,
@@ -40,12 +37,11 @@ use super::{
 use crate::{
     SAKUYA_AUTH, SakuyaAuth,
     connection_driver::{
-        BasePartRetained, ConnectionComposition, ConnectionDriver, Discarded, FindPartRetained,
-        PartKeeps, Retained,
+        BasePartRetained, ConnectionComposition, ConnectionEntry, FindPartRetained, PartKeeps,
     },
     error::ConnectionErrorsOf,
     kind,
-    shared::{SharedConnection, borrow},
+    shared::{ConnectionState, SharedState, borrow},
     v1::{Choices, CloseCauseOf},
 };
 
@@ -122,10 +118,12 @@ pub struct LayerEnded<CloseCause, Left> {
 // Only an entry can supply the driver to a record lookup. Parts declare
 // which records they keep and how to find one layer in them.
 mod sealed {
-    use super::{ConnectionComposition, ConnectionDriver};
+    use super::ConnectionComposition;
 
     /// Only an entry can make this borrow, after checking the node.
-    pub struct Records<'a, C: ConnectionComposition>(pub(super) &'a mut ConnectionDriver<C>);
+    pub struct Records<'a, C: ConnectionComposition>(
+        pub(super) &'a crate::connection_driver::Records<C>,
+    );
 
     /// Locate the cell of a part by its record type.
     pub trait Outside<T, P>: Default + 'static {
@@ -225,31 +223,20 @@ where
     where
         C: ConnectionComposition<Choices = T, Protocol = P>,
     {
-        connection_record(driver).lend_filled(op)
+        driver.base().lend_filled(op)
     }
-}
-
-/// The cell of the connection handle's records outside the tree of
-/// `driver`.
-fn connection_record<C>(
-    driver: &ConnectionDriver<C>,
-) -> &Retained<ConnectionHandleRemainsOf<C::Choices, C::Protocol>>
-where
-    C: ConnectionComposition,
-{
-    <C::Protocol as BasePartRetained<C::Choices, C::Protocol>>::base(driver.outside())
 }
 
 /// Run `op` on the connection handle's records kept outside the tree of
 /// `driver`, `None` when they are not there.
 fn lend_connection_record<C, R>(
-    driver: &ConnectionDriver<C>,
+    driver: &ConnectionEntry<'_, '_, '_, C>,
     op: impl FnOnce(Option<&mut ConnectionHandleRemainsOf<C::Choices, C::Protocol>>) -> R,
 ) -> R
 where
     C: ConnectionComposition,
 {
-    connection_record(driver).lend(op)
+    C::Protocol::base(driver.outside()).lend(op)
 }
 
 /// What a part keeps of the layers, by layer, for the composition `C`
@@ -287,7 +274,7 @@ pub(crate) fn lend_connection_of<S, N, K, R>(
     op: impl for<'a> FnOnce(ConnectionLoan<'a, S::Composition, N, &'a K>) -> R,
 ) -> R
 where
-    S: SharedConnection<Composition: ConnectionAccess>,
+    S: SharedState + ConnectionState<Composition: ConnectionAccess>,
     N: PublicNeed,
     <S::Composition as ConnectionComposition>::Driver:
         Lend<RootOf<<S::Composition as ConnectionComposition>::Driver>, N>,
@@ -296,10 +283,10 @@ where
             <S::Composition as ConnectionComposition>::Protocol,
         >,
 {
-    N::authorize(N::public_proof());
+    let checked = AuthorizedProof::<N>::public();
     borrow(connection, |driver| {
         let mut op = Some(op);
-        let lent = driver.lend::<_, N, _>(&KeyAddress::here(), |needs| {
+        let lent = driver.lend_checked(&KeyAddress::here(), checked, |needs| {
             op.take().map(|op| op(ConnectionLoan::Live(needs)))
         });
         if let Ok(Some(Some(done))) = lent {
@@ -311,7 +298,7 @@ where
         let reason = lend_connection_record(driver, |kept| {
             ConnectionHandleRemains::reason_once_ended(kept.as_deref())
         });
-        K::lend_kept(sealed::Records(driver), |kept| {
+        K::lend_kept(sealed::Records(driver.records()), |kept| {
             op(ConnectionLoan::Ended(ConnectionEnded {
                 reason,
                 kept: &*kept,
@@ -329,7 +316,7 @@ pub(crate) fn lend_connection_with_of<S, N, K, R>(
     op: impl for<'a> FnOnce(ConnectionLoan<'a, S::Composition, N, &'a mut K>) -> R,
 ) -> R
 where
-    S: SharedConnection<Composition: ConnectionAccess>,
+    S: SharedState + ConnectionState<Composition: ConnectionAccess>,
     N: AuthorizedNeed,
     <S::Composition as ConnectionComposition>::Driver:
         Lend<RootOf<<S::Composition as ConnectionComposition>::Driver>, N>,
@@ -339,10 +326,10 @@ where
         >,
 {
     let _ = kept_proof;
-    N::authorize(proof);
+    let checked = AuthorizedProof::<N>::new(proof);
     borrow(connection, |driver| {
         let mut op = Some(op);
-        let lent = driver.lend::<_, N, _>(&KeyAddress::here(), |needs| {
+        let lent = driver.lend_checked(&KeyAddress::here(), checked, |needs| {
             op.take().map(|op| op(ConnectionLoan::Live(needs)))
         });
         if let Ok(Some(Some(done))) = lent {
@@ -354,13 +341,13 @@ where
         let reason = lend_connection_record(driver, |kept| {
             ConnectionHandleRemains::reason_once_ended(kept.as_deref())
         });
-        K::lend_kept(sealed::Records(driver), |kept| {
+        K::lend_kept(sealed::Records(driver.records()), |kept| {
             op(ConnectionLoan::Ended(ConnectionEnded { reason, kept }))
         })
     })
 }
 
-impl<S: SharedConnection<Composition: ConnectionAccess>> ConnectionHandle<S> {
+impl<S: SharedState + ConnectionState<Composition: ConnectionAccess>> ConnectionHandle<S> {
     /// Borrow the connection once for `op`: lent the public needs `N` at the
     /// connection node while the tree runs, otherwise the reason the
     /// connection closed for and a shared reference to the record `K` the
@@ -372,7 +359,7 @@ impl<S: SharedConnection<Composition: ConnectionAccess>> ConnectionHandle<S> {
     /// use nitori_driver::{call::RootOf, driver::Lend, need::Mut};
     /// use sakuya_connection::{
     ///     connection_driver::ConnectionComposition,
-    ///     shared::SharedConnection,
+    ///     shared::{ConnectionState, SharedState},
     ///     v1::{
     ///         application_handles::connection::{ConnectionAccess, ConnectionHandle},
     ///         close::CloseReasonRecord,
@@ -381,13 +368,51 @@ impl<S: SharedConnection<Composition: ConnectionAccess>> ConnectionHandle<S> {
     ///
     /// fn mutate<S>(handle: &ConnectionHandle<S>)
     /// where
-    ///     S: SharedConnection<Composition: ConnectionAccess>,
+    ///     S: SharedState + ConnectionState<Composition: ConnectionAccess>,
     ///     <S::Composition as ConnectionComposition>::Driver: Lend<
     ///             RootOf<<S::Composition as ConnectionComposition>::Driver>,
     ///             Mut<CloseReasonRecord<()>>,
     ///         >,
     /// {
     ///     handle.lend_connection::<Mut<CloseReasonRecord<()>>, (), _>(|_| ());
+    /// }
+    /// ```
+    ///
+    /// A public loan cannot enqueue connection requests, even when the
+    /// composition can lend both queues to its constructor.
+    ///
+    /// ```compile_fail,E0277
+    /// use sakuya_connection::{
+    ///     kind::StartInitialPath,
+    ///     shared::{ConnectionState, SharedState},
+    ///     v1::application_handles::connection::{ConnectionAccess, ConnectionHandle},
+    /// };
+    ///
+    /// fn enqueue<C: ConnectionAccess, S: SharedState + ConnectionState<Composition = C>>(
+    ///     handle: &ConnectionHandle<S>,
+    /// ) {
+    ///     handle.lend_connection::<StartInitialPath<C::Choices, C::Protocol>, (), _>(|_| ());
+    /// }
+    /// ```
+    ///
+    /// Firing a reaction directly also requires authority.
+    ///
+    /// ```compile_fail,E0277
+    /// use nitori_driver::{call::RootOf, driver::Lend, need::Fire};
+    /// use sakuya_connection::{
+    ///     shared::{ConnectionState, SharedState},
+    ///     v1::{
+    ///         application_handles::connection::{ConnectionAccess, ConnectionHandle},
+    ///         component_events::SendIntentsChanged,
+    ///     },
+    /// };
+    ///
+    /// fn fire<C: ConnectionAccess, S: SharedState + ConnectionState<Composition = C>>(
+    ///     handle: &ConnectionHandle<S>,
+    /// ) where
+    ///     C::Driver: Lend<RootOf<C::Driver>, Fire<SendIntentsChanged>>,
+    /// {
+    ///     handle.lend_connection::<Fire<SendIntentsChanged>, (), _>(|_| ());
     /// }
     /// ```
     pub fn lend_connection<N, K, R>(
@@ -418,22 +443,22 @@ impl<S: SharedConnection<Composition: ConnectionAccess>> ConnectionHandle<S> {
     /// use nitori_driver::{call::RootOf, driver::Lend, need::Mut};
     /// use sakuya_connection::{
     ///     connection_driver::ConnectionComposition,
-    ///     shared::SharedConnection,
+    ///     shared::{ConnectionState, SharedState},
     ///     v1::{
     ///         application_handles::connection::{ConnectionAccess, ConnectionHandle},
-    ///         events::{ConnectionEventSink, NoEvents},
+    ///         close_request::DatagramAcceptance,
     ///     },
     /// };
     ///
     /// fn mutate<S>(handle: &ConnectionHandle<S>)
     /// where
-    ///     S: SharedConnection<Composition: ConnectionAccess>,
+    ///     S: SharedState + ConnectionState<Composition: ConnectionAccess>,
     ///     <S::Composition as ConnectionComposition>::Driver: Lend<
     ///             RootOf<<S::Composition as ConnectionComposition>::Driver>,
-    ///             Mut<ConnectionEventSink<NoEvents>>,
+    ///             Mut<DatagramAcceptance>,
     ///         >,
     /// {
-    ///     handle.lend_connection_with::<Mut<ConnectionEventSink<NoEvents>>, (), _>((), (), |_| ());
+    ///     handle.lend_connection_with::<Mut<DatagramAcceptance>, (), _>((), (), |_| ());
     /// }
     /// ```
     ///
@@ -462,7 +487,10 @@ impl<S: SharedConnection<Composition: ConnectionAccess>> ConnectionHandle<S> {
     }
 }
 
-impl<S: SharedConnection<Composition: ConnectionAccess>> SharedEstablishedLayer<S> {
+type IdentityNeeds<C> =
+    HandleStateNeeds<<C as ConnectionComposition>::Choices, <C as ConnectionComposition>::Protocol>;
+
+impl<S: SharedState + ConnectionState<Composition: ConnectionAccess>> SharedEstablishedLayer<S> {
     /// Borrow the connection once for `op`: the layer's identity is checked
     /// at the connection node first; lent the public needs `N` at the layer's
     /// node while it is the connection's, otherwise how it ended and a
@@ -477,7 +505,7 @@ impl<S: SharedConnection<Composition: ConnectionAccess>> SharedEstablishedLayer<
     /// use sakuya_connection::{
     ///     connection_driver::ConnectionComposition,
     ///     kind,
-    ///     shared::SharedConnection,
+    ///     shared::{ConnectionState, SharedState},
     ///     v1::{
     ///         application_handles::{
     ///             connection::ConnectionAccess,
@@ -489,7 +517,7 @@ impl<S: SharedConnection<Composition: ConnectionAccess>> SharedEstablishedLayer<
     ///
     /// fn mutate<S>(layer: &SharedEstablishedLayer<S>)
     /// where
-    ///     S: SharedConnection<Composition: ConnectionAccess>,
+    ///     S: SharedState + ConnectionState<Composition: ConnectionAccess>,
     ///     <S::Composition as ConnectionComposition>::Driver: Lend<
     ///         kind::Established<
     ///             <S::Composition as ConnectionComposition>::Choices,
@@ -516,34 +544,31 @@ impl<S: SharedConnection<Composition: ConnectionAccess>> SharedEstablishedLayer<
             >,
         K: LayerRemains<S::Composition>,
     {
-        N::authorize(N::public_proof());
         let id = self.id;
+        let identity = AuthorizedProof::<IdentityNeeds<S::Composition>>::new(list![SAKUYA_AUTH]);
+        let checked = AuthorizedProof::<N>::public();
         borrow(&self.connection, |driver| {
-            type TOf<S> = <<S as SharedConnection>::Composition as ConnectionComposition>::Choices;
-            type POf<S> = <<S as SharedConnection>::Composition as ConnectionComposition>::Protocol;
+            type TOf<S> = <<S as ConnectionState>::Composition as ConnectionComposition>::Choices;
+            type POf<S> = <<S as ConnectionState>::Composition as ConnectionComposition>::Protocol;
             let root = KeyAddress::here();
             // The layer's identity is read first, at the connection node:
             // every loan below runs in the same borrow of the connection.
-            let current = driver.lend_authorized::<_, HandleStateNeeds<TOf<S>, POf<S>>, _>(
-                &root,
-                list![SAKUYA_AUTH],
-                |list_pat![state]| {
-                    if state.is_current(id) {
-                        None
-                    } else {
-                        Some(
-                            state
-                                .kept(|kept| kept.layer_end(id))
-                                .unwrap_or_else(unknown_end),
-                        )
-                    }
-                },
-            );
+            let current = driver.lend_checked(&root, identity, |list_pat![state]| {
+                if state.is_current(id) {
+                    None
+                } else {
+                    Some(
+                        state
+                            .kept(|kept| kept.layer_end(id))
+                            .unwrap_or_else(unknown_end),
+                    )
+                }
+            });
             let mut op = Some(op);
             let end = match current {
                 Ok(Some(None)) => {
                     let layer = kind::Established::<TOf<S>, POf<S>>::at();
-                    let lent = driver.lend::<_, N, _>(&layer, |needs| {
+                    let lent = driver.lend_checked(&layer, checked, |needs| {
                         op.take().map(|op| op(LayerLoan::Live(needs)))
                     });
                     if let Ok(Some(Some(done))) = lent {
@@ -563,7 +588,7 @@ impl<S: SharedConnection<Composition: ConnectionAccess>> SharedEstablishedLayer<
                     ConnectionHandleRemains::layer_end_once_ended(kept.as_deref(), id)
                 })
             });
-            K::lend_kept(sealed::Records(driver), |kept| {
+            K::lend_kept(sealed::Records(driver.records()), |kept| {
                 op(LayerLoan::Ended(LayerEnded {
                     end,
                     left: kept.layer(id),
@@ -592,9 +617,10 @@ impl<S: SharedConnection<Composition: ConnectionAccess>> SharedEstablishedLayer<
         K: LayerRemains<S::Composition>,
     {
         let _ = kept_proof;
-        N::authorize(proof);
+        let identity = AuthorizedProof::<IdentityNeeds<S::Composition>>::new(list![SAKUYA_AUTH]);
+        let checked = AuthorizedProof::<N>::new(proof);
         borrow(&self.connection, |driver| {
-            Self::lend_layer_of::<N, K, R>(driver, self.id, op)
+            Self::lend_layer_of::<N, K, R>(driver, self.id, identity, checked, op)
         })
     }
 
@@ -609,8 +635,9 @@ impl<S: SharedConnection<Composition: ConnectionAccess>> SharedEstablishedLayer<
     /// that share state with their handles know of the panic: what `op` left
     /// changes nothing any more as it is dropped. The host's wrapper sees no
     /// panic: one that is not lent again after a panic would panic again in
-    /// that drop. Should dropping the tree panic too, that panic goes on
-    /// instead, with nothing borrowed either.
+    /// that drop. Cleanup runs outside the wrapper and preserves the
+    /// original panic during unwinding. Authority checks precede the borrow
+    /// and their panics propagate directly to the caller.
     pub fn try_lend_layer_with<N, K, R>(
         &self,
         proof: N::Proof,
@@ -629,33 +656,19 @@ impl<S: SharedConnection<Composition: ConnectionAccess>> SharedEstablishedLayer<
         K: LayerRemains<S::Composition>,
     {
         let _ = kept_proof;
-        N::authorize(proof);
-        let _links = crate::protocol::LinkLoan::enter();
-        crate::v1::streams::delivery::within(
-            crate::v1::streams::delivery::connection_scope::<S::Composition>(),
-            || {
-                let mut discarded = Discarded::default();
-                let lent = self.connection.with(|driver| {
-                    let lent = catch_unwind(AssertUnwindSafe(|| {
-                        driver.deferring(&mut discarded, |driver| {
-                            Self::lend_layer_of::<N, K, R>(driver, self.id, op)
-                        })
-                    }));
-                    if lent.is_err() {
-                        driver.deferring(&mut discarded, ConnectionDriver::give_up_after_panic);
-                    }
-                    lent
-                });
-                drop(discarded);
-                lent
-            },
-        )
+        let identity = AuthorizedProof::<IdentityNeeds<S::Composition>>::new(list![SAKUYA_AUTH]);
+        let checked = AuthorizedProof::<N>::new(proof);
+        crate::shared::try_borrow_layer(&self.connection, |driver| {
+            Self::lend_layer_of::<N, K, R>(driver, self.id, identity, checked, op)
+        })
     }
 
     /// Lend the layer `id` of `driver`, which is borrowed, for `op`.
     fn lend_layer_of<N, K, R>(
-        driver: &mut ConnectionDriver<S::Composition>,
+        driver: &mut ConnectionEntry<'_, '_, '_, S::Composition>,
         id: LayerId,
+        identity: AuthorizedProof<IdentityNeeds<S::Composition>>,
+        checked: AuthorizedProof<N>,
         op: impl for<'a> FnOnce(LayerLoan<'a, S::Composition, N, &'a mut K::Layer>) -> R,
     ) -> R
     where
@@ -669,29 +682,25 @@ impl<S: SharedConnection<Composition: ConnectionAccess>> SharedEstablishedLayer<
             >,
         K: LayerRemains<S::Composition>,
     {
-        type TOf<S> = <<S as SharedConnection>::Composition as ConnectionComposition>::Choices;
-        type POf<S> = <<S as SharedConnection>::Composition as ConnectionComposition>::Protocol;
+        type TOf<S> = <<S as ConnectionState>::Composition as ConnectionComposition>::Choices;
+        type POf<S> = <<S as ConnectionState>::Composition as ConnectionComposition>::Protocol;
         let root = KeyAddress::here();
-        let current = driver.lend_authorized::<_, HandleStateNeeds<TOf<S>, POf<S>>, _>(
-            &root,
-            list![SAKUYA_AUTH],
-            |list_pat![state]| {
-                if state.is_current(id) {
-                    None
-                } else {
-                    Some(
-                        state
-                            .kept(|kept| kept.layer_end(id))
-                            .unwrap_or_else(unknown_end),
-                    )
-                }
-            },
-        );
+        let current = driver.lend_checked(&root, identity, |list_pat![state]| {
+            if state.is_current(id) {
+                None
+            } else {
+                Some(
+                    state
+                        .kept(|kept| kept.layer_end(id))
+                        .unwrap_or_else(unknown_end),
+                )
+            }
+        });
         let mut op = Some(op);
         let end = match current {
             Ok(Some(None)) => {
                 let layer = kind::Established::<TOf<S>, POf<S>>::at();
-                let lent = driver.lend::<_, N, _>(&layer, |needs| {
+                let lent = driver.lend_checked(&layer, checked, |needs| {
                     op.take().map(|op| op(LayerLoan::Live(needs)))
                 });
                 if let Ok(Some(Some(done))) = lent {
@@ -711,7 +720,7 @@ impl<S: SharedConnection<Composition: ConnectionAccess>> SharedEstablishedLayer<
                 ConnectionHandleRemains::layer_end_once_ended(kept.as_deref(), id)
             })
         });
-        K::lend_kept(sealed::Records(driver), |kept| {
+        K::lend_kept(sealed::Records(driver.records()), |kept| {
             op(LayerLoan::Ended(LayerEnded {
                 end,
                 left: kept.layer_mut(id),

@@ -82,15 +82,17 @@ fn a_client_sends_the_initial_packets_it_sealed_before_its_first_handshake_packe
     )
     .into_driver_inputs();
     let sakuya_connection::v1::handshake::Started {
-        driver: mut client,
+        connection,
         handshake: _handshake,
-    } = ConnectionDriver::<ClientDriver>::start(
+    } = sakuya_connection::connection_driver::Connection::<ClientDriver>::start(
         TestClock,
         list![start],
         list![inputs, (), ()],
         SoleLogicalPath,
         TestLink(link.clone()),
     );
+    let mut client =
+        sakuya_connection::connection_driver::ConnectionDriver::exclusive(connection).unwrap();
     let sending = KeyAddress::<ClientRoot, ClientRoot>::child::<
         sakuya_connection::kind::BeforeDraining<ClientChoices, Parts>,
         _,
@@ -210,14 +212,15 @@ fn a_client_sends_the_initial_packets_it_sealed_before_its_first_handshake_packe
             KeyAddress::child::<Recovery<ClientChoices, Parts>, _>(()),
         ),
     );
-    let in_flight = |client: &mut ConnectionDriver<ClientDriver>| {
-        client
-            .operate(&recovery, |view| {
-                ViewField::<LinkPathCongestionState<Duration>>::field(&view).bytes_in_flight()
-            })
-            .unwrap()
-            .unwrap()
-    };
+    let in_flight =
+        |client: &mut sakuya_connection::connection_driver::ExclusiveDriver<ClientDriver>| {
+            client
+                .operate(&recovery, |view| {
+                    ViewField::<LinkPathCongestionState<Duration>>::field(&view).bytes_in_flight()
+                })
+                .unwrap()
+                .unwrap()
+        };
     assert_eq!(in_flight(&mut client), 3 * MIN_DATAGRAM_SIZE);
 
     // Accept the short ACK. The next fill adds the first Handshake packet
@@ -284,15 +287,17 @@ fn a_client_drops_received_zero_rtt_packets_without_holding_or_decrypting() {
     )
     .into_driver_inputs();
     let sakuya_connection::v1::handshake::Started {
-        driver: mut client,
+        connection,
         handshake: _handshake,
-    } = ConnectionDriver::<ClientDriver>::start(
+    } = sakuya_connection::connection_driver::Connection::<ClientDriver>::start(
         TestClock,
         list![start],
         list![inputs, (), ()],
         SoleLogicalPath,
         TestLink(link.clone()),
     );
+    let mut client =
+        sakuya_connection::connection_driver::ConnectionDriver::exclusive(connection).unwrap();
     let open = sakuya_connection::kind::Open::<ClientChoices, Parts>::at();
     client
         .operate(&open, |mut view| {

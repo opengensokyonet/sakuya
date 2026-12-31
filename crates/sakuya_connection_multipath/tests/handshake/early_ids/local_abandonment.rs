@@ -20,15 +20,18 @@ fn a_local_abandonment_ends_the_send_side_and_waits_for_the_answer() {
 
     let root = KeyAddress::<Root, Root>::here();
     pair.client
-        .lend::<_, StartInitialPath<ClientChoices, Parts>, _>(&root, |list_pat![requests, _]| {
-            requests.push(NodeRequest::new(
-                root.clone(),
-                ConnectionRequest::AbandonPath {
-                    path: ADDITIONAL_PATH,
-                    error: APPLICATION_ABANDON_PATH,
-                },
-            ));
-        })
+        .test_lend::<_, StartInitialPath<ClientChoices, Parts>, _>(
+            &root,
+            |list_pat![requests, _]| {
+                requests.push(NodeRequest::new(
+                    root.clone(),
+                    ConnectionRequest::AbandonPath {
+                        path: ADDITIONAL_PATH,
+                        error: APPLICATION_ABANDON_PATH,
+                    },
+                ));
+            },
+        )
         .unwrap()
         .unwrap();
     assert!(pair.client_outer.poll(&mut pair.client).is_pending());

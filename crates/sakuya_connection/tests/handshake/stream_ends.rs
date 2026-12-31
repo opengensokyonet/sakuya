@@ -297,7 +297,7 @@ fn end_as(ending: Ending) {
                 Ending::Replaced => run
                     .client
                     .borrow_mut()
-                    .lend::<_, StartInitialPath<ClientChoices, Parts>, _>(
+                    .test_lend::<_, StartInitialPath<ClientChoices, Parts>, _>(
                         &root,
                         |list_pat![requests, _]| {
                             requests.push(NodeRequest::new(

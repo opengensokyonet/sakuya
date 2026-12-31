@@ -95,7 +95,10 @@ mod client {
                 KeyAddress::child::<kind::Recovery<Choices, ClientParts>, _>(()),
             ),
         );
-        assert_eq!(started.driver.operate(&recovery, |_| ()), Ok(Some(())));
+        assert_eq!(
+            started.connection.lend::<_, List![], _>(&recovery, |_| ()),
+            Ok(Some(()))
+        );
         started
     }
 }
@@ -130,7 +133,10 @@ mod server {
                 KeyAddress::child::<kind::Recovery<ServerChoices, ServerParts>, _>(()),
             ),
         );
-        assert_eq!(started.driver.operate(&recovery, |_| ()), Ok(Some(())));
+        assert_eq!(
+            started.connection.lend::<_, List![], _>(&recovery, |_| ()),
+            Ok(Some(()))
+        );
         started
     }
 }
@@ -226,13 +232,16 @@ fn each_extension_uses_its_own_resumption_policy() {
 
 #[test]
 fn constructs_both_drivers_before_polling() {
+    use sakuya_connection::connection_driver::ConnectionDriver;
     let (routing, receiver) = Routing::new(&[cid(&CLIENT_CID)]);
     let client = client_args(receiver, &routing);
-    let _client = client::new_driver(client, &link());
+    let client = client::new_driver(client, &link());
+    let _client = ConnectionDriver::exclusive(client.connection).unwrap();
 
     let (routing, receiver) = Routing::new(&[cid(&CLIENT_DCID), cid(&SERVER_CID)]);
     let server = server_args(FirstFlight::Datagrams(Vec::new()), receiver, &routing);
-    let _server = server::new_driver(server, &link());
+    let server = server::new_driver(server, &link());
+    let _server = ConnectionDriver::exclusive(server.connection).unwrap();
 }
 
 mod datagram_handles;

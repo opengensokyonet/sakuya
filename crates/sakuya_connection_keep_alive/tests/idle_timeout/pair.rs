@@ -4,7 +4,7 @@ use std::{cell::RefCell, collections::VecDeque, net::SocketAddr, rc::Rc, time::D
 
 use bytes::Bytes;
 use sakuya_connection::{
-    connection_driver::{ConnectionComposition, ConnectionDriver},
+    connection_driver::ConnectionComposition,
     share::SoleLogicalPath,
     v1::{
         amplification::AddressValidation, application_handles::connection::ConnectionHandle,
@@ -25,8 +25,8 @@ use crate::{
     },
 };
 
-pub(crate) type Client = Rc<RefCell<ConnectionDriver<ClientHost>>>;
-pub(crate) type Server = Rc<RefCell<ConnectionDriver<ServerHost>>>;
+pub(crate) type Client = Rc<RefCell<sakuya_connection::connection_driver::Connection<ClientHost>>>;
+pub(crate) type Server = Rc<RefCell<sakuya_connection::connection_driver::Connection<ServerHost>>>;
 
 /// Whether the network loses a datagram of a side, given how many that side
 /// sent before, and the link it sent this one on.
@@ -59,7 +59,7 @@ pub(crate) struct Pair {
     pub(crate) server_ended: bool,
     pub(crate) loses: Loses,
     client_driver: driving::Shared<Client>,
-    server_driver: driving::Shared<Server>,
+    pub(crate) server_driver: driving::Shared<Server>,
     client_routing: Routing,
     pub(crate) server_routing: Routing,
     client_link: TestLinkId,
@@ -145,8 +145,8 @@ impl Pair {
         });
 
         Self {
-            client: ConnectionHandle::new(client),
-            server: ConnectionHandle::new(Rc::clone(&server)),
+            client: ConnectionHandle::new(client).unwrap(),
+            server: ConnectionHandle::new(Rc::clone(&server)).unwrap(),
             server_root: server,
             client_ended: false,
             server_ended: false,

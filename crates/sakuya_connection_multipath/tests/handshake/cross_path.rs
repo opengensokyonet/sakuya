@@ -21,7 +21,7 @@ use sakuya_wire_multipath::frame::{
 };
 use sakuya_wire_v1::{encryption_level::EncryptionLevel, frame::set::Frames};
 
-type Client = ConnectionDriver<client::ClientDriver>;
+type Client = Transport<client::ClientDriver>;
 
 // The path frames one 1-RTT packet carries, by the path they name.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -635,10 +635,14 @@ fn one_datagram_carries_two_paths_acks_and_retirements_and_each_returns_to_its_p
     // Packets of both paths arrive after the client's next packet, then
     // the retirements are lost: one datagram carries all four frames.
     prompt_pair_ack(&mut pair, 1002);
-    arrive(&mut pair.client, ADDITIONAL_PATH, 0..=1);
-    arrive(&mut pair.client, two, 0..=1);
+    arrive(
+        &mut pair.client.connection().borrow_mut(),
+        ADDITIONAL_PATH,
+        0..=1,
+    );
+    arrive(&mut pair.client.connection().borrow_mut(), two, 0..=1);
     let from = sent_count();
-    let payload = ack_path_zero_except(&mut pair.client, &first);
+    let payload = ack_path_zero_except(&mut pair.client.connection().borrow_mut(), &first);
     deliver(&mut pair, 1004, &payload);
     run_pair(&mut pair, 5);
     let again = carried_from(Role::Client, from);
@@ -657,12 +661,12 @@ fn one_datagram_carries_two_paths_acks_and_retirements_and_each_returns_to_its_p
     prompt_pair_ack(&mut pair, 1005);
     let from = sent_count();
     let lost: Vec<_> = first.iter().copied().chain([second]).collect();
-    let payload = ack_path_zero_except(&mut pair.client, &lost);
+    let payload = ack_path_zero_except(&mut pair.client.connection().borrow_mut(), &lost);
     deliver(&mut pair, 1007, &payload);
     run_pair(&mut pair, 5);
     let third = carried_from(Role::Client, from);
     assert_eq!(targets(&third), resent, "{third:?}");
-    assert_open(&mut pair.client);
+    assert_open(&mut pair.client.connection().borrow_mut());
 }
 
 #[path = "own_frames.rs"]
@@ -716,16 +720,16 @@ fn path_zero_carries_the_frames_of_more_other_paths_than_a_loan_keeps_inline() {
     // of all six paths go on path zero.
     prompt_pair_ack(&mut pair, 1002);
     for &path in &others {
-        arrive(&mut pair.client, path, 0..=1);
+        arrive(&mut pair.client.connection().borrow_mut(), path, 0..=1);
     }
     let from = sent_count();
-    let payload = ack_path_zero_except(&mut pair.client, &[]);
+    let payload = ack_path_zero_except(&mut pair.client.connection().borrow_mut(), &[]);
     deliver(&mut pair, 1004, &payload);
     run_pair(&mut pair, 5);
     let again = carried_from(Role::Client, from);
     let acked = others.iter().map(|&path| (path, 1)).collect();
     assert_eq!(targets(&again).0, acked, "{again:?}");
-    assert_open(&mut pair.client);
+    assert_open(&mut pair.client.connection().borrow_mut());
 }
 
 fn set_path_one_ceiling(links: &TwoLinks, ceiling: usize) {

@@ -22,7 +22,7 @@ use sakuya_connection::{
         datagram_room::{AnswerDatagramRoom, WatchDatagramRoom},
     },
     share::{LinkPathIdentifierOf, LogicalPathKeys},
-    shared::SharedConnection,
+    shared::{ConnectionState, SharedState},
     start::PartStarts,
     v1::{
         Choices, CloseCauseOf,
@@ -54,9 +54,9 @@ use crate::{
     send::DatagramIntent,
 };
 
-type ChoicesOf<S> = <<S as SharedConnection>::Composition as ConnectionComposition>::Choices;
-type ProtocolOf<S> = <<S as SharedConnection>::Composition as ConnectionComposition>::Protocol;
-type DriverOf<S> = <<S as SharedConnection>::Composition as ConnectionComposition>::Driver;
+type ChoicesOf<S> = <<S as ConnectionState>::Composition as ConnectionComposition>::Choices;
+type ProtocolOf<S> = <<S as ConnectionState>::Composition as ConnectionComposition>::Protocol;
+type DriverOf<S> = <<S as ConnectionState>::Composition as ConnectionComposition>::Driver;
 
 type ReadQueues<T, L> = Ref<DriverDatagramQueuesOf<T, L>>;
 type ReadRoom<T, L> = DatagramRoomNeeds<T, L, ReadQueues<T, L>>;
@@ -64,7 +64,7 @@ type ReadRoom<T, L> = DatagramRoomNeeds<T, L, ReadQueues<T, L>>;
 /// A shared connection whose layers answer how much a datagram can hold
 /// now (`AnswersPayloadSize`): what [`DatagramPayloadSize`] asks of `S`,
 /// said once.
-pub trait AnswersPayloadSize: SharedConnection {
+pub trait AnswersPayloadSize: SharedState + Clone + ConnectionState {
     /// Where the connection's send strategy sends a datagram.
     type Destination;
 
@@ -78,15 +78,17 @@ pub trait AnswersPayloadSize: SharedConnection {
 
 impl<S> AnswersPayloadSize for S
 where
-    S: SharedConnection<
-        Composition: ConnectionAccess<
-            Driver: LendDatagramRoom<
-                ChoicesOf<S>,
-                ProtocolOf<S>,
-                ReadQueues<ChoicesOf<S>, ProtocolOf<S>>,
+    S: SharedState
+        + Clone
+        + ConnectionState<
+            Composition: ConnectionAccess<
+                Driver: LendDatagramRoom<
+                    ChoicesOf<S>,
+                    ProtocolOf<S>,
+                    ReadQueues<ChoicesOf<S>, ProtocolOf<S>>,
+                >,
             >,
         >,
-    >,
     ChoicesOf<S>: Choices<Side: DatagramSide, Host: DatagramChoices>,
     ProtocolOf<S>:
         LogicalPathKeys + PartStarts<ChoicesOf<S>, ProtocolOf<S>> + ConnectionErrorsOf + 'static,
@@ -175,7 +177,9 @@ pub trait WatchesPayloadSize: AnswersPayloadSize {
 impl<S> WatchesPayloadSize for S
 where
     S: AnswersPayloadSize
-        + SharedConnection<
+        + SharedState
+        + Clone
+        + ConnectionState<
             Composition: ConnectionAccess<
                 Driver: Lend<
                     kind::Established<ChoicesOf<S>, ProtocolOf<S>>,

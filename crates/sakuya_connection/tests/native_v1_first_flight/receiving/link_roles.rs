@@ -292,15 +292,17 @@ fn a_later_link_path_is_a_candidate_over_an_entry_the_side_starts() {
     )
     .into_driver_inputs();
     let sakuya_connection::v1::handshake::Started {
-        driver: mut client,
+        connection,
         handshake: _handshake,
-    } = ConnectionDriver::<ClientDriver>::start(
+    } = sakuya_connection::connection_driver::Connection::<ClientDriver>::start(
         TestClock,
         list![params],
         list![args, (), ()],
         SoleLogicalPath,
         TestLink(link()),
     );
+    let mut client =
+        sakuya_connection::connection_driver::ConnectionDriver::exclusive(connection).unwrap();
     let root = KeyAddress::<ClientRoot, ClientRoot>::here();
     client
         .operate(&root, |view| {

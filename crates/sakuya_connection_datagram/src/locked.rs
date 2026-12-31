@@ -164,6 +164,7 @@ pub struct LockedDatagramQueuesConfig {
 /// that, new diagnostic events are omitted without affecting transport.
 /// Datagrams are sent with an [`Urgency`], to the send strategy's destination `D`.
 pub struct LockedDatagramQueues<Lc, K, S: DatagramSide, H, E = NoEvents, D = AnyActiveLinkPath> {
+    end_wakes: Option<sakuya_connection::shared::DeferredWakes>,
     shared: Arc<QueuesShare<Lc, K, S, H, E, D>>,
 }
 
@@ -185,12 +186,15 @@ type SendCell<K, D> = DatagramCell<K, D, Urgency>;
 /// Datagrams that left the send queue (`WakesIfMoved`): dropping it wakes who
 /// waits for each that moved, also while a panic unwinds. Dropped once the
 /// queues' lock is let go.
-struct WakesIfMoved<K, D>(Vec<Arc<SendCell<K, D>>>);
+struct WakesIfMoved<'a, K, D>(
+    Vec<Arc<SendCell<K, D>>>,
+    Option<&'a sakuya_connection::shared::DeferredWakes>,
+);
 
-impl<K, D> Drop for WakesIfMoved<K, D> {
+impl<K, D> Drop for WakesIfMoved<'_, K, D> {
     fn drop(&mut self) {
         for cell in self.0.drain(..) {
-            cell.wake_if_moved();
+            cell.take_moved_waiters().deliver(self.1);
         }
     }
 }
@@ -431,9 +435,18 @@ where
     /// The layer ended as `end`: the waiting datagrams are withdrawn, those
     /// in flight are lost, as nothing settles them after, and who waits for
     /// one received hears of it.
+    #[cfg(test)]
     fn end(&self, end: LayerEnd<Lc>) {
+        self.end_with_wakes(end, None);
+    }
+
+    fn end_with_wakes(
+        &self,
+        end: LayerEnd<Lc>,
+        wakes: Option<&sakuya_connection::shared::DeferredWakes>,
+    ) {
         let _hold = self.intake.hold_wakes();
-        let mut moved = WakesIfMoved(Vec::new());
+        let mut moved = WakesIfMoved(Vec::new(), wakes);
         let waiting = {
             let mut state = lock(&self.state);
             if self.end.set(end).is_err() {
@@ -461,7 +474,11 @@ where
                 failure.get_or_insert(panic);
             }
         }
-        self.receivers.wake_all();
+        if let Some(wakes) = wakes {
+            self.receivers.wake_all_with(|task| wakes.wake(task));
+        } else {
+            self.receivers.wake_all();
+        }
         drop(moved);
         if let Some(panic) = failure {
             resume_unwind(panic);
@@ -776,8 +793,13 @@ where
         intake: H,
     ) -> Self {
         Self {
+            end_wakes: None,
             shared: Arc::new(QueuesShare::new(facts, config, events, intake)),
         }
+    }
+
+    fn defer_end_wakes(&mut self, wakes: sakuya_connection::shared::DeferredWakes) {
+        self.end_wakes = Some(wakes);
     }
 
     /// It keeps the queues' shared state, not the entry.
@@ -828,7 +850,7 @@ where
 
     /// The intents are withdrawn as their tickets, the intake's, go.
     fn layer_ended<Ij, Kp>(&mut self, _: &mut StrategyPublisherOf<I>, end: LayerEnd<Lc>) {
-        self.shared.end(end);
+        self.shared.end_with_wakes(end, self.end_wakes.as_ref());
     }
 
     /// The end is marked in what the queues share with their handles, and

@@ -9,7 +9,6 @@ use kasen_handshake::{
 use nitori_crypto::{AeadAlgorithm, HashAlgorithm};
 use nitori_driver::structure::KeyAddress;
 use sakuya_connection::{
-    connection_driver::ConnectionDriver,
     kind::Connection,
     share::SoleLogicalPath,
     v1::{
@@ -72,15 +71,17 @@ fn client_discards_zero_rtt_keys_on_encrypted_extensions_rejection_before_server
     )
     .into_driver_inputs();
     let Started {
-        mut driver,
+        connection,
         mut handshake,
-    } = ConnectionDriver::<RejectEarlyChoices>::start(
+    } = sakuya_connection::connection_driver::Connection::<RejectEarlyChoices>::start(
         TestClock,
         nitori_hetero::list![start],
         nitori_hetero::list![args, (), ()],
         SoleLogicalPath,
         TestLink(over),
     );
+    let mut driver =
+        sakuya_connection::connection_driver::ConnectionDriver::exclusive(connection).unwrap();
     let outer = Outer::new();
     assert!(outer.poll(&mut driver).is_pending());
 

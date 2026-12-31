@@ -420,7 +420,9 @@ where
         + ParametersOf<TransportParameterSpace>
         + 'static,
 {
-    fn proof() -> <Self::Needs as AuthorizedNeed>::Proof {
+    fn proof(
+        _: nitori_driver::driver::AuthorizeToken<Self>,
+    ) -> <Self::Needs as AuthorizedNeed>::Proof {
         list![
             (),
             list![(), ()],

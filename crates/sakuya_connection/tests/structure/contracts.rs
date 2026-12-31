@@ -1,21 +1,21 @@
 use std::{
     cell::Cell,
     panic::{AssertUnwindSafe, catch_unwind, panic_any},
-    pin::Pin,
-    task::{Context, Poll},
+    task::Poll,
 };
 
 use nitori_driver::{
     capability::Capability,
     driver::{AuthorizedCapability, OperateError},
+    host::DriverClaimedError,
     need::{Cap, Pos, View},
     nitori_hetero::list::List0,
 };
+use nitori_sync::SharedState;
 use sakuya_connection::{
     prelude::*,
-    shared::{SharedConnection, SharedConnectionDriver},
     v1::application_handles::{
-        connection::{ConnectionHandle, RetainedHandleStateOf},
+        connection::{ConnectionHandle, DriverNotClaimedError},
         entry::{ConnectionLoan, LayerLoan},
         established_layer::EstablishedLayerHandle,
     },
@@ -38,66 +38,80 @@ fn is_link_end(reason: &CloseReason<Cause>) -> bool {
     )
 }
 
-fn retained(server: &mut Server) -> RetainedHandleStateOf<ServerChoices, Parts> {
-    server
-        .lend::<_, nitori_driver::need::Mut<State>, _>(&root(), State::retain_after_end)
-        .expect("the driver is live")
-        .expect("the root exists")
+#[test]
+fn a_connection_handle_requires_the_unique_driver_claim_before_the_first_poll() {
+    let started = unclaimed_server(link());
+    let server = Rc::new(RefCell::new(started.connection));
+    assert!(matches!(
+        Handle::new(Rc::clone(&server)),
+        Err(DriverNotClaimedError)
+    ));
+
+    let driving = ConnectionDriver::new(Rc::clone(&server)).unwrap();
+    let handle = Handle::new(Rc::clone(&server)).unwrap();
+    assert!(matches!(
+        ConnectionDriver::new(Rc::clone(&server)),
+        Err(DriverClaimedError)
+    ));
+    assert!(poll_now(handle.closed()).is_pending());
+
+    drop(driving);
+    assert!(matches!(
+        poll_now(handle.closed()),
+        Poll::Ready(CloseReason::Aborted(AbortCause::DriverDropped))
+    ));
+    assert!(matches!(
+        ConnectionDriver::new(server),
+        Err(DriverClaimedError)
+    ));
 }
 
 #[test]
-fn connection_driver_future_returns_close_reason_matching_handle_on_normal_end() {
-    let (server, outer, link) = connected_server();
-    let handle = Handle::new(Rc::clone(&server));
-
+fn exclusive_driver_future_returns_close_reason_matching_handshake_on_normal_end() {
+    let link = link();
+    let started = unclaimed_server(link.clone());
+    let mut driving = ConnectionDriver::exclusive(started.connection).unwrap();
+    let outer = Outer::new();
+    assert!(outer.poll(&mut driving).is_pending());
     common::end_link(&link);
-    let polled =
-        server.with(|driver| Pin::new(driver).poll(&mut Context::from_waker(outer.waker())));
-    let Poll::Ready(reason) = polled else {
+    let Poll::Ready(reason) = outer.poll(&mut driving) else {
         panic!("driver should complete when the link ends");
     };
     assert!(is_link_end(&reason), "unexpected close reason: {reason:?}");
-    let Poll::Ready(handle_reason) = poll_now(handle.closed()) else {
-        panic!("handle.closed() should be ready after normal end");
-    };
-    assert!(is_link_end(&handle_reason));
+    assert!(is_link_end(&started.handshake.close_reason().unwrap()));
 }
 
 #[test]
 #[should_panic(expected = "a connection is not polled after it ended")]
-fn connection_driver_panics_when_polled_after_completion() {
-    let (server, outer, link) = connected_server();
+fn exclusive_driver_panics_when_polled_after_completion() {
+    let link = link();
+    let started = unclaimed_server(link.clone());
+    let mut driving = ConnectionDriver::exclusive(started.connection).unwrap();
+    let outer = Outer::new();
+    assert!(outer.poll(&mut driving).is_pending());
     common::end_link(&link);
-    let Poll::Ready(_) =
-        server.with(|driver| Pin::new(driver).poll(&mut Context::from_waker(outer.waker())))
-    else {
-        panic!("driver should complete");
-    };
-    let _ = server.with(|driver| Pin::new(driver).poll(&mut Context::from_waker(outer.waker())));
+    assert!(outer.poll(&mut driving).is_ready());
+    let _ = outer.poll(&mut driving);
 }
 
 #[test]
-fn connection_driver_future_returns_panicked_after_operation_panic() {
-    let (server, outer, _link) = connected_server();
-    let handle = Handle::new(Rc::clone(&server));
-
+fn exclusive_driver_future_returns_panicked_after_operation_panic() {
+    let started = unclaimed_server(link());
+    let mut driving = ConnectionDriver::exclusive(started.connection).unwrap();
+    let outer = Outer::new();
+    assert!(outer.poll(&mut driving).is_pending());
     let panic = catch_unwind(AssertUnwindSafe(|| {
-        server.with(|driver| {
-            let _ = driver.operate(&root(), |_| panic_any(InjectedPanic));
-        });
+        let _ = driving.operate(&root(), |_| panic_any(InjectedPanic));
     }))
     .expect_err("operation panic unwinds through driver");
     assert!(panic.is::<InjectedPanic>());
-
-    let polled =
-        server.with(|driver| Pin::new(driver).poll(&mut Context::from_waker(outer.waker())));
     assert!(matches!(
-        polled,
+        outer.poll(&mut driving),
         Poll::Ready(CloseReason::Aborted(AbortCause::Panicked))
     ));
     assert!(matches!(
-        poll_now(handle.closed()),
-        Poll::Ready(CloseReason::Aborted(AbortCause::Panicked))
+        started.handshake.close_reason(),
+        Some(CloseReason::Aborted(AbortCause::Panicked))
     ));
 }
 
@@ -118,16 +132,19 @@ fn connection_driver_drop_while_live_records_driver_dropped_and_poll_panic_keeps
 
     // Poll panic after first_close followed by drop keeps first_close.
     {
-        let (server, outer, link) = connected_server();
-        let retained = server.with(retained);
+        let Connected {
+            mut driving,
+            outer,
+            link,
+            ..
+        } = connected_server();
+        let retained = retained(&mut driving);
         events::on_close(Role::Server, || panic_any(InjectedPanic));
         common::end_link(&link);
-        let panic = catch_unwind(AssertUnwindSafe(|| {
-            server.with(|driver| Pin::new(driver).poll(&mut Context::from_waker(outer.waker())))
-        }))
-        .expect_err("close observer panic unwinds through poll");
+        let panic = catch_unwind(AssertUnwindSafe(|| outer.poll(&mut driving)))
+            .expect_err("close observer panic unwinds through poll");
         assert!(panic.is::<InjectedPanic>());
-        drop(server);
+        drop(driving);
         let reason = retained.closed().expect("close reason kept after drop");
         assert!(is_link_end(&reason), "expected first_close, got {reason:?}");
     }
@@ -135,9 +152,13 @@ fn connection_driver_drop_while_live_records_driver_dropped_and_poll_panic_keeps
 
 #[test]
 fn shared_connection_driver_future_returns_close_reason_matching_handle() {
-    let (server, outer, link) = connected_server();
-    let handle = Handle::new(Rc::clone(&server));
-    let mut driving = SharedConnectionDriver::new(Rc::clone(&server));
+    let Connected {
+        server,
+        mut driving,
+        outer,
+        link,
+    } = connected_server();
+    let handle = Handle::new(Rc::clone(&server)).unwrap();
     assert!(outer.poll(&mut driving).is_pending());
 
     common::end_link(&link);
@@ -149,13 +170,22 @@ fn shared_connection_driver_future_returns_close_reason_matching_handle() {
         panic!("handle.closed() should be ready");
     };
     assert!(is_link_end(&handle_reason));
+    drop(driving);
+    assert!(matches!(
+        ConnectionDriver::new(server),
+        Err(DriverClaimedError)
+    ));
 }
 
 #[test]
 #[should_panic(expected = "a connection is not polled after it ended")]
 fn shared_connection_driver_panics_when_polled_after_completion() {
-    let (server, outer, link) = connected_server();
-    let mut driving = SharedConnectionDriver::new(Rc::clone(&server));
+    let Connected {
+        mut driving,
+        outer,
+        link,
+        ..
+    } = connected_server();
     common::end_link(&link);
     assert!(outer.poll(&mut driving).is_ready());
     let _ = outer.poll(&mut driving);
@@ -163,35 +193,39 @@ fn shared_connection_driver_panics_when_polled_after_completion() {
 
 #[test]
 fn shared_connection_driver_lifecycle_outcomes_match_close_reason() {
-    // 1) Dropping SharedConnectionDriver while live sets Aborted(DriverDropped).
+    // 1) Dropping the shared driver while live sets Aborted(DriverDropped).
     {
-        let (server, outer, _link) = connected_server();
-        let handle = Handle::new(Rc::clone(&server));
-        let mut driving = SharedConnectionDriver::new(Rc::clone(&server));
+        let Connected {
+            server,
+            mut driving,
+            outer,
+            ..
+        } = connected_server();
+        let handle = Handle::new(Rc::clone(&server)).unwrap();
         assert!(outer.poll(&mut driving).is_pending());
         drop(driving);
         assert!(matches!(
             poll_now(handle.closed()),
             Poll::Ready(CloseReason::Aborted(AbortCause::DriverDropped))
         ));
-        let polled =
-            server.with(|driver| Pin::new(driver).poll(&mut Context::from_waker(outer.waker())));
         assert!(matches!(
-            polled,
-            Poll::Ready(CloseReason::Aborted(AbortCause::DriverDropped))
+            server.with(ended::closed),
+            Some(CloseReason::Aborted(AbortCause::DriverDropped))
         ));
     }
 
-    // 2) Operation panic returns Aborted(Panicked) from SharedConnectionDriver::poll.
+    // 2) Operation panic returns Aborted(Panicked) from the next poll.
     {
-        let (server, outer, _link) = connected_server();
-        let handle = Handle::new(Rc::clone(&server));
-        let mut driving = SharedConnectionDriver::new(Rc::clone(&server));
+        let Connected {
+            server,
+            mut driving,
+            outer,
+            ..
+        } = connected_server();
+        let handle = Handle::new(Rc::clone(&server)).unwrap();
         assert!(outer.poll(&mut driving).is_pending());
         let panic = catch_unwind(AssertUnwindSafe(|| {
-            server.with(|driver| {
-                let _ = driver.operate(&root(), |_| panic_any(InjectedPanic));
-            });
+            let _ = driving.operate(&root(), |_| panic_any(InjectedPanic));
         }))
         .expect_err("operation panic unwinds");
         assert!(panic.is::<InjectedPanic>());
@@ -208,9 +242,13 @@ fn shared_connection_driver_lifecycle_outcomes_match_close_reason() {
 
     // 3) Poll panic after first_close followed by drop keeps first_close.
     {
-        let (server, outer, link) = connected_server();
-        let handle = Handle::new(Rc::clone(&server));
-        let mut driving = SharedConnectionDriver::new(Rc::clone(&server));
+        let Connected {
+            server,
+            mut driving,
+            outer,
+            link,
+        } = connected_server();
+        let handle = Handle::new(Rc::clone(&server)).unwrap();
         events::on_close(Role::Server, || panic_any(InjectedPanic));
         common::end_link(&link);
         let panic = catch_unwind(AssertUnwindSafe(|| outer.poll(&mut driving)))
@@ -221,22 +259,25 @@ fn shared_connection_driver_lifecycle_outcomes_match_close_reason() {
             panic!("handle.closed() should be ready after dropping panicked driver");
         };
         assert!(is_link_end(&reason), "expected first_close, got {reason:?}");
-        let Poll::Ready(driver_reason) =
-            server.with(|driver| Pin::new(driver).poll(&mut Context::from_waker(outer.waker())))
-        else {
-            panic!("underlying driver should complete with first_close");
-        };
-        assert!(is_link_end(&driver_reason));
+        let kept = server
+            .with(ended::closed)
+            .expect("state retains the first close");
+        assert!(is_link_end(&kept));
     }
 }
 
 #[test]
-fn operate_named_checks_liveness_and_drops_dead_tree_after_panic() {
+fn operate_named_distinguishes_normal_completion_from_an_unwound_operation() {
     // 1) After normal completion, operate_named returns Err(OperateError::Ended) without calling f.
     {
-        let (server, outer, link) = connected_server();
+        let Connected {
+            server,
+            mut driving,
+            outer,
+            link,
+        } = connected_server();
         common::end_link(&link);
-        assert!(server.with(|driver| outer.poll(driver)).is_ready());
+        assert!(outer.poll(&mut driving).is_ready());
         let mut called = false;
         let res = server.with(|driver| {
             driver.operate_named(|_| {
@@ -247,19 +288,23 @@ fn operate_named_checks_liveness_and_drops_dead_tree_after_panic() {
         assert!(!called);
     }
 
-    // 2) After an earlier panic in an operation, operate_named returns Err(OperateError::Panicked)
-    //    without calling f, and drops the dead tree so retained state records Panicked.
+    // An unwinding operation publishes its cause before any later entry.
     {
-        let (server, _outer, _link) = connected_server();
-        let retained = server.with(retained);
+        let Connected {
+            server,
+            mut driving,
+            ..
+        } = connected_server();
+        let retained = retained(&mut driving);
         let panic = catch_unwind(AssertUnwindSafe(|| {
-            server.with(|driver| {
-                let _ = driver.operate(&root(), |_| panic_any(InjectedPanic));
-            });
+            let _ = driving.operate(&root(), |_| panic_any(InjectedPanic));
         }))
         .expect_err("operation panic unwinds through driver");
         assert!(panic.is::<InjectedPanic>());
-        assert!(retained.closed().is_none());
+        assert!(matches!(
+            retained.closed(),
+            Some(CloseReason::Aborted(AbortCause::Panicked))
+        ));
 
         let mut called = false;
         let res = server.with(|driver| {
@@ -277,6 +322,7 @@ fn operate_named_checks_liveness_and_drops_dead_tree_after_panic() {
 }
 
 thread_local! {
+    static PROBE_SERVER: RefCell<Option<SharedServer>> = const { RefCell::new(None) };
     static AUTHORIZE_COUNT: Cell<usize> = const { Cell::new(0) };
     static AUTHORIZE_PANIC: Cell<bool> = const { Cell::new(false) };
 }
@@ -291,7 +337,15 @@ impl Capability for ProbeAuthCap {
 }
 
 impl AuthorizedCapability for ProbeAuthCap {
-    fn proof() -> List0 {
+    fn proof(_: nitori_driver::driver::AuthorizeToken<Self>) -> List0 {
+        PROBE_SERVER.with_borrow(|server| {
+            if let Some(server) = server {
+                assert!(
+                    server.try_borrow_mut().is_ok(),
+                    "authorization ran inside the borrow"
+                );
+            }
+        });
         AUTHORIZE_COUNT.with(|count| count.set(count.get() + 1));
         if AUTHORIZE_PANIC.with(Cell::get) {
             panic!("probe authorization rejected");
@@ -302,8 +356,13 @@ impl AuthorizedCapability for ProbeAuthCap {
 
 #[test]
 fn ended_loans_still_execute_authorize_before_entering_ended_branch() {
-    let (server, outer, link) = connected_server();
-    let handle = Handle::new(Rc::clone(&server));
+    let Connected {
+        server,
+        mut driving,
+        outer,
+        link,
+    } = connected_server();
+    let handle = Handle::new(Rc::clone(&server)).unwrap();
     let Poll::Ready(Ok(layer)) = poll_now(handle.established()) else {
         panic!("established layer expected");
     };
@@ -320,7 +379,7 @@ fn ended_loans_still_execute_authorize_before_entering_ended_branch() {
 
     // End the connection.
     common::end_link(&link);
-    assert!(server.with(|driver| outer.poll(driver)).is_ready());
+    assert!(outer.poll(&mut driving).is_ready());
 
     // Ended branches still execute N::authorize before entering Ended.
     AUTHORIZE_COUNT.with(|count| count.set(0));
@@ -349,8 +408,12 @@ fn ended_loans_still_execute_authorize_before_entering_ended_branch() {
     // If N::authorize panics, it aborts before the Ended closure runs.
     AUTHORIZE_PANIC.with(|p| p.set(true));
     let check_panics = |op: fn(&Handle, &EstablishedLayerHandle<SharedServer>)| {
-        let res = catch_unwind(AssertUnwindSafe(|| op(&handle, &layer)));
-        assert!(res.is_err());
+        let panic = catch_unwind(AssertUnwindSafe(|| op(&handle, &layer)))
+            .expect_err("authorization should reject the operation");
+        assert_eq!(
+            panic.downcast_ref::<&str>(),
+            Some(&"probe authorization rejected")
+        );
     };
     check_panics(|h, _| {
         h.lend_connection::<Cap<ProbeAuthCap>, (), _>(|_| unreachable!("must authorize first"));
@@ -371,4 +434,71 @@ fn ended_loans_still_execute_authorize_before_entering_ended_branch() {
             });
     });
     AUTHORIZE_PANIC.with(|p| p.set(false));
+}
+
+#[test]
+fn rejected_proofs_leave_the_connection_live_even_for_a_replaced_layer() {
+    let Connected {
+        server,
+        mut driving,
+        outer,
+        link,
+    } = connected_server();
+    let handle = Handle::new(server.clone()).unwrap();
+    let Poll::Ready(Ok(layer)) = poll_now(handle.established()) else {
+        panic!("established layer expected");
+    };
+    let reach = layer.reach();
+    let reject = |op: &mut dyn FnMut()| {
+        PROBE_SERVER.replace(Some(server.clone()));
+        AUTHORIZE_COUNT.set(0);
+        AUTHORIZE_PANIC.set(true);
+        let result = catch_unwind(AssertUnwindSafe(op));
+        AUTHORIZE_PANIC.set(false);
+        PROBE_SERVER.take();
+        let panic = result.expect_err("authority rejection must escape even a fallible loan");
+        assert_eq!(
+            panic.downcast_ref::<&str>(),
+            Some(&"probe authorization rejected")
+        );
+        assert_eq!(AUTHORIZE_COUNT.get(), 1);
+        assert!(
+            handle.lend_connection::<Cap<ProbeAuthCap>, (), _>(|loan| matches!(
+                loan,
+                ConnectionLoan::Live(())
+            ))
+        );
+    };
+    reject(&mut || {
+        let _ =
+            driving.lend_authorized::<_, Cap<ProbeAuthCap>, ()>(&root(), (), |_| unreachable!());
+    });
+    reject(&mut || {
+        let _ = driving.lend::<_, Cap<ProbeAuthCap>, ()>(&root(), |_| unreachable!());
+    });
+    reject(&mut || {
+        handle.lend_connection_with::<Cap<ProbeAuthCap>, (), ()>((), (), |_| unreachable!());
+    });
+    reject(&mut || {
+        handle.lend_connection::<Cap<ProbeAuthCap>, (), ()>(|_| unreachable!());
+    });
+    for replaced in [false, true] {
+        if replaced {
+            request(&mut driving, ConnectionRequest::test_rebuild_established());
+            assert_ne!(latest_layer(&mut driving).unwrap(), reach.id());
+        }
+        reject(&mut || {
+            reach.lend_layer::<Cap<ProbeAuthCap>, (), ()>(|_| unreachable!());
+        });
+        reject(&mut || {
+            reach.lend_layer_with::<Cap<ProbeAuthCap>, (), ()>((), (), |_| unreachable!());
+        });
+        reject(&mut || {
+            let _ =
+                reach.try_lend_layer_with::<Cap<ProbeAuthCap>, (), ()>((), (), |_| unreachable!());
+        });
+        assert!(outer.poll(&mut driving).is_pending());
+    }
+    common::end_link(&link);
+    assert!(matches!(outer.poll(&mut driving), Poll::Ready(reason) if is_link_end(&reason)));
 }

@@ -26,7 +26,7 @@ const INITIAL_ACK_6: &str =
     "path 0: content AckIntent { space: Initial, shortest: 6, piggyback: false }";
 
 struct Server {
-    driver: ConnectionDriver<driver::Q>,
+    driver: ExclusiveDriver<driver::Q>,
     _handshake: sakuya_connection::v1::handshake::Handshake<driver::Q>,
     routing: Routing,
     link: TestLinkId,
@@ -52,15 +52,16 @@ impl Server {
         )
         .into_driver_inputs();
         let sakuya_connection::v1::handshake::Started {
-            mut driver,
+            connection,
             handshake,
-        } = ConnectionDriver::<driver::Q>::start(
+        } = sakuya_connection::connection_driver::Connection::<driver::Q>::start(
             TestClock,
             list![start],
             list![args, ()],
             SoleLogicalPath,
             TestLink(link.clone()),
         );
+        let mut driver = ConnectionDriver::exclusive(connection).unwrap();
         // Keep the fixture focused on ACKs for the injected Initials.
         let open = sakuya_connection::kind::Open::<RecordingServer, Parts>::at();
         driver

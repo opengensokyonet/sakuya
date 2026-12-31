@@ -5,7 +5,6 @@ use nitori_crypto_aws_lc::AwsLcBackend;
 use nitori_driver::{driver::ViewField, structure::KeyAddress};
 use nitori_hetero::{List, list, list_pat};
 use sakuya_connection::{
-    connection_driver::ConnectionDriver,
     connection_id::DestinationConnectionIdStrategy,
     kind::{
         BeforeDraining, Connection, LinkPath, LogicalPath, Open, PathEntry, PathValidation,
@@ -149,7 +148,7 @@ impl Peer {
         )
         .into_driver_inputs();
         let mut client = sakuya_test_support::driving::Direct::new(
-            ConnectionDriver::<ClientDriver>::start(
+            sakuya_connection::connection_driver::Connection::<ClientDriver>::start(
                 TestClock,
                 list![client_start],
                 list![client_args, (), ()],
@@ -182,7 +181,7 @@ impl Peer {
         )
         .into_driver_inputs();
         let mut server = sakuya_test_support::driving::Direct::new(
-            ConnectionDriver::<ServerDriver>::start(
+            sakuya_connection::connection_driver::Connection::<ServerDriver>::start(
                 TestClock,
                 list![server_start],
                 list![server_args, false, ()],

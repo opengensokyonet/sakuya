@@ -718,7 +718,7 @@ fn a_client_and_a_server_exchange_a_request_and_its_answer_on_the_loopback_inter
         } = driving::share(outgoing.start().unwrap(), client_configuration, |driver| {
             Rc::new(RefCell::new(driver))
         });
-        let client_conn = ConnectionHandle::new(client_connection);
+        let client_conn = ConnectionHandle::new(client_connection).unwrap();
         let client_connection = tasks.spawn("client-connection", client_task);
 
         let registered = within("an incoming connection", incoming.next())
@@ -736,7 +736,7 @@ fn a_client_and_a_server_exchange_a_request_and_its_answer_on_the_loopback_inter
             server_configuration,
             |driver| Rc::new(RefCell::new(driver)),
         );
-        let server_conn = ConnectionHandle::new(server_connection);
+        let server_conn = ConnectionHandle::new(server_connection).unwrap();
         let server_connection = tasks.spawn("server-connection", server_task);
 
         within(

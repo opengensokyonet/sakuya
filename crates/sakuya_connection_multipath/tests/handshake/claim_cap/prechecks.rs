@@ -12,8 +12,8 @@ use super::*;
 fn claim_cap_precheck_failures_never_leak_claimed_state_and_support_probe_only() {
     // 1) Single-path (NotNegotiated) on both claim_next_and_add and claim_and_add.
     let single_pair = connect_with_ext(multipath_args(None), multipath_args(Some(ADDITIONAL_PATH)));
-    let s_client_handle = ConnectionHandle::new(Rc::clone(&single_pair.client));
-    let s_server_handle = ConnectionHandle::new(Rc::clone(&single_pair.server));
+    let s_client_handle = ConnectionHandle::new(Rc::clone(&single_pair.client)).unwrap();
+    let s_server_handle = ConnectionHandle::new(Rc::clone(&single_pair.server)).unwrap();
     let single_c = s_client_handle
         .lend_connection::<Cap<ClaimPathCap<ClientChoices, ExtParts>>, (), _>(|loan| match loan {
             ConnectionLoan::Live(guard) => guard.claim_next_and_add::<mock_ext::Part>(
@@ -51,8 +51,8 @@ fn claim_cap_precheck_failures_never_leak_claimed_state_and_support_probe_only()
         multipath_args(Some(ADDITIONAL_PATH)),
         multipath_args(Some(ADDITIONAL_PATH)),
     );
-    let client_handle = ConnectionHandle::new(Rc::clone(&pair.client));
-    let server_handle = ConnectionHandle::new(Rc::clone(&pair.server));
+    let client_handle = ConnectionHandle::new(Rc::clone(&pair.client)).unwrap();
+    let server_handle = ConnectionHandle::new(Rc::clone(&pair.server)).unwrap();
     let mut ready_to_claim = false;
     for _ in 1..=200 {
         advance_to(common::now() + ms(1));
@@ -122,7 +122,7 @@ fn claim_cap_precheck_failures_never_leak_claimed_state_and_support_probe_only()
         KeyAddress::<sakuya_connection::kind::Connection<ClientChoices, ExtParts>, _>::here();
     pair.client
         .borrow_mut()
-        .lend::<_, nitori_driver::need::Requests<
+        .test_lend::<_, nitori_driver::need::Requests<
             nitori_driver::request::NodeRequest<
                 sakuya_connection::kind::Connection<ClientChoices, ExtParts>,
                 sakuya_connection::kind::Connection<ClientChoices, ExtParts>,
@@ -176,7 +176,7 @@ fn claim_cap_precheck_failures_never_leak_claimed_state_and_support_probe_only()
         KeyAddress::<sakuya_connection::kind::Connection<ServerChoices, ExtParts>, _>::here();
     pair.server
         .borrow_mut()
-        .lend::<_, nitori_driver::need::Requests<
+        .test_lend::<_, nitori_driver::need::Requests<
             nitori_driver::request::NodeRequest<
                 sakuya_connection::kind::Connection<ServerChoices, ExtParts>,
                 sakuya_connection::kind::Connection<ServerChoices, ExtParts>,
@@ -230,7 +230,7 @@ fn claim_cap_precheck_failures_never_leak_claimed_state_and_support_probe_only()
         multipath_args(Some(ADDITIONAL_PATH)),
         multipath_args(Some(ADDITIONAL_PATH)),
     );
-    let c2 = ConnectionHandle::new(Rc::clone(&pair2.client));
+    let c2 = ConnectionHandle::new(Rc::clone(&pair2.client)).unwrap();
     for _ in 1..=200 {
         advance_to(common::now() + ms(1));
         {

@@ -23,7 +23,7 @@ use sakuya_test_support::connection_driver::application_close;
 
 use super::*;
 
-type ServerConnection = ConnectionDriver<ServerDriver>;
+type ServerConnection = LocalDriver<ServerDriver>;
 
 /// Register `waiter`'s waker with the server's connection handle state.
 #[must_use = "dropping the registration withdraws it"]
@@ -58,25 +58,25 @@ fn the_root_ending_hands_the_records_out_and_wakes_waits() {
 
 #[test]
 fn dropping_the_driving_future_ends_the_tree_and_keeps_the_records() {
-    with_native_handshake(|server, _, _, outer| {
-        let waiter = Outer::new();
-        let _waiting = wait_on_handle_state(server, &waiter);
+    let mut pair = native_pair();
+    pair.run_handshake();
+    let waiter = Outer::new();
+    let _waiting = wait_on_handle_state(&mut pair.server, &waiter);
+    let server = pair.server.connection();
+    drop(pair.server);
 
-        drop_driving(server);
-
-        assert!(waiter.wakes() > 0);
-        assert!(matches!(
-            ended::closed(server),
-            Some(CloseReason::Aborted(AbortCause::DriverDropped))
-        ));
-        assert!(outer.poll(server).is_ready());
-        let root = KeyAddress::<ServerRoot, ServerRoot>::here();
-        assert_eq!(server.operate(&root, |_| ()), Err(OperateError::Ended));
-        assert!(
-            common::take_sent().is_empty(),
-            "a dropped driver sends nothing"
-        );
-    });
+    assert!(waiter.wakes() > 0);
+    let mut connection = server.borrow_mut();
+    assert!(matches!(
+        ended::closed(&mut *connection),
+        Some(CloseReason::Aborted(AbortCause::DriverDropped))
+    ));
+    let root = KeyAddress::<ServerRoot, ServerRoot>::here();
+    assert_eq!(connection.operate(&root, |_| ()), Err(OperateError::Ended));
+    assert!(
+        common::take_sent().is_empty(),
+        "a dropped driver sends nothing"
+    );
 }
 
 #[test]
@@ -92,17 +92,15 @@ fn a_panic_in_an_operation_wakes_the_driving_future_which_then_ends() {
         }));
         assert!(unwound.is_err());
         assert!(outer.wakes() > woken, "the driving future is woken");
-        // The tree is dropped at the driver's next entry, not before.
-        assert_eq!(waiter.wakes(), 0);
-
+        let wakes = waiter.wakes();
+        assert!(wakes > 0, "the unwinding operation releases the tree");
         assert!(outer.poll(server).is_ready());
-        assert!(waiter.wakes() > 0);
+        assert_eq!(waiter.wakes(), wakes);
         assert!(matches!(
             ended::closed(server),
             Some(CloseReason::Aborted(AbortCause::Panicked))
         ));
-        // The entry above dropped the tree; later entries still report the
-        // panic.
+        // Later entries still report the panic.
         assert_eq!(server.operate(&root, |_| ()), Err(OperateError::Panicked));
     });
 }

@@ -96,7 +96,7 @@ fn deliver(pair: &mut Connected, number: u32, payload: &[u8]) {
 
 // Seal one server packet on path zero to the client's ID.
 fn server_packet(
-    server: &mut ConnectionDriver<ServerDriver>,
+    server: &mut driving::LocalDriver<ServerDriver>,
     number: u32,
     payload: &[u8],
 ) -> Bytes {
@@ -213,10 +213,10 @@ fn assert_frame_error(pair: &mut Connected, code: TransportErrorCode, frame_type
 }
 
 fn assert_open(pair: &mut Connected) {
-    assert_client_open(&mut pair.client);
+    assert_client_open(&mut pair.client.connection().borrow_mut());
 }
 
-fn assert_client_open(client: &mut ConnectionDriver<client::ClientDriver>) {
+fn assert_client_open(client: &mut Transport<client::ClientDriver>) {
     client
         .operate(&KeyAddress::<Root, _>::here(), |view| {
             let close =
@@ -395,13 +395,10 @@ enum Answering {
 
 // The state of the client's own PATH_ABANDON for the path, if it has one.
 fn answer(pair: &mut Connected, path: PathId) -> Option<Answering> {
-    client_answer(&mut pair.client, path)
+    client_answer(&mut pair.client.connection().borrow_mut(), path)
 }
 
-fn client_answer(
-    client: &mut ConnectionDriver<client::ClientDriver>,
-    path: PathId,
-) -> Option<Answering> {
+fn client_answer(client: &mut Transport<client::ClientDriver>, path: PathId) -> Option<Answering> {
     use multipath::driver_declarations::LocalAbandonRecord;
 
     client
@@ -420,17 +417,17 @@ fn client_answer(
 
 // Acknowledge every packet the client has sent on path zero.
 fn acknowledge_path_zero(pair: &mut Connected, number: u32) {
-    let payload = path_zero_ack(&mut pair.client);
+    let payload = path_zero_ack(&mut pair.client.connection().borrow_mut());
     deliver(pair, number, &payload);
 }
 
 // A PATH_ACK for every packet the client has sent on path zero.
-fn path_zero_ack(client: &mut ConnectionDriver<client::ClientDriver>) -> Vec<u8> {
+fn path_zero_ack(client: &mut Transport<client::ClientDriver>) -> Vec<u8> {
     path_ack(client, PathId::ZERO)
 }
 
 // A PATH_ACK for every packet the client has sent on `path`.
-fn path_ack(client: &mut ConnectionDriver<client::ClientDriver>, path: PathId) -> Vec<u8> {
+fn path_ack(client: &mut Transport<client::ClientDriver>, path: PathId) -> Vec<u8> {
     use sakuya_connection::v1::driver_declarations::PathSendJournalsOf;
     use sakuya_recovery_v1::{
         packet_number_space::PacketNumberSpaceKind::ApplicationData,
@@ -467,7 +464,7 @@ fn path_ack(client: &mut ConnectionDriver<client::ClientDriver>, path: PathId) -
 // to one of the server's IDs 0x51 and 0x52, beside path zero. It shares its driver with a
 // stream writer.
 struct TwoLinks {
-    client: Rc<RefCell<ConnectionDriver<client::ClientDriver>>>,
+    client: Rc<RefCell<Transport<client::ClientDriver>>>,
     client_driver: DriverTask<client::ClientDriver>,
     outer: Outer,
     server: Direct<ServerDriver>,
@@ -484,7 +481,7 @@ macro_rules! request {
 
         let root = KeyAddress::<Root, Root>::here();
         $client
-            .lend::<_, StartInitialPath<ClientChoices, Parts>, _>(
+            .test_lend::<_, StartInitialPath<ClientChoices, Parts>, _>(
                 &root,
                 |list_pat![requests, _]| {
                     requests.push(NodeRequest::new(root.clone(), $request));
@@ -549,7 +546,7 @@ impl TwoLinks {
         let mut client = self.client.borrow_mut();
         let root = KeyAddress::<Root, Root>::here();
         client
-            .lend::<_, StartInitialPath<ClientChoices, Parts>, _>(
+            .test_lend::<_, StartInitialPath<ClientChoices, Parts>, _>(
                 &root,
                 |list_pat![requests, link_requests]| {
                     requests.push(NodeRequest::new(
@@ -616,7 +613,7 @@ impl TwoLinks {
     fn queue_stream(&self, len: usize) -> impl Sized + use<> {
         use core::task::{Context, Poll, Waker};
 
-        let handle = ConnectionHandle::new(Rc::clone(&self.client));
+        let handle = ConnectionHandle::new(Rc::clone(&self.client)).unwrap();
         let layer = ready(handle.established()).expect("the handshake completed");
         let (mut writer, reader) = layer.try_open_bi().expect("the peer grants streams");
         let data = vec![7; len];

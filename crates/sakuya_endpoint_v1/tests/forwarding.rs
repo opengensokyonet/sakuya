@@ -83,7 +83,7 @@ use nitori_hetero::{
 };
 use nitori_io::{ReadChunkHostExt as _, calls::WriteAllHostExt as _};
 use nitori_sync::MutexSynchronization;
-use sakuya_connection::connection_driver::ConnectionDriver;
+use sakuya_connection::connection_driver::Connection as Transport;
 use sakuya_connection::prelude::*;
 use sakuya_connection::v1::{
     self,
@@ -261,9 +261,9 @@ type ClientTokens = BoundedAddressTokenStore<ServerTarget, UdpSynchronization>;
 type Client = ConnectingClient<ClientComposition, Parts, ClientTokens, ContinueOnRetry>;
 
 /// A server's connection of the tests.
-type ServerConnection = ConnectionDriver<ServerComposition>;
+type ServerConnection = Transport<ServerComposition>;
 /// A client's connection of the tests.
-type ClientConnection = ConnectionDriver<ClientComposition>;
+type ClientConnection = Transport<ClientComposition>;
 
 type Settings = Configured<ServerConnectionConfig<ServerChoices, Parts>, ServerStarts>;
 
@@ -602,7 +602,7 @@ async fn relay(
                     state
                         .started
                         .borrow_mut()
-                        .push(ConnectionHandle::new(shared.connection));
+                        .push(ConnectionHandle::new(shared.connection).unwrap());
                     let _ = shared.driver.await;
                 }
                 Some(b"b.example") => {
@@ -894,10 +894,11 @@ async fn backend(
         let shared = driving::share(started, config.handshake().start(), |driver| {
             Rc::new(RefCell::new(driver))
         });
-        state
-            .started
-            .borrow_mut()
-            .push((ConnectionHandle::new(shared.connection), ids, given));
+        state.started.borrow_mut().push((
+            ConnectionHandle::new(shared.connection).unwrap(),
+            ids,
+            given,
+        ));
         tasks.spawn_local(async move {
             let _ = shared.driver.await;
         });
@@ -1052,7 +1053,7 @@ fn a_relay_serves_one_connection_and_forwards_another_on_the_same_socket() {
             let shared = driving::share(outgoing.start().unwrap(), configuration, |driver| {
                 Rc::new(RefCell::new(driver))
             });
-            clients.push(ConnectionHandle::new(shared.connection));
+            clients.push(ConnectionHandle::new(shared.connection).unwrap());
             tasks.spawn_local(async move {
                 let _ = shared.driver.await;
             });

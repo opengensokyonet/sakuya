@@ -8,12 +8,12 @@ use sakuya_connection::{
     error::ConnectionErrorsOf,
     kind::{LogicalPathAdmissions, RecoveryStart},
     share::LogicalPathKeys,
-    shared::SharedConnection,
+    shared::{ConnectionState, SharedState},
     start::PartStarts,
     v1::{
         Choices, ClientSide, CloseCauseOf,
         application_handles::{
-            atomic_caps::{AddLinkPathCap, WakeNormalCap},
+            atomic_caps::AddLinkPathCap,
             capabilities::ConnectionCloseCause,
             connection::ConnectionHandle,
             entry::{ConnectionEnded, ConnectionLoan},
@@ -31,6 +31,7 @@ use snafu::Snafu;
 use super::{
     ChoicesOf, DriverOf, LinkOf, PathAccess, PathHandle, PathOperations as _, ProtocolOf,
     path_handle,
+    states::PathWakeNeeds,
     wait::{Waiter, wait_for},
 };
 use crate::{
@@ -237,7 +238,7 @@ crate::branches::path_branches! {
                 Ref<PreferredAddressesOf<T>>,
             ],
         >,
-        Wake: List![Mut<super::states::PathHandleStates>, Cap<WakeNormalCap<T, L>>],
+        Wake: PathWakeNeeds<T, L>,
         Add: Cap<AddLinkPathCap<T, L>>,
     }
 }
@@ -254,7 +255,7 @@ pub type OpenPathNeeds<T, L> = SequentialNeeds<OpenBranches<T, L>>;
 /// each poll of a wait, borrows the connection once.
 impl<S> OpenPaths for ConnectionHandle<S>
 where
-    S: SharedConnection<Composition: PathAccess>,
+    S: SharedState + Clone + ConnectionState<Composition: PathAccess>,
     ChoicesOf<S>: Choices<Side: ClientSide, Host: MultipathChoices>,
     ProtocolOf<S>: LogicalPathKeys<Key = PathId, Admission = PathAdmissions>
         + PartStarts<ChoicesOf<S>, ProtocolOf<S>>
@@ -319,7 +320,7 @@ fn open<S>(
     waiter: Option<Waiter<'_>>,
 ) -> TryOpenResult<S>
 where
-    S: SharedConnection<Composition: PathAccess>,
+    S: SharedState + Clone + ConnectionState<Composition: PathAccess>,
     ChoicesOf<S>: Choices<Side: ClientSide, Host: MultipathChoices>,
     ProtocolOf<S>: LogicalPathKeys<Key = PathId, Admission = PathAdmissions>
         + PartStarts<ChoicesOf<S>, ProtocolOf<S>>
@@ -332,7 +333,7 @@ where
             (),
             list![(), ()],
             list![MULTIPATH_AUTH, (), (), ()],
-            list![MULTIPATH_AUTH, ()],
+            list![MULTIPATH_AUTH, (), ()],
             ()
         ],
         (),
@@ -347,7 +348,7 @@ where
                         next.skip()
                             .skip()
                             .skip()
-                            .next(|list_pat![states, _]| waiter.finish(states, None));
+                            .next(|list_pat![states, _, _]| waiter.finish(states, None));
                     }
                     return Err(ConnectionClosedError::new(reason).into());
                 }
@@ -375,10 +376,9 @@ where
                         })?;
                     Ok((path, first_use))
                 });
-                let (claimed, next) = next.next(|list_pat![states, mut wake]| {
-                    // The senders write the hint the open left pending.
-                    if hinted && let Some(waker) = states.hint_pending() {
-                        wake.wake::<crate::Part>(MULTIPATH_AUTH, &waker);
+                let (claimed, next) = next.next(|list_pat![states, waker, wake]| {
+                    if hinted {
+                        states.hint_pending(waker, wake);
                     }
                     if let Some(waiter) = waiter {
                         if matches!(claimed, Err(TryOpenPathError::Blocked { .. })) {

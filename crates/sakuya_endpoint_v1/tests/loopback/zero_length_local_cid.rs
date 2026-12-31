@@ -175,7 +175,7 @@ fn a_finished_connection_frees_its_local_end_and_its_link_while_its_future_and_h
         let started = share(first.start().unwrap(), client_tls!(settings), |driver| {
             Rc::new(RefCell::new(driver))
         });
-        let connection = ConnectionHandle::new(started.connection);
+        let connection = ConnectionHandle::new(started.connection).unwrap();
         // The task gives the finished future back: dropping it drops the
         // connection's tree in any case.
         #[expect(

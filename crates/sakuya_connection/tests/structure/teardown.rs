@@ -8,11 +8,11 @@ use std::{
 
 use nitori_driver::{driver::ViewField, need::Mut};
 use nitori_hetero::{List, list_pat};
+use nitori_sync::SharedState;
 use sakuya_connection::{
     kind::{LinkEntry, LinkPath, LogicalPath},
     prelude::*,
     role::driver::LinkPathExpiry,
-    shared::{SharedConnection, SharedConnectionDriver},
     v1::{
         application_handles::{
             connection::{ConnectionHandle, RetainedHandleStateOf},
@@ -37,7 +37,7 @@ type Handle = ConnectionHandle<SharedServer>;
 type LayerHandle = EstablishedLayerHandle<SharedServer>;
 
 fn handles(server: &SharedServer) -> (Handle, LayerHandle) {
-    let handle = Handle::new(Rc::clone(server));
+    let handle = Handle::new(Rc::clone(server)).unwrap();
     let Poll::Ready(Ok(layer)) = poll_now(handle.established()) else {
         panic!("the server has given the established layer");
     };
@@ -45,15 +45,14 @@ fn handles(server: &SharedServer) -> (Handle, LayerHandle) {
 }
 
 #[cfg(feature = "test-util")]
-fn stream_constructions(server: &SharedServer) -> Arc<std::sync::atomic::AtomicUsize> {
-    server.with(|driver| {
-        driver
-            .lend::<_, Mut<DriverStreamSetOf<ServerChoices, Parts>>, _>(&layer(), |set| {
-                set.construction_count()
-            })
-            .unwrap()
-            .unwrap()
-    })
+fn stream_constructions(driving: &mut Server) -> Arc<std::sync::atomic::AtomicUsize> {
+    driving
+        .operate(&layer(), |view| {
+            ViewField::<DriverStreamSetOf<ServerChoices, Parts>>::into_field(view)
+                .construction_count()
+        })
+        .unwrap()
+        .unwrap()
 }
 
 fn is_application(reason: &CloseReason<Cause>, code: u32) -> bool {
@@ -75,16 +74,6 @@ fn assert_layer_closed(layer: &LayerHandle, code: u32) {
     ));
 }
 
-/// What version 1 keeps outside the tree, taken from the connection
-/// handle's state while the tree runs: read where no entry reads, while
-/// the driver is borrowed or after it was dropped.
-fn retained(server: &mut Server) -> RetainedHandleStateOf<ServerChoices, Parts> {
-    server
-        .lend::<_, Mut<State>, _>(&root(), State::retain_after_end)
-        .expect("the driver is live")
-        .expect("the root exists")
-}
-
 fn link_path(link: TestLinkId) -> KeyAddress<Root, LinkPath<ServerChoices, Parts>> {
     LogicalPath::<ServerChoices, Parts>::below(
         SoleLogicalPath,
@@ -94,17 +83,22 @@ fn link_path(link: TestLinkId) -> KeyAddress<Root, LinkPath<ServerChoices, Parts
 
 #[test]
 fn rebuilding_ends_the_old_layer_as_rejected_and_assigns_a_fresh_identity() {
-    let (server, outer, link) = connected_server();
+    let Connected {
+        server,
+        mut driving,
+        outer,
+        link,
+    } = connected_server();
     let (handle, first) = handles(&server);
     #[cfg(feature = "test-util")]
-    let original_count = stream_constructions(&server);
+    let original_count = stream_constructions(&mut driving);
     let id = first.reach().id();
     let waiter = Outer::new();
     let mut ended = pin!(first.ended());
     assert!(waiter.poll(&mut ended).is_pending());
     let before = waiter.wakes();
 
-    server.with(|server| request(server, ConnectionRequest::test_rebuild_established()));
+    request(&mut driving, ConnectionRequest::test_rebuild_established());
 
     assert!(waiter.wakes() > before, "the old layer's waiter was woken");
     assert!(matches!(
@@ -114,13 +108,11 @@ fn rebuilding_ends_the_old_layer_as_rejected_and_assigns_a_fresh_identity() {
     #[cfg(feature = "test-util")]
     assert_eq!(original_count.load(std::sync::atomic::Ordering::Relaxed), 0);
     #[cfg(feature = "test-util")]
-    let replacement_count = stream_constructions(&server);
+    let replacement_count = stream_constructions(&mut driving);
     let replacement_waiter = Outer::new();
-    let (replacement, retained) = server.with(|server| {
-        let replacement = latest_layer(server).expect("the replacement was built");
-        assert_ne!(replacement, id);
-        (replacement, retained(server))
-    });
+    let replacement = latest_layer(&mut driving).expect("the replacement was built");
+    assert_ne!(replacement, id);
+    let retained = retained(&mut driving);
     // The handshake has already given its layer selection away. Wait on
     // the replacement's own stream set without issuing another layer handle.
     let streams = LentLayer::<
@@ -149,7 +141,7 @@ fn rebuilding_ends_the_old_layer_as_rejected_and_assigns_a_fresh_identity() {
     );
     handle.close(common::AppClose(8));
     // closing goes on in the driver's next poll
-    assert!(server.with(|server| outer.poll(server)).is_pending());
+    assert!(outer.poll(&mut driving).is_pending());
     assert!(
         replacement_waiter.wakes() > 0,
         "the replacement's stream set ended"
@@ -161,7 +153,7 @@ fn rebuilding_ends_the_old_layer_as_rejected_and_assigns_a_fresh_identity() {
     assert!(server.with(|server| ended::closed(server).is_none()));
 
     common::end_link(&link);
-    assert!(server.with(|server| outer.poll(server)).is_ready());
+    assert!(outer.poll(&mut driving).is_ready());
     // The replacement's handle was never given, so the handle's records
     // have no end of it to lend; its end is in what the panic path keeps,
     // taken from the state while the tree ran.
@@ -177,7 +169,12 @@ fn rebuilding_ends_the_old_layer_as_rejected_and_assigns_a_fresh_identity() {
 
 #[test]
 fn application_close_ends_the_layer_before_the_link_path_and_root() {
-    let (server, outer, link) = connected_server();
+    let Connected {
+        server,
+        mut driving,
+        outer,
+        link,
+    } = connected_server();
     let (handle, live_layer) = handles(&server);
     assert!(poll_now(live_layer.ended()).is_pending());
     let id = live_layer.reach().id();
@@ -185,16 +182,20 @@ fn application_close_ends_the_layer_before_the_link_path_and_root() {
     let path = link_path(link);
 
     #[cfg(feature = "test-util")]
-    let count = stream_constructions(&server);
+    let count = stream_constructions(&mut driving);
     handle.close(common::AppClose(7));
 
-    assert!(server.with(|server| outer.poll(server)).is_pending());
+    assert!(outer.poll(&mut driving).is_pending());
     assert_layer_closed(&live_layer, 7);
     #[cfg(feature = "test-util")]
     assert_eq!(count.load(std::sync::atomic::Ordering::Relaxed), 0);
+    assert_eq!(
+        latest_layer(&mut driving),
+        Some(id),
+        "the layer was not replaced"
+    );
     let deadline = server.with(|server| {
         assert_eq!(server.operate(&layer(), |_| ()), Ok(None));
-        assert_eq!(latest_layer(server), Some(id), "the layer was not replaced");
         assert_eq!(server.operate(&entry, |_| ()), Ok(Some(())));
         assert!(ended::closed(server).is_none(), "the root is still live");
         let Ok(Some(deadline)) = server.operate(&path, |view| {
@@ -210,9 +211,9 @@ fn application_close_ends_the_layer_before_the_link_path_and_root() {
     });
 
     advance_to(deadline - ms(1));
-    assert!(server.with(|server| outer.poll(server)).is_pending());
+    assert!(outer.poll(&mut driving).is_pending());
     advance_to(deadline);
-    assert!(server.with(|server| outer.poll(server)).is_ready());
+    assert!(outer.poll(&mut driving).is_ready());
     assert_eq!(
         server.with(|server| server.operate(&entry, |_| ())),
         Err(OperateError::Ended),
@@ -242,12 +243,16 @@ impl Wake for ObserveLayerEnd {
 
 #[test]
 fn dropping_the_driving_future_ends_the_layer_and_keeps_the_drop_reason() {
-    let (server, outer, link) = connected_server();
+    let Connected {
+        server,
+        mut driving,
+        outer,
+        link,
+    } = connected_server();
     let (handle, live_layer) = handles(&server);
-    let mut driving = SharedConnectionDriver::new(Rc::clone(&server));
     assert!(outer.poll(&mut driving).is_pending());
     let observed = Arc::new(ObserveLayerEnd {
-        retained: server.with(retained),
+        retained: retained(&mut driving),
         id: live_layer.reach().id(),
         observed: Mutex::new(Vec::new()),
     });
@@ -284,9 +289,13 @@ fn dropping_the_driving_future_ends_the_layer_and_keeps_the_drop_reason() {
 
 #[test]
 fn dropping_after_normal_end_leaves_the_record_and_does_not_wake_again() {
-    let (server, outer, link) = connected_server();
+    let Connected {
+        server,
+        mut driving,
+        outer,
+        link,
+    } = connected_server();
     let (handle, live_layer) = handles(&server);
-    let mut driving = SharedConnectionDriver::new(Rc::clone(&server));
     let waiter = Outer::new();
     let mut ended = pin!(live_layer.ended());
     assert!(waiter.poll(&mut ended).is_pending());
@@ -309,25 +318,31 @@ struct InjectedPanic;
 
 #[test]
 fn a_panic_in_the_poll_is_kept_if_the_host_catches_it_then_drops_the_driver() {
-    let (server, outer, link) = connected_server();
+    let Connected {
+        server,
+        mut driving,
+        outer,
+        link,
+    } = connected_server();
     let (handle, live_layer) = handles(&server);
-    let mut driving = SharedConnectionDriver::new(Rc::clone(&server));
     let waiter = Outer::new();
     let mut ended = pin!(live_layer.ended());
     assert!(waiter.poll(&mut ended).is_pending());
-    let retained = server.with(retained);
+    let retained = retained(&mut driving);
 
     events::on_close(Role::Server, || panic_any(InjectedPanic));
     common::end_link(&link);
     let panic = catch_unwind(AssertUnwindSafe(|| outer.poll(&mut driving)))
         .expect_err("the close observer unwinds through the poll");
     assert!(panic.is::<InjectedPanic>());
-    // Read without entering the driver: an entry would drop the tree here.
-    assert!(retained.closed().is_none());
+    // Unwinding publishes the first close before the host can enter again.
+    assert!(matches!(retained.closed(), Some(reason) if is_link_end(&reason)));
+    let wakes = waiter.wakes();
+    assert!(wakes > 0);
 
     drop(driving);
 
-    assert!(waiter.wakes() > 0);
+    assert_eq!(waiter.wakes(), wakes);
     assert!(
         matches!(waiter.poll(&mut ended), Poll::Ready(LayerEnd::ConnectionClosed(reason)) if is_link_end(&reason))
     );
@@ -362,7 +377,10 @@ fn dropping_after_an_operation_panic_reports_panicked_without_a_close_reason() {
     }))
     .expect_err("an operation unwinds through the driver");
     assert!(panic.is::<InjectedPanic>());
-    assert!(retained.closed().is_none());
+    assert!(matches!(
+        retained.closed(),
+        Some(CloseReason::Aborted(AbortCause::Panicked))
+    ));
 
     drop(server);
 
@@ -374,7 +392,11 @@ fn dropping_after_an_operation_panic_reports_panicked_without_a_close_reason() {
 
 #[test]
 fn ending_established_without_close_reason_notifies_layer_and_streams() {
-    let (server, _outer, _link) = connected_server();
+    let Connected {
+        server,
+        mut driving,
+        ..
+    } = connected_server();
     let (_handle, live_layer) = handles(&server);
     let layer_waiter = Outer::new();
     let mut layer_ended = pin!(live_layer.ended());
@@ -383,10 +405,8 @@ fn ending_established_without_close_reason_notifies_layer_and_streams() {
     let stream_waiter = Outer::new();
     let mut accept = pin!(live_layer.accept_bi());
     assert!(stream_waiter.poll(&mut accept).is_pending());
-    server.with(|server| {
-        assert!(ended::closed(server).is_none());
-        request(server, ConnectionRequest::test_end_established());
-    });
+    assert!(server.with(ended::closed).is_none());
+    request(&mut driving, ConnectionRequest::test_end_established());
 
     assert!(layer_waiter.wakes() > 0, "the layer waiter was woken");
     assert!(stream_waiter.wakes() > 0, "the stream set waiter was woken");
@@ -410,11 +430,15 @@ fn completed_and_cancelled_shared_drivers_release_outer_waker_while_handles_live
         }
     }
 
-    // Normal completion releases ConnectionDriver::outer.
+    // Normal completion releases the outer waker.
     {
-        let (server, _outer, link) = connected_server();
+        let Connected {
+            server,
+            mut driving,
+            link,
+            ..
+        } = connected_server();
         let (handle, live_layer) = handles(&server);
-        let mut driving = SharedConnectionDriver::new(Rc::clone(&server));
         let counted = Arc::new(CountedWake::default());
         let waker = Waker::from(Arc::clone(&counted));
         assert!(
@@ -447,9 +471,12 @@ fn completed_and_cancelled_shared_drivers_release_outer_waker_while_handles_live
 
     // Cancelling the driving future before completion also releases the outer waker.
     {
-        let (server, _outer, _link) = connected_server();
+        let Connected {
+            server,
+            mut driving,
+            ..
+        } = connected_server();
         let (handle, live_layer) = handles(&server);
-        let mut driving = SharedConnectionDriver::new(Rc::clone(&server));
         let counted = Arc::new(CountedWake::default());
         let waker = Waker::from(Arc::clone(&counted));
         assert!(
@@ -483,7 +510,7 @@ fn end_by_an_operation(server: &mut sakuya_test_support::driving::Direct<ServerD
     ];
 
     server
-        .lend::<_, EndNeeds, _>(&root(), |list_pat![record, requests]| {
+        .test_lend::<_, EndNeeds, _>(&root(), |list_pat![record, requests]| {
             assert!(record.record(CloseReason::IdleTimeout).is_some());
             requests.push(NodeRequest::new(
                 root(),

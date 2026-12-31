@@ -123,7 +123,7 @@ fn a_client_behind_a_relay_learns_the_address_the_server_sees() {
         let started = driving::share(outgoing.start().unwrap(), configuration, |driver| {
             Rc::new(RefCell::new(driver))
         });
-        let connection = ConnectionHandle::new(started.connection);
+        let connection = ConnectionHandle::new(started.connection).unwrap();
         let client_task = spawn_local(started.driver);
         let mut watch = connection.watch_observed_addresses();
 

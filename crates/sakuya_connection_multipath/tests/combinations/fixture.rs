@@ -26,7 +26,7 @@ use bytes::Bytes;
 use nitori_driver::{driver::ViewField, need::Cap, structure::KeyAddress};
 use sakuya_connection::v1::aead_usage::KeyUpdateThreshold;
 use sakuya_connection::{
-    connection_driver::{ConnectionComposition, ConnectionDriver},
+    connection_driver::{Connection as Transport, ConnectionComposition},
     kind::Connection,
     v1::{
         self,
@@ -74,7 +74,7 @@ use crate::{
 pub(super) const PATH_ONE: PathId = PathId::new(1);
 
 /// The connection handle of an end.
-pub(super) type Handle<C> = ConnectionHandle<Rc<RefCell<ConnectionDriver<C>>>>;
+pub(super) type Handle<C> = ConnectionHandle<Rc<RefCell<Transport<C>>>>;
 
 /// The multipath arguments of an end that takes path IDs up to path one.
 fn multipath_args() -> MultipathConnectionArgs {
@@ -87,14 +87,14 @@ fn multipath_args() -> MultipathConnectionArgs {
     }
 }
 
-type DriverTask<C> = RefCell<driving::Shared<Rc<RefCell<ConnectionDriver<C>>>>>;
+type DriverTask<C> = RefCell<driving::Shared<Rc<RefCell<Transport<C>>>>>;
 
 /// The two ends once the handshake is confirmed, with their first links.
 pub(super) struct Connected {
     pub(super) client_driver: DriverTask<ClientComp>,
     pub(super) server_driver: DriverTask<ServerComp>,
-    pub(super) client: Rc<RefCell<ConnectionDriver<ClientComp>>>,
-    pub(super) server: Rc<RefCell<ConnectionDriver<ServerComp>>>,
+    pub(super) client: Rc<RefCell<Transport<ClientComp>>>,
+    pub(super) server: Rc<RefCell<Transport<ServerComp>>>,
     pub(super) client_routing: Routing<Recognizer>,
     pub(super) server_routing: Routing<Recognizer>,
     pub(super) client_link: TestLinkId,
@@ -281,8 +281,8 @@ impl Net {
     /// the packets `key_update` says.
     pub(super) fn open_updating(path_cid_length: usize, key_update: KeyUpdateThreshold) -> Self {
         let pair = connect(path_cid_length, key_update);
-        let client: Handle<ClientComp> = ConnectionHandle::new(Rc::clone(&pair.client));
-        let server: Handle<ServerComp> = ConnectionHandle::new(Rc::clone(&pair.server));
+        let client: Handle<ClientComp> = ConnectionHandle::new(Rc::clone(&pair.client)).unwrap();
+        let server: Handle<ServerComp> = ConnectionHandle::new(Rc::clone(&pair.server)).unwrap();
         let (client_one, server_one) = (link(), link());
         let mut net = Self {
             pair,

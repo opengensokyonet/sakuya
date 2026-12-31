@@ -51,15 +51,16 @@ fn a_draining_link_path_drops_the_send_its_link_holds() {
     )
     .into_driver_inputs();
     let sakuya_connection::v1::handshake::Started {
-        driver: mut server,
+        connection,
         handshake: _handshake,
-    } = ConnectionDriver::<ServerDriver>::start(
+    } = sakuya_connection::connection_driver::Connection::<ServerDriver>::start(
         TestClock,
         list![start],
         list![args, false, ()],
         SoleLogicalPath,
         TestLink(link.clone()),
     );
+    let mut server = ConnectionDriver::exclusive(connection).unwrap();
     let outer = Outer::new();
 
     common::plan_sends([common::SendOutcome::Hold(usize::MAX)]);

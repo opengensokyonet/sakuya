@@ -11,12 +11,12 @@ use sakuya_connection::{
 use sakuya_stream_v1::connection::CloseReason;
 use std::time::Duration;
 
-type Transport = ConnectionDriver<Client>;
+type Storage = nitori_sync::Exclusive<Connection<Client>>;
 type Selected =
-    Running<Transport, SelectedStreams<ClientChoices, Parts, OwnedStreamSetFamily>, InDriver>;
+    Running<Storage, SelectedStreams<ClientChoices, Parts, OwnedStreamSetFamily>, InDriver>;
 type Timers = TimerTable<TestClock, ConnectionPriority>;
 
-fn first_probe(driver: &mut Transport, link: &TestLinkId) -> Duration {
+fn first_probe(driver: &mut ConnectionEntry<'_, '_, '_, Client>, link: &TestLinkId) -> Duration {
     let at = LogicalPath::<ClientChoices, Parts>::below(
         PATH,
         KeyAddress::below::<LinkPath<ClientChoices, Parts>, _, _>(
@@ -41,7 +41,7 @@ struct Idle {
     deadline: Duration,
 }
 
-fn idle(driver: &mut Transport) -> Idle {
+fn idle(driver: &mut ConnectionEntry<'_, '_, '_, Client>) -> Idle {
     driver
         .operate(&Open::<ClientChoices, Parts>::at(), |view| {
             let key = ViewField::<IdleTimeout<Duration>>::waker(&view);
@@ -80,7 +80,7 @@ fn select_during_send() -> Flight {
     let (started, client_routing, client_link) = start_client();
     let mut flow =
         Some(client_configuration(&clock, 1).run_direct(HandshakeIo::new(started.handshake)));
-    let mut client = Running::new(started.driver);
+    let mut client = Running::new(ConnectionDriver::exclusive(started.connection).unwrap());
     let previous = Outer::new();
     let mut cx = Context::from_waker(previous.waker());
     assert!(poll_client!(client, flow, cx).is_pending());

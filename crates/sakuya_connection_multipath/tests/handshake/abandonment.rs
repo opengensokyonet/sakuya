@@ -37,7 +37,7 @@ fn abandon_path(payload: &mut Vec<u8>, path: PathId, code: TransportErrorCode) {
 
 // The client's close reason, if it has one.
 fn reason(
-    client: &mut ConnectionDriver<client::ClientDriver>,
+    client: &mut Transport<client::ClientDriver>,
 ) -> Option<CloseReason<v1::CloseCauseOf<ClientChoices, Parts>>> {
     client
         .operate(&KeyAddress::<Root, _>::here(), |view| {
@@ -74,7 +74,7 @@ fn closed_by_abandonment() -> bool {
 }
 
 // The instant the client waits for a usable path until, if it waits.
-fn deadline(client: &mut ConnectionDriver<client::ClientDriver>) -> Option<Duration> {
+fn deadline(client: &mut Transport<client::ClientDriver>) -> Option<Duration> {
     client
         .operate(
             &sakuya_connection::kind::Open::<ClientChoices, Parts>::at(),
@@ -141,7 +141,10 @@ fn the_peer_abandoning_the_only_path_drains_the_connection_by_default() {
     let mut payload = Vec::new();
     abandon_path(&mut payload, PathId::ZERO, APPLICATION_ABANDON_PATH);
     deliver(&mut pair, 1000, &payload);
-    assert_last_path_abandoned(reason(&mut pair.client), EventInitiator::Remote);
+    assert_last_path_abandoned(
+        reason(&mut pair.client.connection().borrow_mut()),
+        EventInitiator::Remote,
+    );
     assert_eq!(
         take_path_loss_asked(),
         [asked(PathLossReason::PeerAbandonment, PathId::ZERO)]
@@ -255,27 +258,16 @@ fn candidate_abandon_at(links: &TwoLinks) -> Duration {
 // Ask for the path by ID, as when the request to probe arrives after
 // the peer's first packet has already started the link path.
 fn assert_taken(links: &TwoLinks, expected: State) {
-    use nitori_driver::{
-        need::{Members, Mut, Ref, Under},
-        nitori_hetero::list_pat,
-    };
-    use sakuya_connection::kind::LogicalPathAdmissions;
+    use nitori_driver::nitori_hetero::list_pat;
+    use sakuya_connection::kind::{LogicalPathAdmissions, Open};
     use sakuya_connection_multipath::paths::claim::ClaimPathError;
 
-    type Needs = Under<
-        DatagramAcceptance,
-        List![
-            Mut<PathTableOf<ClientChoices>>,
-            Ref<LogicalPathAdmissions<Parts>>
-        ],
-    >;
     links
         .client
         .borrow_mut()
-        .lend::<_, Needs, _>(&KeyAddress::<Root, Root>::here(), |mut tables| {
-            let (_, list_pat![table, admissions]) = Members::iter_mut(&mut tables)
-                .next()
-                .expect("the open node exists");
+        .operate(&Open::<ClientChoices, Parts>::at(), |view| {
+            let list_pat![table, admissions] = view
+                .into_fields::<List![PathTableOf<ClientChoices>, LogicalPathAdmissions<Parts>,]>();
             let paths = table.paths().expect("multipath is negotiated");
             assert_eq!(paths.state(ADDITIONAL_PATH), Some(expected));
             assert_eq!(
@@ -433,14 +425,20 @@ fn an_expired_wait_drains_the_connection() {
     let mut payload = Vec::new();
     abandon_path(&mut payload, PathId::ZERO, APPLICATION_ABANDON_PATH);
     deliver(&mut pair, 1000, &payload);
-    assert_eq!(deadline(&mut pair.client), Some(at + ms(50)));
-    assert!(reason(&mut pair.client).is_none());
+    assert_eq!(
+        deadline(&mut pair.client.connection().borrow_mut()),
+        Some(at + ms(50))
+    );
+    assert!(reason(&mut pair.client.connection().borrow_mut()).is_none());
     advance_to(at + ms(49));
     assert!(pair.client_outer.poll(&mut pair.client).is_pending());
-    assert!(reason(&mut pair.client).is_none());
+    assert!(reason(&mut pair.client.connection().borrow_mut()).is_none());
     advance_to(at + ms(50));
     assert!(pair.client_outer.poll(&mut pair.client).is_pending());
-    assert_last_path_abandoned(reason(&mut pair.client), EventInitiator::Remote);
+    assert_last_path_abandoned(
+        reason(&mut pair.client.connection().borrow_mut()),
+        EventInitiator::Remote,
+    );
     assert!(draining(&mut pair));
     ends_silently(&mut pair, Duration::from_secs(3));
 }
@@ -483,7 +481,10 @@ fn abandoning_the_only_path_locally_drains_the_connection() {
         }
     );
     assert!(pair.client_outer.poll(&mut pair.client).is_pending());
-    assert_last_path_abandoned(reason(&mut pair.client), EventInitiator::Local);
+    assert_last_path_abandoned(
+        reason(&mut pair.client.connection().borrow_mut()),
+        EventInitiator::Local,
+    );
     assert!(draining(&mut pair));
     assert_eq!(
         take_path_loss_asked(),

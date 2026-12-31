@@ -1,16 +1,25 @@
 //! Moving a live transport between the components selected for its layers.
 
-use super::{Attachment, Change, ContinueFrom, DriverOwner, Layer, Participant, Selection, Start};
+use super::{Attachment, Change, ContinueFrom, Layer, Participant, Selection, Start};
+use crate::connection_driver::Cleanup;
 use crate::{
-    connection_driver::{ConnectionComposition, ConnectionDriver, EndedNodesOf},
+    SAKUYA_AUTH,
+    connection_driver::{
+        ConnectionComposition, ConnectionDriver, ConnectionEntry, ConnectionState,
+    },
     kind,
     share::LogicalPathKeys,
     start::PartStarts,
     v1::{
         Choices, CloseCauseOf,
+        close_request::DatagramAcceptance,
+        component_events::SendIntentsChanged,
         packet_service::{Application, Attached, Placement},
         send::SendTypes,
-        send_planning::{HostSendStrategyTypes, SendStrategyCore, SendStrategyOf},
+        send_planning::{
+            HostSendStrategyTypes, PublisherOf, SendStrategyCore, SendStrategyOf,
+            SendStrategyPublisher,
+        },
         streams::{PlacementOf, access::InDriver},
     },
 };
@@ -22,7 +31,8 @@ use core::{
 use nitori_driver::{
     call::Respond,
     driver::{ExternalAuthority, Lend, OperateError},
-    need::Mut,
+    need::{At, Fire, Mut, SequentialNeeds},
+    nitori_hetero::{List, list, list_pat},
     structure::KeyAddress,
 };
 use sakuya_stream_v1::connection::CloseReason;
@@ -114,40 +124,38 @@ where
 /// connection end. It retains the transport itself between choices, so
 /// queued input, a send being awaited and timer calls are not restarted.
 #[must_use = "the owner must continue polling the connection"]
-pub struct Running<R: DriverOwner, S = InDriver, D = InDriver>
+pub struct Running<R: ConnectionState, S = InDriver, D = InDriver>
 where
     Application<S, D>: Layer<R::Composition>,
 {
     // End the tree before notifying components on cancellation.
-    owner: R,
-    pub(super) writers: crate::shared::writer_wakes::Queue,
+    pub(super) owner: ConnectionDriver<R>,
     current: Current<R::Composition, S, D>,
     stage: Option<Selection>,
-    /// The nodes that ended and are not dropped yet.
-    ended: EndedNodesOf<R::Composition>,
-    /// Whether whoever borrowed this owner drops the nodes that ended.
-    keeping: bool,
 }
 
-impl<R: DriverOwner> Running<R>
+impl<R: ConnectionState> Running<R>
 where
     Application<InDriver, InDriver>: Layer<R::Composition>,
 {
+    /// Borrow the original transport for tests of in-tree components.
+    #[cfg(feature = "test-util")]
+    pub fn test_driver(&mut self) -> &mut ConnectionDriver<R> {
+        &mut self.owner
+    }
+
     /// Keep the driver while the external handshake is in progress.
     /// No stream set or queue implementation is supplied yet.
-    pub fn new(mut owner: R) -> Self {
+    pub fn new(owner: ConnectionDriver<R>) -> Self {
         Self {
-            writers: owner.with_driver(|driver| driver.writers.clone()),
             owner,
             current: Current::new(InDriver, InDriver),
             stage: None,
-            ended: EndedNodesOf::<R::Composition>::new(),
-            keeping: false,
         }
     }
 }
 
-impl<R: DriverOwner, S, D> Running<R, S, D>
+impl<R: ConnectionState, S, D> Running<R, S, D>
 where
     Application<S, D>: Layer<R::Composition>,
 {
@@ -156,55 +164,32 @@ where
         self.stage
     }
 
+    /// Own cleanup for a direct operation. A shared application instead
+    /// creates this batch outside its slot borrow and passes it down.
+    pub(super) fn with_deferred<O>(
+        &mut self,
+        op: impl FnOnce(&mut Self, &mut Cleanup<<R::Composition as ConnectionComposition>::Driver>) -> O,
+    ) -> O {
+        use crate::v1::streams::delivery;
+
+        let _links = crate::protocol::LinkLoan::enter();
+        delivery::within(delivery::connection_scope::<R::Composition>(), || {
+            let mut deferred = Cleanup::default();
+            op(self, &mut deferred)
+        })
+    }
+
     /// Borrow the connection, for example to advance the external handshake.
     pub fn with_driver<O>(
         &mut self,
-        op: impl FnOnce(&mut ConnectionDriver<R::Composition>) -> O,
+        op: impl FnOnce(&mut ConnectionEntry<'_, '_, '_, R::Composition>) -> O,
     ) -> O {
-        self.with_layer(|driver, _| op(driver))
-    }
-
-    /// Run `op` with this owner borrowed from other storage. The nodes that
-    /// ended meanwhile are added to `ended`, also when `op` unwinds, for the
-    /// caller to drop once the storage is let go too: a drop may use an
-    /// application handle, which borrows it. They have ended, so the
-    /// components were told all they hear from them.
-    pub(super) fn keeping_ended<O>(
-        &mut self,
-        ended: &mut EndedNodesOf<R::Composition>,
-        op: impl FnOnce(&mut Self) -> O,
-    ) -> O {
-        struct Keeping<'a, R: DriverOwner, S, D>
-        where
-            Application<S, D>: Layer<R::Composition>,
-        {
-            running: &'a mut Running<R, S, D>,
-            ended: &'a mut EndedNodesOf<R::Composition>,
-        }
-
-        impl<R: DriverOwner, S, D> Drop for Keeping<'_, R, S, D>
-        where
-            Application<S, D>: Layer<R::Composition>,
-        {
-            fn drop(&mut self) {
-                self.running.keeping = false;
-                self.ended.append(&mut self.running.ended);
-            }
-        }
-
-        self.keeping = true;
-        let keeping = Keeping {
-            running: self,
-            ended,
-        };
-        op(&mut *keeping.running)
-    }
-
-    /// Drop the nodes that ended, unless whoever borrowed this owner does.
-    fn drop_ended(&mut self) {
-        if !self.keeping {
-            self.ended.clear();
-        }
+        let mut op = Some(op);
+        self.with_deferred(|running, deferred| {
+            running.with_layer(deferred, |driver, _| {
+                op.take().expect("one driver borrow")(driver)
+            })
+        })
     }
 
     /// Run `op` on the connection and its components, with the
@@ -212,19 +197,23 @@ where
     /// layer's publisher is gone, the components are told the end after the
     /// connection is let go. The retained records are final even if the
     /// discarded tree has yet to run its own end hooks.
-    fn with_layer<O>(
+    pub(super) fn with_layer<O>(
         &mut self,
-        op: impl FnOnce(&mut ConnectionDriver<R::Composition>, &mut Attached<Application<S, D>>) -> O,
+        deferred: &mut Cleanup<<R::Composition as ConnectionComposition>::Driver>,
+        op: impl FnOnce(
+            &mut ConnectionEntry<'_, '_, '_, R::Composition>,
+            &mut Attached<Application<S, D>>,
+        ) -> O,
     ) -> O {
         let layer = self.current.live();
-        let done = self.owner.with_driver_keeping(&mut self.ended, |driver| {
+        let done = self.owner.with_driver_deferred(deferred, |driver| {
             if !layer.0.flush(driver) {
                 return Err(op);
             }
             let out = op(driver, layer);
             Ok((out, layer.0.flush(driver)))
         });
-        let out = match done {
+        match done {
             Ok((out, live)) => {
                 if !live {
                     layer.0.ended();
@@ -235,13 +224,11 @@ where
                 layer.0.ended();
                 let out = self
                     .owner
-                    .with_driver_keeping(&mut self.ended, |driver| op(driver, layer));
+                    .with_driver_deferred(deferred, |driver| op(driver, layer));
                 layer.0.ended();
                 out
             }
-        };
-        self.drop_ended();
-        out
+        }
     }
 
     /// Lend a selected extension to its author for one operation, under
@@ -252,12 +239,17 @@ where
     pub fn with_extension<O>(
         &mut self,
         _proof: D::Authority,
-        op: impl FnOnce(&mut ConnectionDriver<R::Composition>, &mut D) -> O,
+        op: impl FnOnce(&mut ConnectionEntry<'_, '_, '_, R::Composition>, &mut D) -> O,
     ) -> Option<O>
     where
         D: ExternalAuthority,
     {
-        self.with_components(|driver, layer| op(driver, &mut layer.datagrams))
+        let mut op = Some(op);
+        self.with_deferred(|running, deferred| {
+            running.with_components(deferred, |driver, layer| {
+                op.take().expect("one extension borrow")(driver, &mut layer.datagrams)
+            })
+        })
     }
 
     /// Borrow unread records left by the extension when its layer ended.
@@ -271,18 +263,24 @@ where
     where
         D: ExternalAuthority,
     {
-        self.with_layer(|_, _| ());
-        let layer = &mut self.current.live().0;
-        <Application<S, D> as Layer<R::Composition>>::records_mut(layer).map(op)
+        self.with_deferred(|running, deferred| running.extension_records(deferred).map(op))
+    }
+
+    pub(super) fn extension_records(
+        &mut self,
+        deferred: &mut Cleanup<<R::Composition as ConnectionComposition>::Driver>,
+    ) -> Option<&mut <Application<S, D> as Layer<R::Composition>>::ExtensionRecords> {
+        self.with_layer(deferred, |_, _| ());
+        <Application<S, D> as Layer<R::Composition>>::records_mut(&mut self.current.live().0)
     }
 
     pub(super) fn release(
         &mut self,
+        deferred: &mut Cleanup<<R::Composition as ConnectionComposition>::Driver>,
     ) -> Option<<Application<S, D> as Layer<R::Composition>>::ExtensionRecords> {
         // Stop the tree before reading the component's last notifications.
         // This also handles cancellation before another transport poll.
-        self.owner
-            .with_driver_keeping(&mut self.ended, ConnectionDriver::abandon);
+        self.owner.stop_deferred(deferred);
         let layer = &mut self.current.live().0;
         <Application<S, D> as Layer<R::Composition>>::ended(layer);
         <Application<S, D> as Layer<R::Composition>>::take_records(layer)
@@ -293,23 +291,96 @@ where
     /// this layer's state and the identity of each active component.
     pub(super) fn with_components<O>(
         &mut self,
-        op: impl FnOnce(&mut ConnectionDriver<R::Composition>, &mut Application<S, D>) -> O,
+        deferred: &mut Cleanup<<R::Composition as ConnectionComposition>::Driver>,
+        op: impl FnOnce(&mut ConnectionEntry<'_, '_, '_, R::Composition>, &mut Application<S, D>) -> O,
     ) -> Option<O> {
-        self.with_layer(|driver, layer| {
-            (matches!(driver.attachment, Attachment::Selected) && !driver.is_stopped())
-                .then(|| driver.with_selected(|driver| op(driver, &mut layer.0)))
+        self.with_layer(deferred, |driver, layer| {
+            (matches!(driver.attachment(), Attachment::Selected) && !driver.is_stopped())
+                .then(|| op(driver, &mut layer.0))
         })
     }
 }
 
+/// The extension proves access to its component. The connection owns the
+/// publisher loan and sends the change notification after releasing it.
+pub(super) type ComponentNeeds<T, P, X> = SequentialNeeds<
+    List![
+        List![Mut<X>, Mut<SendStrategyPublisher<PublisherOf<T, P>>>],
+        At<DatagramAcceptance, Fire<SendIntentsChanged>>,
+    ],
+>;
+
 impl<R, C, T, P, S, D> Running<R, S, D>
 where
-    R: DriverOwner<Composition = C>,
+    R: ConnectionState<Composition = C>,
     C: ConnectionComposition<Choices = T, Protocol = P>,
     Application<S, D>: Layer<C>,
     T: Choices,
     P: LogicalPathKeys + PartStarts<T, P> + crate::error::ConnectionErrorsOf + 'static,
 {
+    /// Borrow the selected extension alongside its own component.
+    /// The extension and component must share the caller's authority.
+    #[doc(hidden)]
+    pub fn with_extension_state<X, O>(
+        &mut self,
+        proof: D::Authority,
+        op: impl FnOnce(&mut D, &mut X, &mut PublisherOf<T, P>) -> Option<O>,
+    ) -> Option<O>
+    where
+        D: ExternalAuthority,
+        X: ExternalAuthority<Authority = D::Authority> + 'static,
+        SendTypes<T, P>: HostSendStrategyTypes,
+        PublisherOf<T, P>: 'static,
+        C::Driver: Lend<kind::Established<T, P>, ComponentNeeds<T, P, X>>,
+    {
+        let mut op = Some(op);
+        self.with_deferred(|running, deferred| {
+            running.with_component::<X, _>(deferred, proof, |application, state, publisher| {
+                op.take().expect("one extension borrow")(
+                    &mut application.datagrams,
+                    state,
+                    publisher,
+                )
+            })
+        })
+    }
+
+    pub(super) fn with_component<X, O>(
+        &mut self,
+        deferred: &mut Cleanup<C::Driver>,
+        proof: X::Authority,
+        op: impl FnOnce(&mut Application<S, D>, &mut X, &mut PublisherOf<T, P>) -> Option<O>,
+    ) -> Option<O>
+    where
+        X: ExternalAuthority + 'static,
+        SendTypes<T, P>: HostSendStrategyTypes,
+        PublisherOf<T, P>: 'static,
+        C::Driver: Lend<kind::Established<T, P>, ComponentNeeds<T, P, X>>,
+    {
+        self.with_components(deferred, |driver, application| {
+            driver
+                .lend_authorized::<_, ComponentNeeds<T, P, X>, _>(
+                    &kind::Established::<T, P>::at(),
+                    list![list![proof, SAKUYA_AUTH], SAKUYA_AUTH],
+                    |steps| {
+                        let ((output, changed), notify) =
+                            steps.next(|list_pat![state, publisher]| {
+                                let output = op(application, state, publisher.publisher_mut());
+                                (output, publisher.take_changed().is_some())
+                            });
+                        if changed {
+                            notify.next(|mut firing| firing.fire(()));
+                        }
+                        output
+                    },
+                )
+                .ok()
+                .flatten()
+                .flatten()
+        })
+        .flatten()
+    }
+
     /// Drive until the next choice, or return the connection's close reason.
     /// Repeated polls at a choice observe the same outstanding work unless
     /// the handshake advances or the connection closes.
@@ -322,38 +393,21 @@ where
     {
         // The transport and selected components can each retain the driver
         // task. Its callbacks must also wait for an outer application slot.
-        let task = crate::shared::DeferredWakes(self.writers.clone()).wrap(cx.waker().clone());
-        self.poll_prepared(&task)
+        let task =
+            crate::shared::DeferredWakes(self.owner.writers().clone()).wrap(cx.waker().clone());
+        self.with_deferred(|running, deferred| running.poll_prepared(task, deferred))
     }
 
     pub(super) fn poll_prepared(
         &mut self,
-        task: &core::task::Waker,
+        task: core::task::Waker,
+        deferred: &mut Cleanup<C::Driver>,
     ) -> Poll<Result<Selection, CloseReason<CloseCauseOf<T, P>>>>
     where
         Attached<Application<S, D>>: Respond<C::Driver>,
     {
-        let cx = &mut Context::from_waker(task);
-        self.with_layer(|driver, layer| {
-            // What the components are notified of from here on is applied
-            // before this poll returns, or wakes `cx`. After a panic they are
-            // not lent again, and this poll ends the connection.
-            // Lock order: `with_layer` borrows `SharedConnection` while any
-            // surrounding `ApplicationSlot` is already borrowed
-            // (`ApplicationSlot` -> `SharedConnection`). Even a dormant
-            // participant may replace its previous task during registration.
-            if !driver.is_stopped() {
-                driver.with_selected(|_| {
-                    <Application<S, D> as Layer<C>>::register(&mut layer.0, task);
-                });
-            }
-            match driver.poll_attached(cx, layer) {
-                Poll::Ready(reason) => Poll::Ready(Err(reason)),
-                Poll::Pending => driver
-                    .selection()
-                    .map_or(Poll::Pending, |choice| Poll::Ready(Ok(choice))),
-            }
-        })
+        self.owner
+            .poll_attached(task, self.current.live(), deferred)
     }
 
     /// Continue with the implementations selected for this layer. A
@@ -388,14 +442,14 @@ where
         Attached<Application<J::Next, K::Next>>: Respond<C::Driver>,
     {
         let mut inputs = Some(Application::new(streams, datagrams));
-        self.with_layer(|_, _| ());
+        self.with_driver(|_| ());
         let result = self.owner.with_driver(|driver| {
-            let Attachment::Choosing(change) = driver.attachment else {
+            let Attachment::Choosing(change) = driver.attachment() else {
                 return Err(SelectionError::NotRequested);
             };
             use crate::v1::application_handles::atomic_caps::RecordCloseCap;
             let open = driver
-                .lend_public::<_, nitori_driver::need::Cap<RecordCloseCap<T, P>>, _>(
+                .lend::<_, nitori_driver::need::Cap<RecordCloseCap<T, P>>, _>(
                     &KeyAddress::here(),
                     |close| !close.closing(),
                 )
@@ -413,8 +467,9 @@ where
             }
             let inherit = !matches!(change, Change::Rejected);
             let next = driver
-                .lend::<_, Mut<SendStrategyCore<SendStrategyOf<T, P>>>, _>(
+                .lend_authorized::<_, Mut<SendStrategyCore<SendStrategyOf<T, P>>>, _>(
                     &KeyAddress::child::<kind::BeforeDraining<T, P>, _>(()),
+                    SAKUYA_AUTH,
                     |core| {
                         let input = inputs.take().expect("a single construction borrow");
                         let previous = self.current.attached.take().expect("one active layer").0;
@@ -434,7 +489,7 @@ where
                 )
                 .map_err(|source| SelectionError::Driver { source })?
                 .ok_or(SelectionError::Closed)?;
-            driver.attachment = Attachment::Selected;
+            driver.set_attachment(Attachment::Selected);
             driver.wake_driver();
             Ok((next, change.selection()))
         });
@@ -442,10 +497,7 @@ where
             Ok((current, stage)) => Ok(Running {
                 stage: Some(stage),
                 owner: self.owner,
-                writers: self.writers,
                 current,
-                ended: self.ended,
-                keeping: false,
             }),
             Err(source) => {
                 let Application {

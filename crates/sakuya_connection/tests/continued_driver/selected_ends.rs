@@ -304,7 +304,7 @@ fn selected_delivery_counts_copy_chunk_and_skip() {
     use std::num::NonZeroUsize;
     let (mut client, _, mut network, server) = connected();
     let mut server = server.into_shared();
-    let peer = ConnectionHandle::new(server.connection);
+    let peer = ConnectionHandle::new(server.connection).unwrap();
     let layer = ready(peer.established()).unwrap();
     let (mut writer, _reader) = layer.try_open_bi().unwrap();
     let cx = &mut Context::from_waker(Waker::noop());
@@ -580,11 +580,12 @@ fn a_selected_read_is_delivered_before_a_later_connection_loan_ends() {
 
 #[test]
 fn migration_waiters_reenter_the_connection_after_close_and_cancellation() {
-    use sakuya_connection::{shared::SharedConnection, v1::preferred_address::ClientMigration};
+    use nitori_sync::SharedState as _;
+    use sakuya_connection::v1::preferred_address::ClientMigration;
 
     let (mut client, _observer, network, _server) = at_selection();
     let root = network.connection.upgrade().unwrap();
-    let mut handle = ConnectionHandle::new(root.clone());
+    let mut handle = ConnectionHandle::new(root.clone()).unwrap();
     let calls = Rc::new(RefCell::new(Vec::new()));
     let seen = calls.clone();
     let connection = root.clone();
@@ -597,7 +598,7 @@ fn migration_waiters_reenter_the_connection_after_close_and_cancellation() {
     assert!(Pin::new(&mut cancelled).poll(&mut cx).is_pending());
     assert!(Pin::new(&mut changed).poll(&mut cx).is_pending());
     assert_eq!(calls.take(), ["clone", "clone"]);
-    root.with(|_| {
+    handle.lend_connection::<nitori_hetero::list::List0, (), _>(|_| {
         drop(cancelled);
         assert!(calls.borrow().is_empty());
     });

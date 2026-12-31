@@ -64,7 +64,7 @@ fn a_layer_that_was_replaced_does_not_close_the_connection() {
         run.server()
             .expect("the server runs")
             .borrow_mut()
-            .lend::<_, StartInitialPath<ServerChoices, Parts>, _>(
+            .test_lend::<_, StartInitialPath<ServerChoices, Parts>, _>(
                 &root,
                 |list_pat![requests, _]| {
                     requests.push(NodeRequest::new(

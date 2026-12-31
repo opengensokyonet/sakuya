@@ -78,7 +78,8 @@ fn a_reader_borrows_the_connection_as_its_queues_need() {
                 let handle = ConnectionHandle::new(Counted {
                     connection: run.client.clone(),
                     borrows: Rc::clone(&borrows),
-                });
+                })
+                .unwrap();
                 let Poll::Ready(Ok(layer)) = poll_now(handle.established()) else {
                     panic!("the client completes the handshake first");
                 };

@@ -30,22 +30,22 @@ use super::{
 };
 use crate::{
     connection_driver::ConnectionComposition,
-    shared::SharedConnection,
+    shared::{ConnectionState, SharedState},
     v1::{ApplicationErrorOf, V1Choices, common_choices::CommonSide},
 };
 
 /// The handle of an established layer in the application's hands
 /// (`EstablishedLayerHandle`).
 ///
-/// `S` is the connection in the wrapper the host chose ([`SharedConnection`]);
+/// `S` is the connection in the wrapper the host chose ([`SharedState`]);
 /// the composition's choices give what the layer runs with of the handshake's
 /// selection. A clone is the same handle.
-pub struct EstablishedLayerHandle<S: SharedConnection> {
+pub struct EstablishedLayerHandle<S: SharedState + Clone + ConnectionState> {
     layer: SharedEstablishedLayer<S>,
     selection: Arc<LayerSelectionOf<<S::Composition as ConnectionComposition>::Choices>>,
 }
 
-impl<S: SharedConnection> EstablishedLayerHandle<S> {
+impl<S: SharedState + Clone + ConnectionState> EstablishedLayerHandle<S> {
     /// The handle of the layer `id` of `connection`, which runs with
     /// `selection`.
     pub(crate) fn new(
@@ -91,7 +91,7 @@ impl<S> fmt::Debug for SharedEstablishedLayer<S> {
     }
 }
 
-impl<S: SharedConnection> EstablishedLayerHandle<S> {
+impl<S: SharedState + Clone + ConnectionState> EstablishedLayerHandle<S> {
     /// The layer reached through the shared connection: the connection in
     /// its wrapper and the layer's identity.
     pub fn reach(&self) -> &SharedEstablishedLayer<S> {
@@ -109,7 +109,7 @@ pub(crate) fn unknown_end<C>() -> LayerEnd<C> {
     LayerEnd::ConnectionClosed(CloseReason::Aborted(AbortCause::DriverDropped))
 }
 
-impl<S: SharedConnection> EstablishedLayerHandle<S>
+impl<S: SharedState + Clone + ConnectionState> EstablishedLayerHandle<S>
 where
     LayerSelectionOf<<S::Composition as ConnectionComposition>::Choices>: LayerSelection,
 {
@@ -123,7 +123,7 @@ where
 /// handshake selected, from its ServerHello on.
 impl<S, X> EstablishedLayerHandle<S>
 where
-    S: SharedConnection,
+    S: SharedState + Clone + ConnectionState,
     <S::Composition as ConnectionComposition>::Choices:
         V1Choices<Side: CommonSide<LayerSelection = SelectedTarget<X>>>,
 {
@@ -138,7 +138,7 @@ where
     /// use kasen_handshake::extension::alpn::ProtocolName;
     /// use sakuya_connection::{
     ///     connection_driver::ConnectionComposition,
-    ///     shared::SharedConnection,
+    ///     shared::{ConnectionState, SharedState},
     ///     v1::{
     ///         application_handles::established_layer::EstablishedLayerHandle,
     ///         common_choices::{CommonSide, V1Choices},
@@ -147,7 +147,7 @@ where
     ///
     /// fn call_selected<S>(layer: &EstablishedLayerHandle<S>)
     /// where
-    ///     S: SharedConnection,
+    ///     S: SharedState + Clone + ConnectionState,
     ///     <S::Composition as ConnectionComposition>::Choices:
     ///         V1Choices<Side: CommonSide<LayerSelection = Option<ProtocolName<Bytes>>>>,
     /// {
@@ -160,7 +160,7 @@ where
 }
 
 /// A clone is the same handle.
-impl<S: SharedConnection> Clone for EstablishedLayerHandle<S> {
+impl<S: SharedState + Clone + ConnectionState> Clone for EstablishedLayerHandle<S> {
     fn clone(&self) -> Self {
         Self {
             layer: self.layer.clone(),
@@ -169,7 +169,7 @@ impl<S: SharedConnection> Clone for EstablishedLayerHandle<S> {
     }
 }
 
-impl<S: SharedConnection> fmt::Debug for EstablishedLayerHandle<S> {
+impl<S: SharedState + Clone + ConnectionState> fmt::Debug for EstablishedLayerHandle<S> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("EstablishedLayerHandle")
             .field("id", &self.layer.id)
@@ -230,12 +230,12 @@ pub trait CloseLayerConnection {
     fn close_connection(&self, error: Self::ApplicationError);
 }
 
-type ChoicesOf<S> = <<S as SharedConnection>::Composition as ConnectionComposition>::Choices;
-type ProtocolOf<S> = <<S as SharedConnection>::Composition as ConnectionComposition>::Protocol;
+type ChoicesOf<S> = <<S as ConnectionState>::Composition as ConnectionComposition>::Choices;
+type ProtocolOf<S> = <<S as ConnectionState>::Composition as ConnectionComposition>::Protocol;
 
 impl<S> CloseLayerConnection for EstablishedLayerHandle<S>
 where
-    S: SharedConnection<Composition: ConnectionAccess>,
+    S: SharedState + Clone + ConnectionState<Composition: ConnectionAccess>,
 {
     type ApplicationError = ApplicationErrorOf<ChoicesOf<S>>;
 

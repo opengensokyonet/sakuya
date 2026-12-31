@@ -12,6 +12,7 @@ use std::{
 use bytes::Bytes;
 use kasen_handshake::client::{ServerTarget, ticket::ClientTicketStore};
 use sakuya_connection::{
+    connection_driver::{Connection, ConnectionDriver, ConnectionState},
     prelude::*,
     send_strategy::AnyActiveLinkPath,
     v1::{
@@ -228,18 +229,19 @@ fn start_peer(
 #[path = "continued/remains.rs"]
 mod remains;
 
-type ServerState =
-    Rc<RefCell<sakuya_connection::connection_driver::ConnectionDriver<crate::ServerDriver>>>;
+type ServerState = Rc<RefCell<Connection<crate::ServerDriver>>>;
 type ServerLayer = v1::application_handles::established_layer::EstablishedLayerHandle<ServerState>;
 
-type ClientDriver = sakuya_connection::connection_driver::ConnectionDriver<LateClient>;
+type LateConnection = Connection<LateClient>;
 type SelectedClient<R> = Running<
     R,
     v1::streams::owner::SelectedStreams<LateChoices, Parts, OwnedStreamSetFamily>,
     datagram::owner::SelectedDatagrams<LateChoices, Parts, QueueFamily>,
 >;
 
-struct SelectedPair<R: v1::continuation::DriverOwner<Composition = LateClient> = ClientDriver> {
+struct SelectedPair<
+    R: ConnectionState<Composition = LateClient> = nitori_sync::Exclusive<LateConnection>,
+> {
     client: SelectedClient<R>,
     tls: DirectFunction<LateClient>,
     server: driving::Shared<ServerState>,
@@ -255,12 +257,14 @@ struct SelectedPair<R: v1::continuation::DriverOwner<Composition = LateClient> =
 }
 
 fn selected_pair(config: crate::QueueConfig) -> SelectedPair {
-    selected_pair_with(config, std::convert::identity)
+    selected_pair_with(config, |connection| {
+        ConnectionDriver::exclusive(connection).unwrap()
+    })
 }
 
-fn selected_pair_with<R: v1::continuation::DriverOwner<Composition = LateClient>>(
+fn selected_pair_with<R: ConnectionState<Composition = LateClient>>(
     config: crate::QueueConfig,
-    wrap: impl FnOnce(ClientDriver) -> R,
+    wrap: impl FnOnce(LateConnection) -> ConnectionDriver<R>,
 ) -> SelectedPair<R> {
     let Resume {
         started,
@@ -272,7 +276,7 @@ fn selected_pair_with<R: v1::continuation::DriverOwner<Composition = LateClient>
         before,
     } = resume_pair();
     let mut tls = client_tls.run_direct(HandshakeIo::new(started.handshake));
-    let mut client = Running::new(wrap(started.driver));
+    let mut client = Running::new(wrap(started.connection));
     let outer = Outer::new();
     let mut cx = Context::from_waker(outer.waker());
     let early = until("early writes", || poll_client!(client, tls, cx));
@@ -293,7 +297,7 @@ fn selected_pair_with<R: v1::continuation::DriverOwner<Composition = LateClient>
         server_route,
     } = start_peer(first, &server_link, extension(Role::Server));
     let mut server = driving::share(started, server_tls, |driver| Rc::new(RefCell::new(driver)));
-    let handle = ConnectionHandle::new(server.connection);
+    let handle = ConnectionHandle::new(server.connection).unwrap();
     let server_outer = Outer::new();
     let mut poll_server = || {
         assert!(server_outer.poll(&mut server.driver).is_pending());

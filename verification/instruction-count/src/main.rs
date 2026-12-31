@@ -266,7 +266,7 @@ async fn serve(
         tls::server_configuration(&clock),
         |driver| Rc::new(RefCell::new(driver)),
     );
-    let connection = ConnectionHandle::new(connection);
+    let connection = ConnectionHandle::new(connection).unwrap();
     let driver = spawn_server_side(async move {
         let _ = driver.await;
     });
@@ -351,7 +351,7 @@ async fn fetch(
         handshake,
         |driver| Rc::new(RefCell::new(driver)),
     );
-    let connection = ConnectionHandle::new(connection);
+    let connection = ConnectionHandle::new(connection).unwrap();
     let driver = spawn_client_side(async move {
         let _ = driver.await;
     });

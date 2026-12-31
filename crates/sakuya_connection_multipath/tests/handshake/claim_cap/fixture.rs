@@ -5,7 +5,7 @@ use std::{cell::RefCell, rc::Rc};
 use bytes::Bytes;
 use nitori_driver::{driver::ViewField, need::Cap, nitori_hetero::list, structure::KeyAddress};
 use sakuya_connection::{
-    connection_driver::{ConnectionComposition, ConnectionDriver},
+    connection_driver::{Connection as Transport, ConnectionComposition},
     v1::{
         self, amplification::AddressValidation, close::CloseReasonRecord,
         confirmation::HandshakeConfirmation, first_flight::FirstFlight,
@@ -46,13 +46,13 @@ sakuya_connection::composition!(
     impl for ExtServerComp: server ExtServerChoices, [v1::Part, multipath::Part, mock_ext::Part]
 );
 
-type DriverTask<C> = RefCell<driving::Shared<Rc<RefCell<ConnectionDriver<C>>>>>;
+type DriverTask<C> = RefCell<driving::Shared<Rc<RefCell<Transport<C>>>>>;
 
 pub struct ExtConnected {
     pub client_driver: DriverTask<ExtClientComp>,
     pub server_driver: DriverTask<ExtServerComp>,
-    pub client: Rc<RefCell<ConnectionDriver<ExtClientComp>>>,
-    pub server: Rc<RefCell<ConnectionDriver<ExtServerComp>>>,
+    pub client: Rc<RefCell<Transport<ExtClientComp>>>,
+    pub server: Rc<RefCell<Transport<ExtServerComp>>>,
     pub client_routing: Routing,
     pub server_routing: Routing,
     pub client_link: TestLinkId,

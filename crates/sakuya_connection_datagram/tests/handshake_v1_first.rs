@@ -90,7 +90,7 @@ fn a_send_survives_a_panicking_post_borrow_hook() {
         |run| {
             if !sent {
                 let connection = hooked::Hooked::new(run.client.clone());
-                let handle = ConnectionHandle::new(connection.clone());
+                let handle = ConnectionHandle::new(connection.clone()).unwrap();
                 let Poll::Ready(Ok(layer)) = poll_now(handle.established()) else {
                     return false;
                 };
@@ -161,7 +161,7 @@ fn a_notification_panic_does_not_poison_a_refusing_host_when_dropping_the_ticket
                 inner: run.client.clone(),
                 lock: Rc::new(Mutex::new(())),
             };
-            let handle = ConnectionHandle::new(host.clone());
+            let handle = ConnectionHandle::new(host.clone()).unwrap();
             let Poll::Ready(Ok(layer)) = poll_now(handle.established()) else {
                 return false;
             };

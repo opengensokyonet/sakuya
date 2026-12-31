@@ -35,7 +35,6 @@ use nitori_crypto_aws_lc::AwsLcBackend;
 use sakuya_connection::v1::close::LocalCloseCause;
 use sakuya_connection::{
     clock::ConnectionChoices,
-    connection_driver::ConnectionDriver,
     connection_id::sequence_map::SequenceMapDestinationConnectionIdStrategyConfig,
     send_strategy::{SendStrategyTypes, ranked::RankedSendStrategy},
     share::LogicalPathKeys,
@@ -646,7 +645,7 @@ impl<Q: HandshakeConnection> Clone for SharedEndpoint<Q> {
 }
 
 impl<Q: HandshakeConnection> nitori_sync::MutState for SharedEndpoint<Q> {
-    type State = ConnectionDriver<Q>;
+    type State = sakuya_connection::connection_driver::Connection<Q>;
 
     fn with_mut<R>(&mut self, op: impl FnOnce(&mut Self::State) -> R) -> R {
         nitori_sync::SharedState::with(self, op)
@@ -655,7 +654,7 @@ impl<Q: HandshakeConnection> nitori_sync::MutState for SharedEndpoint<Q> {
 
 impl<Q: HandshakeConnection> nitori_sync::SharedState for SharedEndpoint<Q> {
     fn with<R>(&self, op: impl FnOnce(&mut Self::State) -> R) -> R {
-        op(&mut self.0.borrow_mut().driver)
+        op(&mut self.0.borrow().driver.connection().borrow_mut())
     }
 }
 
@@ -705,5 +704,5 @@ pub fn handle_for<Q>(endpoint: &Rc<RefCell<Endpoint<Q>>>) -> ConnectionHandle<Sh
 where
     Q: HandshakeConnection,
 {
-    ConnectionHandle::new(SharedEndpoint(Rc::clone(endpoint)))
+    ConnectionHandle::new(SharedEndpoint(Rc::clone(endpoint))).unwrap()
 }

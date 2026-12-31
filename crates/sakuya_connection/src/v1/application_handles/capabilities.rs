@@ -38,7 +38,7 @@ use super::{
 };
 use crate::{
     connection_driver::ConnectionComposition,
-    shared::SharedConnection,
+    shared::{ConnectionState, SharedState},
     v1::{ApplicationErrorOf, CloseCauseOf},
 };
 
@@ -192,26 +192,26 @@ pub trait EstablishedLayerEnded: ConnectionCloseCause {
     fn ended(&self) -> Self::Ended<'_>;
 }
 
-type ChoicesOf<S> = <<S as SharedConnection>::Composition as ConnectionComposition>::Choices;
-type ProtocolOf<S> = <<S as SharedConnection>::Composition as ConnectionComposition>::Protocol;
+type ChoicesOf<S> = <<S as ConnectionState>::Composition as ConnectionComposition>::Choices;
+type ProtocolOf<S> = <<S as ConnectionState>::Composition as ConnectionComposition>::Protocol;
 
 impl<S> ConnectionCloseCause for ConnectionHandle<S>
 where
-    S: SharedConnection,
+    S: SharedState + ConnectionState,
 {
     type CloseCause = CloseCauseOf<ChoicesOf<S>, ProtocolOf<S>>;
 }
 
 impl<S> ConnectionCloseCause for EstablishedLayerHandle<S>
 where
-    S: SharedConnection,
+    S: SharedState + Clone + ConnectionState,
 {
     type CloseCause = CloseCauseOf<ChoicesOf<S>, ProtocolOf<S>>;
 }
 
 impl<S> CloseConnection for ConnectionHandle<S>
 where
-    S: SharedConnection<Composition: ConnectionAccess>,
+    S: SharedState + ConnectionState<Composition: ConnectionAccess>,
 {
     type ApplicationError = ApplicationErrorOf<ChoicesOf<S>>;
     type Closed<'a>
@@ -236,7 +236,7 @@ where
 
 impl<S> HandshakeCompleted for ConnectionHandle<S>
 where
-    S: SharedConnection<Composition: ConnectionAccess>,
+    S: SharedState + ConnectionState<Composition: ConnectionAccess>,
 {
     type HandshakeFacts = HandshakeFactsOf<ChoicesOf<S>>;
     type HandshakeExporter = ExporterOf<ChoicesOf<S>>;
@@ -264,7 +264,7 @@ where
 
 impl<S> TakeEstablishedLayers for ConnectionHandle<S>
 where
-    S: SharedConnection<Composition: ConnectionAccess>,
+    S: SharedState + Clone + ConnectionState<Composition: ConnectionAccess>,
 {
     type Layer = EstablishedLayerHandle<S>;
     type Early<'a>
@@ -287,7 +287,7 @@ where
 
 impl<S> EstablishedLayerEnded for EstablishedLayerHandle<S>
 where
-    S: SharedConnection<Composition: ConnectionAccess>,
+    S: SharedState + Clone + ConnectionState<Composition: ConnectionAccess>,
 {
     type Ended<'a>
         = EndedFuture<'a, S>

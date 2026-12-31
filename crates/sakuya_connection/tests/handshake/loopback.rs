@@ -14,7 +14,6 @@ use nitori_crypto_aws_lc::AwsLcBackend;
 use nitori_driver::structure::KeyAddress;
 use nitori_hetero::{List, list_pat};
 use sakuya_connection::{
-    connection_driver::ConnectionDriver,
     kind::{BeforeDraining, Connection, Handshake, Open},
     prelude::*,
     v1::{
@@ -60,8 +59,10 @@ use fixtures::{
 
 pub(super) type ClientRoot = Connection<ClientChoices, Parts>;
 pub(super) type ServerRoot = Connection<ServerChoices, Parts>;
-pub(super) type ClientShared = Rc<RefCell<ConnectionDriver<ClientDriver>>>;
-pub(super) type ServerShared = Rc<RefCell<ConnectionDriver<ServerDriver>>>;
+pub(super) type ClientShared =
+    Rc<RefCell<sakuya_connection::connection_driver::Connection<ClientDriver>>>;
+pub(super) type ServerShared =
+    Rc<RefCell<sakuya_connection::connection_driver::Connection<ServerDriver>>>;
 type ClientHandle = ConnectionHandle<ClientShared>;
 type ServerHandle = ConnectionHandle<ServerShared>;
 pub(super) type ServerLayer = EstablishedLayerHandle<ServerShared>;
@@ -128,6 +129,7 @@ struct ServerEndpoint {
 }
 
 pub(super) struct Run {
+    pub(super) client_driver: RefCell<Option<sakuya_test_support::driving::Shared<ClientShared>>>,
     pub(super) client_link: TestLinkId,
     pub(super) server_link: TestLinkId,
     pub(super) client_sent: Vec<Bytes>,
@@ -308,16 +310,17 @@ pub(super) fn handshake(options: Options, mut done: impl FnMut(&Run) -> bool) ->
         .filter(|(index, _)| !options.client_loss.contains(index))
         .map(|(_, payload)| payload.clone())
         .collect();
-    let mut client_driver = Some(driving_client);
+
     let mut server_driver = None;
     let mut run = Run {
+        client_driver: RefCell::new(Some(driving_client)),
         client_link,
         server_link,
         client_sent,
         server_sent: Vec::new(),
         client_status: ClientStatus::Live,
         server_ended: false,
-        client_handle: ConnectionHandle::new(client.clone()),
+        client_handle: ConnectionHandle::new(client.clone()).unwrap(),
         client,
         server: None,
         driver_wakes: 0,
@@ -412,7 +415,7 @@ pub(super) fn handshake(options: Options, mut done: impl FnMut(&Run) -> bool) ->
                 }
                 server_driver = Some(driver);
                 run.server = Some(ServerEndpoint {
-                    handle: ConnectionHandle::new(server.clone()),
+                    handle: ConnectionHandle::new(server.clone()).unwrap(),
                     shared: server,
                 });
             }
@@ -432,14 +435,14 @@ pub(super) fn handshake(options: Options, mut done: impl FnMut(&Run) -> bool) ->
                 }
             }
             if !run.client_ended()
-                && let Some(client) = &mut client_driver
+                && let Some(client) = run.client_driver.get_mut()
             {
                 match catch_unwind(AssertUnwindSafe(|| outer.poll(client))) {
                     Ok(Poll::Ready(_)) => run.client_status = ClientStatus::Ended,
                     Ok(Poll::Pending) => {}
                     Err(payload) if payload.is::<InjectedPanic>() => {
                         run.client_status = ClientStatus::Panicked;
-                        drop(client_driver.take());
+                        drop(run.client_driver.get_mut().take());
                     }
                     Err(payload) => resume_unwind(payload),
                 }
@@ -465,6 +468,7 @@ pub(super) fn handshake(options: Options, mut done: impl FnMut(&Run) -> bool) ->
         }
         run.driver_wakes = outer.wakes();
         if done(&run) {
+            drop(run.client_driver.get_mut().take());
             return run;
         }
     }

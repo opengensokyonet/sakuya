@@ -41,10 +41,10 @@ fn client_task(
     io: HandshakeIo<HostClient>,
     config: ClientConfiguration,
 ) -> Task<ClientEnd> {
-    let driver = Rc::clone(&peer.shared);
+    let state = Rc::clone(&peer.shared);
     let mut handshake = DirectHandshake::new(io, RunClient::new(config));
     Task::new(poll_fn(move |cx| {
-        handshake.poll(&mut driver.borrow_mut(), cx).map(ran)
+        handshake.poll(&mut *state.borrow_mut(), cx).map(ran)
     }))
 }
 
@@ -53,10 +53,10 @@ fn server_task(
     io: HandshakeIo<HostServer>,
     config: ServerConfiguration,
 ) -> Task<ServerEnd> {
-    let driver = Rc::clone(&peer.shared);
+    let state = Rc::clone(&peer.shared);
     let mut handshake = DirectHandshake::new(io, RunServer::new(config));
     Task::new(poll_fn(move |cx| {
-        handshake.poll(&mut driver.borrow_mut(), cx).map(ran)
+        handshake.poll(&mut *state.borrow_mut(), cx).map(ran)
     }))
 }
 
@@ -129,7 +129,7 @@ fn a_mistake_gives_the_handshake_and_the_configuration_back() {
     ));
     let mut handshake = DirectHandshake::new(io, RunClient::new(configuration(&clock)));
     let Poll::Ready(Err(RunHandshakeError::Configuration { source })) = poll_now(poll_fn(|cx| {
-        handshake.poll(&mut client.shared.borrow_mut(), cx)
+        handshake.poll(&mut *client.shared.borrow_mut(), cx)
     })) else {
         panic!("no window for the Handshake level was given");
     };
@@ -177,7 +177,7 @@ fn the_driver_of_another_connection_is_a_mistake_to_correct() {
     let (other, _other_io) = start_client(client_capacities());
     let mut handshake = DirectHandshake::new(io, RunClient::new(configuration(&clock)));
     let Poll::Ready(Err(RunHandshakeError::Configuration { source })) = poll_now(poll_fn(|cx| {
-        handshake.poll(&mut other.shared.borrow_mut(), cx)
+        handshake.poll(&mut *other.shared.borrow_mut(), cx)
     })) else {
         panic!("the function was given another connection");
     };

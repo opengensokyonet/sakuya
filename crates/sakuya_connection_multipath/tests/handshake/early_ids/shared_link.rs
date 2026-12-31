@@ -28,7 +28,7 @@ fn on_one_link() -> TwoLinks {
 #[test]
 fn a_connection_with_two_paths_over_one_link_ends_with_its_idle_timeout() {
     let links = on_one_link();
-    let handle = ConnectionHandle::new(Rc::clone(&links.client));
+    let handle = ConnectionHandle::new(Rc::clone(&links.client)).unwrap();
     advance_to(common::now() + Duration::from_secs(600));
     assert!(
         links
@@ -43,7 +43,7 @@ fn a_connection_with_two_paths_over_one_link_ends_with_its_idle_timeout() {
 #[test]
 fn a_connection_with_two_paths_over_one_link_ends_with_the_link() {
     let links = on_one_link();
-    let handle = ConnectionHandle::new(Rc::clone(&links.client));
+    let handle = ConnectionHandle::new(Rc::clone(&links.client)).unwrap();
     common::end_link(&links.path_zero);
     assert!(
         links

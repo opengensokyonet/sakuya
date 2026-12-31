@@ -170,7 +170,7 @@ fn clones_exchange_stream_halves_and_driver_drop_ends_all_access() {
     assert_eq!(count.load(std::sync::atomic::Ordering::Relaxed), 1);
 
     let mut server = server.into_shared();
-    let peer = ConnectionHandle::new(server.connection);
+    let peer = ConnectionHandle::new(server.connection).unwrap();
     let layer = ready(peer.established()).unwrap();
     let (mut peer_writer, _response) = layer.try_open_bi().unwrap();
     let mut request = Waiting::new(async {
@@ -408,7 +408,7 @@ fn a_dropped_application_driver_drops_its_tree_once_its_storage_is_let_go() {
 }
 
 /// Ends the tree of `transport` in an entry of its driver.
-fn end_tree(transport: &mut ConnectionDriver<Client>) {
+fn end_tree(transport: &mut ConnectionEntry<'_, '_, '_, Client>) {
     use nitori_driver::{
         need::{Mut, Requests},
         request::NodeRequest,
@@ -427,7 +427,7 @@ fn end_tree(transport: &mut ConnectionDriver<Client>) {
     ];
 
     transport
-        .lend::<_, EndNeeds, _>(&KeyAddress::here(), |list_pat![record, requests]| {
+        .test_lend::<_, EndNeeds, _>(&KeyAddress::here(), |list_pat![record, requests]| {
             assert!(record.record(CloseReason::IdleTimeout).is_some());
             requests.push(NodeRequest::new(
                 KeyAddress::here(),
@@ -469,14 +469,12 @@ fn a_panic_in_a_driver_operation_after_the_tree_ends_drops_the_tree_once_the_sto
 /// still drops the ended nodes once the connection is let go.
 #[test]
 fn a_panic_in_a_shared_connection_borrow_after_the_tree_ends_drops_the_tree_once_let_go() {
-    use sakuya_connection::v1::continuation::DriverOwner as _;
-
     common::reset_links();
     events::reset();
     advance_to(ms(0));
     let (started, _routing, _link) = start_client();
-    let shared = Rc::new(RefCell::new(started.driver));
-    let mut owner = SharedConnectionDriver::new(Rc::clone(&shared));
+    let shared = Rc::new(RefCell::new(started.connection));
+    let mut owner = ConnectionDriver::new(Rc::clone(&shared)).unwrap();
     assert!(Outer::new().poll(&mut owner).is_pending());
 
     let found = Rc::new(RefCell::new(Vec::new()));
@@ -503,22 +501,22 @@ fn a_panic_in_a_shared_connection_borrow_after_the_tree_ends_drops_the_tree_once
     drop((owner, shared, started.handshake));
 }
 
-/// The waker is dropped with the storage still borrowed. The nodes that ended
-/// in the same operation are dropped as its panic leaves the storage.
+/// A waiter whose last waker panics during cleanup cannot prevent the
+/// ended nodes from being released outside the application slot.
 #[test]
 fn a_waker_that_panics_as_it_is_dropped_leaves_the_ended_tree_until_the_slot_is_let_go() {
-    check_tree_drops_with_the_slot_let_go(|_, _, mut driver| {
-        let unwound = catch_unwind(AssertUnwindSafe(|| {
-            driver.with_driver(|transport| {
-                end_tree(transport);
-                // Its driver gives the waker up at once, as the tree ended.
-                let waker = RunsOnDrop::waker();
-                let polled = std::pin::Pin::new(transport).poll(&mut Context::from_waker(&waker));
-                assert!(polled.is_ready());
-                drop(waker);
-                common::on_waker_drop(Some(Rc::new(|| std::panic::panic_any(Interrupted))));
-            })
-        }));
+    check_tree_drops_with_the_slot_let_go(|observer, _, mut driver| {
+        let mut closed = std::pin::pin!(observer.closed());
+        let task = RunsOnDrop::waker();
+        assert!(
+            closed
+                .as_mut()
+                .poll(&mut Context::from_waker(&task))
+                .is_pending()
+        );
+        drop(task);
+        common::on_waker_drop(Some(Rc::new(|| std::panic::panic_any(Interrupted))));
+        let unwound = catch_unwind(AssertUnwindSafe(|| driver.with_driver(end_tree)));
         common::on_waker_drop(None);
         assert!(unwound.is_err_and(|payload| payload.is::<Interrupted>()));
         Some(driver)
@@ -527,8 +525,7 @@ fn a_waker_that_panics_as_it_is_dropped_leaves_the_ended_tree_until_the_slot_is_
 
 struct Interrupted;
 
-/// An extension that keeps no state in the tree, so that nothing its author
-/// runs on it enters the driver.
+/// An extension that keeps all of its state outside the transport tree.
 #[derive(Default)]
 struct Extension {
     panics_at_polls: bool,
@@ -567,7 +564,7 @@ impl ContinueFrom<ClientChoices, Parts, InDriver> for Extension {
 }
 
 type Extended =
-    Running<Owner, SelectedStreams<ClientChoices, Parts, LockedStreamSetFamily>, Extension>;
+    Running<Shared, SelectedStreams<ClientChoices, Parts, LockedStreamSetFamily>, Extension>;
 type ExtendedStorage = Rc<RefCell<ApplicationSlot<Extended>>>;
 
 /// Runs `op` as the author of the extension.
@@ -575,15 +572,11 @@ fn with_extension<O>(
     handle: &ApplicationHandle<ExtendedStorage>,
     op: impl FnOnce(&mut Extension) -> O,
 ) -> Option<O> {
-    handle
-        .with_extension((), |running| {
-            running.with_extension((), |_, extension| op(extension))
-        })
-        .flatten()
+    handle.with_extension((), |_, extension| op(extension))
 }
 
-/// Checks that a panic of the extension in `interrupt`, which no entry of the
-/// driver sees, ends the connection as one in an entry does.
+/// A panic in the selected extension ends the transport even when the
+/// extension never borrows a component from its tree.
 fn check_an_interrupted_extension_ends_the_connection(
     interrupt: impl FnOnce(
         &ApplicationHandle<ExtendedStorage>,
@@ -620,13 +613,14 @@ fn check_an_interrupted_extension_ends_the_connection(
     };
 
     let wakes = owner.wakes();
-    let unwound = catch_unwind(AssertUnwindSafe(|| interrupt(&handle, owner, &mut driver)));
+    let unwound = check_storage_is_free_as_the_tree_drops(storage, || {
+        catch_unwind(AssertUnwindSafe(|| interrupt(&handle, owner, &mut driver)))
+    });
     assert!(unwound.is_err_and(|payload| payload.is::<Interrupted>()));
 
     assert!(owner.wakes() > wakes, "the driving task is to end it");
     // The component may be half changed: nobody is lent it again.
-    let lent = check_storage_is_free_as_the_tree_drops(storage, || with_extension(&handle, |_| ()));
-    assert!(lent.is_none());
+    assert!(with_extension(&handle, |_| ()).is_none());
     for end in [writer.end(), reader.end()] {
         assert!(matches!(
             end,

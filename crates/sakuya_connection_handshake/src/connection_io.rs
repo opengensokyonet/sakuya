@@ -19,7 +19,7 @@
 //!
 //! For an access of its own, the host makes the [`HandshakeView`] of each
 //! visit with [`HandshakeIo::with_driver`] or [`HandshakeIo::with_handle`].
-//! The connection is borrowed for one operation at a time, not for the visit.
+//! A shared handle borrows connection state for one operation at a time.
 //!
 //! # How a function ends
 //!
@@ -52,15 +52,15 @@ use core::marker::PhantomData;
 
 use nitori_call::ReceiverFamily;
 use sakuya_connection::{
-    connection_driver::{ConnectionComposition, ConnectionDriver},
+    connection_driver::ConnectionComposition,
     error::ConnectionErrorOf,
-    shared::SharedConnection,
+    shared::{ConnectionState, SharedState},
     v1::{
         CloseCauseOf,
         application_handles::connection::ConnectionHandle,
         common_choices::{CommonSide, V1Choices},
         crypto::{HandshakeWindow, OneRttWindow},
-        handshake::{Handshake, HandshakeConnection, transport::ServerEarlyLayer},
+        handshake::{Handshake, HandshakeConnection, HandshakeDriver, transport::ServerEarlyLayer},
     },
 };
 
@@ -167,16 +167,17 @@ impl<C: HandshakeConnection> HandshakeIo<C> {
         self.handshake.is_complete()
     }
 
-    /// The handshake with its connection, which `driver` drives.
+    /// A visit through the connection state, its driver, or an existing
+    /// connection entry. The view borrows only for this visit.
     pub fn with_driver<'v>(
         &'v mut self,
-        driver: &'v mut ConnectionDriver<C>,
+        driver: &'v mut dyn HandshakeDriver<C>,
     ) -> HandshakeView<'v, C> {
         HandshakeView::on_driver(self, driver)
     }
 
     /// The handshake with its connection, which `handle` is a handle of.
-    pub fn with_handle<'v, S: SharedConnection<Composition = C>>(
+    pub fn with_handle<'v, S: SharedState + ConnectionState<Composition = C>>(
         &'v mut self,
         handle: &'v ConnectionHandle<S>,
     ) -> HandshakeView<'v, C> {

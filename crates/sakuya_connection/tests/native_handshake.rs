@@ -59,10 +59,9 @@ use nitori_crypto_aws_lc::AwsLcBackend;
 use nitori_driver::{driver::ViewField, structure::KeyAddress};
 use nitori_hetero::{List, list, list_pat};
 use sakuya_connection::{
-    connection_driver::{ConnectionComposition, ConnectionDriver},
+    connection_driver::{ConnectionDriver, ExclusiveDriver},
     kind::{Connection, ConnectionPriority, Established, LinkPath, LogicalPath},
     share::SoleLogicalPath,
-    shared::{SharedConnection, SharedConnectionDriver},
     v1::{
         self, Side,
         advancing::ConnectionExporter,
@@ -88,6 +87,7 @@ use sakuya_recovery_v1::{loss::LossThresholds, receive_journals::MaxAckRanges};
 use sakuya_test_support::connection_driver::{
     ClientChoices, ClientDriver, ServerChoices, ServerDriver, ended,
 };
+use sakuya_test_support::driving::LocalDriver;
 use sakuya_var_int::VarInt;
 use sakuya_wire::parts::Lookup;
 use sakuya_wire_v1::{
@@ -233,7 +233,7 @@ fn ending_the_last_link_records_its_reason_and_ends_the_connection() {
 }
 
 fn with_native_handshake(
-    after_handshake: impl FnOnce(&mut ConnectionDriver<ServerDriver>, &Routing, &TestLinkId, &Outer),
+    after_handshake: impl FnOnce(&mut LocalDriver<ServerDriver>, &Routing, &TestLinkId, &Outer),
 ) {
     with_native_handshake_drivers(|_, _, _, _, server, routing, link, outer| {
         after_handshake(server, routing, link, outer);
@@ -242,11 +242,11 @@ fn with_native_handshake(
 
 fn with_native_handshake_drivers(
     after_handshake: impl FnOnce(
-        &mut ConnectionDriver<ClientDriver>,
+        &mut LocalDriver<ClientDriver>,
         &Outer,
         &Routing,
         &TestLinkId,
-        &mut ConnectionDriver<ServerDriver>,
+        &mut LocalDriver<ServerDriver>,
         &Routing,
         &TestLinkId,
         &Outer,
@@ -264,11 +264,11 @@ enum ServerFirstFlight {
 fn with_native_handshake_drivers_with_first_flight(
     server_first_flight: ServerFirstFlight,
     after_handshake: impl FnOnce(
-        &mut ConnectionDriver<ClientDriver>,
+        &mut LocalDriver<ClientDriver>,
         &Outer,
         &Routing,
         &TestLinkId,
-        &mut ConnectionDriver<ServerDriver>,
+        &mut LocalDriver<ServerDriver>,
         &Routing,
         &TestLinkId,
         &Outer,
@@ -443,7 +443,7 @@ fn native_drivers(
     }
     let (client_start, client_args) = client_args.into_driver_inputs();
     let mut client = sakuya_test_support::driving::Direct::new(
-        ConnectionDriver::<ClientDriver>::start(
+        sakuya_connection::connection_driver::Connection::<ClientDriver>::start(
             TestClock,
             list![client_start],
             list![client_args, (), ()],
@@ -508,7 +508,7 @@ fn native_drivers(
         !matches!(server_first_flight, ServerFirstFlight::Datagrams),
     );
     let server = sakuya_test_support::driving::Direct::new(
-        ConnectionDriver::<ServerDriver>::start(
+        sakuya_connection::connection_driver::Connection::<ServerDriver>::start(
             TestClock,
             list![server_start],
             list![server_args, false, ()],
@@ -594,26 +594,12 @@ fn run_native_handshake(
     );
 }
 
-fn drop_driving<C: ConnectionComposition>(driver: &mut ConnectionDriver<C>) {
-    use std::{cell::RefCell, rc::Rc};
-
-    struct Borrowed<'a, C: ConnectionComposition>(Rc<RefCell<&'a mut ConnectionDriver<C>>>);
-
-    impl<C: ConnectionComposition> Clone for Borrowed<'_, C> {
-        fn clone(&self) -> Self {
-            Self(Rc::clone(&self.0))
-        }
-    }
-
-    impl<C: ConnectionComposition> SharedConnection for Borrowed<'_, C> {
-        type Composition = C;
-
-        fn with<R>(&self, op: impl FnOnce(&mut ConnectionDriver<C>) -> R) -> R {
-            op(&mut self.0.borrow_mut())
-        }
-    }
-
-    drop(SharedConnectionDriver::new(Borrowed(Rc::new(
-        RefCell::new(driver),
-    ))));
+fn native_pair() -> NativeDrivers {
+    let clock = tls_clock();
+    native_drivers(
+        ServerFirstFlight::Read,
+        client_configuration(&clock, 1),
+        server_configuration(&clock),
+        None,
+    )
 }

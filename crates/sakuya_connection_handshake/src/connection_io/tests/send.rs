@@ -21,7 +21,7 @@ use kasen_handshake::{
 use nitori_crypto_aws_lc::AwsLcBackend;
 use sakuya_connection::{
     clock::ConnectionChoices,
-    connection_driver::ConnectionDriver,
+    connection_driver::Connection,
     send_strategy::{SendStrategyTypes, ranked::RankedSendStrategy},
     v1::{
         self,
@@ -132,7 +132,7 @@ sakuya_connection::composition!(impl Send for Server: ServerChoices => sakuya_v1
 
 /// The connection of a host on several threads. A view erases the handle, and
 /// is not `Send`; the function's future holds no view while it waits.
-type SharedAccess<C> = SharedHandshakeIo<Arc<Mutex<ConnectionDriver<C>>>>;
+type SharedAccess<C> = SharedHandshakeIo<Arc<Mutex<Connection<C>>>>;
 
 const _: () = {
     fn task<T: Future + Send + 'static>(_: &T) {}

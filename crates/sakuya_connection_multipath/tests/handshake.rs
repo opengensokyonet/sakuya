@@ -20,7 +20,7 @@ use nitori_crypto_aws_lc::AwsLcBackend;
 use nitori_driver::{driver::ViewField, structure::KeyAddress};
 use sakuya_connection::{
     clock::ConnectionChoices,
-    connection_driver::{ConnectionComposition, ConnectionDriver},
+    connection_driver::{Connection as Transport, ConnectionComposition},
     kind::{Connection, LocalAbandon, LogicalPath, PathEntry, Retention, SendSide},
     prelude::*,
     v1::{
@@ -247,7 +247,7 @@ macro_rules! assert_paths {
         }
 
         let SharedStart { connection, driver } = $driver.into_shared();
-        let handle = ConnectionHandle::new(connection);
+        let handle = ConnectionHandle::new(connection).unwrap();
         let layer = ready(handle.established()).expect("the handshake completed");
         let _ = layer.try_open_bi().expect("the peer grants streams");
         (handle, driver)
@@ -267,7 +267,7 @@ mod path_status;
 #[path = "handshake/shared_link.rs"]
 mod shared_link;
 
-type DriverTask<C> = RefCell<driving::Shared<Rc<RefCell<ConnectionDriver<C>>>>>;
+type DriverTask<C> = RefCell<driving::Shared<Rc<RefCell<Transport<C>>>>>;
 
 type ServerDriver = Mine;
 

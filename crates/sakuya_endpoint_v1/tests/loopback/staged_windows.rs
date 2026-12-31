@@ -6,21 +6,18 @@ use kasen_handshake::{
     crypto_stream::CryptoLevel::{self, Handshake, Initial, OneRtt},
     server as tls_server,
 };
-use sakuya_connection::{
-    shared::SharedConnectionDriver,
-    v1::{
-        crypto::{
-            CryptoCapacityError,
-            CryptoWindowState::{Open, Pending, Refused},
-            HandshakeWindow, OneRttWindow,
-        },
-        handshake::transport::ServerEarlyLayer,
+use sakuya_connection::v1::{
+    crypto::{
+        CryptoCapacityError,
+        CryptoWindowState::{Open, Pending, Refused},
+        HandshakeWindow, OneRttWindow,
     },
+    handshake::transport::ServerEarlyLayer,
 };
 use sakuya_connection_handshake::connection_io::{HandshakeIo, SharedHandshakeIo};
 
 use super::{
-    handshake_function::{assert_short, mistake, spawn_beside_transport},
+    handshake_function::{assert_short, claim, mistake, spawn_beside_transport},
     *,
 };
 
@@ -195,7 +192,7 @@ fn complete_after(short: Short) {
                 ServerTarget::from_host_name("example.com").unwrap(),
             );
         let started = outgoing.start().unwrap();
-        let connection = Rc::new(RefCell::new(started.driver));
+        let connection = claim(started.connection);
         let handshake = HandshakeWindow::check(need.handshake, need.handshake).unwrap();
         let tickets = OneRttWindow::check(need.one_rtt, need.one_rtt).unwrap();
         let mut io = HandshakeIo::new(started.handshake);
@@ -207,7 +204,7 @@ fn complete_after(short: Short) {
                 handshake
             });
         }
-        let mut io = SharedHandshakeIo::new(io, ConnectionHandle::new(Rc::clone(&connection)));
+        let mut io = SharedHandshakeIo::new(io, connection.handle.clone());
         if matches!(short, Short::ClientGrants | Short::ClientOpenWindows) {
             let mut returned = mistake(tls_client::handshake(io, configuration));
             assert_short(
@@ -243,7 +240,7 @@ fn complete_after(short: Short) {
             .await
             .start::<Server>(server.connection.clone())
             .unwrap();
-        let connection = Rc::new(RefCell::new(started.driver));
+        let connection = claim(started.connection);
         let mut io = HandshakeIo::new(started.handshake);
         let handshake = if short == Short::ServerOpenHandshake {
             2 * MINIMUM
@@ -251,7 +248,7 @@ fn complete_after(short: Short) {
             MINIMUM
         };
         io.set_handshake_window(HandshakeWindow::check(handshake, 0).unwrap());
-        let mut io = SharedHandshakeIo::new(io, ConnectionHandle::new(Rc::clone(&connection)));
+        let mut io = SharedHandshakeIo::new(io, connection.handle.clone());
         let mut configuration = server_tls!(server.connection);
         if short == Short::ServerInitial {
             let returned = mistake(tls_server::handshake(io, configuration));
@@ -374,14 +371,14 @@ fn first_flight(level: CryptoLevel, short: ShortWindow) {
         .start()
         .unwrap();
 
-        let connection = Rc::new(RefCell::new(started.driver));
+        let connection = claim(started.connection);
         let mut io = HandshakeIo::new(started.handshake);
         if short != ShortWindow::Open {
             io.set_handshake_window(HandshakeWindow::check(windows.handshake, 0).unwrap());
             io.set_one_rtt_window(OneRttWindow::check(windows.one_rtt, 0).unwrap());
         }
-        let mut io = SharedHandshakeIo::new(io, ConnectionHandle::new(Rc::clone(&connection)));
-        let mut transport = SharedConnectionDriver::new(connection);
+        let mut io = SharedHandshakeIo::new(io, connection.handle);
+        let mut transport = connection.driver;
         let mut packet = [0; 2048];
         if short != ShortWindow::GrantBelowOpen {
             let returned = mistake(tls_client::handshake(io, configuration));
@@ -456,7 +453,7 @@ fn defer_waits_for_establishment_unless_the_server_accepts_early_data() {
             let shared = share(outgoing.start().unwrap(), client_tls!(settings), |driver| {
                 Rc::new(RefCell::new(driver))
             });
-            let client_conn = ConnectionHandle::new(shared.connection);
+            let client_conn = ConnectionHandle::new(shared.connection).unwrap();
 
             // Pause the client after its first flight. It cannot return a
             // Finished while we inspect the server's early-layer decision.
@@ -467,10 +464,10 @@ fn defer_waits_for_establishment_unless_the_server_accepts_early_data() {
                 panic!("the client stopped before its first flight arrived");
             };
             let started = input.start::<Server>(server.connection.clone()).unwrap();
-            let connection = Rc::new(RefCell::new(started.driver));
+            let connection = claim(started.connection);
             let mut io = HandshakeIo::new(started.handshake);
             io.set_server_early_layer(ServerEarlyLayer::Defer);
-            let io = SharedHandshakeIo::new(io, ConnectionHandle::new(Rc::clone(&connection)));
+            let io = SharedHandshakeIo::new(io, connection.handle.clone());
             let (server_conn, server_task) = spawn_beside_transport!(
                 connection,
                 tls_server::handshake(io, server_tls!(server.connection))

@@ -228,9 +228,26 @@ macro_rules! __v1_native_calls {
             extra_parts $extra; empty_writers [];
             contributions $contributions; retained [$($retained)+];
         }
+        $crate::__v1_native_calls! {
+            @handshake_access [[$($g_decl_trail)*]] [$q, $choices, $protocol]
+            [HandshakeAccessPlan] [$crate::__v1_native_calls!(@check $side)]
+        }
+    };
+    (@handshake_access [[$($g_decl_trail:tt)*]] [$q:ty, $choices:ident, $protocol:ident]
+        [$plan:ty] [$check:ty]) => {
         impl<$($g_decl_trail)*> $crate::v1::handshake::HandshakeAccess<$choices, $protocol> for $q {
-            type Plan = HandshakeAccessPlan;
-            type Check = $crate::__v1_native_calls!(@check $side);
+            type Plan = $plan;
+            type Check = $check;
+            fn run_handshake<R>(
+                mut operations: <Self as $crate::composition::__private::nitori_driver::driver::OperationSet>::Operations<'_>,
+                op: impl for<'a> FnOnce(
+                    <Self::Plan as $crate::composition::__private::nitori_driver::driver::ScopedOperation<
+                        Self, kind::Open<$choices, $protocol>
+                    >>::View<'a>
+                ) -> R,
+            ) -> Result<Option<R>, $crate::composition::__private::nitori_driver::driver::OperateError> {
+                operations.handshake_access(&kind::Open::<$choices, $protocol>::at(), op)
+            }
         }
     };
     (@check client) => { ClientZeroRttCheck };
@@ -248,7 +265,7 @@ macro_rules! __v1_native_calls {
         $crate::__v1_native_calls! {
             $($owner)*
             scoped {
-                [HandshakeAccessPlan] on [kind::Open<$choices, $protocol>] needs [
+                handshake_access [HandshakeAccessPlan] on [kind::Open<$choices, $protocol>] needs [
                     Cap<HandshakeBatch<
                         $choices, $protocol, $q, $($own)+, $($early)+, NoNewTokens,
                         WriteParametersCapability $($args)*, ResumeParametersCapability $($args)*,
@@ -269,7 +286,7 @@ macro_rules! __v1_native_calls {
         $crate::__v1_native_calls! {
             $($owner)*
             scoped {
-                [HandshakeAccessPlan] on [kind::Open<$choices, $protocol>] needs [
+                handshake_access [HandshakeAccessPlan] on [kind::Open<$choices, $protocol>] needs [
                     Cap<DeclaredHandshakeBatch $($args)*>
                 ];
                 $($scoped)*

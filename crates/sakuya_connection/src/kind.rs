@@ -118,6 +118,10 @@ pub struct Handshake<T, L>(PhantomData<fn() -> (T, L)>);
 pub struct LinkEntry<T, L>(PhantomData<fn() -> (T, L)>);
 /// A logical path.
 pub struct LogicalPath<T, L>(PhantomData<fn() -> (T, L)>);
+#[cfg(feature = "test-util")]
+impl<T, L> nitori_driver::driver::ExternalAuthority for LogicalPath<T, L> {
+    type Authority = crate::SakuyaAuth;
+}
 /// A link path: a logical path over one logical link.
 pub struct LinkPath<T, L>(PhantomData<fn() -> (T, L)>);
 

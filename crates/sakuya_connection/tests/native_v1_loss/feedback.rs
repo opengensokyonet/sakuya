@@ -7,7 +7,7 @@ use nitori_driver::{driver::ViewField, structure::KeyAddress};
 use nitori_hetero::{List, list, list_pat};
 use sakuya_connection::{
     clock::ConnectionChoices,
-    connection_driver::{ConnectionComposition, ConnectionDriver},
+    connection_driver::ConnectionComposition,
     feedback::InjectSummary,
     kind::{Connection, LinkPath, LogicalPath, Recovery},
     share::SoleLogicalPath,
@@ -90,7 +90,7 @@ sakuya_connection::composition!(impl for Host: RecordingChoices => sakuya_v1_tes
 type Composition = Host;
 
 struct Server {
-    driver: ConnectionDriver<Composition>,
+    driver: sakuya_connection::connection_driver::ExclusiveDriver<Composition>,
     _handshake: sakuya_connection::v1::handshake::Handshake<Composition>,
     routing: Routing,
     link: TestLinkId,
@@ -134,7 +134,7 @@ impl Server {
         );
         inputs.common.anti_amplification = AntiAmplificationFactor::new(2).unwrap();
         let sakuya_connection::v1::handshake::Started {
-            mut driver,
+            connection,
             handshake,
         } = <Host as ConnectionComposition>::connection(
             TestClock,
@@ -142,6 +142,8 @@ impl Server {
             SoleLogicalPath,
             TestLink(link.clone()),
         );
+        let mut driver =
+            sakuya_connection::connection_driver::ConnectionDriver::exclusive(connection).unwrap();
         if !flight.is_empty() {
             driver
                 .operate(

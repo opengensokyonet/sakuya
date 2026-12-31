@@ -1,6 +1,6 @@
 //! What the queues of a client's layer left is read in order by whoever
 //! enters the connection while its tree is being dropped: with the driving
-//! future, or by the first entry after a panic.
+//! future, or as a panicking loan unwinds.
 
 use crate::poll_datagram;
 use nitori_io::prelude::*;
@@ -14,8 +14,8 @@ use std::{
 };
 
 use bytes::Bytes;
-use nitori_driver::structure::KeyAddress;
-use sakuya_connection::{kind::Connection, prelude::*};
+use nitori_driver::nitori_hetero::list::List0;
+use sakuya_connection::prelude::*;
 use sakuya_connection_datagram::{
     DatagramConnectionArgs, DatagramOverflow, DatagramQueueBounds,
     application::{Datagrams, DroppedDatagrams},
@@ -26,7 +26,7 @@ use sakuya_wire_datagram::MaxDatagramFrameSize;
 use sakuya_wire_v1::role::Role;
 
 use crate::{
-    BORROWS_FOR_AN_OPERATION, ClientChoices, Parts, QueueConfig,
+    QueueConfig,
     fixtures::poll_now,
     loopback::{InjectedPanic, handshake},
 };
@@ -77,7 +77,7 @@ type Seen = (Option<Bytes>, u64, DatagramState, DatagramState);
 enum Ending {
     /// With the future that drives the connection.
     DriverDropped,
-    /// By the first entry after an operation panicked.
+    /// During the unwinding operation, after releasing the shared borrow.
     Panicked,
 }
 
@@ -168,13 +168,8 @@ fn seen_as_the_tree_is_dropped(ending: Ending) -> Vec<(bool, Seen)> {
         })));
         if ending == Ending::Panicked {
             let unwound = catch_unwind(AssertUnwindSafe(|| {
-                run.client.borrow_mut().operate(
-                    &KeyAddress::<
-                        Connection<ClientChoices, Parts>,
-                        Connection<ClientChoices, Parts>,
-                    >::here(),
-                    |_| panic_any(InjectedPanic),
-                )
+                run.client_handle
+                    .lend_connection::<List0, (), ()>(|_| panic_any(InjectedPanic))
             }));
             assert!(unwound.is_err_and(|payload| payload.is::<InjectedPanic>()));
             entry(false);
@@ -215,22 +210,15 @@ fn what_was_left_unread_is_read_as_the_tree_of_a_dropped_driver_is_dropped() {
     );
 }
 
-/// The entry that finds the panic drops the tree on its way out, from where the
-/// second one enters. A reader of queues in the connection reads what they left
-/// once its borrow is over, so the second entry comes before it; one of the
-/// locked queues reads first, as its receive borrows nothing.
+/// Both queue families release the tree before the panic reaches its
+/// caller. The reentrant wake therefore consumes the first datagram.
 #[test]
 fn what_was_left_unread_is_read_as_the_tree_is_dropped_after_a_panic() {
-    let [within, finds]: [&[u8]; 2] = if BORROWS_FOR_AN_OPERATION == 0 {
-        [b"two", b"one"]
-    } else {
-        [b"one", b"two"]
-    };
     assert_eq!(
         seen_as_the_tree_is_dropped(Ending::Panicked),
         [
-            (true, read(Some(within))),
-            (false, read(Some(finds))),
+            (true, read(Some(b"one"))),
+            (false, read(Some(b"two"))),
             (false, read(None)),
             (false, read(None)),
         ]
