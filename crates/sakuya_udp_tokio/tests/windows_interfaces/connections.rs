@@ -107,7 +107,7 @@ impl Scene {
             }
             changed.wait_for(own);
             let single = bind(driver, &address_on(own, changed, 0));
-            exchange(&single, changed.at(own)).await;
+            let _ = exchange(&single, changed.at(own)).await;
         }
     }
 }
@@ -189,11 +189,11 @@ fn an_interface_that_was_disabled_from_the_start_is_found_once_it_is_enabled() {
         );
         changed.enable();
         for own in CHANGED.map(without_length) {
-            exchange_within(OPENS_WITHIN, &whole, changed.at(own)).await;
+            let _ = exchange_within(OPENS_WITHIN, &whole, changed.at(own)).await;
         }
         let alone = bind(&driver, &interface_alone(&changed));
         for own in CHANGED.map(without_length) {
-            exchange(&alone, changed.at(own)).await;
+            let _ = exchange(&alone, changed.at(own)).await;
         }
     });
 }
@@ -258,7 +258,7 @@ async fn loses(version: IpVersion) {
     );
     goes_on(single).await;
     for binding in [single, &scene.alone, &scene.whole] {
-        exchange_within(OPENS_WITHIN, binding, changed.at(kept_ip)).await;
+        let _ = exchange_within(OPENS_WITHIN, binding, changed.at(kept_ip)).await;
     }
 
     scene.singles.clear();
@@ -297,7 +297,7 @@ fn an_interface_that_is_gone_ends_its_bindings_also_when_it_is_made_again() {
         let alone = bind(&driver, &interface_alone(&changed));
         for own in CHANGED.map(without_length) {
             for binding in [&alone, &scene.whole] {
-                exchange_within(OPENS_WITHIN, binding, changed.at(own)).await;
+                let _ = exchange_within(OPENS_WITHIN, binding, changed.at(own)).await;
             }
         }
         scene.others_go_on().await;

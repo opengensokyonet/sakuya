@@ -35,7 +35,7 @@ fn a_new_address_gets_a_socket_from_a_wait_alone_and_receives() {
             let own = without_length(address);
             assert!(lan.address(parsed(own)).is_none(), "{own} is there");
             lan.add(address);
-            exchange_within(OPENS_WITHIN, &whole, lan.at(own)).await;
+            let _ = exchange_within(OPENS_WITHIN, &whole, lan.at(own)).await;
         }
     });
 }
@@ -95,11 +95,11 @@ async fn leaves_and_comes_back(seen_away: bool) {
             );
             lan.add(address);
         }
-        exchange_within(OPENS_WITHIN, &whole, lan.at(own)).await;
-        exchange(&whole, lan.at(STAYING)).await;
+        let _ = exchange_within(OPENS_WITHIN, &whole, lan.at(own)).await;
+        let _ = exchange(&whole, lan.at(STAYING)).await;
         lan.wait_for(own);
         let again = bind(&driver, &address_on(own, &lan, 0));
-        exchange(&again, lan.at(own)).await;
+        let _ = exchange(&again, lan.at(own)).await;
     }
 }
 

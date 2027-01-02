@@ -47,7 +47,7 @@ fn a_given_port_that_is_taken_at_one_address_is_refused() {
             }
             drop(taken);
             let whole = bind(&driver, &UdpBindingRequest::host(versions, at.port()));
-            exchange(&whole, lan.at(own)).await;
+            let _ = exchange(&whole, lan.at(own)).await;
         }
     });
 }
@@ -100,12 +100,12 @@ fn a_new_address_where_the_port_is_taken_is_done_without_until_it_is_free() {
             let taken = taken_at(at);
 
             goes_on(&whole).await;
-            exchange(&whole, lan.at(without_length(staying))).await;
+            let _ = exchange(&whole, lan.at(without_length(staying))).await;
             drop(taken);
             let freed = Instant::now();
             // It tries every five seconds.
             let limit = Duration::from_secs(7);
-            exchange_within(limit, &whole, lan.at(without_length(coming))).await;
+            let _ = exchange_within(limit, &whole, lan.at(without_length(coming))).await;
             println!("{at} is used {:?} after it is free", freed.elapsed());
         }
     });

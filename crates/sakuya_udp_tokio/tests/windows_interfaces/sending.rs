@@ -96,7 +96,7 @@ fn an_address_of_one_interface_does_not_reach_those_of_others_of_the_host() {
                     is_refused(&link).await;
                     let what = format!("the link {:?}", link.id());
                     lasts(&what, link.ended()).await;
-                    exchange(binding, first.at(own)).await;
+                    let _ = exchange(binding, first.at(own)).await;
                 }
                 // That of the host sends from the peer's own address.
                 peer.set_port(9);

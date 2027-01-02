@@ -197,7 +197,7 @@ fn an_interface_that_is_there_again_before_anybody_looks_was_gone() {
         for (own, peer, _) in ENDS {
             for binding in [&alone, &whole] {
                 opens_after(|| (), binding, own, Duration::from_secs(5)).await;
-                exchange(binding, host, peer, own).await;
+                let _ = exchange(binding, host, peer, own).await;
             }
         }
     });

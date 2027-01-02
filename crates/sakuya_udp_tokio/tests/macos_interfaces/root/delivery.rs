@@ -54,7 +54,7 @@ fn what_arrives_on_another_interface_is_for_the_whole_host_alone() {
                 "elsewhere",
             );
             std::thread::sleep(Duration::from_millis(500));
-            exchange(&alone, &mut behind_first, peer, own).await;
+            let _ = exchange(&alone, &mut behind_first, peer, own).await;
             lasts("a link from another interface", alone.accept()).await;
 
             // The link is on the interface that has the address.
@@ -195,12 +195,12 @@ fn each_of_two_addresses_of_an_interface_is_answered_from() {
             ] {
                 let binding = bind(&driver, &request);
                 for own in own {
-                    exchange(&binding, &mut host, peer, own).await;
+                    let _ = exchange(&binding, &mut host, peer, own).await;
                 }
             }
             for own in own {
                 let binding = bind(&driver, &address_on(own, &lan, 0));
-                exchange(&binding, &mut host, peer, own).await;
+                let _ = exchange(&binding, &mut host, peer, own).await;
             }
         }
     });

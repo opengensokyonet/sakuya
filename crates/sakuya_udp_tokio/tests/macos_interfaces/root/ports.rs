@@ -105,13 +105,13 @@ fn a_new_address_where_the_port_is_taken_is_done_without_until_it_is_free() {
             let taken = taken_at(lan.at(own, port));
 
             goes_on(&whole).await;
-            exchange(&whole, &mut host, staying_peer, without_length(staying)).await;
+            let _ = exchange(&whole, &mut host, staying_peer, without_length(staying)).await;
             let freed = Instant::now();
             // It tries every five seconds.
             let limit = Duration::from_secs(6);
             opens_after(|| drop(taken), &whole, own, limit).await;
             println!("{own} is used {:?} after its port is free", freed.elapsed());
-            exchange(&whole, &mut host, coming_peer, own).await;
+            let _ = exchange(&whole, &mut host, coming_peer, own).await;
         }
     });
 }
