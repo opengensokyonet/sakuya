@@ -1,6 +1,5 @@
 //! RFC 9287 §3. The empty parameter promises to accept either QUIC Bit.
 //! Retaining it for 0-RTT does not grant permission to clear the bit.
-#![warn(missing_docs)]
 use bytes::{Buf, BufMut};
 use sakuya_var_int::VarInt;
 use sakuya_wire::parts::{In, List, List0};

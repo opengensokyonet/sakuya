@@ -14,3 +14,6 @@ sakuya_link.workspace = true
 sakuya_recovery_v1.workspace = true
 sakuya_var_int.workspace = true
 sakuya_wire_v1.workspace = true
+
+[lints]
+workspace = true

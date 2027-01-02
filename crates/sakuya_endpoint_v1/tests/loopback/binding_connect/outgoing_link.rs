@@ -67,6 +67,32 @@ fn selected_config(
     )
 }
 
+#[cfg(feature = "test-util")]
+#[test]
+fn short_initial_destination_ids_report_their_length_and_allow_retry() {
+    use sakuya_wire_v1::connection_id::ConnectionId;
+
+    run(async {
+        let client = initiator(Arc::new(AtomicU64::new(0)));
+        let (handle, _driver) = client
+            .add_connect_only_binding(bind(), BindingDeclarations::default())
+            .unwrap();
+        let peer = bind();
+        let link = within("take the link", handle.connect_link(peer.local_address()))
+            .await
+            .unwrap();
+        let mut outgoing =
+            link.configure::<SelectedClient>(selected_config(thresholds()).config, target());
+        for length in 0..8 {
+            let id = ConnectionId::new(&[0; 8][..length]).unwrap();
+            assert_eq!(outgoing.set_initial_dcid(id).unwrap_err().length(), length);
+        }
+        outgoing
+            .set_initial_dcid(ConnectionId::new(&[0; 8]).unwrap())
+            .unwrap();
+    });
+}
+
 #[test]
 fn a_link_configured_after_its_driver_stops_keeps_the_input_and_token() {
     run(async {

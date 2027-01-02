@@ -18,7 +18,6 @@
 //! their frames as the sending call would, into a packet of their own; they
 //! take a strategy that writes the RETIRE_CONNECTION_ID frames of QUIC
 //! version 1.
-#![warn(missing_docs)]
 
 use sakuya_wire_v1::frame::write::FlightClass;
 use std::{

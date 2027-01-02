@@ -405,6 +405,7 @@ impl TaskProbe {
             |_| visit("drop"),
         );
         VISIT.set(Some(Box::new(hook)));
+        #[allow(unsafe_code)]
         // SAFETY: no callback dereferences data. Each thread accesses only its own hook.
         let task = unsafe { Waker::from_raw(RawWaker::new(core::ptr::null(), &VT)) };
         Self(task)

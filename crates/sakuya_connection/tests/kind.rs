@@ -144,6 +144,7 @@ impl Link for TestLink {
     }
 }
 
+/// Connection choices for tracing component lifetimes.
 pub struct Choices;
 impl ConnectionChoices for Choices {
     type Clock = Clock;
@@ -293,6 +294,7 @@ fn move_recovery(k: u32, from: &Id, to: &Id) -> Sent {
 
 /// A kind's name in the log.
 pub trait Name {
+    /// The name recorded for this kind.
     const NAME: &'static str;
 }
 impl Name for Conn {
@@ -436,9 +438,11 @@ impl<L: PartList<L>> Component<BasePart, L, kind::Retention<Choices, Parts>>
 
 // ---------------------------------------------------------------- the part
 
+/// The protocol part that installs the logging components.
 #[derive(Numbered)]
 pub struct Base;
 impl PartStart<Choices, Parts> for Base {}
+/// The driver declarations for the base part.
 pub struct BasePart;
 impl Numbered for BasePart {
     type Number = <Base as Numbered>::Number;
@@ -503,6 +507,7 @@ impl LogicalPathSpec for NumberedLogicalPath {
     }
 }
 
+/// Adapts single-space packet protection to a numbered logical path.
 pub struct NumberedOneRttKey<
     B: sakuya_packet_protection_v1::backend::CryptoBackend,
     V: sakuya_packet_protection_v1::version::VersionProtection<B>,
@@ -552,6 +557,7 @@ impl<
     }
 }
 
+/// Selects the key type for numbered paths.
 pub struct NumberedOneRttProtectionSpec;
 
 impl<V> OneRttProtectionSpec<List![u32], V> for NumberedOneRttProtectionSpec {
@@ -561,6 +567,7 @@ impl<V> OneRttProtectionSpec<List![u32], V> for NumberedOneRttProtectionSpec {
         V: sakuya_packet_protection_v1::version::VersionProtection<B>;
 }
 
+/// The test protocol with numbered logical paths.
 pub struct BaseProtocol;
 
 impl Protocol for BaseProtocol {

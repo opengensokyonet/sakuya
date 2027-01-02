@@ -504,6 +504,7 @@ mod tests {
             let wakes = DeferredWakes(Queue::default());
             let calls = Arc::new(AtomicUsize::new(0));
             let proxy = wakes.wrap(Waker::from(Arc::new(Probe(calls.clone()))));
+            #[allow(unsafe_code)]
             // SAFETY: the adapter never dereferences data. Each thread has
             // its own callback, which owns the proxy until invocation.
             let adapter = unsafe { Waker::from_raw(RawWaker::new(proxy.data(), &TABLE)) };

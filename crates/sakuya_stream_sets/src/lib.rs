@@ -12,7 +12,6 @@
 //! The feature `reset_stream_at` adds the reliable stream reset extension
 //! of `sakuya_stream_reset_stream_at` to the sender and the receiver
 //! (module `reset_stream_at`).
-#![warn(missing_docs)]
 
 pub mod receive;
 #[cfg(feature = "reset_stream_at")]

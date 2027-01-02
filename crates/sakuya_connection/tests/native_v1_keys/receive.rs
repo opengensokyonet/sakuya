@@ -184,9 +184,11 @@ fn a_second_update_of_the_peer_before_its_first_was_acknowledged_closes_the_conn
     let LocalCloseCause::Connection(error) = &*cause else {
         panic!("expected connection error")
     };
-    assert!(
-        matches!(get::<_, In<0>, _>(&error.0), Some(ConnectionError::KeyUpdate { source }) if source.trigger == PacketNumber::ZERO && source.number.get() == 1)
-    );
+    assert!(matches!(
+        get::<_, In<0>, _>(&error.0),
+        Some(ConnectionError::KeyUpdate { source })
+            if source.trigger() == PacketNumber::ZERO && source.number().get() == 1
+    ));
 }
 
 #[test]

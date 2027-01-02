@@ -72,10 +72,12 @@ choices!(
 type Protocol = sakuya_wire::parts::List![v1::Part];
 
 mod client {
+    /// The client driver composition with the ordinary connection dependency.
     pub type Q = sakuya_v1_test_client::Composition<super::ClientChoices>;
 }
 
 mod server {
+    /// The server driver composition with the ordinary connection dependency.
     pub type Q = sakuya_v1_test_server::Composition<super::ServerChoices>;
 }
 

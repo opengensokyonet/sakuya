@@ -65,12 +65,15 @@ mod active {
 
     // Name the connection type once instead of projecting it through every
     // generated loan. The fixture determines it uniquely.
+    /// Pairs the client choices with the fixture that observes the connection.
     pub struct ClientComposition<Choices: ClientFamily, Fixture: ClientFixture<Client = Choices>>(
         PhantomData<fn() -> (Choices, Fixture)>,
     );
 
+    /// Assigns a part number shared by all receive observers.
     #[derive(Numbered)]
     pub struct ReceiveTag;
+    /// Installs the confirmation and closure reactions selected by the fixture.
     pub struct ObserveReceive<C, T>(PhantomData<fn() -> (C, T)>);
     impl<C, T> Numbered for ObserveReceive<C, T> {
         type Number = <ReceiveTag as Numbered>::Number;
@@ -89,6 +92,7 @@ mod active {
         }
     }
 
+    /// Reports handshake confirmation to the client fixture.
     pub struct ObserveConfirmation<T>(PhantomData<fn() -> T>);
     #[nitori_driver::export_needs]
     impl<T: ClientFixture> Reaction<HandshakeConfirmed> for ObserveConfirmation<T> {
@@ -102,6 +106,7 @@ mod active {
         }
     }
 
+    /// Reports the connection's close reason to the client fixture.
     pub struct ObserveClose<C, T>(PhantomData<fn() -> (C, T)>);
     #[nitori_driver::export_needs]
     impl<C: ClientFamily, T: ClientFixture<Client = C>> Reaction<CloseReasonWritten>

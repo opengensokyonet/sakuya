@@ -200,6 +200,7 @@ impl AttemptRoom {
         }
         // The room owns no values, only the allocation from a previous attempt.
         let (words, _, _) = core::mem::take(&mut self.0).into_raw_parts();
+        #[allow(unsafe_code)]
         // SAFETY: `self.0.is_empty()`, `fits`, and the capacity check establish
         // an empty live allocation with the exact nonzero size and alignment of
         // `[A; 1]`. `Vec` and `Box` both use the global allocator, ownership

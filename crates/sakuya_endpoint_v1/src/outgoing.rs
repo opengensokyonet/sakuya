@@ -412,9 +412,28 @@ impl<E: EndpointChoices, C: ConnectingClientRole<E>> fmt::Debug for Outgoing<E, 
 /// The destination connection ID of a client's first Initial is not 8 to
 /// 20 bytes long (RFC 9000 §7.2, §17.2).
 #[cfg(any(test, feature = "test-util"))]
+#[cfg_attr(
+    feature = "test-util",
+    doc = r"
+```compile_fail,E0616
+use sakuya_endpoint_v1::outgoing::InitialDcidLengthError;
+fn inspect(error: &InitialDcidLengthError) {
+    let _ = error.length;
+}
+```
+"
+)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Snafu)]
 #[snafu(display("an initial destination connection ID of {length} bytes is not 8 to 20 bytes"))]
 pub struct InitialDcidLengthError {
-    /// The length given.
-    pub length: usize,
+    length: usize,
+}
+
+#[cfg(any(test, feature = "test-util"))]
+impl InitialDcidLengthError {
+    /// The length in bytes of the rejected destination connection ID.
+    #[must_use]
+    pub const fn length(&self) -> usize {
+        self.length
+    }
 }

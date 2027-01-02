@@ -1,4 +1,4 @@
-use super::{ConnectionReceiveFlowController, RecordReleaseError, RecordUsageError};
+use super::ConnectionReceiveFlowController;
 use sakuya_var_int::VarInt;
 
 fn v(value: u32) -> VarInt {
@@ -17,13 +17,10 @@ fn usage_up_to_the_limit_is_accepted() {
 fn usage_beyond_the_limit_is_an_error_and_changes_nothing() {
     let mut controller = ConnectionReceiveFlowController::new(v(100));
     controller.record_usage(v(60)).unwrap();
+    let error = controller.record_usage(v(41)).unwrap_err();
     assert_eq!(
-        controller.record_usage(v(41)),
-        Err(RecordUsageError {
-            used: v(60),
-            increase: v(41),
-            limit: v(100),
-        })
+        (error.used(), error.increase(), error.limit()),
+        (v(60), v(41), v(100))
     );
     assert_eq!(controller.used(), v(60));
     assert!(controller.record_usage(VarInt::MAX).is_err());
@@ -53,13 +50,10 @@ fn release_beyond_usage_is_an_error_and_changes_nothing() {
     let mut controller = ConnectionReceiveFlowController::new(v(100));
     controller.record_usage(v(10)).unwrap();
     controller.record_release(v(4)).unwrap();
+    let error = controller.record_release(v(7)).unwrap_err();
     assert_eq!(
-        controller.record_release(v(7)),
-        Err(RecordReleaseError {
-            released: v(4),
-            increase: v(7),
-            used: v(10),
-        })
+        (error.released(), error.increase(), error.used()),
+        (v(4), v(7), v(10))
     );
     assert_eq!(controller.released(), v(4));
     assert!(controller.record_release(VarInt::MAX).is_err());

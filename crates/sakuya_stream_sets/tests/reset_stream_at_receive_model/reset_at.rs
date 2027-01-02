@@ -20,7 +20,7 @@ mod dialect {
     pub const PARTIAL_RESETS: bool = true;
 
     /// The violations the extension adds to those of RFC 9000.
-    #[derive(Clone, Copy, Debug)]
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     pub enum Extra {
         ResetCodeChanged(ResetCodeChangeError),
     }
@@ -49,12 +49,14 @@ mod dialect {
         TerminationEvent::ResetChanged(RemoteResetAtChange::ReliablePrefixLowered)
     }
 
-    fn shared(violation: Violation) -> ResetAtOnResetStreamError {
-        match violation {
-            Violation::Extra(Extra::ResetCodeChanged(source)) => {
-                ResetAtOnResetStreamError::ResetCodeChanged { source }
+    fn violation(error: ResetAtOnResetStreamError) -> Violation {
+        match error {
+            ResetAtOnResetStreamError::ResetCodeChanged { source } => {
+                Violation::Extra(Extra::ResetCodeChanged(source))
             }
-            other => other.on_reset_stream().into(),
+            ResetAtOnResetStreamError::ResetStream { source } => {
+                Violation::from_reset_stream(source)
+            }
         }
     }
 
@@ -65,7 +67,7 @@ mod dialect {
         expected: Result<(), Violation>,
     ) {
         let actual = receiver.on_reset_stream(frame, connection);
-        assert_eq!(actual, expected.map_err(shared));
+        assert_eq!(actual.map_err(violation), expected);
     }
 
     pub fn on_partial_reset(
@@ -83,7 +85,7 @@ mod dialect {
         )
         .unwrap();
         let actual = receiver.on_reset_stream_at(frame, connection);
-        assert_eq!(actual, expected.map_err(shared));
+        assert_eq!(actual.map_err(violation), expected);
     }
 }
 

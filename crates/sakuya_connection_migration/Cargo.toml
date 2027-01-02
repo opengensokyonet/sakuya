@@ -11,3 +11,6 @@ nitori_hetero.workspace = true
 sakuya_connection.workspace = true
 sakuya_link.workspace = true
 sakuya_wire_v1.workspace = true
+
+[lints]
+workspace = true

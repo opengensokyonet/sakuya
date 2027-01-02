@@ -134,8 +134,6 @@
     any(target_os = "linux", target_os = "macos", windows),
     feature(impl_trait_in_assoc_type)
 )]
-#![forbid(unsafe_code)]
-#![warn(missing_docs)]
 
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
 mod binding;

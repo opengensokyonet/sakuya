@@ -333,16 +333,20 @@ impl FrameSet for List0 {
 mod frame_sets {
     use super::*;
 
-    // A list tail is empty or starts with a full segment. Its run has the
-    // same guarantee for every payload type.
+    /// A list tail is empty or starts with a full segment. Its run has the
+    /// same guarantee for every payload type.
     pub trait FrameSetTail:
         FullList + FrameSet<Kind: FullSum, TypeValue: FullSum, FieldsError: FullSum>
     {
+        /// The runs of the tail as a full sum.
         type TailRun<D>: FullSum;
+        /// The tail's frame type values before checking for overlap.
         const UNCHECKED_VALUES: &'static FrameTypeValues;
 
+        /// Identifies the kind of a run from the tail.
         fn tail_run_kind<D>(run: &Self::TailRun<D>) -> Self::Kind;
 
+        /// Reads a run whose frame type belongs to the tail.
         #[allow(clippy::type_complexity)]
         fn read_tail_run<S: Buf + SplitTo>(
             source: &mut S,

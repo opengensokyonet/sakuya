@@ -11,9 +11,7 @@ use sakuya_stream_reset_stream_at::receive::{
     OnResetStreamError as ResetAtOnResetStreamError, RemoteResetAt, RemoteResetAtChange,
 };
 use sakuya_stream_v1::connection::{LayerEnd, LayerEndedError};
-use sakuya_stream_v1::connection_receive_flow::{
-    ConnectionReceiveFlowController, RecordUsageError,
-};
+use sakuya_stream_v1::connection_receive_flow::ConnectionReceiveFlowController;
 use sakuya_stream_v1::receive::BoundaryMode;
 use sakuya_stream_v1::receive::flow_control::{
     AdvertisementIntent, ReceiveFlowControlPolicy, ReceiveFlowEvent, ReceiveFlowView,

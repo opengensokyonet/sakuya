@@ -11,8 +11,6 @@
 //!   parameter lists.
 //!
 //! [RFC 10069]: https://www.rfc-editor.org/rfc/rfc10069.html
-#![forbid(unsafe_code)]
-#![warn(missing_docs)]
 
 use core::ops::RangeInclusive;
 

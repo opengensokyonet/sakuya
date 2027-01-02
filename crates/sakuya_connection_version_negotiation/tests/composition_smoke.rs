@@ -74,6 +74,7 @@ use sakuya_wire_v1::{
     },
 };
 
+/// A datagram queue shared through a mutex.
 pub struct SendReceiver(
     Mutex<
         DatagramDeliveryQueueState<
@@ -113,6 +114,7 @@ impl LogicalPathDatagramReceiver<TestLink> for SendReceiver {
     }
 }
 
+/// A reset token registry that discards registrations.
 #[derive(Clone, Debug)]
 pub struct SendResetTokenRegistry;
 
@@ -145,6 +147,7 @@ impl<Peer, Target> StatelessResetTokens<Peer, Target> for SendResetTokenRegistry
 
 macro_rules! send_choices {
     ($name:ident, $side:ty) => {
+        /// Thread-safe connection choices for the selected side.
         pub struct $name;
 
         impl ConnectionChoices for $name {
@@ -280,14 +283,17 @@ where
 
 macro_rules! define_empty_extension {
     ($mod_name:ident, $part_driver:ident, $entry_macro:ident) => {
+        /// An extension with no frames or reactions.
         pub mod $mod_name {
             use super::*;
 
+            /// Identifies this extension in the protocol.
             #[derive(Debug, Numbered)]
             pub struct Part;
 
             pub use crate::$entry_macro as Part;
 
+            /// The transport error type for this extension.
             #[derive(Debug, PartialEq, Eq)]
             pub struct EmptyError;
 
@@ -357,6 +363,7 @@ macro_rules! define_empty_extension {
 
             impl<T, P> PartStart<T, P> for Part {}
 
+            /// This extension defines no frame kinds.
             #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
             pub enum EmptyFrameKind {}
 
@@ -416,6 +423,7 @@ macro_rules! define_empty_extension {
                 }
             }
 
+            /// The driver part for the empty extension.
             pub struct $part_driver;
 
             impl Numbered for $part_driver {
@@ -430,6 +438,7 @@ macro_rules! define_empty_extension {
                 }
             }
 
+            /// Exports the part declarations for composition.
             #[allow(unused_imports, reason = "read by composition!")]
             pub mod driver_declarations {
                 #[nitori_driver::reexport_declarations(part)]
@@ -439,36 +448,42 @@ macro_rules! define_empty_extension {
     };
 }
 
+/// Adds extension 0 to the test composition.
 #[macro_export]
 macro_rules! __ext0_part_entry {
     ([$($next:tt)+] [$($state:tt)*]) => {
         $($next)+! { $($state)* [ext { use $crate::ext0::driver_declarations::*; } [Ext0DriverPart] [empty] []] }
     };
 }
+/// Adds extension 1 to the test composition.
 #[macro_export]
 macro_rules! __ext1_part_entry {
     ([$($next:tt)+] [$($state:tt)*]) => {
         $($next)+! { $($state)* [ext { use $crate::ext1::driver_declarations::*; } [Ext1DriverPart] [empty] []] }
     };
 }
+/// Adds extension 2 to the test composition.
 #[macro_export]
 macro_rules! __ext2_part_entry {
     ([$($next:tt)+] [$($state:tt)*]) => {
         $($next)+! { $($state)* [ext { use $crate::ext2::driver_declarations::*; } [Ext2DriverPart] [empty] []] }
     };
 }
+/// Adds extension 3 to the test composition.
 #[macro_export]
 macro_rules! __ext3_part_entry {
     ([$($next:tt)+] [$($state:tt)*]) => {
         $($next)+! { $($state)* [ext { use $crate::ext3::driver_declarations::*; } [Ext3DriverPart] [empty] []] }
     };
 }
+/// Adds extension 4 to the test composition.
 #[macro_export]
 macro_rules! __ext4_part_entry {
     ([$($next:tt)+] [$($state:tt)*]) => {
         $($next)+! { $($state)* [ext { use $crate::ext4::driver_declarations::*; } [Ext4DriverPart] [empty] []] }
     };
 }
+/// Adds extension 5 to the test composition.
 #[macro_export]
 macro_rules! __ext5_part_entry {
     ([$($next:tt)+] [$($state:tt)*]) => {
@@ -483,7 +498,9 @@ define_empty_extension!(ext3, Ext3DriverPart, __ext3_part_entry);
 define_empty_extension!(ext4, Ext4DriverPart, __ext4_part_entry);
 define_empty_extension!(ext5, Ext5DriverPart, __ext5_part_entry);
 
+/// The server composed with six empty extensions.
 pub struct SixExtServer;
+/// The client composed with six empty extensions.
 pub struct SixExtClient;
 
 sakuya_connection::composition!(

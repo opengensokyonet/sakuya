@@ -637,6 +637,7 @@ fn only_clone_needs_the_borrow_for_owned_stream_credit() {
     let h = Harness::<Owned>::with_credit(1000, 10);
     let (mut writer, _) = h.writer();
     LAYER.set(Some(h.lender.clone()));
+    #[allow(unsafe_code)]
     // SAFETY: a stateless, static table. No callback dereferences the pointer.
     let task = unsafe { Waker::from_raw(RawWaker::new(ptr::null(), &TABLE)) };
     assert_eq!(write(&mut writer, &task, 2000), Some(10));

@@ -616,6 +616,7 @@ fn selected_reader_zero_skip_withdraws_borrowed_wait() {
         |_| panic!("wake"),
         |_| {},
     );
+    #[allow(unsafe_code)]
     // SAFETY: callbacks never dereference the pointer or access shared state.
     let unused = unsafe { Waker::from_raw(RawWaker::new(core::ptr::null(), &VT)) };
     let (mut client, _handle, _network, _server) = connected();

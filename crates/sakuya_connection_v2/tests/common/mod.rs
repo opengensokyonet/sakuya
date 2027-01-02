@@ -138,6 +138,7 @@ pub fn poll_now<F: Future>(future: F) -> Poll<F::Output> {
 
 macro_rules! define_choices {
     ($name:ident, $side:ty, $events:ty) => {
+        /// Connection choices for one endpoint of the test pair.
         pub struct $name;
 
         impl ConnectionChoices for $name {
@@ -497,6 +498,7 @@ impl<Q: HandshakeConnection> Endpoint<Q> {
     }
 }
 
+/// Checks whether the endpoint has completed its handshake.
 #[macro_export]
 macro_rules! handshake_complete {
     ($endpoint:expr, $choices:ty, $protocol:ty) => {{
@@ -562,6 +564,7 @@ macro_rules! handshake_complete {
     }};
 }
 
+/// Reads the endpoint's close reason.
 #[macro_export]
 macro_rules! close_reason_of {
     ($endpoint:expr, $choices:ty, $protocol:ty) => {{
@@ -585,6 +588,7 @@ macro_rules! close_reason_of {
     }};
 }
 
+/// Drives both endpoints through the handshake.
 #[macro_export]
 macro_rules! complete_pair_with {
     ($client:expr, $server:expr, $c2s:expr, $s2c:expr, $cc:ty, $sc:ty, $cp:ty, $sp:ty) => {{

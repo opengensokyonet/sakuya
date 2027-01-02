@@ -8,7 +8,6 @@ use kasen_handshake::{
 };
 use sakuya_connection::v1::{
     crypto::{
-        CryptoCapacityError,
         CryptoWindowState::{Open, Pending, Refused},
         HandshakeWindow, OneRttWindow,
     },
@@ -209,27 +208,18 @@ fn complete_after(short: Short) {
             let mut returned = mistake(tls_client::handshake(io, configuration));
             assert_short(
                 returned.source,
-                CryptoCapacityError {
-                    level: Handshake,
-                    capacity: match later {
-                        Open { capacity } => capacity,
-                        _ => need.handshake - 1,
-                    },
-                    minimum: need.handshake,
+                Handshake,
+                match later {
+                    Open { capacity } => capacity,
+                    _ => need.handshake - 1,
                 },
+                need.handshake,
             );
             let windows = returned.io.io_mut();
             windows.set_handshake_window(handshake);
             windows.set_one_rtt_window(OneRttWindow::check(need.one_rtt - 1, 0).unwrap());
             let mut returned = mistake(tls_client::handshake(returned.io, returned.config));
-            assert_short(
-                returned.source,
-                CryptoCapacityError {
-                    level: OneRtt,
-                    capacity: need.one_rtt - 1,
-                    minimum: need.one_rtt,
-                },
-            );
+            assert_short(returned.source, OneRtt, need.one_rtt - 1, need.one_rtt);
             returned.io.io_mut().set_one_rtt_window(tickets);
             (io, configuration) = (returned.io, returned.config);
         }
@@ -252,14 +242,7 @@ fn complete_after(short: Short) {
         let mut configuration = server_tls!(server.connection);
         if short == Short::ServerInitial {
             let returned = mistake(tls_server::handshake(io, configuration));
-            assert_short(
-                returned.source,
-                CryptoCapacityError {
-                    level: Initial,
-                    capacity: server_need - 1,
-                    minimum: server_need,
-                },
-            );
+            assert_short(returned.source, Initial, server_need - 1, server_need);
             (io, configuration) = (returned.io, returned.config);
             let initial = InitialWindow::check(server_need, server_need).unwrap();
             assert_eq!(io.ensure_initial_window(initial), Ok(true));
@@ -382,14 +365,7 @@ fn first_flight(level: CryptoLevel, short: ShortWindow) {
         let mut packet = [0; 2048];
         if short != ShortWindow::GrantBelowOpen {
             let returned = mistake(tls_client::handshake(io, configuration));
-            assert_short(
-                returned.source,
-                CryptoCapacityError {
-                    level,
-                    capacity: MINIMUM,
-                    minimum,
-                },
-            );
+            assert_short(returned.source, level, MINIMUM, minimum);
             // Nothing was written, so there is nothing to send.
             let received = pin!(peer.recv_from(&mut packet));
             let sent = select(&mut transport, received);

@@ -6,7 +6,6 @@
 //! The backend supplied in the connection state must implement [Random].
 //! A client always waits for this handshake's validated parameters.
 #![feature(associated_type_defaults)]
-#![warn(missing_docs)]
 extern crate self as sakuya_connection_grease_quic_bit;
 mod driver_part;
 #[cfg(feature = "qlog")]

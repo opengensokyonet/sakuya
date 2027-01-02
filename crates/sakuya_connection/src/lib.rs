@@ -65,7 +65,6 @@
     internal_features,
     reason = "`composition!` writes opaque associated types for crates that do not enable them"
 )]
-#![warn(missing_docs)]
 
 extern crate alloc;
 

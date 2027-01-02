@@ -5,13 +5,6 @@
 //! The oldest systems it is for are Windows 10 version 2004 and Windows Server
 //! 2022. On other systems than Windows the crate is empty.
 
-#![deny(
-    unsafe_op_in_unsafe_fn,
-    clippy::multiple_unsafe_ops_per_block,
-    clippy::undocumented_unsafe_blocks
-)]
-#![warn(missing_docs)]
-
 #[cfg(windows)]
 mod address;
 #[cfg(any(windows, test))]

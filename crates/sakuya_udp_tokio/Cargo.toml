@@ -29,3 +29,6 @@ socket2.workspace = true
 nitori_bytes.workspace = true
 nitori_clock_tokio.workspace = true
 tokio = { workspace = true, features = ["net", "rt", "sync", "time"] }
+
+[lints]
+workspace = true

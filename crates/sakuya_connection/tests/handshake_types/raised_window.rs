@@ -110,7 +110,7 @@ fn a_raised_handshake_window_holds_a_certificate_chain_sent_past_a_gap() {
         panic!("the Handshake window is too small");
     };
     assert_eq!(
-        (source.level, source.capacity),
+        (source.level(), source.capacity()),
         (CryptoLevel::Handshake, MINIMUM)
     );
     let handshake = HandshakeWindow::client_message_requirement(&limits);

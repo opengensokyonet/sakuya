@@ -558,16 +558,21 @@ fn registration_clones_and_releases_raw_tasks_outside_queue_and_progress_locks()
         drops: AtomicUsize,
     }
     fn clone(data: *const ()) -> RawWaker {
+        #[allow(unsafe_code)]
         // SAFETY: each live raw waker owns one strong reference. Borrow
         // that reference for the probe and create another for the clone.
         let watch = unsafe { &*data.cast::<Watch>() };
         watch.probe.look();
         watch.clones.fetch_add(1, Ordering::SeqCst);
+        #[allow(unsafe_code)]
         // SAFETY: the source waker stays live until this call returns.
-        unsafe { Arc::increment_strong_count(data.cast::<Watch>()) };
+        unsafe {
+            Arc::increment_strong_count(data.cast::<Watch>())
+        };
         RawWaker::new(data, &TABLE)
     }
     fn release(data: *const ()) {
+        #[allow(unsafe_code)]
         // SAFETY: consume the reference from into_raw or clone exactly once.
         let watch = unsafe { Arc::from_raw(data.cast::<Watch>()) };
         watch.probe.look();
@@ -589,6 +594,7 @@ fn registration_clones_and_releases_raw_tasks_outside_queue_and_progress_locks()
         drops: AtomicUsize::new(0),
     });
     let raw = RawWaker::new(Arc::into_raw(watch.clone()).cast(), &TABLE);
+    #[allow(unsafe_code)]
     // SAFETY: the vtable owns one reference per handle and only accesses
     // thread-safe state. No wake is expected during these cancelled waits.
     let task = unsafe { Waker::from_raw(raw) };

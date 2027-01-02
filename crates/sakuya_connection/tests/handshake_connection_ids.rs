@@ -1,3 +1,5 @@
+//! Checks connection ID handling during the handshake.
+
 #![recursion_limit = "1024"]
 #![allow(
     dead_code,

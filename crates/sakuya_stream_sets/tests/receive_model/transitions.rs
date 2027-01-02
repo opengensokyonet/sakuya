@@ -186,11 +186,11 @@ impl Model {
             .map_err(Violation::StreamLimitExceeded)?;
         let increase = accounted.max(self.accounted) - self.accounted;
         if connection.used + increase > connection.limit {
-            return Err(Violation::ConnectionLimitExceeded(RecordUsageError {
+            return Err(Violation::ConnectionLimitExceeded {
                 used: v(connection.used),
                 increase: v(increase),
                 limit: v(connection.limit),
-            }));
+            });
         }
         Ok(())
     }

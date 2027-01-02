@@ -61,4 +61,13 @@ time.workspace = true
 loom = { version = "0.7.3", features = ["futures"] }
 
 [lints.rust]
+unsafe_code = "deny"
+unsafe_op_in_unsafe_fn = "deny"
+missing_docs = "warn"
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(sakuya_loom)'] }
+
+[lints.rustdoc]
+broken_intra_doc_links = "deny"
+
+[lints.clippy]
+undocumented_unsafe_blocks = "deny"

@@ -153,8 +153,6 @@
 
 #![cfg_attr(test, recursion_limit = "1024")]
 #![feature(impl_trait_in_assoc_type)]
-#![forbid(unsafe_code)]
-#![warn(missing_docs)]
 
 pub mod connection_io;
 pub mod first_flight;

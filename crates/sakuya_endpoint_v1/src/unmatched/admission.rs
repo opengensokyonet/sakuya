@@ -90,7 +90,10 @@ pub struct CheckedInitial<E: EndpointChoices, Tk> {
 pub enum AdmissionError<E: EndpointChoices> {
     /// The last owner of the routing domain has gone away.
     #[snafu(transparent)]
-    EndpointGone { source: EndpointGoneError<E> },
+    EndpointGone {
+        /// The routing domain error.
+        source: EndpointGoneError<E>,
+    },
     /// The endpoint stopped admitting new connections.
     #[snafu(display("the endpoint closed before registration"))]
     EndpointClosed {

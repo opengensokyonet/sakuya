@@ -178,7 +178,7 @@ fn step(
             let frame = stream_frame(offset, &data, fin);
             let actual = receivers[stream].on_stream_frame(frame, connection);
             let expected = models[stream].on_frame(offset, len, fin, ledger);
-            assert_eq!(actual, expected.map_err(Violation::on_stream_frame));
+            assert_eq!(actual.map_err(Violation::from_stream_frame), expected);
         }
         Op::Wild {
             stream,
@@ -190,7 +190,7 @@ fn step(
             let frame = stream_frame(offset, &data, fin);
             let actual = receivers[stream].on_stream_frame(frame, connection);
             let expected = models[stream].on_frame(offset, len, fin, ledger);
-            assert_eq!(actual, expected.map_err(Violation::on_stream_frame));
+            assert_eq!(actual.map_err(Violation::from_stream_frame), expected);
         }
         Op::Reset {
             stream,
@@ -443,7 +443,7 @@ fn drain(
     let frame = stream_frame(0, &data, true);
     let actual = receiver.on_stream_frame(frame, connection);
     let expected = model.on_frame(0, total, true, ledger);
-    assert_eq!(actual, expected.map_err(Violation::on_stream_frame));
+    assert_eq!(actual.map_err(Violation::from_stream_frame), expected);
     if actual.is_err() {
         return;
     }

@@ -556,8 +556,11 @@ fn panicking_waker() -> Waker {
             }
         },
     );
+    #[allow(unsafe_code)]
     // SAFETY: the functions ignore the data and keep nothing.
-    unsafe { Waker::from_raw(RawWaker::new(ptr::null(), &VTABLE)) }
+    unsafe {
+        Waker::from_raw(RawWaker::new(ptr::null(), &VTABLE))
+    }
 }
 
 struct Woken(AtomicBool);

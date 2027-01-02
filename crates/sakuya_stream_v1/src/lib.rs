@@ -31,7 +31,6 @@
 //! ([`receive::remote_reset::RemoteResetFacts`]). The package
 //! `sakuya_stream_reset_stream_at` defines the reliable stream reset
 //! extension for them.
-#![warn(missing_docs)]
 
 mod blocked_signal;
 extern crate alloc;

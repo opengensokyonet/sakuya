@@ -55,6 +55,7 @@ mod tests {
             |_| _ = WAKES.fetch_add(1, Ordering::Relaxed),
             |_| {},
         );
+        #[allow(unsafe_code)]
         // SAFETY: the functions of the table never read the data
         let counts = unsafe { Waker::from_raw(RawWaker::new(ptr::null(), &TABLE)) };
         assert_eq!(counts.data(), Waker::noop().data());

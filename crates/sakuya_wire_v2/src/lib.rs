@@ -9,8 +9,6 @@
 //! handle both version 1 and version 2 long headers without allocation.
 //!
 //! [RFC 9369]: https://www.rfc-editor.org/rfc/rfc9369.html
-#![forbid(unsafe_code)]
-#![warn(missing_docs)]
 
 use sakuya_wire::version::Version;
 use sakuya_wire_v1::header::{

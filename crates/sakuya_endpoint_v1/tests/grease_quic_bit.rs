@@ -7,6 +7,7 @@ use common::vn::*;
 use sakuya_connection_grease_quic_bit as grease;
 use sakuya_endpoint_v1::part::PassThroughPart;
 
+/// Selects a cleared QUIC bit when greasing is permitted.
 #[derive(Default)]
 pub struct Clear;
 impl grease::QuicBitPolicy for Clear {

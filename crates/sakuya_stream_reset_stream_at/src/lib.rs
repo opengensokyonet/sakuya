@@ -11,7 +11,6 @@
 //! ([`send::PeerResetStreamAtSupport`]).
 //!
 //! [draft-ietf-quic-reliable-stream-reset-11]: https://www.ietf.org/archive/id/draft-ietf-quic-reliable-stream-reset-11.html
-#![warn(missing_docs)]
 
 pub mod receive;
 pub mod send;

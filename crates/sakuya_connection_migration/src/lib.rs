@@ -10,9 +10,6 @@
 //! yourself. [`MigrationStatus::Submitted`] gives the
 //! caller a probe to observe while the connection validates the path.
 
-#![forbid(unsafe_code)]
-#![warn(missing_docs)]
-
 use core::{fmt, future::poll_fn, net::SocketAddr, pin::pin, task::Poll};
 
 use sakuya_connection::v1::preferred_address::{

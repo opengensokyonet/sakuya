@@ -239,6 +239,7 @@ where
         assert_eq!(probe.accounted_end().unwrap(), v(10));
         count.set(count.get() + 1);
     })));
+    #[allow(unsafe_code)]
     // SAFETY: no pointer is dereferenced. The callback is local to this thread.
     let waker = unsafe { Waker::from_raw(RawWaker::new(core::ptr::null(), &VT)) };
     assert!(
@@ -381,6 +382,7 @@ fn skip_clone_and_release_allow_reentry<S: ComparedSet>() {
     let mut reader = h.reader(1);
     let calls = count_reentry(&h);
     let mut view = pin!(nitori_call::Receiver::view(Pin::new(&mut reader)));
+    #[allow(unsafe_code)]
     // SAFETY: stateless callbacks ignore the pointer and use only thread-local state.
     let task = unsafe { Waker::from_raw(RawWaker::new(core::ptr::null(), &VT)) };
     assert!(
@@ -479,6 +481,7 @@ fn opener_clone_allows_reentry<S: ComparedSet>() {
     let h = Harness::<S>::new();
     let _opened: Vec<_> = (0..4).map(|_| h.open_uni()).collect();
     let calls = count_reentry(&h);
+    #[allow(unsafe_code)]
     // SAFETY: stateless callbacks ignore the pointer and access thread-local state.
     let waker = unsafe { Waker::from_raw(RawWaker::new(core::ptr::null(), &VT)) };
     let mut open = pin!(LayerCall::new(h.lender.clone(), S::open_uni()));
@@ -547,6 +550,7 @@ fn ready_borrowed_queries_release_the_task_after_the_connection() {
     let _reader = h.accept_uni();
     let id = StreamId::from(v(PEER_UNI));
     let calls = count_reentry(&h);
+    #[allow(unsafe_code)]
     // SAFETY: callbacks use only thread-local state and ignore the pointer.
     let task = unsafe { Waker::from_raw(duplicate(core::ptr::null())) };
     let cx = &mut Context::from_waker(&task);
@@ -587,6 +591,7 @@ fn sender_waits_prepare_tasks_before_lock_or_borrow<S: ComparedSet>() {
         drop(lender.0.borrow_mut());
         count.set(count.get() + 1);
     })));
+    #[allow(unsafe_code)]
     // SAFETY: callbacks ignore the data pointer and use only thread-local state.
     let task = unsafe { Waker::from_raw(RawWaker::new(core::ptr::null(), &VT)) };
     let cx = &mut Context::from_waker(&task);

@@ -25,13 +25,11 @@
 //! The impairment tests of this package receive the connections' events with
 //! `sakuya_qlog_v1` and read the files back.
 
-#![deny(unsafe_code)]
 #![cfg_attr(all(feature = "native-driver", not(test)), recursion_limit = "1024")]
 #![cfg_attr(
     all(feature = "native-driver", not(test)),
     feature(impl_trait_in_assoc_type)
 )]
-#![warn(missing_docs)]
 
 #[cfg(all(feature = "native-driver", not(test)))]
 extern crate self as sakuya_test_support;

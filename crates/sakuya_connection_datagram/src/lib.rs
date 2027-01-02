@@ -60,7 +60,7 @@
     internal_features,
     reason = "`composition!` writes the inferred queue binding for crates that do not enable it"
 )]
-#![warn(missing_docs)]
+#![cfg_attr(not(test), forbid(unsafe_code))]
 
 extern crate alloc;
 

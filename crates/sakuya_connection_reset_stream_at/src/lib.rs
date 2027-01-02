@@ -52,7 +52,7 @@
 //!
 //! [draft-ietf-quic-reliable-stream-reset-11]: https://www.ietf.org/archive/id/draft-ietf-quic-reliable-stream-reset-11.html
 #![feature(associated_type_defaults)]
-#![warn(missing_docs)]
+#![forbid(unsafe_code)]
 
 extern crate self as sakuya_connection_reset_stream_at;
 

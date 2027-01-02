@@ -55,9 +55,12 @@ fn dropped(_: *const ()) {
 static VTABLE: RawWakerVTable = RawWakerVTable::new(clone, ignore, ignore, dropped);
 
 fn raising_waker() -> Waker {
+    #[allow(unsafe_code)]
     // SAFETY: the functions of the table never read the data pointer, and
     // each clone gives the same table again
-    unsafe { Waker::from_raw(RawWaker::new(ptr::null(), &VTABLE)) }
+    unsafe {
+        Waker::from_raw(RawWaker::new(ptr::null(), &VTABLE))
+    }
 }
 
 /// The server grants 30 bytes of the connection, which the first write
@@ -167,6 +170,7 @@ fn stream_credit_clone_can_reenter_the_sending_part() {
         poll_write(&mut writer, &mut input, Waker::noop()),
         Poll::Ready(30)
     );
+    #[allow(unsafe_code)]
     // SAFETY: the vtable never dereferences the pointer and each clone
     // has the same static table.
     let waker = unsafe { Waker::from_raw(RawWaker::new(ptr::null(), &RAISE)) };
@@ -227,6 +231,7 @@ fn registry_exhaustion_releases_both_tasks_after_unlock() {
             _ => unreachable!(),
         }
         SET.set(Some(set));
+        #[allow(unsafe_code)]
         // SAFETY: no callbacks dereference the data. Each uses only its thread's fixture.
         let task = unsafe { Waker::from_raw(RawWaker::new(ptr::null(), &PROBE)) };
         let failure = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {

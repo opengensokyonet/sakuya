@@ -547,15 +547,34 @@ impl fmt::Debug for AtomicConnectionCreditReservation {
 
 /// [`AtomicConnectionSendFlowController::reserve`] asked for more than the
 /// available connection credit.
+///
+/// ```compile_fail,E0616
+/// use sakuya_stream_v1::connection_send_credit::InsufficientConnectionCreditError;
+/// fn inspect(error: &InsufficientConnectionCreditError) {
+///     let _ = error.requested;
+/// }
+/// ```
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Snafu)]
 #[snafu(display(
     "{requested} bytes of connection credit requested, but only {available} are available"
 ))]
 pub struct InsufficientConnectionCreditError {
-    /// The requested amount.
-    pub requested: VarInt,
-    /// The credit that was available.
-    pub available: VarInt,
+    requested: VarInt,
+    available: VarInt,
+}
+
+impl InsufficientConnectionCreditError {
+    /// The amount of connection credit requested.
+    #[must_use]
+    pub const fn requested(&self) -> VarInt {
+        self.requested
+    }
+
+    /// The connection credit available when the request failed.
+    #[must_use]
+    pub const fn available(&self) -> VarInt {
+        self.available
+    }
 }
 
 /// Failures of [`ConnectionCreditReservation::absorb`]; each hands the

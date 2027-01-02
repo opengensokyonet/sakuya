@@ -13,8 +13,6 @@
 //! active.
 //!
 //! [RFC 10069 §2.4]: https://www.rfc-editor.org/rfc/rfc10069.html#section-2.4
-#![forbid(unsafe_code)]
-#![warn(missing_docs)]
 
 use kasen_handshake::schedule::TrafficSecret;
 use nitori_crypto::{AeadAlgorithm, ExpandLength};

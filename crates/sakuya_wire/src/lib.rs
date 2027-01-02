@@ -61,8 +61,6 @@
 //! [RFC 8999]: https://www.rfc-editor.org/rfc/rfc8999.html
 //! [RFC 9221]: https://www.rfc-editor.org/rfc/rfc9221.html
 //! [draft-ietf-quic-reliable-stream-reset-11]: https://www.ietf.org/archive/id/draft-ietf-quic-reliable-stream-reset-11.html
-#![forbid(unsafe_code)]
-#![warn(missing_docs)]
 
 pub mod connection_id;
 pub mod header;

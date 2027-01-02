@@ -58,6 +58,7 @@ macro_rules! choices {
     };
     ($(#[$attr:meta])* $vis:vis $name:ident, $side:ty, $events:ty, $strategy:ty, $streams:ty, $crypto_send:ty, $policy:ty) => {
         $(#[$attr])*
+        /// Connection choices for the test peer.
         $vis struct $name;
         impl ConnectionChoices for $name {
             type Clock = TestClock;

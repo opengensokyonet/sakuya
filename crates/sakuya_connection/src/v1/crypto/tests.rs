@@ -4,8 +4,8 @@ use sakuya_receive_buffer_paged::PagedReceiveBuffer;
 use sakuya_var_int::VarInt;
 
 use super::{
-    CryptoCapacityError, CryptoFrameError, CryptoLevelMoveError, CryptoReceiveBuffer,
-    CryptoReceiveCapacities, CryptoReceiver, FragmentedCryptoReceiveBuffer,
+    CryptoFrameError, CryptoLevelMoveError, CryptoReceiveBuffer, CryptoReceiveCapacities,
+    CryptoReceiver, FragmentedCryptoReceiveBuffer,
 };
 
 fn v(n: u64) -> VarInt {
@@ -295,13 +295,10 @@ fn capacity_at_the_minimum_passes_and_below_fails() {
     // Server Initial: ClientHello, 16 KiB plus the 4-byte header.
     let minimum = 16 * 1024 + 4;
     assert!(CryptoReceiveCapacities::server(limits, false, minimum, 4096).is_ok());
+    let error = CryptoReceiveCapacities::server(limits, false, minimum - 1, 4096).unwrap_err();
     assert_eq!(
-        CryptoReceiveCapacities::server(limits, false, minimum - 1, 4096).unwrap_err(),
-        CryptoCapacityError {
-            level: CryptoLevel::Initial,
-            capacity: minimum - 1,
-            minimum
-        }
+        (error.level(), error.capacity(), error.minimum()),
+        (CryptoLevel::Initial, minimum - 1, minimum)
     );
 }
 
@@ -312,13 +309,10 @@ fn handshake_minimum_depends_on_client_certificate() {
     assert!(CryptoReceiveCapacities::server(limits, false, 20_000, 4096).is_ok());
     // With one, Certificate is 64 KiB plus the header.
     let minimum = 64 * 1024 + 4;
+    let error = CryptoReceiveCapacities::server(limits, true, 20_000, 4096).unwrap_err();
     assert_eq!(
-        CryptoReceiveCapacities::server(limits, true, 20_000, 4096).unwrap_err(),
-        CryptoCapacityError {
-            level: CryptoLevel::Handshake,
-            capacity: 4096,
-            minimum
-        }
+        (error.level(), error.capacity(), error.minimum()),
+        (CryptoLevel::Handshake, 4096, minimum)
     );
     assert!(CryptoReceiveCapacities::server(limits, true, 20_000, minimum).is_ok());
 }
@@ -327,12 +321,12 @@ fn handshake_minimum_depends_on_client_certificate() {
 fn client_levels_are_checked() {
     let limits = MessageLimits::default();
     let err = CryptoReceiveCapacities::client(limits, 20_000, 20_000, 20_000).unwrap_err();
-    assert_eq!(err.level, CryptoLevel::Handshake);
-    assert_eq!(err.minimum, 64 * 1024 + 4);
+    assert_eq!(err.level(), CryptoLevel::Handshake);
+    assert_eq!(err.minimum(), 64 * 1024 + 4);
     let err = CryptoReceiveCapacities::client(limits, 20_000, 70_000, 4096).unwrap_err();
-    assert_eq!(err.level, CryptoLevel::OneRtt);
+    assert_eq!(err.level(), CryptoLevel::OneRtt);
     let err = CryptoReceiveCapacities::client(limits, 100, 70_000, 20_000).unwrap_err();
-    assert_eq!(err.level, CryptoLevel::Initial);
+    assert_eq!(err.level(), CryptoLevel::Initial);
 }
 
 #[test]
@@ -506,21 +500,15 @@ mod windows {
 
     #[test]
     fn a_grant_checks_the_transport_floor_and_the_declared_requirement() {
+        let error = InitialWindow::check(4095, 0).unwrap_err();
         assert_eq!(
-            InitialWindow::check(4095, 0).unwrap_err(),
-            CryptoCapacityError {
-                level: CryptoLevel::Initial,
-                capacity: 4095,
-                minimum: 4096,
-            }
+            (error.level(), error.capacity(), error.minimum()),
+            (CryptoLevel::Initial, 4095, 4096)
         );
+        let error = OneRttWindow::check(8000, 8001).unwrap_err();
         assert_eq!(
-            OneRttWindow::check(8000, 8001).unwrap_err(),
-            CryptoCapacityError {
-                level: CryptoLevel::OneRtt,
-                capacity: 8000,
-                minimum: 8001,
-            }
+            (error.level(), error.capacity(), error.minimum()),
+            (CryptoLevel::OneRtt, 8000, 8001)
         );
         assert!(InitialWindow::check(4096, 1).is_ok());
         assert!(OneRttWindow::check(8001, 8001).is_ok());
@@ -550,13 +538,10 @@ mod windows {
         active.receive_frame(Initial, v(3), b"d").unwrap();
         let mut bytes = Vec::new();
         assert_eq!(active.read_into(&mut bytes), 2);
+        let error = HandshakeWindow::check(4999, 5000).unwrap_err();
         assert_eq!(
-            HandshakeWindow::check(4999, 5000).unwrap_err(),
-            CryptoCapacityError {
-                level: Handshake,
-                capacity: 4999,
-                minimum: 5000,
-            }
+            (error.level(), error.capacity(), error.minimum()),
+            (Handshake, 4999, 5000)
         );
         assert_eq!(BUILT.with(Cell::get), 1);
 

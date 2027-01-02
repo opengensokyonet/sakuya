@@ -22,8 +22,8 @@ use sakuya_connection::{
     v1::{
         close::LocalCloseCause,
         crypto::{
-            CryptoCapacityError, CryptoReceiveCapacities, CryptoWindowError, HandshakeWindow,
-            InitialWindow, OneRttWindow,
+            CryptoReceiveCapacities, CryptoWindowError, HandshakeWindow, InitialWindow,
+            OneRttWindow,
         },
         handshake::{HandshakeAccessError, HandshakeConnection},
     },
@@ -89,13 +89,21 @@ fn check<C: HandshakeConnection>(
     })
 }
 
-fn too_small(level: CryptoLevel, capacity: usize, minimum: usize) -> WindowError {
-    ReceiveWindowError::from(CryptoWindowError::from(CryptoCapacityError {
-        level,
-        capacity,
-        minimum,
-    }))
-    .into()
+#[track_caller]
+fn assert_too_small(error: WindowError, level: CryptoLevel, capacity: usize, minimum: usize) {
+    let WindowError::Window {
+        source:
+            ReceiveWindowError::Window {
+                source: CryptoWindowError::Insufficient { source },
+            },
+    } = error
+    else {
+        panic!("expected an insufficient CRYPTO window, got {error:?}");
+    };
+    assert_eq!(
+        (source.level(), source.capacity(), source.minimum()),
+        (level, capacity, minimum)
+    );
 }
 
 pub(super) fn reason(error: Option<ClientError>) -> CloseReason<ClientCause> {
@@ -148,9 +156,11 @@ fn a_window_that_is_not_open_is_the_one_given() {
         io.set_handshake_window(HandshakeWindow::check(5999, 0).unwrap());
         io.set_one_rtt_window(OneRttWindow::check(5999, 0).unwrap());
         for level in [CryptoLevel::Handshake, CryptoLevel::OneRtt] {
-            assert_eq!(
-                check(&mut io, &client, reach, level, 6000),
-                Err(too_small(level, 5999, 6000))
+            assert_too_small(
+                check(&mut io, &client, reach, level, 6000).unwrap_err(),
+                level,
+                5999,
+                6000,
             );
         }
         io.set_handshake_window(HandshakeWindow::check(6000, 0).unwrap());
@@ -158,9 +168,11 @@ fn a_window_that_is_not_open_is_the_one_given() {
         for level in [CryptoLevel::Handshake, CryptoLevel::OneRtt] {
             assert_eq!(check(&mut io, &client, reach, level, 6000), Ok(()));
             // The check opened nothing: a larger requirement asks again.
-            assert_eq!(
-                check(&mut io, &client, reach, level, 6001),
-                Err(too_small(level, 6000, 6001))
+            assert_too_small(
+                check(&mut io, &client, reach, level, 6001).unwrap_err(),
+                level,
+                6000,
+                6001,
             );
         }
     }
@@ -180,9 +192,11 @@ fn the_larger_of_the_open_window_and_the_one_given_counts() {
         for (level, larger) in [(CryptoLevel::Handshake, 9000), (CryptoLevel::OneRtt, 6000)] {
             assert_eq!(check(&mut io, &client, reach, level, larger), Ok(()));
             // The check raised nothing: a larger requirement asks again.
-            assert_eq!(
-                check(&mut io, &client, reach, level, larger + 1),
-                Err(too_small(level, larger, larger + 1))
+            assert_too_small(
+                check(&mut io, &client, reach, level, larger + 1).unwrap_err(),
+                level,
+                larger,
+                larger + 1,
             );
         }
     }
@@ -195,9 +209,11 @@ fn the_initial_window_grows_at_once() {
         let initial = InitialWindow::check(5000, 0).unwrap();
         let (client, mut io) = start_client(CryptoReceiveCapacities::client_initial(initial));
         let level = CryptoLevel::Initial;
-        assert_eq!(
-            check(&mut io, &client, reach, level, 6000),
-            Err(too_small(level, 5000, 6000))
+        assert_too_small(
+            check(&mut io, &client, reach, level, 6000).unwrap_err(),
+            level,
+            5000,
+            6000,
         );
         let larger = InitialWindow::check(6000, 0).unwrap();
         for grew in [true, false] {

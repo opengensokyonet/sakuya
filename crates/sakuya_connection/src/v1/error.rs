@@ -293,12 +293,16 @@ mod tests {
     use nitori_crypto::AeadAlgorithm;
     use sakuya_recovery_v1::packet_number_space::PacketNumberSpaceKind;
     use sakuya_stream_v1::{
-        connection_receive_flow::RecordUsageError, receive::violation::OnStreamFrameError,
+        connection_receive_flow::ConnectionReceiveFlowController,
+        receive::violation::OnStreamFrameError,
     };
 
     use sakuya_wire_v1::packet_number::PacketNumber;
 
-    use super::{super::key_update::AckWithOldKeysError, *};
+    use super::{
+        super::key_update::{AckWithOldKeysSnafu, ConsecutiveKeyUpdatesSnafu},
+        *,
+    };
 
     #[test]
     fn the_reason_phrase_describes_the_violation() {
@@ -349,14 +353,12 @@ mod tests {
 
     #[test]
     fn a_rejected_frame_of_streams_closes_with_its_code_and_its_type() {
+        let mut flow = ConnectionReceiveFlowController::new(VarInt::from_u32(12));
+        flow.record_usage(VarInt::from_u32(10)).unwrap();
         let error: ConnectionError = ConnectionError::StreamSet {
             source: StreamSetFrameError::Stream {
                 source: OnStreamFrameError::ConnectionLimitExceeded {
-                    source: RecordUsageError {
-                        used: VarInt::from_u32(10),
-                        increase: VarInt::from_u32(6),
-                        limit: VarInt::from_u32(12),
-                    },
+                    source: flow.record_usage(VarInt::from_u32(6)).unwrap_err(),
                 },
             },
             frame_type: FrameTypeValue::of(VarInt::from_u32(0x0e)).unwrap(),
@@ -397,10 +399,11 @@ mod tests {
     #[test]
     fn a_broken_key_update_rule_closes_with_key_update_error() {
         let error: ConnectionError = ConnectionError::KeyUpdate {
-            source: ConsecutiveKeyUpdatesError {
+            source: ConsecutiveKeyUpdatesSnafu {
                 trigger: PacketNumber::new(4).unwrap(),
                 number: PacketNumber::new(9).unwrap(),
-            },
+            }
+            .build(),
         };
         assert_eq!(error.code(), TransportErrorCode::KEY_UPDATE_ERROR);
         assert_eq!(error.frame_type(), None);
@@ -414,10 +417,11 @@ mod tests {
     fn an_ack_with_old_keys_closes_with_key_update_error() {
         let error: ConnectionError = ConnectionError::Ack {
             source: AckError::AckWithOldKeys {
-                source: AckWithOldKeysError {
+                source: AckWithOldKeysSnafu {
                     largest: PacketNumber::new(9).unwrap(),
                     lowest_newer: PacketNumber::new(4).unwrap(),
-                },
+                }
+                .build(),
             },
         };
         assert_eq!(error.code(), TransportErrorCode::KEY_UPDATE_ERROR);

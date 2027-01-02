@@ -7,8 +7,6 @@
 //! parameter `0x11` as an unknown parameter.
 //!
 //! [RFC 9368]: https://www.rfc-editor.org/rfc/rfc9368.html
-#![forbid(unsafe_code)]
-#![warn(missing_docs)]
 
 use bytes::{Buf, BufMut};
 use nitori_io::error::IncompleteError;

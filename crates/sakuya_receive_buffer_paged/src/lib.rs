@@ -29,7 +29,6 @@
 //! buffer releases the page. A chunk ending earlier shares the page's
 //! allocation if it contains at least 512 bytes. Shorter chunks ending
 //! before the page boundary are copied, even from a full page.
-#![warn(missing_docs)]
 
 use bytes::BufMut;
 use nitori_buffer::reassembly::{ReassemblyBuffer, paged::PagedReassemblyBuffer};

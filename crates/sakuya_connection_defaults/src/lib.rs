@@ -5,8 +5,6 @@
 //! and any enabled official extension traits) or [`extension_choices!`] (for
 //! enabled official extensions only), independently of the protocol lists and
 //! roles that use them.
-#![forbid(unsafe_code)]
-#![warn(missing_docs)]
 
 mod core_groups;
 mod extension_groups;

@@ -43,6 +43,7 @@ impl PanickingBuffer {
     }
 }
 
+#[allow(unsafe_code)]
 // SAFETY: `chunk_mut` gives the rest of the room after what was filled, and
 // `remaining_mut`, when it returns, all of it.
 unsafe impl BufMut for PanickingBuffer {

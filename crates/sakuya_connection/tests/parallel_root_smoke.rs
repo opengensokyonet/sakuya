@@ -72,6 +72,7 @@ use sakuya_wire_v1::{
     },
 };
 
+/// A datagram queue shared through a mutex.
 pub struct SendReceiver(
     Mutex<
         DatagramDeliveryQueueState<
@@ -103,6 +104,7 @@ impl LogicalPathDatagramReceiver<TestLink> for SendReceiver {
     }
 }
 
+/// A reset token registry that discards registrations.
 #[derive(Clone, Debug)]
 pub struct SendResetTokenRegistry;
 
@@ -135,6 +137,7 @@ impl<Peer, Target> StatelessResetTokens<Peer, Target> for SendResetTokenRegistry
 
 macro_rules! send_choices {
     ($name:ident, $side:ty) => {
+        /// Thread-safe connection choices for the selected side.
         pub struct $name;
 
         impl ConnectionChoices for $name {
@@ -176,6 +179,7 @@ macro_rules! send_choices {
 send_choices!(SendClientChoices, <ClientChoices as V1Choices>::Side);
 send_choices!(SendServerChoices, <ServerChoices as V1Choices>::Side);
 
+/// The extra part's transport error.
 #[derive(Debug, PartialEq, Eq)]
 pub struct DummyError;
 
@@ -197,6 +201,7 @@ impl TransportClose for DummyError {
     }
 }
 
+/// Prepends two error slots to the remaining parts' errors.
 pub struct TwoSlotErrorPrepend<Second>(PhantomData<fn() -> Second>);
 
 impl<Own, Second> ErrorPrependMode<Own> for TwoSlotErrorPrepend<Second> {
@@ -217,6 +222,7 @@ impl<Own, Second> ErrorPrependMode<Own> for TwoSlotErrorPrepend<Second> {
     }
 }
 
+/// A root part for exercising error slot placement.
 #[derive(Debug, Numbered)]
 pub struct DummyRoot<M = ()>(PhantomData<fn() -> M>);
 
@@ -436,7 +442,9 @@ where
     }
 }
 
+/// The test server composition.
 pub struct DummyServer;
+/// The generic client composition.
 pub struct DummyGenericClient;
 
 sakuya_connection::composition!(impl Send for DummyServer: server SendServerChoices, [DummyRoot]);

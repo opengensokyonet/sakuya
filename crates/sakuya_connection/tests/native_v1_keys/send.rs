@@ -203,7 +203,7 @@ fn an_ack_under_older_keys_of_a_packet_with_newer_ones_closes_the_connection() {
     check_error(&server, |error| {
         matches!(error,
             ConnectionError::Ack { source: AckError::AckWithOldKeys { source } }
-            if source.largest == new && source.lowest_newer == new
+            if source.largest() == new && source.lowest_newer() == new
         )
     });
 }

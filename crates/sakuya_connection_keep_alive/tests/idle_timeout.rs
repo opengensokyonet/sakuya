@@ -32,6 +32,7 @@ thread_local! {
     static TIMERS: Cell<usize> = const { Cell::new(0) };
 }
 
+/// Counts timers created on the shared test clock.
 #[derive(Clone, Debug)]
 pub struct TestClock;
 

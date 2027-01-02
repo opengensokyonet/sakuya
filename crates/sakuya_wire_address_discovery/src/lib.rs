@@ -37,8 +37,6 @@
 //!
 //! [draft-ietf-quic-address-discovery-01]: https://www.ietf.org/archive/id/draft-ietf-quic-address-discovery-01.html
 //! [RFC 9000 §12.4]: https://www.rfc-editor.org/rfc/rfc9000.html#section-12.4
-#![forbid(unsafe_code)]
-#![warn(missing_docs)]
 
 use core::ops::RangeInclusive;
 

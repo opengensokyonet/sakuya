@@ -363,6 +363,7 @@ fn reader_and_ticket_clone_and_release_the_executor_after_unlock() {
                 move || free.borrow_mut().push(connection.try_borrow_mut().is_ok())
             })));
             {
+                #[allow(unsafe_code)]
                 // SAFETY: callbacks ignore data, own no resource and only
                 // inspect the calling thread's test hook.
                 let task = unsafe { Waker::from_raw(RawWaker::new(core::ptr::null(), &TABLE)) };

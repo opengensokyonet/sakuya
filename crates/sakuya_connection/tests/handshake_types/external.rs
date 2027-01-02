@@ -232,7 +232,7 @@ async fn run(
             assert!(matches!(
                 quic.check_handshake_window(small),
                 Err(CryptoWindowError::Insufficient { source })
-                    if source.level == CryptoLevel::Handshake && source.minimum == minimum
+                    if source.level() == CryptoLevel::Handshake && source.minimum() == minimum
             ));
             quic.check_handshake_window(handshake_window).unwrap();
             assert_eq!(
@@ -330,7 +330,7 @@ async fn run(
             assert!(matches!(
                 quic.check_one_rtt_window(small),
                 Err(CryptoWindowError::Insufficient { source })
-                    if source.level == CryptoLevel::OneRtt && source.minimum == minimum
+                    if source.level() == CryptoLevel::OneRtt && source.minimum() == minimum
             ));
             quic.check_one_rtt_window(one_rtt_window).unwrap();
             assert_eq!(

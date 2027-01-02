@@ -3,7 +3,6 @@
 use super::*;
 use core::fmt::Debug;
 use sakuya_stream_v1::connection::{LayerEnd, LayerEndedError};
-use sakuya_stream_v1::connection_receive_flow::RecordUsageError;
 use sakuya_stream_v1::receive::stop::StopError;
 use sakuya_stream_v1::receive::violation::{
     FinalSizeBelowReceivedError, OnRemoteResetError, OnResetStreamError, OnStreamFrameError,
@@ -196,15 +195,12 @@ mod stream_frame {
     fn connection_limit_exceeded() {
         let (mut receiver, mut connection) = receiver_with(keep_all(), 1000, 100);
         let error = stream_violation(&mut receiver, &mut connection, stream(0, 101, false));
+        let OnStreamFrameError::ConnectionLimitExceeded { source } = error else {
+            panic!("expected a connection limit violation, got {error:?}");
+        };
         assert_eq!(
-            error,
-            OnStreamFrameError::ConnectionLimitExceeded {
-                source: RecordUsageError {
-                    used: VarInt::ZERO,
-                    increase: v(101),
-                    limit: v(100),
-                },
-            }
+            (source.used(), source.increase(), source.limit()),
+            (VarInt::ZERO, v(101), v(100))
         );
         assert_eq!(
             error.transport_error_code(),
@@ -362,15 +358,12 @@ mod reset_stream {
     fn connection_limit_exceeded() {
         let (mut receiver, mut connection) = receiver_with(keep_all(), 1000, 100);
         let error = reset_violation(&mut receiver, &mut connection, reset(1, 101));
+        let OnResetStreamError::ConnectionLimitExceeded { source } = error else {
+            panic!("expected a connection limit violation, got {error:?}");
+        };
         assert_eq!(
-            error,
-            OnResetStreamError::ConnectionLimitExceeded {
-                source: RecordUsageError {
-                    used: VarInt::ZERO,
-                    increase: v(101),
-                    limit: v(100),
-                },
-            }
+            (source.used(), source.increase(), source.limit()),
+            (VarInt::ZERO, v(101), v(100))
         );
         assert_eq!(
             error.transport_error_code(),

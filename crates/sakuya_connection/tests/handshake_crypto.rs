@@ -1,3 +1,5 @@
+//! Checks CRYPTO data handling during the handshake.
+
 #![recursion_limit = "1024"]
 #![cfg_attr(feature = "test-util", feature(impl_trait_in_assoc_type))]
 #![allow(
@@ -21,6 +23,7 @@ mod native_composition;
 
 handshake_args!();
 
+/// Assigns the handshake observer its part number.
 #[cfg(feature = "test-util")]
 #[derive(nitori_driver::id::Numbered)]
 pub struct HandshakeWatchNumber;

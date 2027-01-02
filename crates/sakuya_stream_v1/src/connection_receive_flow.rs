@@ -186,32 +186,80 @@ impl ConnectionReceiveFlowController {
 
 /// [`ConnectionReceiveFlowController::record_usage`] would exceed the
 /// advertised connection limit.
+///
+/// ```compile_fail,E0616
+/// use sakuya_stream_v1::connection_receive_flow::RecordUsageError;
+/// fn inspect(error: &RecordUsageError) {
+///     let _ = error.used;
+/// }
+/// ```
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Snafu)]
 #[snafu(display(
     "stream data of the connection would reach {used} + {increase}, beyond the advertised limit {limit}"
 ))]
 pub struct RecordUsageError {
-    /// The usage before the rejected increase.
-    pub used: VarInt,
-    /// The rejected increase.
-    pub increase: VarInt,
+    used: VarInt,
+    increase: VarInt,
+    limit: VarInt,
+}
+
+impl RecordUsageError {
+    /// The connection usage before the rejected increase.
+    #[must_use]
+    pub const fn used(&self) -> VarInt {
+        self.used
+    }
+
+    /// The rejected increase in usage.
+    #[must_use]
+    pub const fn increase(&self) -> VarInt {
+        self.increase
+    }
+
     /// The advertised connection limit.
-    pub limit: VarInt,
+    #[must_use]
+    pub const fn limit(&self) -> VarInt {
+        self.limit
+    }
 }
 
 /// [`ConnectionReceiveFlowController::record_release`] would release more
 /// than the connection has used.
+///
+/// ```compile_fail,E0616
+/// use sakuya_stream_v1::connection_receive_flow::RecordReleaseError;
+/// fn inspect(error: &RecordReleaseError) {
+///     let _ = error.released;
+/// }
+/// ```
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Snafu)]
 #[snafu(display(
     "released progress would reach {released} + {increase}, beyond the connection usage {used}"
 ))]
 pub struct RecordReleaseError {
+    released: VarInt,
+    increase: VarInt,
+    used: VarInt,
+}
+
+impl RecordReleaseError {
     /// The released progress before the rejected increase.
-    pub released: VarInt,
-    /// The rejected increase.
-    pub increase: VarInt,
-    /// The connection usage.
-    pub used: VarInt,
+    #[must_use]
+    pub const fn released(&self) -> VarInt {
+        self.released
+    }
+
+    /// The rejected increase in released progress.
+    #[must_use]
+    pub const fn increase(&self) -> VarInt {
+        self.increase
+    }
+
+    /// The connection usage at the time of the request.
+    #[must_use]
+    pub const fn used(&self) -> VarInt {
+        self.used
+    }
 }
 
 #[cfg(test)]

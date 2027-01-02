@@ -16,9 +16,6 @@
 //! [RFC 9368]: https://www.rfc-editor.org/rfc/rfc9368.html
 //! [RFC 9369]: https://www.rfc-editor.org/rfc/rfc9369.html
 
-#![forbid(unsafe_code)]
-#![warn(missing_docs)]
-
 pub mod compatible;
 pub mod only_v2;
 

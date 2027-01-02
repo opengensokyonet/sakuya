@@ -79,8 +79,6 @@
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
 
-#![warn(missing_docs)]
-
 pub mod backend;
 pub mod header_protection;
 pub mod initial;

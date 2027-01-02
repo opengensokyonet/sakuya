@@ -13,3 +13,14 @@ snafu.workspace = true
 
 [target.'cfg(target_os = "macos")'.dev-dependencies]
 rustix = { workspace = true, features = ["fs"] }
+
+[lints.rust]
+unsafe_code = "allow"
+unsafe_op_in_unsafe_fn = "deny"
+missing_docs = "warn"
+
+[lints.rustdoc]
+broken_intra_doc_links = "deny"
+
+[lints.clippy]
+undocumented_unsafe_blocks = "deny"

@@ -119,8 +119,8 @@ fn only_choose_the_server_configuration_after_reading_a_fragmented_hello() {
         else {
             panic!("the small window cannot cover the default ClientHello limit")
         };
-        assert_eq!(source.capacity, grants().window.capacity());
-        assert_eq!(source.minimum, required);
+        assert_eq!(source.capacity(), grants().window.capacity());
+        assert_eq!(source.minimum(), required);
         assert_eq!(receiving.facts(), &facts);
         #[cfg(feature = "test-util")]
         assert_eq!(server.endpoint.quota_used_bytes(), charged);

@@ -58,6 +58,13 @@ use crate::share::SoleLogicalPath;
 
 /// The peer updated its keys again before this side acknowledged the
 /// first update with the keys it made current (RFC 9001 §6.2).
+///
+/// ```compile_fail,E0616
+/// use sakuya_connection::v1::key_update::ConsecutiveKeyUpdatesError;
+/// fn inspect(error: &ConsecutiveKeyUpdatesError) {
+///     let _ = error.trigger;
+/// }
+/// ```
 #[derive(Debug, Snafu)]
 #[snafu(visibility(pub(crate)))]
 #[snafu(display(
@@ -65,13 +72,23 @@ use crate::share::SoleLogicalPath;
      which updated them, was acknowledged"
 ))]
 pub struct ConsecutiveKeyUpdatesError {
-    /// The packet that made the current receiving generation current.
-    pub trigger: PacketNumber,
-    /// The packet that updated the keys again.
-    pub number: PacketNumber,
+    trigger: PacketNumber,
+    number: PacketNumber,
 }
 
 impl ConsecutiveKeyUpdatesError {
+    /// The packet that triggered the previous key update.
+    #[must_use]
+    pub const fn trigger(&self) -> PacketNumber {
+        self.trigger
+    }
+
+    /// The packet that triggered another update before acknowledgment.
+    #[must_use]
+    pub const fn number(&self) -> PacketNumber {
+        self.number
+    }
+
     /// The QUIC transport error code for this violation.
     pub const fn transport_error_code(&self) -> TransportErrorCode {
         TransportErrorCode::KEY_UPDATE_ERROR
@@ -80,6 +97,13 @@ impl ConsecutiveKeyUpdatesError {
 
 /// An ACK frame in a packet protected with older keys acknowledges a
 /// packet this side sealed with newer ones (RFC 9001 §6.2).
+///
+/// ```compile_fail,E0616
+/// use sakuya_connection::v1::key_update::AckWithOldKeysError;
+/// fn inspect(error: &AckWithOldKeysError) {
+///     let _ = error.largest;
+/// }
+/// ```
 #[derive(Debug, Snafu)]
 #[snafu(visibility(pub(crate)))]
 #[snafu(display(
@@ -87,14 +111,24 @@ impl ConsecutiveKeyUpdatesError {
      and the newer keys seal every packet from {lowest_newer} on"
 ))]
 pub struct AckWithOldKeysError {
-    /// The frame's Largest Acknowledged.
-    pub largest: PacketNumber,
-    /// The lowest packet number the logical path sent with newer keys
-    /// than those of the packet that carried the frame.
-    pub lowest_newer: PacketNumber,
+    largest: PacketNumber,
+    lowest_newer: PacketNumber,
 }
 
 impl AckWithOldKeysError {
+    /// The largest packet number acknowledged by the frame.
+    #[must_use]
+    pub const fn largest(&self) -> PacketNumber {
+        self.largest
+    }
+
+    /// The lowest packet number sent on this path with keys newer than
+    /// those protecting the ACK frame.
+    #[must_use]
+    pub const fn lowest_newer(&self) -> PacketNumber {
+        self.lowest_newer
+    }
+
     /// The QUIC transport error code for this violation.
     pub const fn transport_error_code(&self) -> TransportErrorCode {
         TransportErrorCode::KEY_UPDATE_ERROR

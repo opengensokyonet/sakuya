@@ -17,3 +17,6 @@ snafu.workspace = true
 
 [dev-dependencies]
 sakuya_stream_v1 = { workspace = true, features = ["test-util"] }
+
+[lints]
+workspace = true

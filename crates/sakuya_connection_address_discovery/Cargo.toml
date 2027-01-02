@@ -36,3 +36,14 @@ sakuya_endpoint_v1 = { path = "../sakuya_endpoint_v1" }
 sakuya_test_support = { path = "../sakuya_test_support", features = ["driving"] }
 sakuya_udp_tokio.workspace = true
 tokio = { workspace = true, features = ["net", "rt", "sync", "time"] }
+
+[lints.rust]
+unsafe_code = "deny"
+unsafe_op_in_unsafe_fn = "deny"
+missing_docs = "warn"
+
+[lints.rustdoc]
+broken_intra_doc_links = "deny"
+
+[lints.clippy]
+undocumented_unsafe_blocks = "deny"

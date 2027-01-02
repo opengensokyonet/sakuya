@@ -13,8 +13,11 @@ use sakuya_link::{EcnCodepoint, Link, LinkId, OutgoingDatagram, SendAcceptance};
 /// A received datagram without the link it arrived on, which the
 /// link's core puts back as a new use of the link.
 pub struct Arrived<Payload, Instant> {
+    /// The received bytes in the link sum's payload type.
     pub payload: Payload,
+    /// The instant the datagram arrived.
     pub at: Instant,
+    /// The ECN codepoint reported by the receiving link, if any.
     pub ecn: Option<EcnCodepoint>,
 }
 

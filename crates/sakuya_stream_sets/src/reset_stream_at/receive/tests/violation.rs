@@ -146,13 +146,17 @@ fn stream_limit_exceeded() {
 #[test]
 fn connection_limit_exceeded() {
     let (mut receiver, mut connection) = receiver_with(keep_all(), 1000, 100);
-    let (_, expected) = shared(rfc9000(RecordUsageError {
-        used: VarInt::ZERO,
-        increase: v(101),
-        limit: v(100),
-    }));
     let error = reset_at_violation(&mut receiver, &mut connection, reset_at(1, 101, 10));
-    assert_eq!(error, expected);
+    let ResetAtOnResetStreamError::ResetStream {
+        source: OnResetStreamError::ConnectionLimitExceeded { source },
+    } = error
+    else {
+        panic!("expected a connection limit violation, got {error:?}");
+    };
+    assert_eq!(
+        (source.used(), source.increase(), source.limit()),
+        (VarInt::ZERO, v(101), v(100))
+    );
     assert_eq!(
         error.transport_error_code(),
         TransportErrorCode::FLOW_CONTROL_ERROR

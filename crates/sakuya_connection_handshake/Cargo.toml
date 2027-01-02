@@ -30,3 +30,6 @@ sakuya_test_support = { path = "../sakuya_test_support", features = ["native-dri
 sakuya_v1_test_client = { workspace = true, features = ["active"] }
 sakuya_v1_test_server = { workspace = true, features = ["active"] }
 sakuya_var_int.workspace = true
+
+[lints]
+workspace = true

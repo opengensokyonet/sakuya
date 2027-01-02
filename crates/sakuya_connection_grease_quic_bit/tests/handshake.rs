@@ -48,6 +48,7 @@ use std::{cell::RefCell, rc::Rc, sync::Arc, task::Poll};
 
 choices!(pub Client,v1::Client<ClientConfiguration,common::TestTokenSink,ContinueOnRetry>,common::events::RecordingEvents);
 choices!(pub Server,v1::Server<ServerConfiguration,common::TestNewTokenIssuer>,common::events::RecordingEvents);
+/// Selects a cleared QUIC bit when greasing is permitted.
 #[derive(Default)]
 pub struct Clear;
 thread_local! {

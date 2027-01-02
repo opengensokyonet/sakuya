@@ -7,10 +7,7 @@ use kasen_handshake::{
     message::MessageLimit,
     server::{self, handshake::ServerHandshakeConfigurationError},
 };
-use sakuya_connection::v1::{
-    crypto::{CryptoCapacityError, InitialWindow},
-    handshake::Started,
-};
+use sakuya_connection::v1::{crypto::InitialWindow, handshake::Started};
 use sakuya_connection_handshake::connection_io::{HandshakeIo, SharedHandshakeIo};
 use sakuya_endpoint_v1::incoming::InitialRead;
 
@@ -142,14 +139,7 @@ fn a_server_raises_the_window_its_first_message_does_not_fit_and_goes_on() {
         configuration.settings.limits.client_hello = MessageLimit::new(32 * 1024).unwrap();
         let returned = mistake(server::handshake(io, configuration));
         let needed = 32 * 1024 + 4;
-        assert_short(
-            returned.source,
-            CryptoCapacityError {
-                level: CryptoLevel::Initial,
-                capacity: 16 * 1024 + 4,
-                minimum: needed,
-            },
-        );
+        assert_short(returned.source, CryptoLevel::Initial, 16 * 1024 + 4, needed);
         let mut io = returned.io;
         let window = InitialWindow::check(needed, needed).unwrap();
         assert_eq!(io.ensure_initial_window(window), Ok(true));

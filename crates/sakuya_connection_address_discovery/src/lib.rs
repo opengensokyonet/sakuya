@@ -38,7 +38,6 @@
 //! [draft-ietf-quic-address-discovery-01]: https://www.ietf.org/archive/id/draft-ietf-quic-address-discovery-01.html
 #![feature(impl_trait_in_assoc_type)]
 #![forbid(unsafe_code)]
-#![warn(missing_docs)]
 
 extern crate alloc;
 extern crate self as sakuya_connection_address_discovery;

@@ -4,8 +4,6 @@
 //! each active path at regular intervals. The peer's acknowledgments keep
 //! both ends active even when the application is silent. This needs no
 //! extra protocol part. Dropping the future stops the requests.
-#![forbid(unsafe_code)]
-#![warn(missing_docs)]
 
 extern crate alloc;
 

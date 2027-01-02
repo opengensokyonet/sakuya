@@ -23,3 +23,6 @@ nitori_io = { workspace = true, features = ["std"] }
 [features]
 # Extract the run from a single-part frame set in tests.
 test-util = []
+
+[lints]
+workspace = true

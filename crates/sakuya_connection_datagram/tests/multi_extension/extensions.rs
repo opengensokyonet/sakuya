@@ -223,6 +223,7 @@ pub mod empty {
     }
 }
 
+/// Adds the empty extension to the test composition.
 #[macro_export]
 macro_rules! __empty_part_entry {
     ([$($next:tt)+] [$($state:tt)*]) => {
@@ -765,6 +766,7 @@ pub mod custom_ext {
     }
 }
 
+/// Adds the custom frame extension to the test composition.
 #[macro_export]
 macro_rules! __custom_ext_part_entry {
     ([$($next:tt)+] [$($state:tt)*]) => {

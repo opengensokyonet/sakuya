@@ -64,9 +64,6 @@
 //!
 //! [RFC 9368]: https://www.rfc-editor.org/rfc/rfc9368.html
 
-#![forbid(unsafe_code)]
-#![warn(missing_docs)]
-
 extern crate self as sakuya_connection_version_negotiation;
 
 mod handshake;

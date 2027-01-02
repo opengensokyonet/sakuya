@@ -93,8 +93,8 @@ type Root = Connection<MigrationClient, Parts>;
 type Path = LogicalPath<MigrationClient, Parts>;
 type LinkNode = LinkPath<MigrationClient, Parts>;
 
-// The migration tests fire both points. Keep the ordinary client's selection
-// and make any accidental registration observable.
+/// Keeps the ordinary client's observation policy and fails if either
+/// hook runs during migration.
 pub struct UnobservedMigration;
 impl sakuya_v1_test_client::ClientFixture for UnobservedMigration {
     type Client = MigrationClient;
@@ -108,6 +108,7 @@ impl sakuya_v1_test_client::ClientFixture for UnobservedMigration {
         panic!("the migration client must not observe closure");
     }
 }
+/// The client composition used for preferred address migration.
 pub type MigrationChoices = sakuya_v1_test_client::Composition<UnobservedMigration>;
 
 // The address of the server the client connects to, before it migrates.

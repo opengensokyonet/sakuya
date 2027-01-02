@@ -19,7 +19,6 @@
 //! Every lock here takes a lock a panic poisoned as it is: the crates reach
 //! their state on the paths that run while a panic unwinds, where a second
 //! panic aborts the process. The maps of `dashmap` are not poisoned.
-#![warn(missing_docs)]
 
 use std::sync::{Arc, Mutex};
 

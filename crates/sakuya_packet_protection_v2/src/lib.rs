@@ -10,8 +10,6 @@
 //! [`sakuya_wire_v2::V2`] and [`V1OrV2`] with [`sakuya_wire_v2::V1OrV2`].
 //!
 //! [RFC 9369 §3.3]: https://www.rfc-editor.org/rfc/rfc9369.html#section-3.3
-#![forbid(unsafe_code)]
-#![warn(missing_docs)]
 
 use kasen_handshake::schedule::TrafficSecret;
 use sakuya_packet_protection_v1::backend::{

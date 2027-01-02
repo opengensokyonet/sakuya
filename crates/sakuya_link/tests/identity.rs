@@ -1,3 +1,5 @@
+//! Checks link and binding identities across collections and threads.
+
 use sakuya_link::{BindingId, LinkId};
 use std::{
     cmp::Ordering,

@@ -11,3 +11,6 @@ bytes.workspace = true
 nitori_bytes.workspace = true
 nitori_id.workspace = true
 nitori_hetero.workspace = true
+
+[lints]
+workspace = true

@@ -24,8 +24,6 @@
 //! another path is regular and not stalled (`sending::targets::preference_of`
 //! reads both preferences).
 #![feature(associated_type_defaults, impl_trait_in_assoc_type)]
-#![forbid(unsafe_code)]
-#![warn(missing_docs)]
 
 extern crate alloc;
 extern crate self as sakuya_connection_multipath;

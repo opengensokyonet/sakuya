@@ -34,3 +34,6 @@ required-features = ["reset_stream_at"]
 [[test]]
 name = "reset_stream_at_receive_model"
 required-features = ["reset_stream_at"]
+
+[lints]
+workspace = true

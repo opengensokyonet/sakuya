@@ -1,6 +1,5 @@
 #![feature(associated_type_defaults)]
 #![feature(impl_trait_in_assoc_type)]
-#![forbid(unsafe_code)]
 //! QUIC endpoints for sakuya.
 //!
 //! An [endpoint](endpoint::Endpoint) shares a routing domain across link

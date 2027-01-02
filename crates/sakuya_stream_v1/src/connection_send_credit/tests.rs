@@ -66,13 +66,7 @@ fn reserving_more_than_available_fails_without_effect() {
     let controller = AtomicConnectionSendFlowController::new(v(100));
     let _held = controller.reserve(stream(0), v(70)).unwrap();
     let error = controller.reserve(stream(4), v(31)).unwrap_err();
-    assert_eq!(
-        error,
-        InsufficientConnectionCreditError {
-            requested: v(31),
-            available: v(30),
-        }
-    );
+    assert_eq!((error.requested(), error.available()), (v(31), v(30)));
     assert_ledger(&controller, 70, 0);
 }
 

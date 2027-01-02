@@ -19,3 +19,6 @@ snafu.workspace = true
 [dev-dependencies]
 sakuya_wire_v1 = { workspace = true, features = ["test-util"] }
 sakuya_wire_reset_stream_at.workspace = true
+
+[lints]
+workspace = true

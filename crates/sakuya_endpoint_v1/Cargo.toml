@@ -56,3 +56,6 @@ sakuya_v1_test_server = { workspace = true, features = ["active"] }
 sakuya_wire_multipath.workspace = true
 sakuya_wire_v2.workspace = true
 tokio = { workspace = true, features = ["io-util", "net", "rt", "sync", "time"] }
+
+[lints]
+workspace = true

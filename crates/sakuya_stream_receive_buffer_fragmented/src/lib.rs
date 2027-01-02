@@ -3,7 +3,6 @@
 //!
 //! [`FragmentedStreamReceiveBuffer`] implements the contract
 //! [`StreamReceiveBuffer`] of `sakuya_stream_v1`.
-#![warn(missing_docs)]
 
 use bytes::{BufMut, Bytes};
 use sakuya_stream_v1::receive_buffer::{

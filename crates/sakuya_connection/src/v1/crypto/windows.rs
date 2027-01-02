@@ -11,17 +11,41 @@ const MIN_CAPACITY: usize = 4096;
 ///
 /// The window must cover the 4096-byte minimum (RFC 9000 §7.5) and
 /// the reader's declared requirement at this level.
+///
+/// ```compile_fail,E0616
+/// use sakuya_connection::v1::crypto::CryptoCapacityError;
+/// fn inspect(error: &CryptoCapacityError) {
+///     let _ = error.level;
+/// }
+/// ```
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Snafu)]
 #[snafu(display(
     "capacity of {capacity} bytes at the {level:?} level is below the {minimum} bytes it needs"
 ))]
 pub struct CryptoCapacityError {
-    /// The level.
-    pub level: CryptoLevel,
-    /// The capacity given.
-    pub capacity: usize,
-    /// The least capacity the level needs.
-    pub minimum: usize,
+    level: CryptoLevel,
+    capacity: usize,
+    minimum: usize,
+}
+
+impl CryptoCapacityError {
+    /// The CRYPTO level whose receive window was too small.
+    #[must_use]
+    pub const fn level(&self) -> CryptoLevel {
+        self.level
+    }
+
+    /// The supplied capacity in bytes.
+    #[must_use]
+    pub const fn capacity(&self) -> usize {
+        self.capacity
+    }
+
+    /// The minimum capacity required at this level in bytes.
+    #[must_use]
+    pub const fn minimum(&self) -> usize {
+        self.minimum
+    }
 }
 
 // The level is fixed by the type, including on the error path. Checking a

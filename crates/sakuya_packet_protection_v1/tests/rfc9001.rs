@@ -780,7 +780,7 @@ fn failed_length_checks_leave_buffer_unchanged<B: CryptoBackend + Clone>(backend
     assert!(matches!(
         key.seal(pn(2), &mut tiny, 22),
         Err(SealPacketError::PacketTooShort { source })
-            if (source.packet_len, source.header_len) == (30, 22)
+            if (source.packet_len(), source.header_len()) == (30, 22)
     ));
     let mut tag_only = received[..16].to_vec();
     assert!(matches!(

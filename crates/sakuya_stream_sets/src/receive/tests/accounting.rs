@@ -220,15 +220,10 @@ fn release_to_another_controller_fails_and_stays_due() {
     let (read, _) = read_all(&mut receiver);
     assert_eq!(read.len(), 100);
     let mut other = ConnectionReceiveFlowController::new(v(1 << 20));
+    let error = receiver.report_release(&mut other).unwrap_err();
     assert_eq!(
-        receiver.report_release(&mut other),
-        Err(
-            sakuya_stream_v1::connection_receive_flow::RecordReleaseError {
-                released: VarInt::ZERO,
-                increase: v(100),
-                used: VarInt::ZERO,
-            }
-        )
+        (error.released(), error.increase(), error.used()),
+        (VarInt::ZERO, v(100), VarInt::ZERO)
     );
     receiver.report_release(&mut connection).unwrap();
     assert_eq!(connection.released(), v(100));

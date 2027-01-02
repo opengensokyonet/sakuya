@@ -89,3 +89,14 @@ required-features = ["handshake-state"]
 name = "native_host_line"
 path = "../sakuya_connection/tests/native_extensions/host_line.rs"
 required-features = ["driving"]
+
+[lints.rust]
+unsafe_code = "deny"
+unsafe_op_in_unsafe_fn = "deny"
+missing_docs = "warn"
+
+[lints.rustdoc]
+broken_intra_doc_links = "deny"
+
+[lints.clippy]
+undocumented_unsafe_blocks = "deny"

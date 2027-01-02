@@ -11,3 +11,6 @@ sakuya_link.workspace = true
 sakuya_wire_v1.workspace = true
 smallvec.workspace = true
 snafu.workspace = true
+
+[lints]
+workspace = true

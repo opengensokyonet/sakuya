@@ -1,3 +1,5 @@
+//! Checks packet recovery during the handshake.
+
 #![recursion_limit = "1024"]
 #![feature(impl_trait_in_assoc_type)]
 #![allow(
@@ -25,6 +27,7 @@ choices!(
     v1::Server<ServerConfiguration, common::TestNewTokenIssuer>,
     common::events::RecordingEvents
 );
+/// Assigns the handshake observer its part number.
 #[derive(nitori_driver::id::Numbered)]
 pub struct HandshakeWatchNumber;
 

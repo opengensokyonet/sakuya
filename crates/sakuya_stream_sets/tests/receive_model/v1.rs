@@ -12,7 +12,7 @@ mod dialect {
     pub const PARTIAL_RESETS: bool = false;
 
     /// No reset violates a rule beyond those of RFC 9000.
-    #[derive(Clone, Copy, Debug)]
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     pub enum Extra {}
 
     pub fn facts(code: u32, final_size: u64, owed: u64, _plain: bool) -> Facts {
@@ -40,7 +40,7 @@ mod dialect {
         expected: Result<(), Violation>,
     ) {
         let actual = receiver.on_reset_stream(frame, connection);
-        assert_eq!(actual, expected.map_err(Violation::on_reset_stream));
+        assert_eq!(actual.map_err(Violation::from_reset_stream), expected);
     }
 
     pub fn on_partial_reset(

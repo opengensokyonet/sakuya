@@ -19,6 +19,7 @@ use sakuya_wire_v1::{
     header::{LongHeaderVersion, QuicBitReception},
     protected_packet::into_packets_with,
 };
+/// Selects a cleared QUIC bit when greasing is permitted.
 #[derive(Default)]
 pub struct Clear;
 impl grease::QuicBitPolicy for Clear {

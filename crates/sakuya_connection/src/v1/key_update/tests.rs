@@ -360,11 +360,7 @@ fn an_ack_under_older_keys_of_a_newer_packet_is_a_key_update_error() {
     // generation 0 still
     assert!(sending.ack(0, 2, ms(20)).is_ok());
     let error = sending.ack(0, 3, ms(21)).unwrap_err();
-    assert!(matches!(
-        error,
-        AckWithOldKeysError { largest, lowest_newer }
-            if largest == pn(3) && lowest_newer == pn(3)
-    ));
+    assert_eq!((error.largest(), error.lowest_newer()), (pn(3), pn(3)));
     assert_eq!(sending.confirmed_at(), None);
     // under the newer keys it is an acknowledgment
     drop(sending.keys.promote_next().unwrap());
@@ -380,11 +376,8 @@ fn a_second_update_of_the_peer_before_its_first_was_acknowledged_is_a_key_update
     assert!(check_peer_update(&numbers, promotion, pn(5)).is_ok());
     numbers.promoted(promotion.generation, pn(5));
     let promotion = keys.promote_next().unwrap().0;
-    assert!(matches!(
-        check_peer_update(&numbers, promotion, pn(6)),
-        Err(ConsecutiveKeyUpdatesError { trigger, number })
-            if trigger == pn(5) && number == pn(6)
-    ));
+    let error = check_peer_update(&numbers, promotion, pn(6)).unwrap_err();
+    assert_eq!((error.trigger(), error.number()), (pn(5), pn(6)));
     // once an ACK frame for the trigger was sent, the peer may update again
     numbers.ack_frame_sent(pn(5));
     assert!(check_peer_update(&numbers, promotion, pn(6)).is_ok());

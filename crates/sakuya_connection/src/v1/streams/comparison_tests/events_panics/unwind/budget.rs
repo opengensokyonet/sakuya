@@ -211,6 +211,7 @@ pub(super) fn a_panicking_clone_while_switching_to_stream_credit_passes_the_turn
     }
     fn ignore(_: *const ()) {}
     static TABLE: RawWakerVTable = RawWakerVTable::new(clone, ignore, ignore, ignore);
+    #[allow(unsafe_code)]
     // SAFETY: no state is shared or dereferenced. The clone never returns.
     let task = unsafe { Waker::from_raw(RawWaker::new(ptr::null(), &TABLE)) };
     const LIMIT: usize = 3000;

@@ -463,47 +463,54 @@ enum Link {
     Closed,
 }
 
-/// A violation as the model finds it, before it takes the shape of the
-/// error of one frame method.
-#[derive(Clone, Copy, Debug)]
+/// A violation shared by the model and the frame methods under test.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Violation {
     FinalSizeChanged(FinalSizeChangeError),
     BeyondFinalSize(BeyondFinalSizeError),
     FinalSizeBelowReceived(FinalSizeBelowReceivedError),
     StreamLimitExceeded(StreamLimitExceededError),
-    ConnectionLimitExceeded(RecordUsageError),
+    ConnectionLimitExceeded {
+        used: VarInt,
+        increase: VarInt,
+        limit: VarInt,
+    },
     /// A violation of a rule that only some kinds of reset have.
     Extra(dialect::Extra),
 }
 
 impl Violation {
-    fn on_stream_frame(self) -> OnStreamFrameError {
-        match self {
-            Self::FinalSizeChanged(source) => OnStreamFrameError::FinalSizeChanged { source },
-            Self::BeyondFinalSize(source) => OnStreamFrameError::BeyondFinalSize { source },
-            Self::FinalSizeBelowReceived(source) => {
-                OnStreamFrameError::FinalSizeBelowReceived { source }
-            }
-            Self::StreamLimitExceeded(source) => OnStreamFrameError::StreamLimitExceeded { source },
-            Self::ConnectionLimitExceeded(source) => {
-                OnStreamFrameError::ConnectionLimitExceeded { source }
-            }
-            Self::Extra(_) => panic!("a STREAM frame cannot commit {self:?}"),
+    fn connection_limit(source: RecordUsageError) -> Self {
+        Self::ConnectionLimitExceeded {
+            used: source.used(),
+            increase: source.increase(),
+            limit: source.limit(),
         }
     }
 
-    pub(super) fn on_reset_stream(self) -> OnResetStreamError {
-        match self {
-            Self::FinalSizeChanged(source) => OnResetStreamError::FinalSizeChanged { source },
-            Self::FinalSizeBelowReceived(source) => {
-                OnResetStreamError::FinalSizeBelowReceived { source }
+    fn from_stream_frame(error: OnStreamFrameError) -> Self {
+        match error {
+            OnStreamFrameError::FinalSizeChanged { source } => Self::FinalSizeChanged(source),
+            OnStreamFrameError::BeyondFinalSize { source } => Self::BeyondFinalSize(source),
+            OnStreamFrameError::FinalSizeBelowReceived { source } => {
+                Self::FinalSizeBelowReceived(source)
             }
-            Self::StreamLimitExceeded(source) => OnResetStreamError::StreamLimitExceeded { source },
-            Self::ConnectionLimitExceeded(source) => {
-                OnResetStreamError::ConnectionLimitExceeded { source }
+            OnStreamFrameError::StreamLimitExceeded { source } => Self::StreamLimitExceeded(source),
+            OnStreamFrameError::ConnectionLimitExceeded { source } => {
+                Self::connection_limit(source)
             }
-            Self::BeyondFinalSize(_) | Self::Extra(_) => {
-                panic!("a RESET_STREAM frame cannot commit {self:?}")
+        }
+    }
+
+    pub(super) fn from_reset_stream(error: OnResetStreamError) -> Self {
+        match error {
+            OnResetStreamError::FinalSizeChanged { source } => Self::FinalSizeChanged(source),
+            OnResetStreamError::FinalSizeBelowReceived { source } => {
+                Self::FinalSizeBelowReceived(source)
+            }
+            OnResetStreamError::StreamLimitExceeded { source } => Self::StreamLimitExceeded(source),
+            OnResetStreamError::ConnectionLimitExceeded { source } => {
+                Self::connection_limit(source)
             }
         }
     }

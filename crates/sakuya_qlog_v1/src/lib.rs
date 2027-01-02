@@ -40,8 +40,6 @@
 //! [draft-ietf-quic-qlog-main-schema-15]: https://www.ietf.org/archive/id/draft-ietf-quic-qlog-main-schema-15.html
 //! [draft-ietf-quic-qlog-quic-events-14]: https://www.ietf.org/archive/id/draft-ietf-quic-qlog-quic-events-14.html
 
-#![warn(missing_docs)]
-
 use core::{
     fmt::{self, Write as _},
     marker::PhantomData,

@@ -11,9 +11,6 @@
 //! code; reading the events is left to that one. On other systems than macOS
 //! this crate is empty.
 
-#![deny(clippy::undocumented_unsafe_blocks)]
-#![warn(missing_docs)]
-
 #[cfg(target_os = "macos")]
 mod interface_mtus;
 #[cfg(target_os = "macos")]

@@ -35,8 +35,6 @@
 //! nothing here is for a production composition.
 
 #![recursion_limit = "512"]
-#![deny(unsafe_code)]
-#![warn(missing_docs)]
 
 mod binding;
 pub mod client;

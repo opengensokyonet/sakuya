@@ -152,6 +152,7 @@ pub use support::*;
 // `ConnectionIdLengths` is the recognizer for CIDs, `$recognizer` is VersionRecognizer.
 macro_rules! define_udp_endpoint {
     ($name:ident, $recognizer:ty) => {
+        /// UDP endpoint choices for the selected version recognizer.
         pub struct $name;
 
         impl sakuya_endpoint_v1::choices::EndpointChoices for $name {

@@ -31,6 +31,7 @@ use crate::{
 };
 
 mod sealed {
+    /// Limits endpoint roles to the client and server adapters.
     pub trait Sealed {}
 }
 

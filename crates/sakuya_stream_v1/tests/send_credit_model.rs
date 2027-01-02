@@ -85,7 +85,7 @@ proptest! {
                         }
                         Err(error) => {
                             prop_assert!(amount > available);
-                            prop_assert_eq!(error.available, v(available));
+                            prop_assert_eq!(error.available(), v(available));
                         }
                     }
                 }

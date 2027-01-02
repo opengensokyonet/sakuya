@@ -71,8 +71,6 @@
 //! [RFC 9221]: https://www.rfc-editor.org/rfc/rfc9221.html
 //! [RFC 9221 §3]: https://www.rfc-editor.org/rfc/rfc9221.html#section-3
 //! [RFC 9000 §12.4]: https://www.rfc-editor.org/rfc/rfc9000.html#section-12.4
-#![forbid(unsafe_code)]
-#![warn(missing_docs)]
 
 use self::codec::read_datagram_frame;
 use bytes::{Buf, BytesMut};

@@ -26,8 +26,11 @@ fn waker() -> Waker {
         |_| record("wake"),
         |_| record("drop"),
     );
+    #[allow(unsafe_code)]
     // SAFETY: callbacks never dereference the pointer or share the local hook.
-    unsafe { Waker::from_raw(RawWaker::new(core::ptr::null(), &TABLE)) }
+    unsafe {
+        Waker::from_raw(RawWaker::new(core::ptr::null(), &TABLE))
+    }
 }
 
 fn observe(reenter: impl Fn() + 'static) -> Rc<RefCell<Vec<(&'static str, bool)>>> {
@@ -168,9 +171,13 @@ fn read_unwind_notifies_the_shared_driver_after_unlock() {
     let watch = pair.server.watch_observed_addresses();
     let mut read = watch.clone();
     let mut wait = Some(Box::pin(watch.changed()));
-    // SAFETY: both tables use only this thread's hook and ignore the pointer.
-    let [driver_task, observer_task] = [&DRIVER, &OBSERVER]
-        .map(|table| unsafe { Waker::from_raw(RawWaker::new(core::ptr::null(), table)) });
+    let [driver_task, observer_task] = [&DRIVER, &OBSERVER].map(|table| {
+        #[allow(unsafe_code)]
+        // SAFETY: both tables use only this thread's hook and ignore the pointer.
+        unsafe {
+            Waker::from_raw(RawWaker::new(core::ptr::null(), table))
+        }
+    });
     let calls = observe(move || drop(root.borrow_mut()));
     assert!(
         Pin::new(&mut driver)

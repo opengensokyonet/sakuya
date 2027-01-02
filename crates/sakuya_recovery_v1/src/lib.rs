@@ -41,8 +41,6 @@
 //! [`checked_duration_since`]. Byte counts are `usize`.
 //!
 //! [RFC 9002]: https://www.rfc-editor.org/rfc/rfc9002.html
-#![forbid(unsafe_code)]
-#![warn(missing_docs)]
 
 use core::{ops::Sub, time::Duration};
 

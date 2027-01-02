@@ -8,7 +8,7 @@ use kasen_handshake::{
     handshake::{ReturnedHandshakeError, RunHandshakeError},
     server::handshake::ServerHandshakeConfigurationError,
 };
-use sakuya_connection::v1::crypto::{CryptoCapacityError, CryptoWindowError};
+use sakuya_connection::v1::crypto::CryptoWindowError;
 use sakuya_connection_handshake::connection_io::{ReceiveWindowError, ReceiveWindowOperationError};
 
 use super::*;
@@ -83,15 +83,27 @@ impl WindowMistake for ServerHandshakeConfigurationError<WindowError> {
     }
 }
 
-/// The mistake is that the window of `expected` is too small.
+/// Checks the failing level and both window sizes reported by the connection.
 #[track_caller]
-pub(super) fn assert_short(mistake: impl WindowMistake, expected: CryptoCapacityError) {
-    let source = CryptoWindowError::from(expected).into();
+pub(super) fn assert_short(
+    mistake: impl WindowMistake,
+    level: CryptoLevel,
+    capacity: usize,
+    minimum: usize,
+) {
+    let (reported, error) = mistake.window();
+    assert_eq!(reported, level);
+    let WindowError::Window {
+        source:
+            ReceiveWindowError::Window {
+                source: CryptoWindowError::Insufficient { source },
+            },
+    } = error
+    else {
+        panic!("expected an insufficient CRYPTO window, got {error:?}");
+    };
     assert_eq!(
-        mistake.window(),
-        (
-            expected.level,
-            ReceiveWindowOperationError::Window { source }
-        )
+        (source.level(), source.capacity(), source.minimum()),
+        (level, capacity, minimum)
     );
 }

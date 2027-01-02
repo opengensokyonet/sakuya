@@ -23,6 +23,7 @@ choices!(
 /// what the tests look at.
 type Parts = sakuya_wire::parts::List![v1::Part, watch::Part];
 
+/// Assigns the handshake observer its part number.
 #[derive(nitori_driver::id::Numbered)]
 pub struct HandshakeWatchNumber;
 

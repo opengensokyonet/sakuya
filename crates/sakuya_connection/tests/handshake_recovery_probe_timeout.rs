@@ -1,3 +1,5 @@
+//! Checks probe timeouts during handshake recovery.
+
 #![recursion_limit = "1024"]
 #![feature(impl_trait_in_assoc_type)]
 #![allow(
@@ -20,6 +22,7 @@ mod native_composition;
 
 handshake_args!();
 
+/// Assigns the handshake observer its part number.
 #[derive(nitori_driver::id::Numbered)]
 pub struct HandshakeWatchNumber;
 

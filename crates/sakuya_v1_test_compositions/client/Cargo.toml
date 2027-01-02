@@ -25,3 +25,6 @@ sakuya_stream_v1.workspace = true
 sakuya_v1_test_compositions.workspace = true
 sakuya_wire.workspace = true
 sakuya_wire_v1.workspace = true
+
+[lints]
+workspace = true

@@ -20,3 +20,6 @@ sakuya_wire_datagram.workspace = true
 sakuya_wire_multipath.workspace = true
 sakuya_wire_reset_stream_at.workspace = true
 sakuya_wire_v1 = { workspace = true, features = ["test-util"] }
+
+[lints]
+workspace = true

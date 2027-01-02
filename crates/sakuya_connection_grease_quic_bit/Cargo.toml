@@ -41,3 +41,6 @@ smallvec.workspace = true
 time.workspace = true
 sakuya_connection_multipath.workspace = true
 sakuya_connection_reset_stream_at.workspace = true
+
+[lints]
+workspace = true

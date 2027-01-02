@@ -347,15 +347,34 @@ fn split_packet(packet: &mut [u8], header_len: usize) -> Result<Regions<'_>, Pac
 }
 
 /// A packet buffer cannot hold its header and the 16-byte AEAD tag.
+///
+/// ```compile_fail,E0616
+/// use sakuya_packet_protection_v1::packet_key::PacketTooShortError;
+/// fn inspect(error: &PacketTooShortError) {
+///     let _ = error.packet_len;
+/// }
+/// ```
 #[derive(Debug, Snafu)]
 #[snafu(display(
     "packet of {packet_len} bytes cannot hold a {header_len}-byte header and a 16-byte tag"
 ))]
 pub struct PacketTooShortError {
-    /// Length of the packet buffer.
-    pub packet_len: usize,
-    /// The header length given.
-    pub header_len: usize,
+    packet_len: usize,
+    header_len: usize,
+}
+
+impl PacketTooShortError {
+    /// The length of the packet buffer in bytes.
+    #[must_use]
+    pub const fn packet_len(&self) -> usize {
+        self.packet_len
+    }
+
+    /// The specified header length in bytes.
+    #[must_use]
+    pub const fn header_len(&self) -> usize {
+        self.header_len
+    }
 }
 
 /// The error returned by [`PacketKey::open`].

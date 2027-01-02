@@ -20,3 +20,15 @@ windows-sys = { workspace = true, features = [
 [target.'cfg(windows)'.dev-dependencies]
 socket2.workspace = true
 tokio = { workspace = true, features = ["net", "rt", "time"] }
+
+[lints.rust]
+unsafe_code = "allow"
+unsafe_op_in_unsafe_fn = "deny"
+missing_docs = "warn"
+
+[lints.rustdoc]
+broken_intra_doc_links = "deny"
+
+[lints.clippy]
+undocumented_unsafe_blocks = "deny"
+multiple_unsafe_ops_per_block = "deny"

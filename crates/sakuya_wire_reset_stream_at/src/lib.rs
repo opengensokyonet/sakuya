@@ -67,8 +67,6 @@
 //!
 //! [draft-ietf-quic-reliable-stream-reset-11]: https://www.ietf.org/archive/id/draft-ietf-quic-reliable-stream-reset-11.html#section-4
 //! [RFC 9000 §12.4]: https://www.rfc-editor.org/rfc/rfc9000.html#section-12.4
-#![forbid(unsafe_code)]
-#![warn(missing_docs)]
 
 use self::codec::read_reset_stream_at_frame;
 use bytes::{Buf, BufMut, BytesMut};

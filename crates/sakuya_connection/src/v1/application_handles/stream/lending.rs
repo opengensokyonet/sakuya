@@ -119,11 +119,15 @@ impl<'v, E: StreamSendOptions + nitori_call::ReceiverFamily> super::StreamWriter
     }
 
     pub(in crate::v1) fn project(self: Pin<&mut Self>) -> ProjectedWriter<'_, 'v, E> {
+        #[allow(unsafe_code)]
         // SAFETY: inner is structurally pinned. All fields are private, the
         // view has no Drop implementation and is Unpin only if inner is.
         let this = unsafe { self.get_unchecked_mut() };
+        #[allow(unsafe_code)]
+        // SAFETY: the projection borrows the pinned field without moving it.
+        let inner = unsafe { Pin::new_unchecked(&mut this.inner) };
         ProjectedWriter {
-            inner: unsafe { Pin::new_unchecked(&mut this.inner) },
+            inner,
             options: this.options,
             defaults: &mut this.defaults,
         }
