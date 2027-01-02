@@ -4,7 +4,10 @@ version.workspace = true
 edition.workspace = true
 publish.workspace = true
 license.workspace = true
-description = "QUIC packet protection primitives for sakuya"
+repository.workspace = true
+homepage.workspace = true
+readme = "README.md"
+description = "QUIC version 1 packet and header protection, key derivation and Retry integrity (RFC 9001)"
 
 [dependencies]
 nitori_crypto.workspace = true

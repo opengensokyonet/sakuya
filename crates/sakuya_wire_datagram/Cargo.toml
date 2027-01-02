@@ -4,7 +4,10 @@ version.workspace = true
 edition.workspace = true
 publish.workspace = true
 license.workspace = true
-description = "The DATAGRAM extension of QUIC (RFC 9221) for sakuya's wire formats: the DATAGRAM frame and the max_datagram_frame_size transport parameter"
+repository.workspace = true
+homepage.workspace = true
+readme = "README.md"
+description = "QUIC DATAGRAM frame formats and the max_datagram_frame_size transport parameter (RFC 9221)"
 
 [dependencies]
 bytes.workspace = true

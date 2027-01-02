@@ -4,7 +4,10 @@ version.workspace = true
 edition.workspace = true
 publish.workspace = true
 license.workspace = true
-description = "Stream send and receive components for sakuya"
+repository.workspace = true
+homepage.workspace = true
+readme = "README.md"
+description = "Buffer, flow control and termination interfaces for sending and receiving QUIC streams"
 
 [features]
 # What only tests use: the recording policies, frames and helpers the tests

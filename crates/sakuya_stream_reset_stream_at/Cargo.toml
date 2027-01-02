@@ -4,7 +4,10 @@ version.workspace = true
 edition.workspace = true
 publish.workspace = true
 license.workspace = true
-description = "The reliable stream reset extension of QUIC (RESET_STREAM_AT) for sakuya's stream send and receive components"
+repository.workspace = true
+homepage.workspace = true
+readme = "README.md"
+description = "Send and receive state for QUIC stream resets with a reliably delivered prefix"
 
 [dependencies]
 bytes.workspace = true

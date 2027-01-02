@@ -4,7 +4,10 @@ version.workspace = true
 edition.workspace = true
 publish.workspace = true
 license.workspace = true
-description = "Multipath extension for QUIC (RFC 10069) wire formats: initial_max_path_id, path identifiers, path abandon error codes, and multipath frames"
+repository.workspace = true
+homepage.workspace = true
+readme = "README.md"
+description = "Multipath QUIC path IDs, frames, transport parameter and path abandonment errors (RFC 10069)"
 
 [dependencies]
 bytes.workspace = true

@@ -4,7 +4,10 @@ version.workspace = true
 edition.workspace = true
 publish.workspace = true
 license.workspace = true
-description = "QUIC version 2 packet protection primitives (RFC 9369) for sakuya"
+repository.workspace = true
+homepage.workspace = true
+readme = "README.md"
+description = "QUIC version 2 packet protection labels and constants for sakuya (RFC 9369)"
 
 [dependencies]
 kasen_handshake.workspace = true

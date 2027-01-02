@@ -4,7 +4,10 @@ version.workspace = true
 edition.workspace = true
 publish.workspace = true
 license.workspace = true
-description = "The address discovery extension of QUIC for sakuya's wire formats: the OBSERVED_ADDRESS frame and the address_discovery transport parameter"
+repository.workspace = true
+homepage.workspace = true
+readme = "README.md"
+description = "QUIC OBSERVED_ADDRESS frames and the address_discovery transport parameter"
 
 [dependencies]
 bytes.workspace = true

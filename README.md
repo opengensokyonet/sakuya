@@ -2,15 +2,22 @@
 
 QUIC transport implementation for Open Gensokyo Network, administratively supported by Starspun Works.
 
-The repository is at an early stage. It holds a QUIC version 1 implementation: a client and a server connect through endpoints over UDP, complete the handshake, and open streams to send and receive data, and they interoperate with quinn, quiche and quic-go. The APIs are experimental and are not stable production APIs.
+**Early preview `0.1.0-alpha.2`** targets `nightly-2026-12-22`. The APIs are experimental and may change. A QUIC v1 client and server can connect over UDP, complete the handshake and exchange stream data. The implementation interoperates with quinn, quiche and quic-go.
+
+Choose individual libraries from the layout below. The 40 library crates target the same version on crates.io. The five test and interoperability packages are workspace-only. For example, to work with QUIC variable-length integers, add this dependency to `Cargo.toml`.
+
+```toml
+[dependencies]
+sakuya_var_int = "0.1.0-alpha.2"
+```
 
 ## Layout
 
-Each package has its own documentation in its `src/lib.rs`; `cargo doc --workspace --no-deps --open` builds it.
+Each library has a README and API documentation in `src/lib.rs`. Run `cargo doc --workspace --no-deps --open` from the repository root to browse the API.
 
 ### Wire formats
 
-- `crates/sakuya_var_int`: the variable-length integers of QUIC (RFC 9000 §16), read and written whole in memory over `Buf` and `BufMut`, and decoded and encoded with `nitori_codec` and `nitori_tlv` on sources and sinks for formats on byte streams. `VarInt::to_encoding()` and `VarIntField::to_encoding()` return an `EncodedVarInt`. Use `as_bytes()` to get just its wire bytes. A payload keeps its `VarInt` byte budget across `usize` skip steps. The package depends on `nitori_codec`, `nitori_tlv`, `nitori_io` and `nitori_call`, and builds without the standard library, for the HTTP packages of iku.
+- `crates/sakuya_var_int`: the variable-length integers of QUIC (RFC 9000 §16), read and written whole in memory over `Buf` and `BufMut`, and decoded and encoded with `nitori_codec` and `nitori_tlv` on sources and sinks for formats on byte streams. `VarInt::to_encoding()` and `VarIntField::to_encoding()` return an `EncodedVarInt`. Use `as_bytes()` to get just its wire bytes. A payload keeps its `VarInt` byte budget across `usize` skip steps. The package depends on `nitori_codec`, `nitori_tlv`, `nitori_io` and `nitori_call`, and supports `no_std`.
 - `crates/sakuya_wire`: the wire-level value types that every QUIC version shares (RFC 8999: versions, raw connection IDs, version-independent headers) and the composition of parts (`parts`), read and written whole in memory over `Buf` and `BufMut`; it depends on `nitori_io`.
 - `crates/sakuya_wire_v1`: the wire-level value types of QUIC version 1 (RFC 9000: connection IDs, stream IDs, packet numbers, version 1 headers and packets, frames, parameters and transport parameters); it depends on `sakuya_wire`, `sakuya_var_int` and `nitori_io`.
 - `crates/sakuya_wire_v2`: the QUIC version 2 header definitions (RFC 9369: the version number, long-header packet type bits, a recognizer for version 1 and 2 long headers), sharing the frames, parameters and short headers of version 1; it depends on `sakuya_wire` and `sakuya_wire_v1`.
@@ -110,9 +117,11 @@ Byte IO, the call mechanism, process-unique identities, cryptographic capabiliti
 
 ## Development
 
-Install [rustup](https://rustup.rs/). The repository pins `nightly-2026-12-22` with rustfmt, Clippy and the `x86_64-unknown-none` target in `rust-toolchain.toml`; run commands from the repository root so rustup selects this toolchain. Nightly language features are required. Packages remain unpublished (`publish = false`).
+Install [rustup](https://rustup.rs/). The repository pins `nightly-2026-12-22` with rustfmt, Clippy and the `x86_64-unknown-none` target in `rust-toolchain.toml`; run commands from the repository root so rustup selects this toolchain. Nightly language features are required.
 
-The `nitori_*` packages used by the workspace (`nitori_bytes`, `nitori_buffer`, `nitori_call`, `nitori_clock`, `nitori_clock_tokio`, `nitori_codec`, `nitori_crypto`, `nitori_crypto_aws_lc`, `nitori_crypto_ring`, `nitori_driver`, `nitori_driver_timer`, `nitori_hetero`, `nitori_id`, `nitori_io`, `nitori_sync` and `nitori_tlv`) are Git dependencies on [nitori](https://github.com/opengensokyonet/nitori), `kasen_handshake` is a Git dependency on [kasen](https://github.com/opengensokyonet/kasen), and `snafu` is a Git dependency, each pinned to a specific commit in `Cargo.toml`; Cargo fetches them automatically. The workspace takes `nitori_call`, `nitori_codec`, `nitori_hetero`, `nitori_io`, `nitori_sync` and `kasen_handshake` without their default `std` feature, and the packages and tests that use what needs the standard library turn it on. `sakuya_interop`, `sakuya_test_support` and the tests of `sakuya_connection`, `sakuya_connection_address_discovery`, `sakuya_connection_datagram`, `sakuya_connection_keep_alive`, `sakuya_connection_reset_stream_at` and `sakuya_endpoint_v1` also use `nitori_crypto_aws_lc`, which builds aws-lc-rs from C sources and needs a C compiler and CMake.
+Cargo resolves the nitori libraries (`0.1.0-alpha.3`), `kasen_handshake` (`0.1.0-alpha.2`) and `nitori_snafu` (`0.1.0-alpha.2`, imported as `snafu`) from crates.io. The workspace disables default features for `nitori_call`, `nitori_codec`, `nitori_hetero`, `nitori_io`, `nitori_sync` and `kasen_handshake`. Individual packages enable `std` as needed. For standalone `no_std` builds, `sakuya_var_int` also disables the default features of `bytes` and `snafu`.
+
+The interoperability programs and several tests use `nitori_crypto_aws_lc`. Building aws-lc-rs from C sources requires a C compiler and CMake.
 
 From the repository root:
 
@@ -120,7 +129,7 @@ From the repository root:
 scripts/check.sh
 ```
 
-It checks formatting, the sources of the Git dependencies, the package list of the README Layout, Clippy, the tests, doctests and documentation with warnings denied. For each package that declares `no_std`, it runs the build and Clippy for `x86_64-unknown-none` without default features. It also runs the doctests of `sakuya_connection_defaults` separately without default features to check disabled extension groups. A failed item does not stop the others; the script lists them at the end. The script works in groups; `scripts/check.sh tests`, for example, runs one of them. Environment variables that Cargo reads, such as `CARGO_NET_OFFLINE`, `CARGO_BUILD_JOBS`, `RUST_TEST_THREADS` and `CARGO_TARGET_DIR`, apply to it.
+It checks formatting, the revisions of any Git dependencies, the package list of the README Layout, Clippy, the tests, doctests and documentation with warnings denied. For each package that declares `no_std`, it runs the build and Clippy for `x86_64-unknown-none` without default features. It also runs the doctests of `sakuya_connection_defaults` separately without default features to check disabled extension groups. A failed item does not stop the others; the script lists them at the end. The script works in groups; `scripts/check.sh tests`, for example, runs one of them. Environment variables that Cargo reads, such as `CARGO_NET_OFFLINE`, `CARGO_BUILD_JOBS`, `RUST_TEST_THREADS` and `CARGO_TARGET_DIR`, apply to it.
 
 There are two groups for Clippy. Both check the whole workspace with all features, and they differ in what else they check:
 
@@ -133,7 +142,7 @@ The tests of `sakuya_udp_tokio` that change interfaces and addresses are not amo
 
 For a one-off run of `scripts/check.sh lint-per-package` with Bash 5 or newer, set `CARGO_INCREMENTAL=0`, set `CARGO_BUILD_JOBS` to at least 5 and point `CARGO_TARGET_DIR` at a new or empty directory reserved for this run. The script checks `sakuya_interop` first. If it can make an isolated copy of the build artifacts with `cp --reflink=always`, it runs the remaining package checks alongside the all-features workspace check. The workspace gets half the jobs rounded down and the package checks get the rest. With 5 jobs, for example, the workspace gets 2 and the package checks get 3. The temporary copy needs space next to the target directory. With an existing build cache or when the conditions above are not met, the two groups run in sequence.
 
-For development against local checkouts of nitori, kasen or SNAFU, an ignored `.cargo/config.toml` may patch their Git sources to local paths under `[patch."https://github.com/opengensokyonet/nitori"]`, `[patch."https://github.com/opengensokyonet/kasen"]` and `[patch."https://github.com/opengensokyonet/snafu"]`. Keep that configuration and the resulting lockfile changes out of commits; the committed lockfile records the public sources.
+To develop against local checkouts of nitori, kasen or SNAFU, use `[patch.crates-io]` in an ignored `.cargo/config.toml`. Use the published package names, including `nitori_snafu`. Keep local patches and the resulting lockfile changes out of commits.
 
 ### Local incremental builds
 
@@ -149,7 +158,7 @@ Tuning requires explicit `CARGO_INCREMENTAL=1`. The script uses Python 3 and nig
 
 ### Connection ID and path tests
 
-To check your own destination connection ID strategy, add `sakuya_connection_id_strategy_checks` as a dev-dependency from the same checkout or Git source and revision as `sakuya_connection`. If migrating, remove the `connection_id_strategy_checks` feature from `sakuya_connection` and replace `use sakuya_connection::connection_id::strategy_checks;` with `use sakuya_connection_id_strategy_checks as strategy_checks;`.
+To check your own destination connection ID strategy, add `sakuya_connection_id_strategy_checks` as a dev-dependency at the same version as `sakuya_connection`. If migrating, remove the `connection_id_strategy_checks` feature from `sakuya_connection` and replace `use sakuya_connection::connection_id::strategy_checks;` with `use sakuya_connection_id_strategy_checks as strategy_checks;`.
 
 The [contract tests](crates/sakuya_connection_id_strategy_checks/tests/contract.rs) show how to run the checks against the built-in strategy. They also use `sakuya_wire_v1` for connection IDs, reset tokens and limits. Run them with `cargo test -p sakuya_connection_id_strategy_checks --test contract`. Selecting only `sakuya_connection` skips these tests.
 

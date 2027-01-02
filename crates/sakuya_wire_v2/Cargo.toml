@@ -4,7 +4,10 @@ version.workspace = true
 edition.workspace = true
 publish.workspace = true
 license.workspace = true
-description = "QUIC version 2 wire header definitions (RFC 9369) for sakuya"
+repository.workspace = true
+homepage.workspace = true
+readme = "README.md"
+description = "QUIC version 2 long headers and shared v1/v2 header recognition (RFC 9369)"
 
 [dependencies]
 sakuya_wire.workspace = true

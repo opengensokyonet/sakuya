@@ -12,10 +12,10 @@ description = "One download over the network in memory, on one thread, for count
 
 [dependencies]
 bytes = "1.12.1"
-kasen_handshake = { git = "https://github.com/opengensokyonet/kasen", rev = "3b02efe5aba596fe7be5ccb5a34f9bb693a74703", default-features = false, features = ["std"] }
-nitori_clock_tokio = { git = "https://github.com/opengensokyonet/nitori", rev = "7c26edf1c73f7e51e76099c9cf94ae4915961419" }
-nitori_crypto_aws_lc = { git = "https://github.com/opengensokyonet/nitori", rev = "7c26edf1c73f7e51e76099c9cf94ae4915961419" }
-nitori_io = { git = "https://github.com/opengensokyonet/nitori", rev = "7c26edf1c73f7e51e76099c9cf94ae4915961419", default-features = false, features = ["std"] }
+kasen_handshake = { version = "0.1.0-alpha.2", default-features = false, features = ["std"] }
+nitori_clock_tokio = { version = "0.1.0-alpha.3" }
+nitori_crypto_aws_lc = { version = "0.1.0-alpha.3" }
+nitori_io = { version = "0.1.0-alpha.3", default-features = false, features = ["std"] }
 sakuya_connection = { path = "../../crates/sakuya_connection" }
 sakuya_datagram_routing_v1 = { path = "../../crates/sakuya_datagram_routing_v1" }
 sakuya_endpoint_v1 = { path = "../../crates/sakuya_endpoint_v1" }

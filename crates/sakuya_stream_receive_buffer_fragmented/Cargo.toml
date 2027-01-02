@@ -4,7 +4,10 @@ version.workspace = true
 edition.workspace = true
 publish.workspace = true
 license.workspace = true
-description = "A receive buffer that holds a stream's received data as fragments, for sakuya"
+repository.workspace = true
+homepage.workspace = true
+readme = "README.md"
+description = "A QUIC stream receive buffer that stores non-overlapping fragments by offset"
 
 [dependencies]
 bytes.workspace = true

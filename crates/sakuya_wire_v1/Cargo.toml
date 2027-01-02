@@ -4,7 +4,10 @@ version.workspace = true
 edition.workspace = true
 publish.workspace = true
 license.workspace = true
-description = "QUIC version 1 wire-level value types, headers, frames and transport parameters for sakuya"
+repository.workspace = true
+homepage.workspace = true
+readme = "README.md"
+description = "QUIC version 1 packet headers, frames and transport parameters (RFC 9000)"
 
 [dependencies]
 bytes.workspace = true

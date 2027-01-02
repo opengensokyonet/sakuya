@@ -1,8 +1,8 @@
 [package]
 name = "sakuya_test_support"
-version.workspace = true
+version = "0.0.0"
 edition.workspace = true
-publish.workspace = true
+publish = false
 license.workspace = true
 description = "What sakuya's tests and test programs share: test certificates, a verifier that skips CT, counters of allocations and wakes, and a network in memory with impairments that follow from a seed"
 

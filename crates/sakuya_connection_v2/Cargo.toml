@@ -4,7 +4,10 @@ version.workspace = true
 edition.workspace = true
 publish.workspace = true
 license.workspace = true
-description = "QUIC version 2 (RFC 9369) and compatible v1/v2 version negotiation suites for sakuya connections"
+repository.workspace = true
+homepage.workspace = true
+readme = "README.md"
+description = "QUIC v2 and compatible v1/v2 negotiation suites for sakuya connections (RFC 9369)"
 
 [features]
 qlog = ["sakuya_connection_version_negotiation/qlog"]

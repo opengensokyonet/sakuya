@@ -4,7 +4,10 @@ version.workspace = true
 edition.workspace = true
 publish.workspace = true
 license.workspace = true
-description = "The reliable stream reset extension of QUIC (RESET_STREAM_AT) as a part of sakuya's connections"
+repository.workspace = true
+homepage.workspace = true
+readme = "README.md"
+description = "Negotiate and use RESET_STREAM_AT for reliable stream resets on QUIC connections"
 
 [features]
 qlog = ["dep:sakuya_qlog_v1"]

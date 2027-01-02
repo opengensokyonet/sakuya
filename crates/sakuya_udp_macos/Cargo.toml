@@ -4,7 +4,10 @@ version.workspace = true
 edition.workspace = true
 publish.workspace = true
 license.workspace = true
-description = "Network events and interface MTUs of macOS for sakuya's UDP links"
+repository.workspace = true
+homepage.workspace = true
+readme = "README.md"
+description = "macOS network events and interface MTUs for sakuya UDP links"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 nix.workspace = true

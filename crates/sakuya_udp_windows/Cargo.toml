@@ -4,7 +4,10 @@ version.workspace = true
 edition.workspace = true
 publish.workspace = true
 license.workspace = true
-description = "System calls of Windows for the UDP link driver of sakuya, as safe functions"
+repository.workspace = true
+homepage.workspace = true
+readme = "README.md"
+description = "Safe Windows socket and network adapter APIs for sakuya UDP links"
 
 [target.'cfg(windows)'.dependencies]
 snafu.workspace = true

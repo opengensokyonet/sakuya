@@ -4,7 +4,10 @@ version.workspace = true
 edition.workspace = true
 publish.workspace = true
 license.workspace = true
-description = "UDP link bindings and links for sakuya over a tokio runtime"
+repository.workspace = true
+homepage.workspace = true
+readme = "README.md"
+description = "UDP bindings and links for sakuya on the Tokio runtime"
 
 [dependencies]
 futures-util.workspace = true

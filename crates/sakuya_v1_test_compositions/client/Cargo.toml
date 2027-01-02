@@ -1,6 +1,6 @@
 [package]
 name = "sakuya_v1_test_client"
-version.workspace = true
+version = "0.0.0"
 edition.workspace = true
 publish = false
 license.workspace = true

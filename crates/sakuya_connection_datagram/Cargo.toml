@@ -4,7 +4,10 @@ version.workspace = true
 edition.workspace = true
 publish.workspace = true
 license.workspace = true
-description = "The DATAGRAM extension of QUIC (RFC 9221) as a part of sakuya's connections"
+repository.workspace = true
+homepage.workspace = true
+readme = "README.md"
+description = "Send and receive unreliable application datagrams over QUIC (RFC 9221)"
 
 [features]
 qlog = ["dep:sakuya_qlog_v1"]
@@ -40,7 +43,7 @@ nitori_sync = { workspace = true, features = ["std"] }
 nitori_clock.workspace = true
 sakuya_connection = { workspace = true, features = ["test-util"] }
 sakuya_connection_datagram = { path = ".", features = ["test-util"] }
-sakuya_connection_defaults = { workspace = true, features = ["datagram"] }
+sakuya_connection_defaults = { path = "../sakuya_connection_defaults", features = ["datagram"] }
 sakuya_datagram_routing_v1.workspace = true
 sakuya_link.workspace = true
 sakuya_recovery_v1.workspace = true

@@ -1,8 +1,8 @@
 [package]
 name = "sakuya_interop"
-version.workspace = true
+version = "0.0.0"
 edition.workspace = true
-publish.workspace = true
+publish = false
 license.workspace = true
 description = "The hq-interop server and client of sakuya, for interoperability runs with other QUIC implementations"
 

@@ -4,7 +4,10 @@ version.workspace = true
 edition.workspace = true
 publish.workspace = true
 license.workspace = true
-description = "Multipath QUIC (RFC 10069 §2.4) AEAD packet protection primitives for sakuya"
+repository.workspace = true
+homepage.workspace = true
+readme = "README.md"
+description = "Path-aware 1-RTT packet protection for Multipath QUIC (RFC 10069)"
 
 [dependencies]
 kasen_handshake.workspace = true

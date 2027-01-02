@@ -4,7 +4,10 @@ version.workspace = true
 edition.workspace = true
 publish.workspace = true
 license.workspace = true
-description = "The receive buffer of streams and CRYPTO data for sakuya: a reassembly buffer from nitori, paged by default, with the accounted end, final size and destruction"
+repository.workspace = true
+homepage.workspace = true
+readme = "README.md"
+description = "Paged reassembly for QUIC stream and CRYPTO data in sakuya"
 
 [dependencies]
 bytes.workspace = true

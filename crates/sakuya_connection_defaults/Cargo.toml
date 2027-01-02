@@ -4,7 +4,10 @@ version.workspace = true
 edition.workspace = true
 publish.workspace = true
 license.workspace = true
-description = "One-stop host choices and defaults macros for sakuya connections"
+repository.workspace = true
+homepage.workspace = true
+readme = "README.md"
+description = "Macros for selecting host components and extension defaults for sakuya connections"
 
 [features]
 datagram = ["dep:sakuya_connection_datagram"]

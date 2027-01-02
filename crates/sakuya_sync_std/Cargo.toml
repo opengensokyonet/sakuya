@@ -4,14 +4,17 @@ version.workspace = true
 edition.workspace = true
 publish.workspace = true
 license.workspace = true
-description = "Wrappers and tables for sakuya's shared state that synchronize with the locks of std"
+repository.workspace = true
+homepage.workspace = true
+readme = "README.md"
+description = "Standard library synchronization for sharing sakuya connections and endpoints across threads"
 
 [dependencies]
 dashmap.workspace = true
 nitori_sync = { workspace = true, features = ["std"] }
 sakuya_connection.workspace = true
 sakuya_datagram_routing_v1.workspace = true
-sakuya_endpoint_v1 = { path = "../sakuya_endpoint_v1" }
+sakuya_endpoint_v1.workspace = true
 sakuya_link.workspace = true
 sakuya_wire.workspace = true
 sakuya_wire_v1.workspace = true

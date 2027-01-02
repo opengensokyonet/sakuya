@@ -4,7 +4,10 @@ version.workspace = true
 edition.workspace = true
 publish.workspace = true
 license.workspace = true
-description = "QUIC endpoints for sakuya: address validation tokens, Retry and version negotiation responses"
+repository.workspace = true
+homepage.workspace = true
+readme = "README.md"
+description = "QUIC endpoint routing, address validation, Retry and Version Negotiation for sakuya"
 
 [features]
 # Test hooks for Initial destination IDs, quota usage and route counts.
@@ -48,7 +51,7 @@ nitori_clock_tokio.workspace = true
 sakuya_connection_multipath.workspace = true
 sakuya_connection_v2.workspace = true
 sakuya_packet_protection_v2.workspace = true
-sakuya_sync_std.workspace = true
+sakuya_sync_std = { path = "../sakuya_sync_std" }
 sakuya_test_support = { path = "../sakuya_test_support", features = ["driving"] }
 sakuya_udp_tokio.workspace = true
 sakuya_v1_test_client = { workspace = true, features = ["active"] }

@@ -4,7 +4,10 @@ version.workspace = true
 edition.workspace = true
 publish.workspace = true
 license.workspace = true
-description = "The reliable stream reset extension of QUIC (RESET_STREAM_AT) for sakuya's wire formats: the RESET_STREAM_AT frame and the reset_stream_at transport parameter"
+repository.workspace = true
+homepage.workspace = true
+readme = "README.md"
+description = "QUIC RESET_STREAM_AT frame and transport parameter for reliable stream resets"
 
 [dependencies]
 bytes.workspace = true

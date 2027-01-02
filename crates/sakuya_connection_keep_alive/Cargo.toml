@@ -4,7 +4,10 @@ version.workspace = true
 edition.workspace = true
 publish.workspace = true
 license.workspace = true
-description = "Keeping sakuya's connections from their idle timeout with a PING at an interval"
+repository.workspace = true
+homepage.workspace = true
+readme = "README.md"
+description = "Request periodic PINGs on active QUIC paths to prevent idle timeout"
 
 [dependencies]
 nitori_driver.workspace = true

@@ -4,7 +4,10 @@ version.workspace = true
 edition.workspace = true
 publish.workspace = true
 license.workspace = true
-description = "Compatible Version Negotiation for QUIC (RFC 9368) for sakuya's wire formats: version_information and VERSION_NEGOTIATION_ERROR"
+repository.workspace = true
+homepage.workspace = true
+readme = "README.md"
+description = "QUIC version_information transport parameter and VERSION_NEGOTIATION_ERROR code (RFC 9368)"
 
 [dependencies]
 bytes.workspace = true

@@ -4,7 +4,10 @@ version.workspace = true
 edition.workspace = true
 publish.workspace = true
 license.workspace = true
-description = "qlog for sakuya's connections: a connection's events written as one JSON-SEQ file, as the qlog drafts describe them"
+repository.workspace = true
+homepage.workspace = true
+readme = "README.md"
+description = "Write QUIC connection events to a qlog JSON text sequence"
 
 [dependencies]
 nitori_clock.workspace = true
